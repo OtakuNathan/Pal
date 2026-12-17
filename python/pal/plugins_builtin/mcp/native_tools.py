@@ -179,6 +179,7 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
         settled = _settle(record, generation, result, external_output=external)
         return FacetToolOutcome(settled.ok, settled.content, structured=settled.structured, status=settled.status,
                                 provider_id=record.source, receipt=settled.receipt,
+                                affordances=settled.affordances, model_metadata=settled.model_metadata,
                                 refresh_projection=(not settled.ok
                                                     and (result.structured or {}).get("error_code") in {
                                                         "mcp_protocol_error", "mcp_stale_attachment",

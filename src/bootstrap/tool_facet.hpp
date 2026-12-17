@@ -87,6 +87,7 @@ struct ToolFacetInvokeReply {
   std::vector<Capture> captures{};
   std::optional<ToolTransform> transform{};
   std::string refresh_provider{};
+  std::string model_metadata_json{}; // Rendered after applying the inline body budget.
 };
 
 struct DiscoveredService {

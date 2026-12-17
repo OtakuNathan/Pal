@@ -482,6 +482,23 @@ def _failing_servers(payload: dict[str, Any]) -> list[str]:
     return failing
 
 
+def _unready_servers_summary(projected: dict[str, Any], target: str | None) -> str:
+    """The concrete unready server facts, without the surrounding status payload."""
+    servers = [item for item in list(projected.get("servers") or []) if isinstance(item, dict)]
+    selected: list[dict[str, Any]] = []
+    if target:
+        selected = [item for item in servers if str(item.get("name") or item.get("server_id") or "") == target]
+    if not selected:
+        selected = [item for item in servers if str(item.get("status") or "") not in {"ok", "ready"}]
+    parts: list[str] = []
+    for item in selected:
+        name = str(item.get("name") or item.get("server_id") or "").strip()
+        detail = str(item.get("reason") or item.get("status") or "").strip()
+        if name and detail:
+            parts.append(f"{name}: {detail}")
+    return "; ".join(parts)
+
+
 def _prepare_workspace_result(payload: dict[str, Any]) -> CapabilityResult:
     """Guidance follows this result's facts, not a standing menu (v2 §7.3-§7.4).
 
@@ -494,6 +511,7 @@ def _prepare_workspace_result(payload: dict[str, Any]) -> CapabilityResult:
     raw_status = str(projected.get("status") or RuntimeStatus.OK)
     affordances: list[ToolAffordance] = []
     recovery_hint = ""
+    public_error = ""
     if raw_status != RuntimeStatus.OK:
         workspace_root = str(projected.get("workspace_root") or "").strip()
         failing = _failing_servers(projected)
@@ -527,6 +545,11 @@ def _prepare_workspace_result(payload: dict[str, Any]) -> CapabilityResult:
             )
         else:
             recovery_hint = "Preparation did not reach readiness; inspect workspace readiness with inspect_lsp_status."
+        public_error = (
+            _unready_servers_summary(projected, target)
+            or str(projected.get("reason") or "").strip()
+            or f"workspace preparation is {raw_status}"
+        )
     result = _capability_from_rpc("LSP workspace preparation", projected)
     return CapabilityResult(
         status=result.status,
@@ -535,6 +558,7 @@ def _prepare_workspace_result(payload: dict[str, Any]) -> CapabilityResult:
         llm_text=result.llm_text,
         affordances=tuple(affordances),
         recovery_hint=recovery_hint,
+        public_error=public_error,
     )
 
 

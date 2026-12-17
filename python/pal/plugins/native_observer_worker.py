@@ -224,6 +224,8 @@ def _serialize_outcome(outcome: Any, deliveries: dict[str, Any]) -> dict[str, An
         "contexts": contexts,
         "receipt": receipt,
         "delivery_token": token,
+        "affordances": [item.model_dump(mode="json") for item in outcome.affordances],
+        "model_metadata": outcome.model_metadata,
     }
 
 

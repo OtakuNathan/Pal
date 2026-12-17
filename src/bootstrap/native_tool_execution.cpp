@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <new>
 #include <semaphore>
+#include <system_error>
 #include <lease/lease.hpp>
 #include <executor/uv_executor.h>
 #include <pal_native/utf8_whitespace.hpp>
@@ -257,16 +258,86 @@ std::string make_signature(ir::ToolDefinition const& def) {
   return doc.dump();
 }
 
+std::string_view retry_label(execution::Retry value) {
+  using Retry = execution::Retry;
+  switch(value) {
+  case Retry::correct_input:
+    return "correct_input";
+  case Retry::safe:
+    return "safe";
+  case Retry::reconcile_first:
+    return "reconcile_first";
+  case Retry::do_not_retry:
+    return "do_not_retry";
+  }
+  return "do_not_retry";
+}
+
+std::string_view effect_label(ir::Effect value) {
+  using Effect = ir::Effect;
+  switch(value) {
+  case Effect::none:
+    return "none";
+  case Effect::not_started:
+    return "not_started";
+  case Effect::not_applied:
+    return "not_applied";
+  case Effect::applied:
+    return "applied";
+  case Effect::unknown:
+    return "unknown";
+  }
+  return "unknown";
+}
+
+void append_model_metadata(ToolCallResult& out, std::string const& metadata_json = {}) {
+  const auto& receipt = out.receipt;
+  const bool failure = !out.result.value.ok && receipt.has_value();
+  if(metadata_json.empty() && !failure) return;
+  ir::Json metadata = ir::Json::object();
+  if(!metadata_json.empty()) {
+    auto decoded = ir::parse_json(metadata_json);
+    if(auto* payload = std::get_if<ir::Json>(&decoded); payload && payload->is_object()) metadata = std::move(*payload);
+  }
+  if(failure) {
+    metadata["kind"] = receipt->kind == InvocationKind::rejected ? "rejected" : "failed";
+    metadata["effect"] = effect_label(receipt->effect);
+    if(receipt->retry) metadata["retry"] = retry_label(*receipt->retry);
+  }
+  for(auto key : {"error", "recovery"}) {
+    auto item = metadata.find(key);
+    if(item != metadata.end() && item->is_string()) {
+      auto const& text = item->get_ref<std::string const&>();
+      if(out.result.value.content.find(text) != std::string::npos) metadata.erase(item);
+    }
+  }
+  if(metadata.empty()) return;
+  // Keep the repeat detector on the same bounded business text it saw before.
+  if(!out.stagnation_text) out.stagnation_text = out.result.value.content;
+  out.result.value.content += "\n\nTool result metadata: " + metadata.dump();
+}
+
+std::string snapshot_io_reason(std::string_view operation, int error) {
+  return "snapshot " + std::string(operation) + " failed: " + std::error_code(error, std::generic_category()).message();
+}
+
 ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, std::string message, std::string retry = "correct_input",
                                  std::string provider_id = "native.execution") {
-  ir::Json body = {{"ok", false}, {"error", {{"code", code}, {"message", message}, {"retry", retry}}}};
+  using Retry = execution::Retry;
+  const auto directive = retry == "correct_input"     ? Retry::correct_input
+                         : retry == "safe"            ? Retry::safe
+                         : retry == "reconcile_first" ? Retry::reconcile_first
+                                                      : Retry::do_not_retry;
+  ir::Json body = {{"ok", false}, {"error", {{"code", code}, {"message", message}, {"retry", retry_label(directive)}}}};
+  if(retry == "inspect_storage") body["error"]["recovery"] = "Inspect the named subsystem before retrying.";
   ToolCallResult out;
   out.result.value.call_id = req.call_id;
   out.result.value.name = req.tool_name;
-  out.result.value.content = body.dump();
   const bool rejected = code == "invalid_arguments" || code == "invalid_route" || code == "unknown_tool" || code == "unknown_alias";
-  out.receipt = InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : ir::Effect::none,
-                                  retry == "inspect_storage" ? execution::Retry::do_not_retry : execution::Retry::correct_input};
+  out.receipt =
+      InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : ir::Effect::none, directive};
+  body["error"]["effect"] = effect_label(out.receipt->effect);
+  out.result.value.content = body.dump();
   out.result.value.effect = out.receipt->effect;
   out.result.value.ok = false;
   out.result.value.status = "error";
@@ -1037,12 +1108,17 @@ struct NativeToolExecutionHost::Impl {
       return make_error_result(req, "invalid_arguments", "snapshot offset must be nonnegative and limit must be 1..32768");
     auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
     int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-    if(fd < 0 && errno != ENOENT) return make_error_result(req, "io_error", "snapshot open failed", "inspect_storage");
+    if(fd < 0 && errno != ENOENT) return make_error_result(req, "io_error", snapshot_io_reason("open", errno), "inspect_storage");
     if(fd < 0) return make_error_result(req, "not_found", "snapshot not found: " + id);
     struct stat st{};
-    if(::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+    if(::fstat(fd, &st) != 0) {
+      const auto error = errno;
       ::close(fd);
-      return make_error_result(req, "io_error", "snapshot unreadable: " + id);
+      return make_error_result(req, "io_error", snapshot_io_reason("stat", error), "inspect_storage");
+    }
+    if(!S_ISREG(st.st_mode) || st.st_size < 0) {
+      ::close(fd);
+      return make_error_result(req, "io_error", "snapshot is not a readable regular file", "inspect_storage");
     }
     const auto total = static_cast<std::size_t>(st.st_size);
     std::string chunk;
@@ -1051,16 +1127,19 @@ struct NativeToolExecutionHost::Impl {
       auto to_read = std::min(limit + 3, total - offset);
       chunk.resize(to_read);
       if(::lseek(fd, static_cast<off_t>(offset), SEEK_SET) < 0) {
+        const auto error = errno;
         ::close(fd);
-        return make_error_result(req, "io_error", "snapshot seek failed");
+        return make_error_result(req, "io_error", snapshot_io_reason("seek", error), "inspect_storage");
       }
       std::size_t got_total = 0;
       while(got_total < to_read) {
         ssize_t n = ::read(fd, chunk.data() + got_total, to_read - got_total);
         if(n < 0 && errno == EINTR) continue;
         if(n <= 0) {
+          const auto error = errno;
           ::close(fd);
-          return make_error_result(req, "io_error", "snapshot read failed or file changed during read");
+          return make_error_result(req, "io_error", n == 0 ? "snapshot ended before the requested range was read" : snapshot_io_reason("read", error),
+                                   "inspect_storage");
         }
         got_total += static_cast<std::size_t>(n);
       }
@@ -1191,7 +1270,8 @@ struct NativeToolExecutionHost::Impl {
                {FaultKind::transport, Extent::uncertain, reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::move(reply.diagnostic)});
          if(reply.transform) {
            if(!self->transform_policy || self->invoke_req.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() || reply.ok ||
-              !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || reply.finalization_required || reply.stop_after_batch) {
+              !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || !reply.model_metadata_json.empty() ||
+              reply.finalization_required || reply.stop_after_batch) {
              return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool transform"});
            }
            auto key = FacetState::TransformKey{self->invoke_req.turn_id, self->invoke_req.call_id};
@@ -1249,7 +1329,7 @@ struct NativeToolExecutionHost::Impl {
            }
          }
          if(!reply.refresh_provider.empty()) {
-           auto complete = [cb = std::move(cb), out = std::move(out)](ToolPluginReceipt publication) mutable {
+           auto complete = [cb = std::move(cb), out = std::move(out), metadata = std::move(reply.model_metadata_json)](ToolPluginReceipt publication) mutable {
              if(!publication.ok) {
                out.result.value.ok = false;
                out.result.value.status = "error";
@@ -1258,7 +1338,9 @@ struct NativeToolExecutionHost::Impl {
                out.receipt =
                    InvocationReceipt{InvocationKind::failed, out.result.value.effect.value_or(ir::Effect::unknown), execution::Retry::reconcile_first};
                out.success_hint.reset();
+               metadata = ir::Json{{"code", "projection_failed"}}.dump();
              }
+             append_model_metadata(out, metadata);
              cb(std::move(out));
            };
            if(!self->management || !reply.receipt || reply.delivery_token) {
@@ -1268,6 +1350,7 @@ struct NativeToolExecutionHost::Impl {
            }
            return (*self->management)->refresh(std::move(reply.refresh_provider), generation, std::move(complete));
          }
+         append_model_metadata(out, reply.model_metadata_json);
          cb(std::move(out));
        }) != 0)
       return Enqueue::full;
@@ -1314,6 +1397,7 @@ struct NativeToolExecutionHost::Impl {
         auto spilled = spill_or_clamp(std::move(ok->result.value.content), limit, root);
         ok->result.value.content = std::move(spilled.text);
         attach_spill(*ok, std::move(spilled.capture));
+        append_model_metadata(*ok);
       }
       return result;
     }

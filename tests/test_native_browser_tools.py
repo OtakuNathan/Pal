@@ -95,6 +95,10 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
                 failed = invoke(turn, "click_browser_target", {"target": "e1"})
                 assert failed[-1] == ("failed", "unknown", "reconcile_first"), failed
                 assert json.loads(failed[4])["error"]["code"] == "transport"
+                model_metadata = json.loads(failed[6][0])
+                assert model_metadata["code"] == "transport"
+                assert "uncertain" in model_metadata["error"]
+                assert "before retrying" in model_metadata["recovery"]
             assert facet.lifecycle_tool_facet(root, 4, turn) == 0
             assert invoke(turn)[-1][0] == "rejected"
         assert len(sessions) == 3 and len(set(sessions)) == 1
