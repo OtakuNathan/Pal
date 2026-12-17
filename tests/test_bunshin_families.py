@@ -886,11 +886,7 @@ workspace_policy: {}
         assert spec is not None
         properties = dict(spec["input_schema"]["properties"])
         self.assertIn("cwd", properties)
-        self.assertEqual(
-            properties["cmd"]["description"],
-            "Shell command to execute as one string. Pipelines and shell operators are accepted.",
-        )
-        self.assertNotIn("checkpoint", properties["cmd"]["description"])
+        self.assertNotIn("description", properties["cmd"])
         self.assertEqual(properties["timeout_ms"]["default"], 180_000)
         self.assertEqual(
             BunshinScopedExecutionShellInput.model_validate(

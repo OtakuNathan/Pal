@@ -630,7 +630,8 @@ def prepare_native_plugins(cli, root, env, with_local_tools):
         with (root / "config/native_tool_providers.json").open("x") as stream:
             enabled = sys.argv[2] == "yes"
             tools = ResidentTools(local_execution=enabled, memory_writes=enabled)
-            json.dump({"modules": DEFAULT_RESIDENT_TOOL_PROVIDERS + tools.modules()}, stream)
+            modules = list(dict.fromkeys(DEFAULT_RESIDENT_TOOL_PROVIDERS + tools.modules()))
+            json.dump({"modules": modules}, stream)
     """)
     subprocess.run([cli.with_name("python"), "-I", "-c", script, root, "yes" if with_local_tools else "no"],
                    env=env, cwd=root.parent, check=True, timeout=30)

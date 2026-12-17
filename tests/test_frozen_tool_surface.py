@@ -18,7 +18,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 def _kwargs(alias, *, execution=None, InputModel=EmptyToolInput, description="initial"):
     return dict(alias=alias, canonical_path="op_" + alias, InputModel=InputModel,
                 OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=execution,
-                guidance=ToolGuidance(purpose=description, use_when="test", do_not_use_when="unrelated"))
+                guidance=ToolGuidance(purpose=description, use_when="test", do_not_use_when="unrelated", failure_next_steps="Inspect the failure before retrying."))
 
 
 @pytest.fixture(params=["portable", "native"])

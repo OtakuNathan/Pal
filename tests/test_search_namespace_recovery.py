@@ -27,6 +27,7 @@ def runtime():
             module_id="execution", metadata={"namespace": "operation"},
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
             guidance=ToolGuidance(purpose="Read retained session output.", use_when="A session ID is known.",
+                                  failure_next_steps="Inspect the failure before retrying.",
                                   do_not_use_when="Starting a new command.", search_domain="shell"),
         )
         yield runtime

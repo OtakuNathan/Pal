@@ -25,7 +25,9 @@ def runtime():
 
 def mount(runtime, alias='set_browser_checked_state', **metadata):
     guidance = ToolGuidance(purpose=metadata.pop('purpose', 'Set a checkbox'), use_when='Set a known checkbox',
-                            do_not_use_when='Inspecting browser health', **metadata)
+                            do_not_use_when='Inspecting browser health',
+                            failure_next_steps=metadata.pop('failure_next_steps', 'Inspect the failure before retrying.'),
+                            **metadata)
     mount_test_capability(runtime, alias=alias, canonical_path='op_test_' + alias,
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
                           handler=lambda _: {}, guidance=guidance)
@@ -133,7 +135,7 @@ def test_rules_scope_and_objects_survive_serialization_and_change_fingerprint(ru
 ])
 def test_invalid_rules_rejected(rule):
     with pytest.raises(ValidationError):
-        ToolGuidance(purpose='p', use_when='u', do_not_use_when='d', search_term_rules=(rule,))
+        ToolGuidance(purpose='p', use_when='u', do_not_use_when='d', search_term_rules=(rule,), failure_next_steps="Inspect the failure before retrying.")
 
 
 def test_registration_rejects_unconditional_bypasses_and_recursive_conditions(runtime):
@@ -151,6 +153,7 @@ def test_registration_rejects_unconditional_bypasses_and_recursive_conditions(ru
         mount_test_capability(runtime, alias='manage_browser_checkbox', canonical_path='op_test_manage',
             InputModel=Input, OutputModel=EmptyToolOutput, handler=lambda _: {}, examples=({'operation': 'check'},),
             guidance=ToolGuidance(purpose='p', use_when='u', do_not_use_when='d',
+                failure_next_steps="Inspect the failure before retrying.",
                 search_objects=('checkbox', 'checkboxes'), search_enum_fields=('operation',),
                 search_term_rules=(RULE,)))
 
@@ -226,6 +229,7 @@ def test_domain_ownership_precedes_target_words_and_tracks_visible_generation(ru
     mount_test_capability(runtime, alias='reload_lsp_plugin', canonical_path='op_plugins_reload_lsp',
         module_id='plugins', InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
         handler=lambda _: {}, guidance=ToolGuidance(purpose='Reload an LSP plugin.',
+            failure_next_steps="Inspect the failure before retrying.",
             use_when='New plugin code.', do_not_use_when='Endpoint connection restart.'))
     old = runtime.registry_generation
     assert names(search(runtime, 'reload lsp', domain='plugins')) == ['reload_lsp_plugin']

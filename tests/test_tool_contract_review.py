@@ -171,7 +171,7 @@ def test_search_word_order_and_new_object_coverage(runtime):
     for alias in ("read_browser", "read_browser_page"):
         mount_test_capability(runtime, alias=alias, canonical_path="op_test_" + alias,
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-            guidance=ToolGuidance(purpose="Read rendered content", use_when="Read content", do_not_use_when="Mutations"))
+            guidance=ToolGuidance(purpose="Read rendered content", use_when="Read content", do_not_use_when="Mutations", failure_next_steps="Inspect the failure before retrying."))
     def search(query):
         return runtime.execute_tool(new_tool_call(name="search_tools", args={"query": query, "top_k": 5})).structured["hits"]
     forward, reverse = search("read browser"), search("browser read")
@@ -262,7 +262,7 @@ def test_search_word_reordering_preserves_score_but_added_action_object_words_im
     for alias in ('browser_read', 'read_browser', 'read_browser_page'):
         mount_test_capability(runtime, alias=alias, canonical_path='op_test_' + alias,
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-            guidance=ToolGuidance(purpose='Read page content', use_when='Read content', do_not_use_when='Other work'))
+            guidance=ToolGuidance(purpose='Read page content', use_when='Read content', do_not_use_when='Other work', failure_next_steps="Inspect the failure before retrying."))
     words = invoke(runtime, 'search_tools', {'query': 'browser read', 'top_k': 5})
     scores = {hit['alias']: hit['score'] for hit in words.structured['hits']}
     assert scores['browser_read'] == scores['read_browser']

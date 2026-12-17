@@ -497,8 +497,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
         server.server_close()
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_installed_composition_from_fresh_wizard(enabled):
+def test_installed_composition_from_fresh_wizard():
     import asyncio
     import subprocess
     from tests.isolated_demo.developer.test_native_independent_legacy_resident import run_matrix_session
@@ -520,7 +519,7 @@ def test_installed_composition_from_fresh_wizard(enabled):
                 "summary": {"summary": "Checklist detached."},
                 "continuity": {field: [] for field in CONTINUITY_FIELDS}, "memory_candidates": [],
             }))
-        if enabled and len(requests) == 3:
+        if len(requests) == 3:
             return _tool_calls_reply("remove", [("detach", "call_tool", {
                 "alias": "manage_plugin", "arguments": {"name": "checklist", "operation": "detach"},
             })])
@@ -535,7 +534,6 @@ from pathlib import Path
 import json, sys
 from unittest.mock import patch
 from pal.wizard import cli
-from pal.wizard.resident_tools import ResidentTools
 from pal.wizard.prompts import WizardChannel, WizardCollectedData, WizardIdentity, WizardLLMEndpoint
 
 root = Path(sys.argv[1])
@@ -550,11 +548,9 @@ data = WizardCollectedData(
     WizardIdentity("Fixture", "en", None, None, [], "UTC"), [endpoint],
     WizardChannel("socket_default", "socket", str(root / "pal.sock")), endpoint.endpoint_id,
 )
-if sys.argv[3] == "yes":
-    data.resident_tools = ResidentTools(local_execution=True, memory_writes=True)
 with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), patch.object(cli, "_prompt_service_setup", return_value=None):
     sys.exit(cli.run_setup_wizard(runtime_root=root))
-""", root, url, "yes" if enabled else "no"], cwd=root, check=True, text=True, input=json.dumps(DECLARATION))
+""", root, url], cwd=root, check=True, text=True, input=json.dumps(DECLARATION))
             with installed_services(root, url, restart=True, public_cli=True):
                 frames = _send_socket_turn(root / "pal.sock", "Check fresh setup.", "first")
                 assert "Ready." in str(frames), frames
@@ -564,22 +560,21 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                 assert {"recall_memory", "list_proactive_tasks", "upsert_checklist", "show_emotion"} <= names
                 optional = {"read_file", "write_file", "edit_file", "run_shell",
                             "remember_memory", "update_memory", "forget_memory"}
-                assert names & optional == (optional if enabled else set())
+                assert optional <= names
                 assert requests[0]["tools"] == requests[1]["tools"]
-                if enabled:
-                    replies = asyncio.run(run_matrix_session(
-                        root, ["Detach checklist.", "Check again.", "/compact", "Continue."],
-                        native=True, installed=True, expected_usage=(24, 10),
-                    ))
-                    assert "Ready." in replies[-1], replies
-                    assert '"attached":false' in _message_texts(requests[3])
-                    for request in requests[:5]:
-                        assert _message_texts(request).count("<task_flow>") == 1
-                        assert request["tools"] == requests[0]["tools"]
-                    successor = _message_texts(requests[-1])
-                    assert "Continue." in successor and "<task_flow>" not in successor
-                    assert successor.count("<skill_guide>") == 1
-                    assert successor.count("<memory_guide>") == 1
+                replies = asyncio.run(run_matrix_session(
+                    root, ["Detach checklist.", "Check again.", "/compact", "Continue."],
+                    native=True, installed=True, expected_usage=(24, 10),
+                ))
+                assert "Ready." in replies[-1], replies
+                assert '"attached":false' in _message_texts(requests[3])
+                for request in requests[:5]:
+                    assert _message_texts(request).count("<task_flow>") == 1
+                    assert request["tools"] == requests[0]["tools"]
+                successor = _message_texts(requests[-1])
+                assert "Continue." in successor and "<task_flow>" not in successor
+                assert successor.count("<skill_guide>") == 1
+                assert successor.count("<memory_guide>") == 1
     finally:
         server.shutdown()
         server.server_close()

@@ -107,6 +107,6 @@ def _tool_guidance(value: Any) -> dict[str, dict[str, Any]]:
     for name, patch in value.items():
         patch = _expect_mapping(patch, f"tool_guidance.{name}")
         # Validate at config ingestion, not after a server has been attached.
-        ToolGuidance.model_validate({"purpose": "External tool", "use_when": "Requested", "do_not_use_when": "Unrelated", **patch})
+        ToolGuidance.model_validate({"purpose": "External tool", "use_when": "Requested", "do_not_use_when": "Unrelated", "failure_next_steps": "Inspect the MCP error before retrying.", **patch})
         result[str(name)] = dict(patch)
     return result

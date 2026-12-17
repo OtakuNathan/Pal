@@ -1116,7 +1116,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         for tool in tools:
             guidance = tool.guidance
             label = f"{tool.source}:{tool.line}:{tool.alias}"
-            for field in ("purpose", "use_when", "do_not_use_when"):
+            for field in ("purpose", "use_when", "do_not_use_when", "failure_next_steps"):
                 if not str(getattr(guidance, field) or "").strip():
                     failures.append(f"{label}: empty {field}")
             if len(guidance.purpose) > 240:
@@ -1224,28 +1224,23 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         capability = result.structured
         self.assertEqual(capability["alias"], "run_shell")
         self.assertIn("shell", result.llm_text)
-        self.assertIn("bounded directory listings", capability["description"])
+        self.assertIn("Run a shell command locally or on a configured remote target", capability["description"])
         self.assertIn(
-            "prefer rg for text search and rg --files for file enumeration",
+            "Prefer rg for repository text search and rg --files for file enumeration",
             capability["description"],
         )
         self.assertIn(
-            "Pal runtime, module, capability, or Bunshin state",
+            "A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task.",
             capability["description"],
         )
         self.assertIn(
-            "Never use shell to stop, restart, or kill your own hosting service",
+            "Do not pipe long-running tests/builds through head, tail or grep",
             capability["description"],
         )
-        self.assertIn("Repository text search remains a run_shell task", capability["description"])
         self.assertIn("cmd", capability["input_schema"]["properties"])
-        cmd_description = capability["input_schema"]["properties"]["cmd"]["description"]
-        self.assertEqual(
-            cmd_description,
-            "Shell command to execute as one string. Pipelines and shell operators are accepted.",
-        )
-        self.assertNotIn("read_file", cmd_description)
-        self.assertNotIn("checkpoint", cmd_description)
+        self.assertNotIn("description", capability["input_schema"]["properties"]["cmd"])
+        for option in ("tty", "wait_ms", "sudo"):
+            self.assertIn(option, capability["input_schema"]["properties"])
         self.assertNotIn("op_", result.llm_text)
         self.assertEqual(capability["input_schema"]["required"], ["cmd"])
         self.assertIn("output_schema", capability)
@@ -1372,11 +1367,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             exec_tool = next(item for item in request.tools if item.name == "run_shell")
             self.assertIn("cmd", exec_tool.input_schema["properties"])
             self.assertIn(
-                "Pal runtime, module, capability, or Bunshin state",
+                "Pal runtime/module/Bunshin introspection tool",
                 exec_tool.description,
             )
             self.assertIn(
-                "Repository text search remains a run_shell task",
+                "Prefer rg for repository text search and rg --files for file enumeration",
                 exec_tool.description,
             )
             self.assertNotIn("op_", exec_tool.description)
@@ -2329,7 +2324,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertTrue(read.ok)
         self.assertEqual(read.structured["alias"], "run_shell")
         self.assertNotIn("[truncated]", read.structured["description"])
-        self.assertIn("authorized path deletion", read.structured["description"])
+        self.assertIn("Run a shell command locally or on a configured remote target", read.structured["description"])
         self.assertNotIn("op_exec_shell", read.llm_text)
         self.assertFalse(compat.ok)
         self.assertEqual(compat.status, "unknown_tool")
