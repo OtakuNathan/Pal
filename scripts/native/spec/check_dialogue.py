@@ -127,6 +127,8 @@ def main() -> int:
              r'/\ state="Draft" /\ toolsEnabled /\ Next /\ event' + "'=\"AcceptBatch\"", "NoBatchInFinalization"),
             ("seal_incomplete_batch", r'/\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ recorded=expected /\ Next /\ event' + "'=\"SaveRound\"",
              r'/\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ Next /\ event' + "'=\"SaveRound\"", "SealNeedsCompleteBatch"),
+            ("queue_incomplete_batch", r'/\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ recorded=expected /\ Next /\ event' + "'=\"QueueRound\"",
+             r'/\ state="ToolBatch" /\ batchRound /\ expected > 0 /\ Next /\ event' + "'=\"QueueRound\"", "SealNeedsCompleteBatch"),
             ("next_round_after_answer", r'/\ state="RoundSettled" /\ batchRound /\ round < MaxRounds /\ Next /\ event' + "'=\"NextRound\"",
              r'/\ state="RoundSettled" /\ round < MaxRounds /\ Next /\ event' + "'=\"NextRound\"", "NextRoundNeedsSettledBatch"),
         ):

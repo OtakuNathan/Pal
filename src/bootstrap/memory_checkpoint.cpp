@@ -147,6 +147,14 @@ MemoryCheckpoint::MemoryCheckpoint(std::string runtime_root, Key key, ColdRestor
 }
 MemoryCheckpoint::~MemoryCheckpoint() = default;
 void MemoryCheckpoint::invalidate() noexcept {
+    if (round_queue_active_ && lane_)
+        (void)lane_->finish_round_queue();
+    round_queue_active_ = false;
+    capture_cursor_.reset();
+    queued_cursor_.reset();
+    queued_cut_.reset();
+    if (round_phase_.state() == RoundQueuePhaseMachine::State::Faulted)
+        (void)round_phase_.dispatch<RoundQueuePhaseMachine::Event::Clear>();
     sequence_.reset();
     bound_table_ = 0;
     stored_spec_.clear();
@@ -306,10 +314,9 @@ MemoryCheckpoint::begin_save(ColdMemory& memory, std::string stage,
                                std::get<PreparedModules>(std::move(prepared)), rebase,
                                std::move(proof));
 }
-MemoryCheckpointAdmission
-MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage,
-                                      PreparedModules prepared, bool rebase,
-                                      std::optional<SnapshotCustodyProof> proof) noexcept {
+MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(
+    ColdMemory& memory, std::string stage, PreparedModules prepared, bool rebase,
+    std::optional<SnapshotCustodyProof> proof, bool allow_queue) noexcept {
     auto admitted = save_admission();
     if (admitted.code != MemoryCheckpointCode::ok)
         return admitted;
@@ -357,7 +364,7 @@ MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage,
                                 : metadata.code;
         return admitted;
     }
-    auto capture = memory.records->checkpoint(cursor_);
+    auto capture = memory.records->checkpoint(capture_cursor_ ? *capture_cursor_ : cursor_);
     if (!capture.outcome) {
         admitted.code = MemoryCheckpointCode::history;
         admitted.history = capture.outcome;
@@ -377,6 +384,44 @@ MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage,
         if (!proof ||
             !proof->matches(*rows, contributions, capture.cursor.table, capture.cursor.keys))
             return {MemoryCheckpointCode::reference_owner};
+    if (!stored_spec_.empty() && stored_spec_ != manifest_.digest)
+        rebase = true;
+    if (allow_queue) {
+        // Snapshot custody, background acknowledgements, journal rebase and a
+        // faulted queue need the exact joined barrier path; no silent fallback
+        // inside the storage lane.
+        if (proof || rebase || !rows->empty() || !metadata.value->background_ids.empty() ||
+            round_phase_.state() == RoundQueuePhaseMachine::State::Faulted)
+            return admitted;
+        auto shell_payload = encode_value(Json{{"l1_turns", Json::array()}});
+        if (!shell_payload.failure.ok())
+            return storage_failure(shell_payload.failure);
+        auto module = std::find_if(descriptors.begin(), descriptors.end(),
+                                   [](auto const& item) { return item.id == "memory"; });
+        contributions.push_back({module->id, module->schema, {std::move(shell_payload.value)}});
+        SnapshotShellQuery queued_shell{{restore_.descriptors.host, restore_.descriptors.host,
+                                         std::move(stage), *sequence_ + 1, 1, manifest_.digest},
+                                        std::move(contributions)};
+        auto queued =
+            lane_->submit_round_queued(HistoryShellValue(std::move(queued_shell)),
+                                       {std::move(capture.payload)}, std::move(*metadata.value));
+        if (!queued.ok()) {
+            // The caller owns the ordinary joined fallback when the bounded/lane
+            // admission cannot accept this round; no write or partial receipt exists.
+            if (queued.code == Code::busy || queued.code == Code::unavailable)
+                return admitted;
+            return storage_failure(queued);
+        }
+        if (!round_phase_.dispatch<RoundQueuePhaseMachine::Event::Queue>())
+            return storage_failure({Code::invalid});
+        round_queue_active_ = true;
+        capture_cursor_ = capture.cursor;
+        queued_cursor_ = capture.cursor;
+        queued_cut_ = stamp;
+        admitted = {};
+        admitted.queued = true;
+        return admitted;
+    }
     auto shell_payload = encode_value(Json{{"l1_turns", Json::array()}});
     if (!shell_payload.failure.ok())
         return storage_failure(shell_payload.failure);
@@ -386,8 +431,6 @@ MemoryCheckpoint::begin_save_prepared(ColdMemory& memory, std::string stage,
     SnapshotShellQuery shell{{restore_.descriptors.host, restore_.descriptors.host,
                               std::move(stage), *sequence_ + 1, 1, manifest_.digest},
                              std::move(contributions)};
-    if (!stored_spec_.empty() && stored_spec_ != manifest_.digest)
-        rebase = true;
     auto receipt = lane_->submit_history_metadata(
         HistoryShellValue(std::move(shell)), {std::move(capture.payload)},
         std::move(*metadata.value), rebase, background::acknowledge);
@@ -410,6 +453,19 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
     auto capture = std::move(pending_->candidate);
     auto observed_cut = std::move(pending_->cut);
     pending_.reset();
+    if (round_queue_active_) {
+        bool const ok = value.transport.ok() && value.reply.failure.ok();
+        if (ok) {
+            if (!round_phase_.dispatch<RoundQueuePhaseMachine::Event::BarrierJoined>())
+                return {value.transport, true, {Failure{Code::invalid}}};
+        } else if (round_phase_.state() == RoundQueuePhaseMachine::State::Queued)
+            (void)round_phase_.dispatch<RoundQueuePhaseMachine::Event::StorageFailed>();
+        (void)lane_->finish_round_queue();
+        round_queue_active_ = false;
+        capture_cursor_.reset();
+        queued_cursor_.reset();
+        queued_cut_.reset();
+    }
     if (value.transport.ok() && value.reply.failure.ok()) {
         // A no-op durable receipt may advance the exact capture cursor without
         // changing the journal sequence. Both are journal-owned observations.
@@ -427,6 +483,71 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
     }
     return {value.transport, true, std::move(value.reply)};
 }
+MemoryCheckpointAdmission MemoryCheckpoint::begin_round_save_queued(
+    ColdMemory& memory, std::string stage, std::vector<ModuleContribution> contributions,
+    bool rebase, std::optional<SnapshotCustodyProof> proof) noexcept {
+    auto admitted = save_admission();
+    if (admitted.code != MemoryCheckpointCode::ok)
+        return admitted;
+    auto prepared = prepare_modules(std::move(contributions), false);
+    if (auto* failure = std::get_if<MemoryCheckpointAdmission>(&prepared))
+        return std::move(*failure);
+    return begin_save_prepared(memory, std::move(stage),
+                               std::get<PreparedModules>(std::move(prepared)), rebase,
+                               std::move(proof), true);
+}
+MemoryCheckpointAdmission MemoryCheckpoint::begin_round_flush() noexcept {
+    auto admitted = save_admission();
+    if (admitted.code != MemoryCheckpointCode::ok)
+        return admitted;
+    if (!round_queue_active_)
+        return {MemoryCheckpointCode::busy};
+    auto receipt = lane_->submit_round_flush();
+    if (!receipt.failure.ok())
+        return storage_failure(receipt.failure);
+    pending_.emplace(Pending{Operation::round_flush, receipt.ticket.value, {}, {}, {}, {}, 0});
+    admitted.ticket = receipt.ticket.value;
+    admitted.fd = lane_->wake_fd();
+    return admitted;
+}
+MemorySaveJoin MemoryCheckpoint::take_round_flush(std::uint64_t ticket) noexcept {
+    if (!on_owner() || !lane_)
+        return {{Code::unavailable}};
+    if (!pending_ || pending_->operation != Operation::round_flush || pending_->ticket != ticket)
+        return {{Code::stale}};
+    auto value = lane_->take({ticket});
+    if (!value.ready)
+        return {value.transport};
+    pending_.reset();
+    bool const ok = value.transport.ok() && value.reply.failure.ok();
+    if (round_queue_active_) {
+        if (ok) {
+            if (!round_phase_.dispatch<RoundQueuePhaseMachine::Event::FlushJoined>())
+                return {value.transport, true, {Failure{Code::invalid}}};
+        } else if (round_phase_.state() == RoundQueuePhaseMachine::State::Queued)
+            (void)round_phase_.dispatch<RoundQueuePhaseMachine::Event::StorageFailed>();
+        (void)lane_->finish_round_queue();
+        round_queue_active_ = false;
+    }
+    auto cursor = std::move(queued_cursor_);
+    auto cut = std::move(queued_cut_);
+    capture_cursor_.reset();
+    queued_cursor_.reset();
+    queued_cut_.reset();
+    if (!ok) {
+        invalidate();
+        return {value.transport, true, std::move(value.reply)};
+    }
+    sequence_ = value.reply.sequence;
+    if (cursor) {
+        bound_table_ = cursor->table;
+        cursor_ = std::move(*cursor);
+    }
+    if (cut)
+        durable_cut_ = std::move(*cut);
+    restored_archive_cursor_.reset();
+    return {value.transport, true, std::move(value.reply)};
+}
 MemoryCheckpointAdmission
 MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::string timezone,
                               std::vector<ModuleContribution> fresh,
@@ -436,6 +557,8 @@ MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::st
     auto admitted = save_admission();
     if (admitted.code != MemoryCheckpointCode::ok)
         return admitted;
+    if (round_queue_active_)
+        return {MemoryCheckpointCode::busy};
     if (!*sequence_ || !bound_table_ || !durable_cut_)
         return {MemoryCheckpointCode::unobserved};
     if (operation.empty() || operation.size() > 256 || timezone.empty() ||
@@ -638,6 +761,8 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(
         return admitted;
     if (pending_)
         return {MemoryCheckpointCode::busy};
+    if (round_queue_active_)
+        return {MemoryCheckpointCode::busy};
     if (reset_archive_debt_ || active_compact_debt_)
         return {MemoryCheckpointCode::archive};
     if (!sequence_ || !*sequence_ || !bound_table_)
@@ -755,6 +880,8 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(
     if (admitted.code != MemoryCheckpointCode::ok)
         return {admitted};
     if (pending_)
+        return {{MemoryCheckpointCode::busy}};
+    if (round_queue_active_)
         return {{MemoryCheckpointCode::busy}};
     if (reset_archive_debt_ || active_compact_debt_)
         return {{MemoryCheckpointCode::archive}};
@@ -980,6 +1107,8 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(
         return admitted;
     if (pending_)
         return {MemoryCheckpointCode::busy};
+    if (round_queue_active_)
+        return {MemoryCheckpointCode::busy};
     if (!sequence_ || !*sequence_ || !bound_table_ || !durable_cut_)
         return {MemoryCheckpointCode::unobserved};
     if (!memory.records || !memory.cut || !memory.metadata)
@@ -1094,7 +1223,7 @@ MemoryCheckpointView MemoryCheckpoint::view() const {
 Failure MemoryCheckpoint::close() noexcept {
     if (!on_owner() || !lane_)
         return {Code::unavailable};
-    if (pending_)
+    if (pending_ || round_queue_active_)
         return {Code::busy};
     auto result = lane_->close_async();
     if (result.ok()) {

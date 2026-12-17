@@ -12,6 +12,7 @@
 #include <executor/uv_executor.h>
 #endif
 #include <uv.h>
+#include <atomic>
 #include <semaphore>
 
 namespace pal::native_v1::persistence {
@@ -43,6 +44,16 @@ class Lane {
     std::unique_ptr<TypedAsyncTransport<ArchiveValue>> archive_async_;
     // Created and destroyed only on the storage producer lane, on demand.
     std::unique_ptr<archive_outbox::Owner> archive_owner_;
+    // Bounded FIFO of intermediate round checkpoints. The producer admits and
+    // joins; all save/sequence/failure mutation happens inside lane tasks.
+    struct RoundQueueState {
+        static constexpr unsigned capacity = 16;
+        std::atomic<unsigned> queued{0};
+        std::atomic<bool> active{false}, failed{false};
+        std::uint64_t sequence{};
+        Failure first_error{};
+    };
+    std::unique_ptr<RoundQueueState> round_queue_;
 
     ::pal::native_v1::detail::BlockingReplies<32, 256> replies_;
     uv_loop_t loop_{};
@@ -98,7 +109,7 @@ class Lane {
         }
         return replies_.take<Reply>(*ticket);
     }
-    template <class F> Admission submit(F fn) noexcept {
+    template <class F> Admission submit_raw(F fn) noexcept {
         if (!init_.ok())
             return {init_};
         if (!async_ || !archive_async_)
@@ -125,11 +136,44 @@ class Lane {
         }
         return admission;
     }
+    template <class F> Admission submit(F fn) noexcept {
+        if (round_queue_->active.load(std::memory_order_acquire))
+            return {{Code::busy}};
+        return submit_raw(std::move(fn));
+    }
+    template <class F> Admission submit_round_barrier(F fn) noexcept {
+        if (!init_.ok())
+            return {init_};
+        if (!async_ || !archive_async_)
+            return {{Code::unavailable}};
+        auto archive_idle = archive_async_->preview();
+        if (!archive_idle.failure.ok())
+            return archive_idle;
+        auto admission = async_->preview();
+        if (!admission.failure.ok())
+            return admission;
+        auto ticket = admission.ticket;
+        Task task{[this, ticket, fn = std::move(fn)]() mutable noexcept {
+            async_->complete(ticket, cell_->write(std::move(fn)));
+        }};
+        if (executor_->try_dispatch_batch(&task, 1) != 1)
+            return {{Code::busy}};
+        if (!async_->admit(ticket)) {
+            std::fputs("native journal admitted receipt lost its slot\n", stderr);
+            std::terminate();
+        }
+        return admission;
+    }
 
   public:
     Lane(std::string root, Key key, bool read_only, bool async_mode = false)
         : archive_root_(root), archive_allowed_(!read_only),
-          start_(Start{std::move(root), std::move(key), read_only}), replies_(async_mode ? 0 : 32) {
+          start_(Start{std::move(root), std::move(key), read_only}), replies_(async_mode ? 0 : 32),
+          round_queue_(new(std::nothrow) RoundQueueState()) {
+        if (!round_queue_) {
+            init_.system = UV_ENOMEM;
+            return;
+        }
         if (!async_mode && !replies_) {
             init_.system = UV_ENOMEM;
             return;
@@ -215,10 +259,126 @@ class Lane {
     }
     using InboxCommit = background::Acknowledgement (*)(std::string,
                                                         std::vector<std::string>) noexcept;
+    // Admit one intermediate round capture into the storage-lane FIFO. Returns
+    // busy when the bounded queue is full, faulted or closed so the caller can
+    // fall back to the ordinary joined save as backpressure.
+    [[nodiscard]] Failure submit_round_queued(HistoryShellValue shell, PackedValue history,
+                                              memory_metadata::WriteQuery metadata) noexcept {
+        if (!init_.ok() || !async_ || !archive_async_ || !round_queue_)
+            return {Code::unavailable};
+        auto* query = std::get_if<SnapshotShellQuery>(&shell.value);
+        if (!query || !query->identity.sequence)
+            return {Code::invalid};
+        if (round_queue_->failed.load(std::memory_order_acquire))
+            return {Code::busy};
+        bool const first = !round_queue_->active.load(std::memory_order_acquire);
+        if (first) {
+            round_queue_->sequence = query->identity.sequence - 1;
+            round_queue_->first_error = {};
+            round_queue_->failed.store(false, std::memory_order_release);
+            round_queue_->active.store(true, std::memory_order_release);
+        }
+        if (round_queue_->queued.fetch_add(1, std::memory_order_acq_rel) >=
+            RoundQueueState::capacity) {
+            round_queue_->queued.fetch_sub(1, std::memory_order_acq_rel);
+            if (first)
+                round_queue_->active.store(false, std::memory_order_release);
+            return {Code::busy};
+        }
+        Task task{[this, shell = std::move(shell), history = std::move(history),
+                   metadata = std::move(metadata)]() mutable noexcept {
+            auto& queue = *round_queue_;
+            if (queue.first_error.ok()) {
+                std::get<SnapshotShellQuery>(shell.value).identity.sequence = queue.sequence + 1;
+                auto reply = cell_->write([&](Journal& journal) {
+                    return journal.save_history(std::move(shell), std::move(history), false,
+                                                std::move(metadata));
+                });
+                if (reply.failure.ok())
+                    queue.sequence = reply.sequence;
+                else {
+                    queue.first_error = reply.failure;
+                    queue.failed.store(true, std::memory_order_release);
+                }
+            }
+            queue.queued.fetch_sub(1, std::memory_order_acq_rel);
+        }};
+        if (executor_->try_dispatch_batch(&task, 1) != 1) {
+            round_queue_->queued.fetch_sub(1, std::memory_order_acq_rel);
+            if (first)
+                round_queue_->active.store(false, std::memory_order_release);
+            return {Code::busy};
+        }
+        return {};
+    }
+    // Join every previously queued round write without appending a new delta.
+    // The task is ordered after them on the same single-producer FF executor.
+    [[nodiscard]] Admission submit_round_flush() noexcept {
+        if (!init_.ok() || !async_ || !archive_async_ || !round_queue_)
+            return {{Code::unavailable}};
+        if (!round_queue_->active.load(std::memory_order_acquire))
+            return {{Code::busy}};
+        auto archive_idle = archive_async_->preview();
+        if (!archive_idle.failure.ok())
+            return archive_idle;
+        auto admission = async_->preview();
+        if (!admission.failure.ok())
+            return admission;
+        auto ticket = admission.ticket;
+        Task task{[this, ticket]() noexcept {
+            Reply reply{};
+            reply.failure = round_queue_->first_error;
+            reply.sequence = round_queue_->sequence;
+            async_->complete(ticket, std::move(reply));
+        }};
+        if (executor_->try_dispatch_batch(&task, 1) != 1)
+            return {{Code::busy}};
+        if (!async_->admit(ticket)) {
+            std::fputs("native journal admitted receipt lost its slot\n", stderr);
+            std::terminate();
+        }
+        return admission;
+    }
+    // Producer-side reset after the joined barrier/flush or its failed join
+    // has drained every queued task; no lane task reads these fields after.
+    [[nodiscard]] Failure finish_round_queue() noexcept {
+        if (!round_queue_ || !round_queue_->active.load(std::memory_order_acquire))
+            return {Code::invalid};
+        if (round_queue_->queued.load(std::memory_order_acquire) != 0)
+            return {Code::busy};
+        round_queue_->active.store(false, std::memory_order_release);
+        round_queue_->failed.store(false, std::memory_order_release);
+        round_queue_->first_error = {};
+        round_queue_->sequence = 0;
+        return {};
+    }
     [[nodiscard]] Admission submit_history_metadata(HistoryShellValue shell, PackedValue history,
                                                     memory_metadata::WriteQuery metadata,
                                                     bool rebase,
                                                     InboxCommit commit = nullptr) noexcept {
+        if (round_queue_->active.load(std::memory_order_acquire)) {
+            return submit_round_barrier(
+                [this, shell = std::move(shell), history = std::move(history),
+                 metadata = std::move(metadata), rebase, commit](Journal& journal) mutable {
+                    auto& queue = *round_queue_;
+                    if (!queue.first_error.ok())
+                        return Reply{queue.first_error};
+                    std::get<SnapshotShellQuery>(shell.value).identity.sequence =
+                        queue.sequence + 1;
+                    auto ids = commit ? metadata.background_ids : std::vector<std::string>{};
+                    auto reply = journal.save_history(std::move(shell), std::move(history), rebase,
+                                                      std::move(metadata));
+                    if (reply.failure.ok() && !ids.empty())
+                        reply.inbox = commit(archive_root_, std::move(ids));
+                    if (reply.failure.ok())
+                        queue.sequence = reply.sequence;
+                    else {
+                        queue.first_error = reply.failure;
+                        queue.failed.store(true, std::memory_order_release);
+                    }
+                    return reply;
+                });
+        }
         return submit([this, shell = std::move(shell), history = std::move(history),
                        metadata = std::move(metadata), rebase, commit](Journal& journal) mutable {
             auto ids = commit ? metadata.background_ids : std::vector<std::string>{};
@@ -258,6 +418,8 @@ class Lane {
     template <class F> Admission submit_archive_effect(F fn, bool mutates = true) noexcept {
         if (!init_.ok())
             return {init_};
+        if (round_queue_->active.load(std::memory_order_acquire))
+            return {{Code::busy}};
         if ((mutates && !archive_allowed_) || !async_ || !archive_async_)
             return {{Code::unavailable}};
         auto journal_idle = async_->preview();

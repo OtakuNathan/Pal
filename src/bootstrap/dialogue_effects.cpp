@@ -497,6 +497,9 @@ class DialogueTextEffects::Impl {
             diagnose(std::move(*fault));
             return {Persistence::degraded};
         }
+        // A queued round receipt is not a joined durable checkpoint.
+        if (std::holds_alternative<DialogueRoundQueued>(value))
+            return {Persistence::degraded};
         return {Persistence::saved};
     }
     void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint,

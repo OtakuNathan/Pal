@@ -4,8 +4,8 @@
 
 VARIABLES state, event
 
-States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ToolBatch", "ClosingRecord", "SealingRound", "RoundSettled", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "RetiringCache", "RetiringCacheOnFault", "Faulted", "Closed"}
-Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "AcceptBatch", "RecordTool", "NextRound", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "RetireCache", "RetireCacheOnFault", "Finish", "Fault", "Close"}
+States == {"Boot", "Restoring", "RestoreSaving", "RestoreReconciling", "Ready", "Controlling", "Resetting", "OpeningRecord", "OpenedRecord", "SavingOpening", "OpeningSettled", "Preparing", "CountOpening", "CountObserving", "CountJoining", "NeedsCompact", "Prepared", "Opening", "Observing", "Joining", "Draft", "ToolBatch", "ClosingRecord", "SealingRound", "RoundSettled", "RoundQueued", "RoundDraining", "Saving", "HandoffChecking", "CompactBinding", "CompactPreparing", "CompactOpening", "CompactObserving", "CompactJoining", "OpaqueDriving", "OpaqueObserving", "OpaqueJoining", "OpaqueFinishing", "CompactArchiving", "CompactSaving", "CompactReconciling", "HandoffAdvising", "HandoffSelecting", "RetiringCache", "RetiringCacheOnFault", "Faulted", "Closed"}
+Events == {"Restore", "Restored", "RecoverActive", "ReconcileRestored", "Control", "Reset", "Begin", "RecordOpened", "SaveOpening", "OpeningSaveJoined", "OpeningSaveRefused", "PrepareRecord", "Measure", "OpenCount", "ObserveCount", "JoinCount", "CountSettled", "Prepared", "BudgetCompact", "ResumeActive", "AbortActive", "Open", "Observe", "Join", "DraftReady", "AcceptDraft", "AcceptBatch", "RecordTool", "NextRound", "CloseRecord", "SaveRound", "RoundSaveJoined", "RoundSaveRefused", "QueueRound", "DrainRounds", "RoundDrained", "Save", "CheckHandoff", "BindCompact", "MeasureCompact", "OpenCompact", "ObserveCompact", "JoinCompact", "DriveOpaque", "ObserveOpaque", "JoinOpaque", "FinishOpaque", "ArchiveCompact", "SaveCompact", "ReconcileCompact", "AdviseHandoff", "SelectHandoff", "RetireCache", "RetireCacheOnFault", "Finish", "Fault", "Close"}
 AllowedTerminals == {"Closed"}
 
 Init == state = "Boot" /\ event = "NONE"
@@ -43,6 +43,10 @@ Next ==
   \/ /\ state = "CountObserving" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "CountJoining" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Preparing" /\ state' = "Prepared" /\ event' = "Prepared"
+  \/ /\ state = "Preparing" /\ state' = "RoundDraining" /\ event' = "DrainRounds"
+  \/ /\ state = "RoundDraining" /\ state' = "Preparing" /\ event' = "RoundDrained"
+  \/ /\ state = "RoundDraining" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
+  \/ /\ state = "RoundDraining" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "Preparing" /\ state' = "NeedsCompact" /\ event' = "BudgetCompact"
   \/ /\ state = "NeedsCompact" /\ state' = "CompactBinding" /\ event' = "BindCompact"
   \/ /\ state = "NeedsCompact" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
@@ -58,6 +62,7 @@ Next ==
   \/ /\ state = "Draft" /\ state' = "ToolBatch" /\ event' = "AcceptBatch"
   \/ /\ state = "ToolBatch" /\ state' = "ToolBatch" /\ event' = "RecordTool"
   \/ /\ state = "ToolBatch" /\ state' = "SealingRound" /\ event' = "SaveRound"
+  \/ /\ state = "ToolBatch" /\ state' = "RoundQueued" /\ event' = "QueueRound"
   \/ /\ state = "ToolBatch" /\ state' = "RoundSettled" /\ event' = "RoundSaveRefused"
   \/ /\ state = "ToolBatch" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
   \/ /\ state = "OpeningRecord" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
@@ -72,6 +77,10 @@ Next ==
   \/ /\ state = "ClosingRecord" /\ state' = "RoundSettled" /\ event' = "RoundSaveRefused"
   \/ /\ state = "SealingRound" /\ state' = "RoundSettled" /\ event' = "RoundSaveJoined"
   \/ /\ state = "RoundSettled" /\ state' = "OpeningSettled" /\ event' = "NextRound"
+  \/ /\ state = "RoundQueued" /\ state' = "OpeningSettled" /\ event' = "NextRound"
+  \/ /\ state = "RoundQueued" /\ state' = "Saving" /\ event' = "Save"
+  \/ /\ state = "RoundQueued" /\ state' = "ClosingRecord" /\ event' = "CloseRecord"
+  \/ /\ state = "RoundQueued" /\ state' = "Faulted" /\ event' = "Fault"
   \/ /\ state = "ClosingRecord" /\ state' = "Saving" /\ event' = "Save"
   \/ /\ state = "RoundSettled" /\ state' = "Saving" /\ event' = "Save"
   \/ /\ state = "OpeningRecord" /\ state' = "Ready" /\ event' = "Finish"
@@ -170,6 +179,8 @@ Next ==
   \/ /\ state = "ClosingRecord" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
   \/ /\ state = "SealingRound" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
   \/ /\ state = "RoundSettled" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "RoundQueued" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
+  \/ /\ state = "RoundDraining" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
   \/ /\ state = "Saving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
   \/ /\ state = "OpaqueDriving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"
   \/ /\ state = "OpaqueObserving" /\ state' = "RetiringCacheOnFault" /\ event' = "RetireCacheOnFault"

@@ -5,11 +5,25 @@
 #include "compact_opaque_candidate.hpp"
 #include "../persistence/reset_commit.hpp"
 #include "pal_native/archive_outbox.hpp"
+#define SM_DEF "round_queue_phase.inc"
+#include "jacquard/machine.hpp"
 
 namespace pal::native_v1::persistence {
 class Lane;
 }
 namespace pal::native_v1::bootstrap {
+// Owner-visible queued round receipt lifecycle. Queue capacity and exact lane
+// ordering are explicit runtime guards outside this generated topology.
+struct RoundQueuePhaseMachine final : jacquard::RoundQueuePhase::Machine<RoundQueuePhaseMachine> {
+    struct Rules {
+        template <State F, Event E, State T>
+        constexpr bool operator()(trans_t<F, E, T>, RoundQueuePhaseMachine&) const noexcept {
+            return true;
+        }
+    };
+    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+};
+static_assert(RoundQueuePhaseMachine::validate_rulebook());
 // Native Memory/history checkpoint composition. Other module state is
 // admitted only as exact detached contributions from the enclosing owner
 // graph. The live result-retention transaction remains a separate owner.
@@ -41,6 +55,9 @@ struct MemoryCheckpointAdmission {
     persistence::memory_metadata::Code metadata{};
     std::uint64_t ticket{};
     int fd = -1;
+    // True only for an exact queued round receipt: accepted into the storage
+    // FIFO, not durable and not joined by this admission.
+    bool queued = false;
     std::optional<MemoryContributionFailure> contribution_failure{};
 };
 // A compact must join the actual detached reference owners. Read-only
@@ -134,6 +151,13 @@ class MemoryCheckpoint final {
     std::uint64_t bound_table_ = 0;
     std::string stored_spec_;
     history::CheckpointCursor cursor_;
+    // Latest owner-local capture cursor, which may include queued rounds not
+    // yet joined as durable. Kept separate from the durable joined cursor.
+    std::optional<history::CheckpointCursor> capture_cursor_;
+    std::optional<history::CheckpointCursor> queued_cursor_;
+    std::optional<history::OwnerStamp> queued_cut_;
+    RoundQueuePhaseMachine round_phase_;
+    bool round_queue_active_ = false;
     // Only joined saves/current-format restores can authorize archive effects.
     // A restored table keeps its separate key baseline until the first save.
     std::optional<history::OwnerStamp> durable_cut_;
@@ -149,7 +173,7 @@ class MemoryCheckpoint final {
         history::TurnKey right;
     };
     std::optional<ActiveCompactDebt> active_compact_debt_;
-    enum class Operation { read, save, archive_stage, archive_reconcile, reset };
+    enum class Operation { read, save, archive_stage, archive_reconcile, reset, round_flush };
     struct Pending {
         Operation operation;
         std::uint64_t ticket;
@@ -175,7 +199,8 @@ class MemoryCheckpoint final {
                     bool validate_payloads) const noexcept;
     [[nodiscard]] MemoryCheckpointAdmission
     begin_save_prepared(ColdMemory&, std::string stage, PreparedModules, bool rebase,
-                        std::optional<SnapshotCustodyProof> = {}) noexcept;
+                        std::optional<SnapshotCustodyProof> = {},
+                        bool allow_queue = false) noexcept;
     using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
     [[nodiscard]] MemoryCompactInstall begin_install_compact(
         ColdMemory&, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
@@ -204,6 +229,18 @@ class MemoryCheckpoint final {
                std::vector<persistence::ModuleContribution> contributions, bool rebase = false,
                std::optional<SnapshotCustodyProof> = {}) noexcept;
     [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
+    // Attempt to enqueue one intermediate tool-round capture into the storage
+    // FIFO. Returns ok with queued=false when the caller must use the joined path.
+    [[nodiscard]] MemoryCheckpointAdmission
+    begin_round_save_queued(ColdMemory& memory, std::string stage,
+                            std::vector<persistence::ModuleContribution> contributions,
+                            bool rebase = false, std::optional<SnapshotCustodyProof> = {}) noexcept;
+    [[nodiscard]] bool round_queue_active() const noexcept {
+        return round_queue_active_;
+    }
+    // Join every previously queued round write without appending a checkpoint.
+    [[nodiscard]] MemoryCheckpointAdmission begin_round_flush() noexcept;
+    [[nodiscard]] MemorySaveJoin take_round_flush(std::uint64_t ticket) noexcept;
     // Only an explicitly confirmed reset of a closed, durable local history
     // may use this operation. New module contributions must come from the
     // enclosing graph's prepared fresh owners. The old graph is not mutated.

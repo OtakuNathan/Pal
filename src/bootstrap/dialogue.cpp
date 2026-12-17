@@ -643,6 +643,7 @@ class DialogueOwner::Impl {
         std::optional<m::RetireCacheTurn> cache_retirement;
         // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
         std::optional<DialogueTicket> completion;
+        std::optional<m::HostCataloguePrepared> pending_prepared;
         std::string round_response_id() const {
             return round == 0 ? input.response_id
                               : input.response_id + "-r" + std::to_string(round);
@@ -1078,7 +1079,7 @@ class DialogueOwner::Impl {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
         if (!exact_completion(ticket, S::ClosingRecord) &&
-            !exact_completion(ticket, S::RoundSettled))
+            !exact_completion(ticket, S::RoundSettled) && !exact_completion(ticket, S::RoundQueued))
             return fault(DialogueCode::stale);
         auto& turn = *turn_;
         turn.completion.reset();
@@ -1384,6 +1385,19 @@ class DialogueOwner::Impl {
             }
             if (plan.measured && plan.policy.count == m::budget::CountAction::local &&
                 plan.policy.admission && plan.policy.admission->compact_required) {
+                if (journal_->round_queue_active()) {
+                    if (!available_ticket())
+                        return fail_before_stream(fault(DialogueCode::exhausted));
+                    turn.pending_prepared.emplace(std::move(value));
+                    auto receipt = journal_->begin_round_flush();
+                    auto operation =
+                        storage_operation<E::DrainRounds>(DialogueOperation::round_flush, receipt);
+                    if (auto* error = std::get_if<DialogueFault>(&operation)) {
+                        turn.pending_prepared.reset();
+                        return fail_before_stream(std::move(*error));
+                    }
+                    return std::get<DialogueWait>(std::move(operation));
+                }
                 auto current = memory_->write([&](ColdMemory& state) {
                     return turn.projection->current(*state.records, *state.cut);
                 });
@@ -2521,31 +2535,33 @@ class DialogueOwner::Impl {
     DialogueStep opening_saved(MemorySaveJoin value) {
         return opening_point<E::OpeningSaveJoined>(persistence_point(std::move(value)));
     }
+    void pin_round_prefix() {
+        // Pin the exact projection at seal, not a later view of the active
+        // record: the next interjection or tool batch belongs to R.
+        auto sealed = memory_->write([&](ColdMemory& memory) -> ir::ActiveInput {
+            auto projected = memory.records->project_active(turn_->input.turn, turn_->active);
+            return projected.batch.outcome ? std::move(projected.active) : ir::ActiveInput{};
+        });
+        if (sealed && sealed->count) {
+            if (turn_->batch_round) {
+                std::string_view through;
+                for (auto const& slice : sealed->slices()) {
+                    auto messages = slice.messages();
+                    if (!messages.empty())
+                        through = messages[messages.size() - 1].message_id;
+                }
+                if (!through.empty())
+                    turn_->sealed_round_through = through;
+            }
+            turn_->side_round_prefix = std::move(sealed);
+        }
+    }
     template <E Event> DialogueStep round_point(DialoguePersistencePoint point) {
         if (pending_ || !turn_ || !turn_->accepted || turn_->completion || !available_ticket() ||
             !phase_.dispatch<Event>())
             return fault(DialogueCode::invariant);
-        if (!turn_->input.transient && std::holds_alternative<DialogueCheckpoint>(point)) {
-            // Pin the exact projection at seal, not a later view of the active
-            // record: the next interjection or tool batch belongs to R.
-            auto sealed = memory_->write([&](ColdMemory& memory) -> ir::ActiveInput {
-                auto projected = memory.records->project_active(turn_->input.turn, turn_->active);
-                return projected.batch.outcome ? std::move(projected.active) : ir::ActiveInput{};
-            });
-            if (sealed && sealed->count) {
-                if (turn_->batch_round) {
-                    std::string_view through;
-                    for (auto const& slice : sealed->slices()) {
-                        auto messages = slice.messages();
-                        if (!messages.empty())
-                            through = messages[messages.size() - 1].message_id;
-                    }
-                    if (!through.empty())
-                        turn_->sealed_round_through = through;
-                }
-                turn_->side_round_prefix = std::move(sealed);
-            }
-        }
+        if (!turn_->input.transient && !std::holds_alternative<DialogueFault>(point))
+            pin_round_prefix();
         DialogueTicket ticket{session_, next_++, DialogueOperation::close_record};
         turn_->completion = ticket;
         return DialogueCloseReady{ticket,
@@ -2560,6 +2576,19 @@ class DialogueOwner::Impl {
     }
     DialogueStep round_saved(MemorySaveJoin value) {
         return round_point<E::RoundSaveJoined>(persistence_point(std::move(value)));
+    }
+    DialogueStep round_flushed(MemorySaveJoin value) {
+        if (!turn_ || !turn_->pending_prepared)
+            return fault(DialogueCode::invariant);
+        auto receipt = std::move(*turn_->pending_prepared);
+        turn_->pending_prepared.reset();
+        if (!value.transport.ok() || !value.reply.failure.ok())
+            return fail_before_stream(fault(DialogueCode::storage, value.transport.ok()
+                                                                       ? value.reply.failure
+                                                                       : value.transport));
+        if (!phase_.dispatch<E::RoundDrained>())
+            return fail_before_stream(fault(DialogueCode::invariant));
+        return prepared(std::move(receipt));
     }
     DialogueStep saved(MemorySaveJoin value) {
         auto& report = turn_->report;
@@ -3173,7 +3202,8 @@ class DialogueOwner::Impl {
                 phase == S::CountObserving || phase == S::CountJoining || phase == S::Prepared ||
                 phase == S::Opening || phase == S::Observing || phase == S::Joining ||
                 phase == S::Draft || phase == S::ToolBatch || phase == S::ClosingRecord ||
-                phase == S::SealingRound || phase == S::RoundSettled || phase == S::Saving);
+                phase == S::SealingRound || phase == S::RoundSettled || phase == S::RoundQueued ||
+                phase == S::Saving);
     }
     static bool valid_text_input(DialogueInput const& input) {
         if (input.source == DialogueSource::observation &&
@@ -3464,7 +3494,9 @@ class DialogueOwner::Impl {
     DialogueStep preflight(DialogueTicket ticket, bool finalization) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
-        const bool next_round = exact_completion(ticket, S::RoundSettled) && turn_->batch_round;
+        const bool next_round = (exact_completion(ticket, S::RoundSettled) ||
+                                 exact_completion(ticket, S::RoundQueued)) &&
+                                turn_->batch_round;
         const bool re_measure = exact_preparation(ticket);
         if (!exact_completion(ticket, S::OpenedRecord) &&
             !exact_completion(ticket, S::OpeningSettled) && !next_round && !re_measure)
@@ -3645,6 +3677,20 @@ class DialogueOwner::Impl {
         if (!available_ticket() || next_ >= std::numeric_limits<std::uint64_t>::max() - 1)
             return fault(DialogueCode::exhausted);
         turn_->completion.reset();
+        if (batch_ready) {
+            auto modules = capture_checkpoint_modules();
+            if (auto* failed = std::get_if<DialogueFault>(&modules))
+                return round_point<E::RoundSaveRefused>(std::move(*failed));
+            auto captured = std::get<PassiveCheckpointCapture>(std::move(modules));
+            auto receipt = memory_->write([&](ColdMemory& state) {
+                return journal_->begin_round_save_queued(state, "round", std::move(captured.values),
+                                                         false, std::move(captured.snapshots));
+            });
+            if (receipt.code == MemoryCheckpointCode::ok && receipt.queued)
+                return round_point<E::QueueRound>(DialogueRoundQueued{});
+            if (receipt.code != MemoryCheckpointCode::ok)
+                return round_point<E::RoundSaveRefused>(fault(DialogueCode::storage, receipt));
+        }
         auto operation = begin_point_save<E::SaveRound>(DialogueOperation::save_round, "round");
         if (auto* error = std::get_if<DialogueFault>(&operation)) {
             if (pending_)
@@ -3669,7 +3715,9 @@ class DialogueOwner::Impl {
             std::string timestamp) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
-        const bool round_settled = exact_completion(ticket, S::RoundSettled) && turn_->batch_round;
+        const bool round_settled = (exact_completion(ticket, S::RoundSettled) ||
+                                    exact_completion(ticket, S::RoundQueued)) &&
+                                   turn_->batch_round;
         if (!exact(ticket) && !exact_preparation(ticket) &&
             !exact_completion(ticket, S::OpenedRecord) &&
             !exact_completion(ticket, S::OpeningSettled) && !round_settled)
@@ -3724,7 +3772,7 @@ class DialogueOwner::Impl {
             !exact_completion(ticket, S::OpeningSettled) &&
             !exact_completion(ticket, S::NeedsCompact) && !exact_completion(ticket, S::Draft) &&
             !exact_completion(ticket, S::ClosingRecord) &&
-            !exact_completion(ticket, S::RoundSettled))
+            !exact_completion(ticket, S::RoundSettled) && !exact_completion(ticket, S::RoundQueued))
             return fault(DialogueCode::stale);
         auto phase = phase_.state();
         if (!turn_ ||
@@ -4294,6 +4342,15 @@ class DialogueOwner::Impl {
                                : DialogueStep(fault(DialogueCode::storage, value.transport));
                 pending_.reset();
                 return round_saved(std::move(value));
+            }
+            if (ticket.operation == DialogueOperation::round_flush) {
+                auto value = journal_->take_round_flush(*local);
+                if (!value.ready)
+                    return value.transport.ok()
+                               ? DialogueStep(pending_->wait)
+                               : DialogueStep(fault(DialogueCode::storage, value.transport));
+                pending_.reset();
+                return round_flushed(std::move(value));
             }
             if (ticket.operation == DialogueOperation::save) {
                 auto value = take_checkpoint(*local);
