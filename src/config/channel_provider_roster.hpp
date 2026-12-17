@@ -6,12 +6,13 @@ namespace pal::native_v1::config::plugins {
 // plugins. Cold admission observes declarations only; it does not import
 // an entrypoint or open transport-specific configuration.
 struct RuntimeChannelManifest {
-  std::string id, version;
-  bool enabled = true;
-  std::string native_module;
-  std::vector<std::string> channel_types;
+    std::string id, version;
+    bool enabled = true;
+    std::string native_module;
+    std::vector<std::string> channel_types;
 };
 using RuntimeChannelRoster = std::vector<RuntimeChannelManifest>;
 using RuntimeChannelRosterResult = std::variant<RuntimeChannelRoster, RosterFault>;
-[[nodiscard]] RuntimeChannelRosterResult observe_channel_provider_roster(std::filesystem::path root);
+[[nodiscard]] RuntimeChannelRosterResult
+observe_channel_provider_roster(std::filesystem::path root);
 }
