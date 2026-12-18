@@ -2,6 +2,8 @@
 EXTENDS DialoguePhase
 \* Existing Compact lifecycle. Reference ownership is a real local
 \* admission obligation, checked before request and again at install.
+\* clear covers execution results/snapshots, not ArtifactManager liveness.
+\* Compact does not retire Artifact handlers or require a tombstone.
 VARIABLES clear, preflight, submitted, installed
 vars == <<state,event,clear,preflight,submitted,installed>>
 SafetyInit ==

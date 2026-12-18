@@ -38,7 +38,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from pathlib import Path
 from pal.core.turn_executor import TurnExecutor
-assert Path(sys.modules[TurnExecutor.__module__].__file__).resolve() == Path.cwd() / "python/pal/core/turn_executor.py"
+assert Path(sys.modules[TurnExecutor.__module__].__file__).resolve() == Path.cwd() / "src/pal/core/turn_executor.py"
 from pal.llm.ir import ArtifactRefPartIR, TextPartIR, LLMRequestIR, GenerationPolicyIR, WireShape
 from pal.llm.serde import message_from_payload, message_to_payload
 from pal.llm.shapes.openai_completion import OpenAICompletionCodec
@@ -139,6 +139,14 @@ def _seed_terminal_artifacts(db, ownership):
         first = ArtifactRecordModel.artifact_id == "historical-doc"
         if ownership in ("pending", "pending_reset"):
             ArtifactRecordModel.update(metadata_blob={**metadata, "managed_cleanup": "pending"}).where(first).execute()
+        elif ownership == "live_facet":
+            scope = "facet-0123456789abcdef0123456789abcdef"
+            ArtifactRecordModel.update(scope_key=scope, status="ready", metadata_blob={},
+                                       original_path="never-opened-live-artifact", original_size_bytes=1).where(first).execute()
+            ArtifactHotStateModel.create(hot_id="hot-live-fixture", artifact_id="historical-doc", scope_key=scope,
+                                         last_accessed_at="2026-01-02T00:00:00+00:00",
+                                         expires_at="2999-01-01T00:00:00+00:00",
+                                         hard_expires_at="2999-01-01T00:00:00+00:00")
         elif ownership == "retiring":
             ArtifactRecordModel.update(status="retiring").where(first).execute()
         elif ownership == "foreign":
@@ -173,7 +181,7 @@ def _artifact_rows(db):
 
 
 @pytest.mark.parametrize("ownership", ["unavailable", "unowned", "retired", "retired_reset", "pending", "pending_reset",
-                                       "retiring", "foreign", "retains_path", "cleanup_error", "owned_source",
+                                       "retiring", "live_facet", "foreign", "retains_path", "cleanup_error", "owned_source",
                                        "representation", "hot", "mixed", "malformed", "duplicate_metadata"])
 def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, provider, ownership):
     root = tmp_path / "r"
@@ -208,12 +216,10 @@ def test_native_closed_artifact_projection_preserves_raw_checkpoint(tmp_path, pr
                      for m in t["messages"] if m["message_id"] == raw["message_id"])
     assert persisted["parts"] == raw["parts"]
 
-    if ownership not in ("unavailable", "retired", "retired_reset"):
-        # Ordinary historical display is independent of reference release.
-        # This composition cannot retire any still-owned artifact; refuse
-        # before any model submission or archive side effect and stay ready.
-        command = "/reset-confirmed" if ownership == "pending_reset" else "/compact"
-        ready, refused = asyncio.run(_resident(root, executable, [command, "question after refused compact"]))
+    if ownership == "pending_reset":
+        # The passive Reset contract is unchanged. Compact, below, must not
+        # reject a history rewrite based on ArtifactManager state or scope.
+        ready, refused = asyncio.run(_resident(root, executable, ["/reset-confirmed", "question after refused reset"]))
         assert ready["checkpoint"] == 5
         assert refused[0][-1]["type"] == "error"
         assert '"checkpoint_code":11' in refused[0][-1]["error_text"], refused
