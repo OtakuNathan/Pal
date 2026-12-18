@@ -129,6 +129,8 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
         result["metadata_code"] = static_cast<int>(admission->metadata);
         result["storage_code"] = static_cast<int>(admission->storage.code);
         result["storage_extent"] = static_cast<int>(admission->storage.extent);
+        if (admission->storage.system)
+            result["system"] = admission->storage.system;
         if (admission->contribution_failure) {
             result["module"] = admission->contribution_failure->module;
             result["manifest_code"] = static_cast<int>(admission->contribution_failure->code);

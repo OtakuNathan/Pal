@@ -26,14 +26,11 @@ MemoryCheckpointAdmission reference_retirement(ColdMemory const& memory,
         return {MemoryCheckpointCode::unavailable};
     auto snapshots = memory.records->initial_snapshot_references();
     auto results = memory.records->compact_references<ir::ToolResult>();
-    auto artifacts = memory.records->compact_references<ir::ArtifactRef>();
     if (!snapshots.outcome)
         return {MemoryCheckpointCode::history, {}, snapshots.outcome};
     if (!results.outcome)
         return {MemoryCheckpointCode::history, {}, results.outcome};
-    if (!artifacts.outcome)
-        return {MemoryCheckpointCode::history, {}, artifacts.outcome};
-    if (!results.legacy.empty() || !artifacts.legacy.empty() || memory.references.legacy ||
+    if (!results.legacy.empty() || memory.references.legacy ||
         (!snapshot_custody && (!snapshots.rows.empty() || !memory.references.references.empty())))
         return {MemoryCheckpointCode::reference_owner};
     if (snapshot_custody && std::ranges::any_of(snapshots.rows, [](auto const& row) {
@@ -47,16 +44,28 @@ MemoryCheckpointAdmission reference_retirement(ColdMemory const& memory,
         if (!proof || !proof->matches(std::get<LogicalResultCut>(plan)))
             return {MemoryCheckpointCode::reference_owner};
     }
+    return {};
+}
+// Reset still uses passive cold-recovery evidence. Compact only rewrites
+// history: it neither owns nor retires an Artifact handler.
+MemoryCheckpointAdmission passive_reset_artifact_admission(ColdMemory const& memory) {
+    auto artifacts = memory.records->compact_references<ir::ArtifactRef>();
+    if (!artifacts.outcome)
+        return {MemoryCheckpointCode::history, {}, artifacts.outcome};
+    if (!artifacts.legacy.empty())
+        return {MemoryCheckpointCode::reference_owner};
     if (!memory.retired_artifacts.covers(artifacts.ids)) {
         auto const& evidence = memory.retired_artifacts;
-        auto diagnostic = evidence.code == RetiredArtifactReadCode::storage ||
-                                  evidence.code == RetiredArtifactReadCode::schema
-                              ? "terminal artifact proof read failed (SQLite " +
-                                    std::to_string(evidence.sqlite_code) + ")"
-                              : "missing terminal artifact retirement evidence";
+        // TableOutcome borrows its diagnostic. Keep the text static and
+        // carry the SQLite result in the typed storage failure.
+        if (evidence.code == RetiredArtifactReadCode::storage ||
+            evidence.code == RetiredArtifactReadCode::schema)
+            return {MemoryCheckpointCode::reference_owner,
+                    {persistence::Code::io, evidence.sqlite_code},
+                    {TableCode::unsupported, "terminal artifact proof read failed"}};
         return {MemoryCheckpointCode::reference_owner,
                 {},
-                {TableCode::unsupported, std::move(diagnostic)}};
+                {TableCode::unsupported, "missing terminal artifact retirement evidence"}};
     }
     return {};
 }
@@ -615,6 +624,9 @@ MemoryCheckpoint::begin_reset(ColdMemory& source, std::string operation, std::st
     if (auto references = reference_retirement(source, {}, proof, snapshots.has_value());
         references.code != MemoryCheckpointCode::ok)
         return references;
+    if (auto artifacts = passive_reset_artifact_admission(source);
+        artifacts.code != MemoryCheckpointCode::ok)
+        return artifacts;
     if (proof && !proof->matches_contributions(fresh))
         return {MemoryCheckpointCode::reference_owner};
     auto cleanup_count = cleanup ? cleanup->count() : 0;
