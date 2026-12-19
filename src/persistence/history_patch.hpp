@@ -38,36 +38,6 @@ inline bool shell_touches_records_ancestor(Json const& operations) noexcept {
   }
   return false;
 }
-inline Json history_shell(Json const& indexed) {
-  Json shell = Json::object();
-  for(auto it = indexed.begin(); it != indexed.end(); ++it) {
-    if(it.key() != "modules") {
-      shell.emplace(it.key(), Json(it.value()));
-      continue;
-    }
-    auto modules = Json::object();
-    for(auto mod = it->begin(); mod != it->end(); ++mod) {
-      if(mod.key() != "memory") {
-        modules.emplace(mod.key(), Json(mod.value()));
-        continue;
-      }
-      auto memory = Json::object();
-      for(auto field = mod->begin(); field != mod->end(); ++field) {
-        if(field.key() != "payload") {
-          memory.emplace(field.key(), Json(field.value()));
-          continue;
-        }
-        auto payload = Json::object();
-        for(auto part = field->begin(); part != field->end(); ++part)
-          payload.emplace(part.key(), part.key() == "turn_records" ? Json::object() : Json(part.value()));
-        memory.emplace(field.key(), std::move(payload));
-      }
-      modules.emplace(mod.key(), std::move(memory));
-    }
-    shell.emplace(it.key(), std::move(modules));
-  }
-  return shell;
-}
 inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json const& indexed, HistoryCursor const& previous, bool base) {
   if(!capture.is_object() || capture.size() != 5 || !capture.contains("table") || !capture.contains("prior_table") || !capture.contains("keys") ||
      !capture.contains("prior") || !capture.contains("changed"))
@@ -159,7 +129,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
     if(auto fault = materialize(); !fault.ok()) return {fault};
     return {{}, std::move(patch)};
   }
-  patch.operations = delta(history_shell(indexed), patch.shell);
+  patch.operations = delta(indexed, patch.shell, DeltaScope::history_shell);
   // A shell diff that replaces turn_records or any ancestor would overwrite
   // unchanged turns with the shell's empty turn_records map. Promote to a
   // full materialized base record instead.

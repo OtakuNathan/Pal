@@ -464,3 +464,14 @@ holding a threading lock across an async storage join. The synchronous
 API remains for explicit offline readers and pre-calendar migration,
 and inspection remains a cold diagnostic. The full independent
 MemoryService/Resident composition is not yet complete.
+
+### Revision-scoped shell comparison
+
+A validated partial history update compares the journal's indexed snapshot
+directly with the incoming shell. The comparison omits exactly
+`modules.memory.payload.turn_records` at that path. The revision cursor
+supplies the removed and changed records separately. Any replacement of a
+map above this path still promotes the write to a materialized base.
+Identically named fields in another module and full-snapshot deltas retain
+ordinary comparison. The journal format and the authenticated commit point
+are unchanged.
