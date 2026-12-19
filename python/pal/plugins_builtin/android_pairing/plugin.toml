@@ -1,0 +1,12 @@
+plugin_id = "android_pairing"
+entrypoint = "pal.plugins_builtin.android_pairing.native_tools"
+version = "1.0.0"
+enabled_by_default = true
+lifecycle_protocol = "raii.v1"
+module_id = "android_pairing"
+requires_plugins = []
+requires_ports = ["core:control"]
+reload_modules = []
+
+[native_tools]
+registration = "service.v1"
