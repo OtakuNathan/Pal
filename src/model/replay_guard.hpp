@@ -74,15 +74,26 @@ inline bool has_opaque(ir::MessageView message) {
 inline bool window_output(ir::Json const& output) {
   if(!output.is_array() || output.empty()) return false;
   bool encrypted = false;
+  std::set<std::string_view> pending;
   for(auto const& item : output) {
     if(!item.is_object()) return false;
-    if(item.contains("type") && item.at("type") == "compaction" && has_text(item, "encrypted_content")) encrypted = true;
+    auto kind = item.find("type");
+    if(kind == item.end()) continue;
+    if(*kind == "compaction") {
+      if(!has_text(item, "encrypted_content")) return false;
+      encrypted = true;
+    } else if(*kind == "function_call" || *kind == "function_call_output") {
+      if(!has_text(item, "call_id")) return false;
+      std::string_view id = item.at("call_id").get_ref<std::string const&>();
+      if(*kind == "function_call") {
+        if(!pending.insert(id).second) return false;
+      } else if(!pending.erase(id)) return false;
+    }
   }
-  return encrypted;
+  return encrypted && pending.empty();
 }
-// The explicit human dialogue composition has no tool or artifact
-// surface. It may retain opaque provider continuity and ordinary text,
-// never a provider-authored historical tool exchange.
+// Only the paid hot carrier requires a text-only source. A standalone
+// compact window is provider replay data and never grants tool execution.
 inline bool ordinary_window_output(ir::Json const& output) {
   if(!window_output(output)) return false;
   for(auto const& item : output) {
@@ -151,7 +162,7 @@ inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
 // Local physical references are custody metadata, never content to read.
 // The resident separately verifies their retirement/retained owners.
 // There is no tool surface or invocation grant. The paid carrier retains its
-// narrower admission; the opaque output still has a separate text-only guard.
+// narrower admission. Preserve the complete provider window on re-compaction.
 inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
   if(!prefix || !prefix->count) return false;
   std::map<std::string, std::string, std::less<>> pending;
@@ -176,7 +187,7 @@ inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
       if((tool_message && !has_result) || (!tool_message && !has_call && !pending.empty())) return false;
       if(message.replay && !message.read_replay([](ir::Replay const& value) {
            if(!value.payload.contains("_pal_compaction")) return true;
-           return window_schema(value) && ordinary_window_output(value.payload["output"]);
+           return window_schema(value);
          }))
         return false;
     }

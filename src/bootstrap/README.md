@@ -657,6 +657,11 @@ refusal without implicit resubmission or history mutation. An explicit
 retry after 429 reuses the exact joined source count. The subsequent
 wire retains the installed opaque window exactly once, suppresses
 retired assistant history, and preserves the currently selected effort.
+Standalone Responses windows retain developer messages and matched
+function calls and outputs in provider order across restart and repeated
+compaction. These items are replay data and never enter tool dispatch.
+An empty encrypted block or an unmatched function call fails admission
+before installation. The previous checkpoint remains usable.
 An incompatible cross-shape switch returns compact-required advice
 without contacting the target (direct selection is not confirmable). Actual `/think high` after the first
 opaque compact survives subsequent compaction and restart. Four original

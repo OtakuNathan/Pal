@@ -4,6 +4,7 @@
 #include "budget_book.hpp"
 #include "compact_replay.hpp"
 #include "replay_guard.hpp"
+#include <cstdio>
 #include <map>
 
 namespace pal::native_v1::model::compact {
@@ -201,8 +202,10 @@ public:
     auto& entry = found->second;
     entry.submitting = false;
     if(entry.route) {
-      if(!entry.marker.value || !replay::window_output(proposal.output) || (entry.opaque_prefix && !replay::ordinary_window_output(proposal.output)))
+      if(!entry.marker.value || !replay::window_output(proposal.output)) {
+        std::fprintf(stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n", entry.marker.value ? "window" : "marker");
         return {{Action::refused, 0, "invalid native compact proposal"}};
+      }
       entry.output = replay::CompactOutputPin{std::make_shared<const ir::Json>(std::move(proposal.output))};
       if(entry.catalogue) entry.usage = proposal.usage;
     }

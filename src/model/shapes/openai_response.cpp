@@ -1151,6 +1151,18 @@ struct ResponsesConverter {
     return evidence;
   }
   static DescribeCompactResult describe_projection(ir::Request const& request, ProjectionState const& state) { return compact_evidence(request, state.effort); }
+  static void report_compact_failure(Failure const& error, std::optional<unsigned> status, http::ReceivedFraming framing, std::size_t bytes) noexcept {
+    // Only locally defined categories are loggable. Never copy the body or a provider diagnostic.
+    if(error.kind != FailureKind::protocol) return;
+    auto reason = framing == http::ReceivedFraming::sse                   ? "unexpected_sse"
+                  : error.diagnostic == "invalid compact response object" ? "envelope"
+                  : error.diagnostic == "invalid opaque compact output"   ? "output"
+                  : error.diagnostic == "invalid compact usage"           ? "usage"
+                  : error.ir_error                                        ? "json"
+                                                                          : "protocol";
+    std::fprintf(stderr, "pal-diag {\"event\":\"compact_protocol_failed\",\"http_status\":%u,\"reason\":\"%s\",\"body_bytes\":%zu,\"ir_error\":%d}\n",
+                 status.value_or(0), reason, bytes, error.ir_error ? static_cast<int>(*error.ir_error) : -1);
+  }
   static CompactResult decode_compact(ir::Json value) noexcept {
     if(!value.is_object()) return invalid_shape_response("invalid compact response object");
     if(present(value, "error") || (present(value, "status") && value.at("status") == "failed")) return provider_failure(std::move(value));
