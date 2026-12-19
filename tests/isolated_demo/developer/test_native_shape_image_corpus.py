@@ -72,6 +72,18 @@ def test_resident_cache_diagnostics_join_and_heartbeat(driver):
     assert [report["response_id"] for report in reports] == ["fixture-response-1", "fixture-response-2", "fixture-response-5", "fixture-response-7"]
     first, second, after_heartbeat_and_side, _ = reports
     assert first["comparison_response_id"] is None
+    assert first["wire_change"] == "first_request" and first["common_input_items"] is None
+    assert first["cache_key_changed"] is None
+    assert second["cache_key_changed"] is False and first["cache_key_hash"] == second["cache_key_hash"]
+    assert second["request_id"] == "req_fixture"
+    assert second["raw_usage"]["input_tokens_details.cached_tokens"] == 0
+    assert second["raw_usage"]["input_tokens_details.cache_write_tokens"] == 0
+    assert "input_tokens_details.cache_write_tokens" not in first["raw_usage"]
+    assert all(len(point["fingerprint"]) == 64 for point in second["markers"])
+    assert 0 < second["common_input_items"] < second["input_items"]
+    assert second["first_changed_component"] == "history"
+    for key in ("tools", "parameters", "stable"):
+        assert first["component_hashes"][key] == second["component_hashes"][key]
     assert first["cache_write_input_tokens"] is None
     assert first["prompt_cache_diagnostics"] is None
     assert second["comparison_response_id"] == "fixture-response-1"

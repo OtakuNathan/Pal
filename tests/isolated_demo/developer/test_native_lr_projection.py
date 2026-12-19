@@ -555,6 +555,41 @@ def test_request_root_instruction_empty_and_split_head_seams(build, shape):
         assert bodies[i] == bodies[i+1] == bodies[i+2]
 
 
+def test_responses_empty_tool_output_keeps_previous_cache_boundary(build):
+    active = PromptRegionIR.ACTIVE_HISTORY
+    head = text(MessageRole.USER, "stable " * 1500, "u", region=PromptRegionIR.ACTIVE_INPUT)
+
+    def round_trip(identity, content):
+        return (
+            LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR(identity, "lookup", {"x": 1}),),
+                         message_id=identity + "-call", prompt_region=active),
+            LLMMessageIR(MessageRole.TOOL, (ToolResultIR(identity, "lookup", content, ok=True),),
+                         message_id=identity + "-result", prompt_region=active),
+        )
+
+    prefix = (head, *round_trip("previous", "ready"))
+    empty = round_trip("empty", "")
+    tail = round_trip("next", "done")
+    req = replace(tool_request(), logical_scope_id="empty-output", messages=prefix + empty)
+    extended = replace(req, messages=req.messages + tail)
+    steps = [entry("full", req),
+             entry("seal", replace(req, messages=empty), segment=prefix, left_stamp=stamp(1)),
+             entry("reuse", replace(req, messages=empty + tail)),
+             entry("seal", replace(req, messages=tail), segment=req.messages, left_stamp=stamp(2)),
+             entry("full", extended)]
+    _, seen = exchange(build, WireShape.OPENAI_RESPONSE, steps, marker=True)
+    assert seen[0] == seen[1]
+    assert seen[2] == seen[3] == seen[4]
+    marker = {"mode": "explicit"}
+    for i, raw in enumerate(seen):
+        outputs = {x["call_id"]: x["output"] for x in json.loads(raw)["input"]
+                   if x.get("type") == "function_call_output"}
+        assert outputs["previous"][0]["prompt_cache_breakpoint"] == marker
+        assert outputs["empty"] == [{"type": "input_text", "text": ""}]
+        if i >= 2:
+            assert outputs["next"][0]["prompt_cache_breakpoint"] == marker
+
+
 def test_responses_marker_chase_reuses_unmarked_frozen_bytes(build):
     from pal.llm.prompt_cache import PromptCacheCoordinator
     from pal.shared.json_values import thaw_json

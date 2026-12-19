@@ -317,21 +317,38 @@ struct GeminiConverter {
       auto kind = step.at("type").get<std::string>();
       ir::Json parts = ir::Json::array();
       std::string role;
+      auto refuse = [&](std::string reason) {
+        auto label =
+            kind == "model_output" || kind == "user_input" || kind == "thought" || kind == "function_call" || kind == "function_result" ? kind : "other";
+        return unsupported_request(std::move(reason) + " at input[" + std::to_string(contents.size()) + "] type=" + label);
+      };
       auto exact_fields = [&](std::initializer_list<std::string_view> fields) -> ShapeStatus {
         for(auto it = step.begin(); it != step.end(); ++it)
           if(it.key() != "type" && it.key() != "signature" && std::find(fields.begin(), fields.end(), it.key()) == fields.end())
-            return unsupported_request("interaction count cannot project step field");
+            return refuse("interaction count cannot project step field");
         return {};
       };
-      if(kind == "model_output" || kind == "user_input") {
-        if(auto error = exact_fields({"content"})) return std::move(*error);
-        role = kind == "model_output" ? "model" : "user";
-        if(!step.contains("content") || !step.at("content").is_array()) return unsupported_request("interaction count content");
-        for(auto const& part : step.at("content")) {
-          if(!part.is_object() || part.size() != 2 || !part.contains("type") || part.at("type") != "text" || !part.contains("text") ||
-             !part.at("text").is_string())
-            return unsupported_request("interaction count content");
-          parts.push_back({{"text", part.at("text")}});
+      if(kind == "model_output" || kind == "user_input" || kind == "thought") {
+        bool thought = kind == "thought";
+        auto key = thought ? "summary" : "content";
+        if(auto error = exact_fields({key})) return std::move(*error);
+        role = kind == "user_input" ? "user" : "model";
+        auto blocks = step.find(key);
+        if(blocks != step.end() && !blocks->is_null() && !blocks->is_array()) return refuse("interaction count content");
+        if(!thought && !present(step, key)) return refuse("interaction count content");
+        if(present(step, key))
+          for(auto const& part : *blocks) {
+            if(!part.is_object() || part.size() != 2 || !part.contains("type") || part.at("type") != "text" || !part.contains("text") ||
+               !part.at("text").is_string())
+              return refuse("interaction count content");
+            parts.push_back({{"text", part.at("text")}});
+            if(thought) parts.back()["thought"] = true;
+          }
+        // A signed thought can have no visible summary. Keep its own Part
+        // rather than moving the signature onto the next function call.
+        if(thought && parts.empty()) {
+          if(!present(step, "signature") || step.at("signature") == "") return refuse("interaction count empty thought");
+          parts.push_back({{"thought", true}});
         }
       } else if(kind == "function_call") {
         if(auto error = exact_fields({"id", "name", "arguments"})) return std::move(*error);
@@ -344,13 +361,12 @@ struct GeminiConverter {
         if(auto error = exact_fields({"call_id", "name", "result", "is_error"})) return std::move(*error);
         role = "user";
         auto const& values = step.at("result");
-        if(!values.is_array() || values.size() != 1 || values[0].size() != 2 || values[0].at("type") != "text")
-          return unsupported_request("interaction count result");
+        if(!values.is_array() || values.size() != 1 || values[0].size() != 2 || values[0].at("type") != "text") return refuse("interaction count result");
         auto key = step.at("is_error").get<bool>() ? "error" : "output";
         parts.push_back({{"functionResponse", {{"id", step.at("call_id")}, {"name", step.at("name")}, {"response", {{key, values[0].at("text")}}}}}});
-      } else return unsupported_request("interaction count step");
-      if(step.contains("signature")) {
-        if(parts.empty()) return unsupported_request("interaction count signature without part");
+      } else return refuse("interaction count step");
+      if(present(step, "signature")) {
+        if(parts.empty()) return refuse("interaction count signature without part");
         parts[0]["thoughtSignature"] = step.at("signature");
       }
       contents.push_back({{"role", std::move(role)}, {"parts", std::move(parts)}});

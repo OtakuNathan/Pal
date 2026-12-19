@@ -432,7 +432,10 @@ struct ResponsesConverter {
                                 {"call_id", result.call_id},
                                 {"output", ir::Json::array({{{"type", "input_text"}, {"text", result.content}}})}}))
             return error;
-          last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::output, 0};
+          // An explicit breakpoint on empty input_text can disable both reads and writes.
+          // Keep the output and close the call, but never anchor inside an unfinished batch.
+          if(result.content.empty()) last.reset();
+          else last = MarkerPath{state.input.frozen_items + input.size() - 1, MarkerLane::output, 0};
         }
       } else if(message.role == ir::Role::system || message.role == ir::Role::developer) {
         auto text = message_text(message);
@@ -626,12 +629,16 @@ struct ResponsesConverter {
     std::uint64_t sequence = 0;
     // Diagnostic baseline: the most recent completed provider response id.
     std::string last_response_id;
+    ir::WireDescriptionRef last_wire{};
+    std::string last_key_hash;
   };
   struct GenerationAttempt {
     std::optional<responses_keepalive::Carrier> carrier;
     std::uint64_t capture = 0;
     bool diagnostics_enabled = false;
     std::optional<ir::Json> cache_report;
+    ir::WireDescriptionRef wire{};
+    std::string key_hash;
   };
   static void configure_generation(GenerationAttempt& attempt, bool native_owned) noexcept {
     attempt.diagnostics_enabled = native_owned && prompt_cache_diagnostics_enabled();
@@ -654,6 +661,58 @@ struct ResponsesConverter {
     return !value.empty() && value.size() <= 256 &&
            value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/") == value.npos;
   }
+  static void observe_headers(GenerationAttempt& attempt, std::span<const http::Header> headers) {
+    if(!attempt.cache_report) return;
+    for(auto const& field : headers) {
+      if(field.name.size() != 12) continue;
+      auto name = field.name;
+      for(auto& c : name)
+        if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
+      if(name == "x-request-id" && diagnostic_identifier(field.value)) (*attempt.cache_report)["request_id"] = field.value;
+    }
+  }
+  static std::string diagnostic_hex(ir::WireHash hash) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(64);
+    for(auto byte : hash) {
+      out += digits[byte >> 4];
+      out += digits[byte & 15];
+    }
+    return out;
+  }
+  static void describe_cache_input(GenerationState const& owner, GenerationAttempt& attempt, GenerationEvidence const& evidence, std::size_t frozen) {
+    auto& report = *attempt.cache_report;
+    report["request_id"] = nullptr;
+    report["frozen_items"] = frozen;
+    report["cache_key_hash"] = nullptr;
+    report["cache_key_changed"] = nullptr;
+    auto key = diagnostic_digest(evidence.markers->cache_key);
+    if(auto* digest = std::get_if<ir::WireDigest>(&key)) {
+      attempt.key_hash = diagnostic_hex(digest->hash);
+      report["cache_key_hash"] = attempt.key_hash;
+      if(!owner.last_key_hash.empty()) report["cache_key_changed"] = owner.last_key_hash != attempt.key_hash;
+    }
+    attempt.wire = evidence.wire_description;
+    if(!attempt.wire) return;
+    // Share frozen digest slices. Never retain input text or request headers.
+    auto summary =
+        attempt.wire->read([](auto const& data) { return ir::WireDescriptionSummary{data.components, data.parameters, data.count, data.non_dynamic}; });
+    constexpr std::array components{"stable", "history", "dynamic", "unknown", "tools"};
+    static_assert(components.size() == static_cast<size_t>(ir::WireComponent::count));
+    for(std::size_t i = 0; i < components.size(); ++i) report["component_hashes"][components[i]] = diagnostic_hex(summary.components[i].hash);
+    report["component_hashes"]["parameters"] = diagnostic_hex(summary.parameters);
+    auto cmp = ir::compare_wire_descriptions(owner.last_wire, attempt.wire);
+    constexpr std::array changes{"first_request", "tools_changed", "parameters_changed", "prefix_changed", "dynamic_changed", "history_appended", "unchanged"};
+    report["wire_change"] = changes[static_cast<size_t>(cmp.reason)];
+    report["input_items"] = summary.count;
+    report["common_input_items"] = nullptr;
+    if(owner.last_wire) {
+      report["common_input_items"] = cmp.first_different_item.value_or(summary.count);
+      report["prefix_preserved"] = cmp.prefix_preserved;
+      if(cmp.first_different_component) report["first_changed_component"] = components[static_cast<size_t>(*cmp.first_different_component)];
+    }
+  }
   static void observe_generation(EndpointConfig const& config, GenerationState& owner, GenerationAttempt& attempt, Observation const& result) {
     if(!attempt.cache_report) return;
     auto* completed = std::get_if<Completed>(&result);
@@ -673,8 +732,11 @@ struct ResponsesConverter {
     if(completed && completed->response) event["finish_reason"] = static_cast<int>(completed->response->finish_reason);
     if(facts.generation_id && diagnostic_identifier(*facts.generation_id)) event["response_id"] = *facts.generation_id;
     if(completed && completed->response && facts.generation_id && diagnostic_identifier(*facts.generation_id) &&
-       (completed->response->finish_reason == ir::Finish::stop || completed->response->finish_reason == ir::Finish::tool_calls))
+       (completed->response->finish_reason == ir::Finish::stop || completed->response->finish_reason == ir::Finish::tool_calls)) {
       owner.last_response_id = *facts.generation_id;
+      owner.last_wire = std::move(attempt.wire);
+      owner.last_key_hash = std::move(attempt.key_hash);
+    }
     auto const* usage = facts.usage ? &*facts.usage : completed && completed->response ? &completed->response->usage : nullptr;
     auto count = [&](char const* key, std::int64_t ir::Usage::* member) {
       event[key] = nullptr;
@@ -683,6 +745,10 @@ struct ResponsesConverter {
     count("input_tokens", &ir::Usage::input_tokens);
     count("cached_input_tokens", &ir::Usage::cached_input_tokens);
     count("cache_write_input_tokens", &ir::Usage::cache_write_input_tokens);
+    count("output_tokens", &ir::Usage::output_tokens);
+    event["raw_usage"] = ir::Json::object();
+    if(usage)
+      for(auto const& raw : usage->raw_counters) std::visit([&](auto n) { event["raw_usage"][raw.name] = n; }, raw.value);
     event["prompt_cache_diagnostics"] = nullptr;
     if(facts.cache_diagnostics) {
       ir::Json safe = ir::Json::object();
@@ -728,9 +794,11 @@ struct ResponsesConverter {
                             {"lane", static_cast<int>(point.lane)},
                             {"block", point.block},
                             {"estimated_prefix_tokens", point.prefix_tokens},
+                            {"fingerprint", point.fingerprint},
                             {"continuity_only", point.continuity_only}});
         attempt.cache_report =
             ir::Json{{"comparison_response_id", nullptr}, {"marker_scan_stopped", state.markers->index().stopped()}, {"markers", std::move(points)}};
+        describe_cache_input(owner, attempt, evidence, state.input.frozen_items);
         if(!owner.last_response_id.empty()) {
           body.at("prompt_cache_options")["comparison_response_id"] = owner.last_response_id;
           (*attempt.cache_report)["comparison_response_id"] = owner.last_response_id;

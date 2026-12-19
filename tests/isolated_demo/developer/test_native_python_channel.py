@@ -102,6 +102,11 @@ def test_physical_channel_receives_safe_submitted_failure(tmp_path, provider):
     failure, status, closed = [item["text"] for item in _conversation_replies([r for r in records if r["event"] == "python_reply"])]
     assert "HTTP 400" in failure and "The request was submitted." in failure, failure
     assert "private fixture refusal" not in failure and "model_extent" not in failure
+    logs = [json.loads(line.removeprefix("pal-diag ")) for line in result.stderr.splitlines() if line.startswith("pal-diag ")]
+    errors = [item for item in logs if item["event"] == "model_operation_failed"]
+    assert len(errors) == 1 and errors[0]["stage"] == "generate_observe"
+    assert errors[0]["http_status"] == 400 and errors[0]["model_extent"] == 2
+    assert "private fixture refusal" not in result.stderr and "diagnostic" not in errors[0]
     assert "Pal status" in status and closed == "Closing native dialogue."
     assert records[-1]["delivered"] == 3
 

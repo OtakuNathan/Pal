@@ -161,7 +161,7 @@ def provider(request, compact_gate, tmp_path):
                 elif self.path.endswith("/input_tokens"):
                     successor = any(item.get("type") == "compaction" for item in body["input"])
                     pending = not successor and "private right marker" in json.dumps(body)
-                    if pending and mode == "opaque_count_error":
+                    if (pending and mode == "opaque_count_error") or (successor and mode == "opaque_required_count_error"):
                         status = 503
                         answer = {"error": {"code": "fixture_count_refused", "message": "private count refusal"}}
                     else:
@@ -1063,7 +1063,7 @@ def test_common_bundle_recovers_durable_active_compact_before_archive_join(tmp_p
 
 
 @pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact", "opaque_valid", "opaque_refused", "opaque_held",
-    "opaque_tight", "opaque_count_error", "opaque_count_held", "opaque_count_fits"], indirect=True)
+    "opaque_tight", "opaque_count_error", "opaque_required_count_error", "opaque_count_held", "opaque_count_fits"], indirect=True)
 def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, provider, compact_gate, request):
     import asyncio
     from itertools import count
@@ -1081,10 +1081,10 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
         connection.execute("UPDATE user_preferences SET timezone='Pacific/Kiritimati'")
     (root / "config.toml").write_text("[budget]\ncontext_margin_min=16\nfallback_max_output_tokens=64\n[llm]\nrequest_timeout_seconds=3\ncompaction_timeout_seconds=3\n")
     mode = request.node.callspec.params["provider"]
-    valid = mode in ("valid", "opaque_valid", "opaque_tight", "opaque_count_fits")
+    valid = mode in ("valid", "opaque_valid", "opaque_tight", "opaque_count_fits", "opaque_count_error")
     held = mode in ("held_compact", "opaque_held", "opaque_count_held")
     opaque = mode.startswith("opaque_")
-    count_only = mode in ("opaque_count_error", "opaque_count_held", "opaque_count_fits")
+    count_only = mode in ("opaque_count_held", "opaque_count_fits")
     tight = mode == "opaque_tight"
     debug = mode in ("valid", "bad_compact")
     log_path = root / "private-debug/pal.log"
@@ -1201,6 +1201,24 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 print(stderr)
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1" and proc.returncode == 0:
                 assert "ERROR SUMMARY: 0 errors" in stderr
+        if mode in ("opaque_count_error", "opaque_required_count_error"):
+            diagnostics = [json.loads(line.removeprefix("pal-diag ")) for line in stderr.splitlines()
+                           if line.startswith("pal-diag ")]
+            probes = [event for event in diagnostics if event["event"] == "count_probe_failed"]
+            assert all(secret not in stderr for secret in ("private count refusal", "private left marker", "private right marker", "private-fixture-key"))
+            if mode == "opaque_count_error":
+                assert len(probes) == 1 and probes[0]["http_status"] == 503
+                probe = probes[0]
+                assert probe["stage"] == "count" and probe["count_action"] == "probe"
+                assert probe["model_extent"] == 2 and probe["generation_extent"] == 0
+                assert probe["endpoint"] == "fixture-gpt-6.2-sol" and probe["round_index"] == 0
+                assert probe["estimate"] >= probe["growth"] > 0 and isinstance(probe["baseline_matched"], bool)
+                assert probe["compact_required"] and probe["conservative_estimate"] > probe["target"]
+            else:
+                assert not probes
+                failures = [event for event in diagnostics if event["event"] == "model_operation_failed"]
+                assert len(failures) == 1 and failures[0]["stage"] == "compact_count"
+                assert failures[0]["http_status"] == 503 and "diagnostic" not in failures[0]
     asyncio.run(run())
     if debug:
         lines = log_path.read_text().splitlines()

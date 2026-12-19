@@ -502,6 +502,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         else if(auto* h = std::get_if<http::Head>(&value)) {
           s.status = h->status;
           s.framing = h->framing;
+          if constexpr(requires { Converter::observe_headers(s.policy_attempt, std::span<const http::Header>(h->headers)); })
+            Converter::observe_headers(s.policy_attempt, std::span<const http::Header>(h->headers));
           result = Activity{h->status, std::move(h->headers), {}, s.wire_send};
         } else if(auto* c = std::get_if<http::Chunk>(&value)) s.body.append(c->bytes);
         else if(std::holds_alternative<http::End>(value)) {

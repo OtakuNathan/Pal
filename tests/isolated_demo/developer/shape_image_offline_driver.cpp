@@ -213,7 +213,7 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
     if(auto* error = std::get_if<m::Failure>(&opened)) std::cerr << error->diagnostic << '\n';
     check(std::holds_alternative<m::StreamOpened>(opened));
     auto id = std::get<m::StreamOpened>(opened).id;
-    io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
+    io->observations.emplace_back(http::Head{200, {{"X-Request-Id", "req_fixture"}, {"X-Other", "never-log-fixture"}}, http::ReceivedFraming::bytes});
     std::string payload(fixtures[2].payload);
     if(diagnostics) {
       auto response = ir_test::take(ir::parse_json(payload));
