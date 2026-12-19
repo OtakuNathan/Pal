@@ -226,16 +226,13 @@ def test_evidence_provider_discovery_and_admission_match_bound_contract(view):
 def test_node_evidence_guidance_reaches_provider_without_erasing_other_profile_fields():
     _, runtime, _ = scoped_for(
         {"module_name": "router", "historical_repair_bills": [modern_bill()]},
-        guidance={HISTORICAL: {"use_when": "stale profile applicability",
-                               "failure_next_steps": "Retain this profile recovery instruction."}},
+        guidance={HISTORICAL: {"use_when": "stale profile applicability", "purpose": "Check prior repair evidence."}},
     )
     try:
         description = providers(runtime)[HISTORICAL_ALIAS]["description"]
         assert "finding_first" in description and "finding_second" in description
         assert "stale profile applicability" not in description
-        assert runtime.capability_guidance_overrides[HISTORICAL]["failure_next_steps"] == (
-            "Retain this profile recovery instruction."
-        )
+        assert runtime.capability_guidance_overrides[HISTORICAL]["purpose"] == "Check prior repair evidence."
         assert "before submit_verification" not in description
         assert "bound verification outcome tool" in description
     finally:

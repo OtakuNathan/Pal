@@ -33,6 +33,7 @@ from pal.bunshin.workspace_tools import _workspace_tool_result
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
     FacetApprovalPolicy,
+    FacetReceipt,
     FacetToolDescriptor,
     FacetToolHandler,
     FacetToolOutcome,
@@ -40,6 +41,8 @@ from pal.execution.native_tool_facet import (
 )
 from pal.plugins_builtin.native_tool_support import mount_native_tool_provider
 from pal.shared import BunshinInvocationPack, ToolExecutionResult
+from pal.execution.tool_facade import render_invalid_arguments
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 from pal.shared.tool_protocol import new_tool_call
 
 
@@ -89,7 +92,6 @@ def _format_guidance(guidance: Mapping[str, Any]) -> str:
         ("Purpose", "purpose"),
         ("Use when", "use_when"),
         ("Do not use when", "do_not_use_when"),
-        ("On failure", "failure_next_steps"),
     ):
         text = str(guidance.get(key) or "").strip()
         if text:
@@ -103,11 +105,27 @@ def _outcome_from_result(result: ToolExecutionResult) -> FacetToolOutcome:
     if not content and structured is not None:
         content = json.dumps(structured, ensure_ascii=False, sort_keys=True)
     status = "ok" if result.ok else (result.status or "error")
+    invocation = result.invocation_result
+    receipt = None
+    metadata: dict[str, Any] = {}
+    if invocation is not None:
+        receipt = FacetReceipt(invocation.kind, invocation.effect, None if invocation.kind == "complete" else invocation.retry)
+        if invocation.recovery_hint:
+            metadata["recovery"] = invocation.recovery_hint
+        if invocation.kind != "complete":
+            metadata["code"] = invocation.error_code
+            if invocation.public_error:
+                metadata["error"] = invocation.public_error
+            if invocation.public_returncode is not None:
+                metadata["returncode"] = invocation.public_returncode
     return FacetToolOutcome(
         ok=bool(result.ok),
         content=content or ("ok" if result.ok else "role tool failed"),
         structured=structured,
         status=status,
+        receipt=receipt,
+        affordances=tuple(invocation.affordances) if invocation is not None else (),
+        model_metadata=metadata,
         provider_id=PROVIDER_ID,
     )
 
@@ -142,6 +160,8 @@ def _dispatch_role_tool(
             status="rejected",
             content=f"role workflow capability {name!r} is not supported on the native role facet yet",
             structured={"error_code": "unsupported_role_capability", "capability": name},
+            receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.DO_NOT_RETRY),
+            model_metadata={"recovery": "Report the unsupported capability to the Manager. Do not retry this call."},
             provider_id=PROVIDER_ID,
         )
     if inspect.isawaitable(result):
@@ -159,6 +179,8 @@ def _role_outcome(name: str, result: Any) -> FacetToolOutcome:
             status="error",
             content=f"role workflow capability {name!r} returned an unexpected result type",
             structured={"error_code": "unexpected_result_type", "capability": name},
+            receipt=FacetReceipt("failed", EffectOutcome.UNKNOWN, RetryDirective.RECONCILE_FIRST),
+            model_metadata={"recovery": "Ask the Manager to verify the operation state before resubmitting."},
             provider_id=PROVIDER_ID,
         )
     return _outcome_from_result(result)
@@ -206,7 +228,7 @@ def register_native_tools(
             "search_terms": search_terms,
         }
 
-        def make_handler(cap_name: str, model_cls: Any) -> FacetToolHandler:
+        def make_handler(cap_name: str, model_cls: Any, contract: FacetToolDescriptor) -> FacetToolHandler:
             def handler(args: dict[str, Any], context: dict[str, Any]) -> FacetToolOutcome | Awaitable[FacetToolOutcome]:
                 try:
                     validated = model_cls.model_validate(dict(args or {}))
@@ -214,7 +236,9 @@ def register_native_tools(
                     return FacetToolOutcome(
                         ok=False,
                         status="rejected",
-                        content=f"Invalid arguments for {cap_name}: {exc}",
+                        content=render_invalid_arguments(contract.alias, exc, contract.input_schema),
+                        receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
+                        model_metadata={"recovery": "Correct the listed fields and resubmit the request."},
                         structured={"error_code": "invalid_arguments", "capability": cap_name},
                         provider_id=PROVIDER_ID,
                     )
@@ -229,7 +253,7 @@ def register_native_tools(
 
             return handler
 
-        register(descriptor, make_handler(canonical, input_model))
+        register(descriptor, make_handler(canonical, input_model, descriptor))
 
     sessions: list[FacetToolSession] = []
 

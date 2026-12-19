@@ -69,6 +69,9 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
     try:
         tools = {t["alias"]: t for t in json.loads(facet.describe_tool_facet(root))["tools"]}
         assert len(tools) == 23
+        hints = tools["read_browser_page"]["next_tool_hints"]
+        assert hints[0]["name"] == "capture_browser_snapshot"
+        assert hints[0]["signature"].startswith('call_tool(name="capture_browser_snapshot"')
         assert [k for k, t in tools.items() if t["mode"] == "direct"] == ["read_browser_page"]
 
         def invoke(turn, alias="read_browser_page", args=None):

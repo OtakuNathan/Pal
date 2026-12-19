@@ -170,3 +170,19 @@ def build_plugin(context): return Plugin(context.services["ledger"])
     finally:
         host.shutdown()
         core.close()
+
+
+def test_unconfirmed_broadcast_distinguishes_delivery_from_missing_renderer():
+    from pal.emotion.runtime import broadcast_emotion
+
+    def fail(_emotion):
+        raise RuntimeError("transport unavailable")
+
+    receiver = EmotionReceiver("screen", frozenset({"happy"}), fail)
+    failed = broadcast_emotion("happy", [("face", lambda: [receiver])])
+    assert failed.structured["outcome"] == "failed"
+    assert "No renderer confirmed acceptance" in failed.recovery_hint
+    assert "before retrying" in failed.recovery_hint
+    missing = broadcast_emotion("happy", [])
+    assert missing.structured["outcome"] == "unavailable"
+    assert "No emotion renderer is attached" in missing.recovery_hint

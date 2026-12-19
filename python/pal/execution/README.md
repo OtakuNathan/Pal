@@ -186,6 +186,8 @@ Notes:
   the known effect independently of what the provider sees.
 - each tool/provider owns its failure presentation at its execution exit:
   a concise cause, an observed effect receipt and result-specific recovery.
+  The provider must give a recovery instruction or a validated action for
+  each failure. Registration does not accept generic recovery prose.
   Execution preserves that text and those facts; it does not append private
   structured diagnostics to a provider's message. Unexpected dispatch faults
   use an Execution-owned fallback with unknown effect and reconciliation first.

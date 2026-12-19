@@ -8,6 +8,7 @@ namespace pal::native_v1::bootstrap {
 // leaves every physical input in place. No reply handle enters history.
 struct HumanInterjection {
   virtual bool publish(std::vector<std::string> messages) noexcept = 0;
+  virtual bool observe(std::string) noexcept { return false; }
   virtual void admitted(std::string) noexcept {}
   virtual ~HumanInterjection() = default;
 };

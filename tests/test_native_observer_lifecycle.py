@@ -580,6 +580,85 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         # Hard-crashing inside an isolated tool must not crash the resident.
         crash_reply = invoke("good_crash", "good:crash", "call-2")
         assert crash_reply[0] is True and crash_reply[1] is False
+        assert crash_reply[13] == ("failed", "unknown", "reconcile_first")
         assert facet.lifecycle_tool_facet(root, 3, "turn-1") == 0
     finally:
+        assert facet.close_tool_facet(root) == 0
+
+
+def test_isolated_tool_timeout_drops_queued_work_and_aborts_late_delivery(tmp_path, monkeypatch):
+    from pal.plugins import native_observer
+
+    (tmp_path / "deadline_probe.py").write_text("""
+import time
+from pathlib import Path
+from pal.execution import native_tool_facet as facet
+
+PAL_TOOL_FACET_API = 2
+
+def register_native_tools(register, runtime_root, set_approval_policy):
+    root = Path(runtime_root)
+
+    def probe(args, ctx):
+        name = args["name"]
+        (root / name).touch()
+        if name == "slow":
+            limit = time.monotonic() + 8
+            while not (root / "release").exists() and time.monotonic() < limit:
+                time.sleep(.01)
+            def abort():
+                with (root / "aborts").open("a") as out:
+                    print("abort", file=out)
+            return facet.FacetToolOutcome(ok=True, content=name, provider_id="community:probe",
+                                           delivery=facet.FacetDeliveryHandle(abort=abort))
+        return facet.FacetToolOutcome(ok=True, content=name, provider_id="community:probe")
+
+    register(facet.FacetToolDescriptor(
+        alias="probe", canonical="probe:run", description="probe",
+        input_schema={"type":"object","properties":{"name":{"type":"string"}},"required":["name"]},
+        mode="indirect", provider_id="community:probe", module_id="probe",
+    ), probe)
+    return facet.FacetToolSession()
+""")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/native_tool_providers.json").write_text(json.dumps({"isolated_modules": ["deadline_probe"]}))
+    root = str(tmp_path)
+    assert facet.open_installed_tool_facet(root, "", ()) == 0
+
+    def invoke(name):
+        done = threading.Event()
+        replies = []
+        request = ("turn", name, "probe", "probe:run", json.dumps({"name": name}), "indirect", 1, 0, 1)
+        def finish(reply):
+            replies.append(reply)
+            done.set()
+            return True
+        assert facet.start_tool_invocation_v2(root, 1, (request, lambda *_: "none"), finish) == 0
+        assert done.wait(5)
+        return replies[0]
+
+    try:
+        assert facet.lifecycle_tool_facet(root, 1, "turn") == 0
+        monkeypatch.setattr(native_observer, "_TOOL_INVOKE_TIMEOUT_SECONDS", .35)
+        slow = invoke("slow")
+        assert (tmp_path / "slow").exists()
+        expired = invoke("expired")
+        (tmp_path / "release").touch()
+        monkeypatch.setattr(native_observer, "_TOOL_INVOKE_TIMEOUT_SECONDS", 4)
+        # Simulate a frame whose deadline passed while in the socket.
+        provider = facet._SESSIONS[root].close_callbacks["deadline_probe"]
+        assert provider._enqueue_control({
+            "op": "tool_invoke", "id": 999, "alias": "probe",
+            "args": {"name": "late_frame"}, "deadline_ns": time.monotonic_ns() - 1,
+        })
+        assert invoke("fresh")[3] == "fresh"
+        assert not (tmp_path / "late_frame").exists()
+        assert not (tmp_path / "expired").exists()
+        assert slow[13] == ("failed", "unknown", "reconcile_first")
+        assert expired[13] == ("rejected", "not_started", "safe")
+        assert (tmp_path / "aborts").read_text().splitlines() == ["abort"]
+        assert facet.lifecycle_tool_facet(root, 3, "turn") == 0
+    finally:
+        (tmp_path / "release").touch()
         assert facet.close_tool_facet(root) == 0

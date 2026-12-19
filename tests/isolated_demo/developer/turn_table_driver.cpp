@@ -370,7 +370,7 @@ void tool_result_publication() {
   check(table.prepare_tool_result("t", "unknown", unknown.dump(), "time", true, true).outcome.code == TableCode::schema);
   check(table.prepare_tool_result("t", "accepted", part.dump(), "time", false, false).outcome.code == TableCode::schema);
   ToolSuccessHint hint{"inspect", R"json([{"name":"next","signature":"next()","use_when":"继续"}])json"};
-  auto separator = std::string("\n\nNext tool hints: ");
+  auto separator = std::string("\n\nTool result metadata: {\"next_tool_hints\":");
   check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"other", hint.body}).outcome.code == TableCode::schema);
   check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"inspect", ""}).outcome.code == TableCode::schema);
   auto prepared = table.prepare_typed_tool_result("t", "result", {result, {}, {}}, "time", true, true, hint);
@@ -382,7 +382,7 @@ void tool_result_publication() {
   auto visible = ir::Json::parse(original, nullptr, false);
   visible["revision"] = 2;
   auto hinted_json = tool_json;
-  hinted_json["parts"][0]["content"] = result.content + separator + hint.body;
+  hinted_json["parts"][0]["content"] = result.content + separator + hint.body + "}";
   visible["messages"].push_back(hinted_json);
   check(ir::Json::parse(table.read("t", prepared.token).payload, nullptr, false) == visible);
   check(original_pin->size() == 2);
@@ -408,7 +408,7 @@ void tool_result_publication() {
   check(bool(table.publish(again.ticket)) && table.publish(wait.ticket).code == TableCode::stale);
   check(bool(table.abort(wait.ticket)));
   auto active = std::get<MessageSeries>(table.read_messages("t", again.token));
-  check(std::get<ir::ToolResult>(active->back().parts.front()).content == result.content + separator + hint.body);
+  check(std::get<ir::ToolResult>(active->back().parts.front()).content == result.content + separator + hint.body + "}");
   auto d = part;
   d["call_id"] = "d";
   d["name"] = "other";
@@ -426,7 +426,7 @@ void tool_result_publication() {
                                           "\xc2\xa0"
                                           "call_tool"
                                           "\xc2\xa0",
-                                          {{"name", " inspect "}}});
+                                          {{"alias", " inspect "}}});
   auto inserted = table.stream_assistant("t", std::get<ir::Json>(ir::encode_message(another)).dump());
   check(bool(inserted.outcome));
   auto repeated_part = part;
@@ -448,6 +448,19 @@ void tool_result_publication() {
   auto final = std::get<MessageSeries>(table.read_messages("t", closed.token));
   check(final.shared_prefix(before_close, final->size()) == before_close->size());
   check(final->size() == before_close->size() + 1 && final->back().semantic_kind == "runtime_generated_closure");
+  check(table.has_successful_tool("inspect").seen);
+  auto proof = table.capture_frozen_span({1, 0}, "stamp");
+  check(bool(proof.outcome));
+  auto compact = table.prepare_compact_install(proof.pin, {1, 0}, "stamp", turn("summary", "settled", 0, "summary"), false);
+  check(bool(compact.outcome) && table.has_successful_tool("inspect").seen);
+  check(bool(table.publish(compact.ticket)) && !table.has_successful_tool("inspect").seen);
+  auto fresh = table.prepare(TableChange::append, {{payload.dump()}});
+  check(bool(fresh.outcome) && bool(table.publish(fresh.ticket)));
+  check(bool(table.stream_assistant("t", accepted).outcome));
+  auto renewed = table.prepare_tool_result("t", "result", part.dump(), "time", true, false, hint);
+  check(bool(renewed.outcome) && bool(table.publish(renewed.ticket)));
+  auto refreshed = std::get<MessageSeries>(table.read_messages("t", renewed.token));
+  check(std::get<ir::ToolResult>(refreshed->back().parts.front()).content == result.content + separator + hint.body + "}");
 }
 void diagnostic_right_contract() {
   TurnTable table;

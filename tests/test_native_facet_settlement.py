@@ -12,11 +12,11 @@ from pal.plugins_builtin.native_tool_support import NativeToolMountError, mount_
 from pal.shared import OPERATION_NAMESPACE, RuntimeStatus, capability_action, capability_node
 
 
-DECLARED_NEXT_STEPS = "Check the fixture once, then say what it held."
+READ_RECOVERY = "Check the fixture once, then say what it held."
 
 
 def _guidance() -> ToolGuidance:
-    return ToolGuidance(purpose="purpose", use_when="use", do_not_use_when="not", failure_next_steps=DECLARED_NEXT_STEPS)
+    return ToolGuidance(purpose="purpose", use_when="use", do_not_use_when="not")
 
 
 class _Counted(StrictToolModel):
@@ -39,8 +39,8 @@ class _Reads:
         InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("miss_thing",), execution=DIRECT_EXTERNAL_READ,
     )
     def miss(self, call):  # noqa: ANN001, ANN201
-        # A failure with no receipt of its own and no guidance of its own.
-        return CapabilityResult(status=RuntimeStatus.NOT_FOUND, text="no such thing", llm_text="no such thing", structured={"reason": "thing_not_found"})
+        # Recovery belongs to this failure, independent of the registration.
+        return CapabilityResult(status=RuntimeStatus.NOT_FOUND, text="no such thing", llm_text="no such thing", recovery_hint=READ_RECOVERY, structured={"reason": "thing_not_found"})
 
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="refuse", guidance=_guidance(),
@@ -91,11 +91,11 @@ def test_an_external_read_mounts_and_its_result_is_settled_by_the_records_own_ru
         assert broken.content.startswith("Tool output contract error for break_contract; effect=applied.\nValidation error:\n")
         assert "do not repeat side effects to retrieve this output." in broken.content and '"items":[]' in broken.content.replace(" ", "")
         assert broken.structured == {"error": {"code": "output_validation_failed", "retry": "safe", "effect": "applied"}}
-        # A failure with no guidance of its own takes its declaration's, and keeps its own text and structured result.
+        # Recovery text belongs to the failed call. Structured output stays unchanged.
         missed = handlers["miss_thing"]({}, context)
         assert isinstance(missed, FacetToolOutcome) and missed.ok is False and missed.status == "error"
-        assert missed.content == f"no such thing\n{DECLARED_NEXT_STEPS}" and missed.structured == {"reason": "thing_not_found"}
-        # A handler that says it never started, and says it as a rejection, is one: its own guidance wins over the declaration's.
+        assert missed.content == f"no such thing\n{READ_RECOVERY}" and missed.structured == {"reason": "thing_not_found"}
+        # Preserve both the rejection receipt and the handler's corrective instruction.
         refused = handlers["refuse_thing"]({}, context)
         assert isinstance(refused, FacetToolOutcome) and refused.ok is False and refused.status == "rejected"
         assert refused.receipt.as_tuple(refused.ok) == ("rejected", "not_started", "correct_input")
@@ -171,7 +171,7 @@ def test_an_effect_without_idempotency_mounts_only_with_its_custody_whatever_it_
         # A control step that failed without a receipt is of unknown extent: reconcile before repeating.
         steered = handlers["steer_thing"]({}, context)
         assert isinstance(steered, FacetToolOutcome) and steered.ok is False and steered.status == "error"
-        assert steered.content == f"the page did not answer\n{DECLARED_NEXT_STEPS}" and steered.structured is None
+        assert steered.content == "the page did not answer" and steered.structured is None
         # What it may have touched is held: this test's custody holds every result, and offers the undo for it.
         assert steered.delivery is not None and steered.delivery.abort is not None
         # An idempotent external write holds nothing.

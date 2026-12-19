@@ -9,20 +9,35 @@ Guidance information is stored in three places according to "when it is needed",
 | Channel | Storage Location | Owner | When It Enters the Model View |
 |---|---|---|---|
 | Static capability understanding | descriptor (`purpose/use_when/do_not_use_when` + `NextToolHint`) | Tool author | Compiled into the stable description; displayed via the same source by `man_tool` |
-| Failure recovery | Result-side `recovery_hint` + `affordances` | Business owner first; declared fallback as backstop | Only real failure results; the best single source is rendered |
+| Failure recovery | Result-side `recovery_hint` + `affordances` | Required on each provider failure | Only real failure results; the best single source is rendered |
 | Action suggestion for this occasion | Result-side `affordances` (bound to real arguments) | Business owner judges based on the facts of this occasion | Only when supported by result-specific facts |
 
-**Default behavior**: for successful results, `affordances=[]` and `recovery_hint=""`. Success, switching workspace,
-the appearance of a path/ID, or seeing a tool for the first time — none of these constitute a reason to suggest. This is not "prompt on first use, deduplicate afterwards" — there is
-no reason to prompt the first time either. Routine successful tool results omit the metadata suffix entirely;
-optional result-specific actions and recovery are still rendered, and exceptional effects and delivery failures
-retain their explicit facts. The known effect remains available in local L1 records.
-Selection does not depend on any presentation history; there is no cross-turn seen set, prompt count, or TTL.
+## Progressive discovery in the resident
+
+At registration the facet resolves each declared `NextToolHint` against the mounted
+tools visible to the current role. The frozen signature contains the route, field
+names, optionality and types. It omits defaults, enum values and the current call's
+business arguments. Detached or unavailable targets are omitted.
+
+After Execution budgets the body, L1 adds `next_tool_hints` to the tool result's
+single metadata object on the first retained success of the source alias. For example,
+
+```text
+Checklist upserted
+
+Tool result metadata: {"next_tool_hints":[{"name":"complete_checklist_step","signature":"complete_checklist_step(step: string)","use_when":"A planned step is complete."}]}
+```
+
+The metadata is outside the inline body limit and still counts towards model input.
+The marker is owned by Execution. Text in tool stdout grants no authority to merge
+metadata. Calls through `call_tool` use the target alias for both accepted envelope
+spellings. Rollback or Compact restores eligibility when the last supporting success
+leaves L1. Failure guidance and actions tied to a specific receipt bypass this filter.
+For example, only a real shell session or retained output warrants a session read.
+Results without metadata retain their plain body.
 
 ## Types and Fields
 
-- `ToolGuidance.failure_next_steps: str` — required non-empty host-side fallback declaration; every tool
-  declares it. No longer enters the default model description (`compile_tool_description` does not project this field).
 - `recovery_hint: str = ""` — short, this-occurrence repair guidance that cannot be represented as a full tool call. Runs through
   `CompleteResult/FailedResult/RejectedResult`, `ToolHandlerResult`,
   `ToolExecutionError/ToolRejectedError`, `CapabilityResult`.
@@ -30,14 +45,25 @@ Selection does not depend on any presentation history; there is no cross-turn se
   gains this field (previously it was lost across normalization).
 - Suggestions do not constitute approval, read authorization, snapshot ownership, or a new instruction hierarchy.
 
-## Failure Best-Source Selection (§6.1 → `pal/execution/result_guidance.py`)
+## Failure recovery contract
 
-1. Host-side rejection before execution (unknown tool/mode/schema/target): keep the precise corrective affordance,
-   do not append a business fallback.
-2. Explicit handler guidance (recovery_hint/affordances) takes priority.
-3. When there is no handler guidance, the declared `failure_next_steps` is filled into `recovery_hint`, rendered from a single source,
-   no longer concatenated into the body, no longer giving an unconditional man_tool, and no longer appending a fixed recall_memory section.
-4. No applicable fallback: keep only facts/effect/retry.
+Every provider failure must identify the public cause and supply an actionable
+`recovery_hint` or a usable `ToolAffordance` with a reason. Describe an action
+for this occurrence, including when to stop or request human help. Raw facets
+send the prose in `model_metadata["recovery"]`. Registration no longer accepts
+a failure handbook. Upgrade old providers before mounting them.
+
+Execution validates suggestions against the captured scope and schema. A
+missing instruction after filtering is a provider contract violation. Preserve
+the original failure and receipt, record the violation and give conservative
+instructions based on effect and retry. Missing failure receipts imply unknown
+effect. Never replay a write to recover a lost reply. A schema rejection
+should explain which input needs correction. Unconfirmed effects require
+checking actual state, even when the cause looks transient.
+
+The model sees recovery once in the error text after output clipping. Keep
+effect, retry, public error code and validated actions as separate facts.
+No failure instruction is stored in the success-hint ledger.
 
 ## Action Identity and Deduplication (§8 → `result_guidance.py`)
 
@@ -47,17 +73,19 @@ type differences are preserved; within a single result, deduplication keeps the 
 input schema, target binding, and role scope, projecting legal invocation forms by direct/indirect, then take at most
 3 valid actions. Bad candidates are dropped individually with diagnostics recorded, without overriding the business result. Normalization is idempotent.
 
-## Sole Exit Point and Budget (§9 → `runtime._finalize_invocation_result`)
+## Delivery and output budgets
 
-All `_invoke_tool_record_sync/_async` exits (early rejection, exceptions, builtin, call_tool
-recursion) uniformly pass through the finalizer: candidate validation → body and recovery information budget.
-Per the new rule confirmed by the user after review, optional `affordances` are presented in full outside the truncation budget,
-neither crowding out body space nor being removed due to the body budget. The budget still covers the body, status/effect/error/retry,
-recovery, and snapshot hints; the final string including optional suggestions is allowed to exceed the configured character count.
-For native, normalize post-appending happens before the finalizer and follows the same rules.
-Bad suggestions on CapabilityResult and exception carriers are dropped individually; when the failure guidance helper unexpectedly throws,
-the original error/effect/retry/details are preserved and only the guidance fields are degraded.
-`CancelledError` continues to propagate and is not disguised as an ordinary failure.
+The native facet validates actions against the captured generation. Execution
+clips or spills the business body first, then renders the public cause and
+recovery once, followed by the receipt and surviving actions. These fields
+do not consume the business body budget. The action list has its own count
+and byte limits. A provider must never include credentials, unfiltered
+exception chains or bulk business output in an instruction.
+
+The Python execution adapter resolves suggestions in
+`_finalize_invocation_result` and uses the same inline failure presentation.
+A bad suggestion cannot replace the original cause or alter the operation
+receipt. Cancellation continues to propagate separately.
 
 ## Long-Line Hints Only on Real Reads (§10 → `_budget_invocation_result`)
 
@@ -69,15 +97,11 @@ fragment is hinted, with no modification suggestion.
 
 | Source | Classification | Destination |
 |---|---|---|
-| Failure next steps section of `compile_tool_description` | FAILURE_FALLBACK | Moved out of the description; filled into recovery_hint on runtime failure |
 | `prepare_lsp_workspace` ready-branch next_tools menu + direction tail | DROP_REDUNDANT | Remove (do not convert to typed); ready reports facts only |
 | `prepare_lsp_workspace` partial/failed menu | RESULT_DYNAMIC | Migrate to a typed inspect_lsp_status affordance bound to the current workspace/server |
 | LSP prepare/doctor/status static hints (use_when already conditional) | STATIC_RELATION_KEEP | Keep descriptor projection and search documentation |
 | `prepare_call_hierarchy` incoming/outgoing static hints | STATIC_RELATION_KEEP | Keep; single-item results additionally get a location-bound continuation |
 | `_render_invocation_for_llm`'s `_FAILURE_MEMORY_NEXT_STEP` tail | DROP_REDUNDANT | Remove; failures no longer unconditionally recommend recall_memory |
-| `_default_failure_affordances` unconditional man_tool | DROP_REDUNDANT | Remove; when there is no fallback, only facts remain |
-| `_append_failure_guidance` substring-dedup concatenation | FAILURE_FALLBACK | Change to a single source via recovery_hint |
-| `details.failure_next_steps` setdefault | FAILURE_FALLBACK | Remove (recovery_hint is the only channel; structured does not enter the model body) |
 | `shared/tool_routing.py` system prompt reference to "description's Failure next steps" | PRECALL_KEEP (rewrite) | Rewrite to reference result-side recovery/affordances |
 | checklist/channel/browser status-conditional inline hints | RESULT_DYNAMIC (keep) | Triggered by real status conditions, not static replay |
 | plugins/package_*, memory recall, web_search, etc. | No result-side additions | Already compliant; static hints kept |
@@ -87,7 +111,7 @@ fragment is hinted, with no modification suggestion.
 ## Result guidance examples (deliverable 4; stable descriptors always preserved,
 "Preparation was partial or failed … inspect_lsp_status" conditional relationships)
 
-The following is a summary of the shapes produced by actual egress:
+The examples below describe provider output before resident L1 projects progressive discovery metadata.
 
 1. **First prepare (A) → ready**: the body contains only readiness facts (202 characters, including status/servers);
    `affordances=[]`, `recovery_hint=""`, no `next_tools`, no direction tail.
@@ -99,9 +123,8 @@ The following is a summary of the shapes produced by actual egress:
 4. **call hierarchy single item**: both affordances are bound to the item's
    file/line/character (+ optional workspace_root/name), pointing to incoming/outgoing;
    empty items do not construct; multiple items do not arbitrarily pick the first.
-5. **ordinary failure (handler throws, no handler guidance)**: error facts + effect + retry
-   as-is; `recovery_hint` = the declared fallback (appears only here); no man_tool push,
-   no recall_memory tail.
+5. **Missing advice** preserves error facts, effect and retry. Execution reports
+   the provider contract violation and supplies conservative guidance inline.
 6. **unknown effect (effect=unknown)**: retry=reconcile_first kept; advises not treating the original command
    as an unconditionally retryable action (`RetrySafetyPreserved`).
 7. **saved-output failure (capture OSError)**: operation status/effect/receipt unchanged,
@@ -164,5 +187,5 @@ call rounds or end-to-end latency reduction.
 ## Invariants (property-test constraints)
 
 See `tests/test_result_guidance*.py`: operational fact fidelity, no execution side effects, suggestions validated via captured
-generation, unique action keys per result, deterministic selection, normalization idempotence, no static replay on success,
-ready prepare has zero recommendations, no history-based suppression, descriptor stable within a generation, body and recovery information bounded.
+generation, unique action keys per result, deterministic selection, normalization idempotence, no repeated static suggestions for a retained success,
+no history-based suppression of recovery, descriptor stable within a generation, body and recovery information bounded.

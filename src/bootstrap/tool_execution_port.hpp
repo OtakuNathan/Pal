@@ -63,6 +63,11 @@ struct ToolCallResult {
   // A snapshot, preview, failed invocation or rolled-back append does not qualify.
   std::function<void(std::string)> full_publication{};
   PhysicalDelivery physical_delivery{};
+  // Only explicitly public fields survive output clipping. Structured owner data stays private.
+  struct FailureAdvice {
+    std::string code, instruction;
+  };
+  std::optional<FailureAdvice> failure_advice{};
   void settle(ToolFacetDeliveryAction action, DeliveryDone reply) const {
     auto const& local = action == ToolFacetDeliveryAction::commit ? commit_delivery : action == ToolFacetDeliveryAction::abort ? abort_delivery : acknowledge;
     bool ok = !local || local();

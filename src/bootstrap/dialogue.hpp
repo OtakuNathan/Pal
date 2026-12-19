@@ -355,6 +355,7 @@ struct DialogueInput {
 };
 struct DialogueClarification {
   std::string message, text, timestamp;
+  bool observation = false;
 };
 struct DialogueClarified {
   bool changed;

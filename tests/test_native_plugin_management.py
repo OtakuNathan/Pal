@@ -161,6 +161,8 @@ def test_preference_persistence_and_failure_receipts(reject):
                 assert '"logical_unload_committed":true' in response and '"attached":false' in response, response
                 if reject in {"disable", "ignore", "rewrite"}:
                     assert "preference write failed" in response and "private diagnostic" not in response, response
+                    assert "Logical unload already committed" in response and "Do not repeat the unload" in response
+                    assert '"retry":"reconcile_first"' in response and '"effect":"applied"' in response
                     assert saved() is None
                     assert '"attached":true' in manage("attach")
                     return

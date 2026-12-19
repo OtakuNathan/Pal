@@ -41,7 +41,6 @@ def build_test_capability_handle(
         purpose=f"Test capability {alias}",
         use_when="running the focused test that mounted this capability",
         do_not_use_when="outside its focused test",
-        failure_next_steps="inspect the focused test failure",
     )
     resolved_execution = execution or ToolExecutionSemantics(
         lifecycle_access=LifecycleAccess.SHARED,

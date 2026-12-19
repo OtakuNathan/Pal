@@ -102,7 +102,6 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store, mon
         mount_test_capability(runtime, alias="start_work", canonical_path="op_start_work",
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE,
             handler=lambda _: {}, guidance=ToolGuidance(purpose="Start", use_when="start", do_not_use_when="done",
-                failure_next_steps="Inspect the failure before retrying.",
                 next_tool_hints=(NextToolHint(name="continue_work", use_when="Continue after start"),)))
         assert "continue_work" not in runtime.registry_generation.provider_specs["start_work"]["function"]["description"]
         record = runtime.registry_generation.record_for_alias("start_work")
@@ -128,9 +127,9 @@ def test_first_committed_success_delivers_unbound_hint_only_once(make_store, mon
                 asyncio.run(core.turn_executor._append_l1_tool_result_async(SimpleNamespace(turn_id=turn_id), call, result))
             content = memory.active_l1_turn(turn_id).messages[-1].parts[0].content
             if i == 1:
-                body, hints = content.split("\n\nNext tool hints: ")
-                assert body == "body" and hints == hint.body
-                assert json.loads(hints) == [{"name": "continue_work", "signature": 'call_tool(name="continue_work", args={path: string, limit?: integer})',
+                body, meta = content.split("\n\nTool result metadata: ")
+                assert body == "body" and json.loads(meta) == {"next_tool_hints": json.loads(hint.body)}
+                assert json.loads(meta)["next_tool_hints"] == [{"name": "continue_work", "signature": 'call_tool(name="continue_work", args={path: string, limit?: integer})',
                                               "use_when": "Continue after start"}]
             else:
                 assert content == "body"
@@ -151,7 +150,7 @@ def test_native_hinted_publication_joins_alias_ledger_and_rollback(native_module
     memory = MemoryService(l1_store=InMemoryL1Store(store))
     table = store._records
     hint = ToolSuccessHint("starter", '[{"name":"next","signature":"next()","use_when":"继续"}]')
-    suffix = "\n\nNext tool hints: " + hint.body
+    suffix = '\n\nTool result metadata: {"next_tool_hints":' + hint.body + '}'
 
     def pending(identity, call_id):
         return L1TurnIR(identity, (

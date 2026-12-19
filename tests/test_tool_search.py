@@ -41,7 +41,6 @@ def search_fixture_tool(
             purpose=text,
             use_when=text,
             do_not_use_when="another test tool is a closer match",
-            failure_next_steps="search again with a narrower filter",
         ),
         execution=ToolExecutionSemantics(
             lifecycle_access=LifecycleAccess.SHARED,

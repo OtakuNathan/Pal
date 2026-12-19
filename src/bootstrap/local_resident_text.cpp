@@ -270,6 +270,7 @@ class LocalResidentTextChannel::Impl {
     std::optional<channel::UserRoute> cache_route{};
     bool cache_hot_capable = false;
     OpeningContext opening{};
+    std::optional<channel::UserRoute> observation_origin{};
   };
   std::thread::id owner_ = std::this_thread::get_id();
   std::unique_ptr<LocalHumanSocket> socket_;
@@ -465,6 +466,54 @@ class LocalResidentTextChannel::Impl {
   lease::access::shared_access<AttachmentReceiver::Mailbox const> attachments_port_ = lease::access::make_ro(std::as_const(attachments_));
   PreferenceReceiver::Mailbox preference_;
   lease::access::shared_access<PreferenceReceiver::Mailbox const> preference_port_ = lease::access::make_ro(std::as_const(preference_));
+  // The observation port is independent of task cards and their delivery credits.
+  // One outstanding loan bounds work until a round or background opening accepts it.
+  TaskEventWatch observation_watch_;
+  std::unique_ptr<TaskEventSource> tool_source_;
+  std::optional<TaskNotice> tool_notice_;
+  EventReceiver::Mailbox tool_mailbox_;
+  lease::access::shared_access<EventReceiver::Mailbox const> tool_mailbox_port_ = lease::access::make_ro(std::as_const(tool_mailbox_));
+  bool tool_job_ = false;
+  static void readable_observation(uv_poll_t* poll, int status, int) noexcept {
+    auto* owner = static_cast<Impl*>(poll->data);
+    int rc = uv_poll_stop(poll);
+    if(status < 0 || rc) return owner->event_error(status < 0 ? status : rc);
+    if(owner->phase_.state() == S::Serving) owner->tool_work();
+  }
+  void tool_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
+    if(tool_job_ || !tool_source_) return event_error(UV_EPROTO);
+    tool_job_ = true;
+    static constexpr auto blueprint =
+        flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
+    auto runner = flux_foundry::make_runner_view(blueprint, EventReceiver{tool_mailbox_port_});
+    if(!runner(EventJob{loop_, std::move(tool_source_), std::move(claim), disposition, {}})) {
+      tool_job_ = false;
+      return event_error(UV_ENOMEM);
+    }
+    if(tool_mailbox_.reply) wake();
+  }
+  void tool_join(EventAwaitable::async_result_type result) noexcept {
+    tool_job_ = false;
+    if(!result.has_value()) return event_error(result.error().system);
+    auto reply = std::move(result.value());
+    tool_source_ = std::move(reply.source);
+    if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
+      auto* body = std::get_if<TaskContent>(&notice->content);
+      if(!body || !std::holds_alternative<std::string>(*body) || tool_notice_) return event_error(UV_EPROTO);
+      tool_notice_.emplace(std::move(*notice));
+    } else {
+      auto code = std::get<TaskPoll>(reply.result);
+      if(code != TaskPoll::empty && code != TaskPoll::advanced) return event_error(UV_EPROTO);
+      if(phase_.state() == S::Serving)
+        if(int rc = observation_watch_.watch()) return event_error(rc);
+    }
+    wake();
+  }
+  void settle_tool(TaskDisposition disposition) noexcept {
+    auto notice = std::exchange(tool_notice_, {});
+    tool_work(std::move(notice->claim), disposition);
+  }
+  std::string tool_text() const { return std::get<std::string>(std::get<TaskContent>(tool_notice_->content)); }
   void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
     if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
     event_job_ = true;
@@ -901,6 +950,7 @@ class LocalResidentTextChannel::Impl {
     auto cache_route = cache_.settled && socket_->cache_notice_capable(route) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
     pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
     pending_->cache_route = std::move(cache_route);
+    pending_->observation_origin = value.opening_route;
     pending_->opening = {std::move(value.opening_route), std::move(value.handoffs)};
     pending_->cache_hot_capable = socket_->cache_hot_result_capable(route);
     auto offered = ingress_->offer({std::move(message), std::nullopt, std::move(binding), {}, std::move(body)});
@@ -1061,6 +1111,8 @@ class LocalResidentTextChannel::Impl {
     side_port_ = {};
     configuration_port_ = {};
     terminal_render_ = {};
+    observation_watch_.close();
+    tool_source_.reset();
     event_watch_.close();
     events_.reset();
     if(check_) {
@@ -1120,6 +1172,11 @@ class LocalResidentTextChannel::Impl {
       ++report_.observation_failed;
       offer_ = {};
     }
+    if(tool_notice_ && observation_ && observation_->binding == "tool-observation:" + tool_notice_->claim) {
+      auto* end = std::get_if<BackgroundEnded>(&*inbox_.terminal);
+      const bool saved = end && end->close && end->close->memory == MemoryStatus::closed && end->close->checkpoint == ClosePoint::saved;
+      settle_tool(saved ? TaskDisposition::accepted : TaskDisposition::uncertain);
+    }
     inbox_.admitted.reset();
     inbox_.terminal.reset();
     observation_.reset();
@@ -1133,6 +1190,11 @@ class LocalResidentTextChannel::Impl {
        view.owner_work_active || view.pending_owner_events || pal::native_v1::admission(view, TurnKind::background) != Admission::eligible)
       return;
     auto claim = source_();
+    if(!claim && tool_notice_) {
+      claim = [this]() -> std::optional<ObservationOpening> {
+        return ObservationOpening{"tool-observation:" + tool_notice_->claim, tool_text(), tool_notice_->route};
+      };
+    }
     if(!claim) return;
     if(!++sequence_) {
       ++report_.observation_failed;
@@ -1155,6 +1217,8 @@ class LocalResidentTextChannel::Impl {
     if(phase_.state() == S::Closing) return poll_close();
     join_observation();
     if(!socket_->poll_provider_change()) return;
+    if(auto reply = std::exchange(tool_mailbox_.reply, {})) tool_join(std::move(*reply));
+    if(tool_notice_ && !offer_ && !observation_) settle_tool(TaskDisposition::refused);
     if(auto reply = std::exchange(event_mailbox_.reply, {})) event_join(std::move(*reply));
     constexpr unsigned budget = 16;
     collect_deliveries();
@@ -1165,6 +1229,8 @@ class LocalResidentTextChannel::Impl {
     }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
+      if(tool_job_ || (tool_notice_ && observation_)) return;
+      if(tool_notice_ && !observation_) return settle_tool(TaskDisposition::refused);
       if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ ||
          side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
         return;
@@ -1341,6 +1407,12 @@ public:
     wake();
   }
   bool refresh_menu(channel::CommandMenu menu) noexcept { return on_owner() && socket_ && socket_->refresh_menu(std::move(menu)); }
+  int bind_tool_observations(std::unique_ptr<TaskEventSource> source) noexcept {
+    if(!source || !on_owner() || phase_.state() != S::Serving || tool_source_) return UV_EINVAL;
+    if(int rc = observation_watch_.attach(loop_, source->descriptor(), this, readable_observation)) return rc;
+    tool_source_ = std::move(source);
+    return 0;
+  }
   int change_events(std::unique_ptr<TaskEventSource> source) noexcept {
     if(!on_owner() || phase_.state() != S::Serving || report_.system) return UV_ECANCELED;
     if(source) {
@@ -1432,6 +1504,13 @@ public:
        pending_->message != message || route_write_ || side_route_ || control_route_)
       return;
     collect_deliveries();
+    if(tool_notice_ && pending_->observation_origin) {
+      const auto& route = *pending_->observation_origin;
+      const auto& source = tool_notice_->route;
+      if(route.endpoint == source.endpoint && route.channel == source.channel && route.scope == source.scope && route.reply_target == source.reply_target) {
+        if(port->observe(tool_text())) settle_tool(TaskDisposition::accepted);
+      }
+    }
     for(auto receipt : socket_->interject(pending_->route, std::move(port))) admission(receipt);
   }
   Pending* presentation_target(DialogueTextDelivery const& value) {
@@ -1704,6 +1783,9 @@ public:
   LocalResidentChannelReport report() const { return report_; }
 };
 void LocalResidentTextChannel::wake_observations() const noexcept { impl_->wake_observations(); }
+int LocalResidentTextChannel::bind_tool_observations(std::unique_ptr<TaskEventSource> source) noexcept {
+  return impl_->bind_tool_observations(std::move(source));
+}
 void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) {
   impl_->bind_observations(std::move(offer), std::move(source));
 }

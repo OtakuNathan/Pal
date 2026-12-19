@@ -28,10 +28,6 @@ ASK_QUESTION_TOOL_SPEC: dict[str, Any] = {
             "Do not ask about a settled fact, private implementation choice, or decision "
             "that can be derived safely from the bound task and public repository context."
         ),
-        "failure_next_steps": (
-            "If user interaction is unavailable, do not guess or silently reinterpret the "
-            "task; report the blocked requirement through the harness."
-        ),
     },
     "InputModel": BunshinAskQuestionInput,
 }

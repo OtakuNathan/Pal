@@ -102,6 +102,7 @@ class LocalResidentTextChannel final : public DialogueTextSink {
   std::unique_ptr<Impl> impl_;
 
 public:
+  [[nodiscard]] int bind_tool_observations(std::unique_ptr<TaskEventSource>) noexcept;
   void wake_observations() const noexcept;
   void bind_observations(BackgroundIngress, LocalObservationSource);
   std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;

@@ -27,7 +27,6 @@ EMOTION_GUIDANCE = ToolGuidance(
     purpose="Broadcast one emotion to every enabled mounted renderer; each unsupported renderer skips it unchanged.",
     use_when="A visual reaction fits the conversation. Choose from the union of renderer-supported emotions. Inspect accepted, skipped and failures; acceptance does not prove pixels rendered. Runtime owns duration and activity-state restoration.",
     do_not_use_when="Repetitive or unrelated reactions, or proof of internal feelings. Routine thinking/working is automatic. Error is for an actual failure; shock expresses surprise.",
-    failure_next_steps="Inspect the affected renderer or channel health. Other receivers are still attempted; no receivers or all unsupported means nothing was accepted.",
 )
 
 
@@ -159,8 +158,14 @@ def broadcast_emotion(
         text="Emotion broadcast", structured=payload,
         llm_text=render_titled_structured_for_llm("Emotion broadcast", payload),
         effect_receipt=EffectReceipt(outcome=effect),
-        recovery_hint=("Inspect the failed renderer health; accepted receivers may already display the emotion."
-                       if failures else ""),
+        recovery_hint=("No renderer confirmed acceptance. Check renderer health before retrying. Delivery may have occurred."
+                       if outcome == "failed" else
+                       "Inspect the failed renderer health. Accepted receivers may already display the emotion."
+                       if failures else
+                       "Choose an emotion supported by the attached renderers. Do not repeat the unsupported emotion."
+                       if outcome == "unsupported" else
+                       "No emotion renderer is attached. Continue without a visual reaction and ask the user to check the renderer plugin if needed."
+                       if not accepted else ""),
     )
 
 

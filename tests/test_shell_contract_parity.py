@@ -72,6 +72,5 @@ def test_builtin_file_and_shell_contracts_match_installed_shell_host():
         assert core_record.guidance.purpose == host_record.guidance.purpose, alias
         assert core_record.guidance.use_when == host_record.guidance.use_when, alias
         assert core_record.guidance.do_not_use_when == host_record.guidance.do_not_use_when, alias
-        assert core_record.guidance.failure_next_steps == host_record.guidance.failure_next_steps, alias
         assert core_record.canonical_path == host_record.canonical_path, alias
         assert _model_definition(core_record, core) == _model_definition(host_record, host), alias

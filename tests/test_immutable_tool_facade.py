@@ -70,7 +70,6 @@ def _guidance() -> ToolGuidance:
         purpose="Echo one validated value.",
         use_when="a focused test needs a deterministic output",
         do_not_use_when="the input should be sent somewhere external",
-        failure_next_steps="correct the input before retrying",
     )
 
 
@@ -378,6 +377,7 @@ class ImmutableToolFacadeTests(unittest.IsolatedAsyncioTestCase):
                 status=RuntimeStatus.ERROR,
                 text="echo backend unavailable",
                 llm_text="echo backend unavailable",
+                recovery_hint="Check the echo backend status before retrying.",
                 structured={"error_code": "backend_unavailable"},
             )
 
@@ -391,10 +391,7 @@ class ImmutableToolFacadeTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIsInstance(result, FailedResult)
-        # The declared fallback rides the typed recovery field exactly once;
-        # no man_tool affordance is fabricated and no memory ritual is
-        # appended to the failure.
-        self.assertEqual(result.recovery_hint, "correct the input before retrying")
+        self.assertEqual(result.recovery_hint, "Check the echo backend status before retrying.")
         self.assertEqual(result.affordances, [])
         self.assertNotIn("recall_memory", result.llm_text)
 
@@ -415,7 +412,8 @@ class ImmutableToolFacadeTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             self.assertFalse(rendered.ok)
-            self.assertIn('"recovery":"correct the input before retrying"', rendered.llm_text)
+            self.assertEqual(rendered.llm_text.count(result.recovery_hint), 1)
+            self.assertNotIn('"recovery":', rendered.llm_text)
             self.assertNotIn("recall_memory", rendered.llm_text)
 
             rejected = wrapped_runtime.execute_tool(
@@ -428,7 +426,7 @@ class ImmutableToolFacadeTests(unittest.IsolatedAsyncioTestCase):
             # A schema rejection carries its precise correction without the
             # business fallback or a memory-recall trailer.
             self.assertNotIn("recall_memory", rejected.llm_text)
-            self.assertNotIn("correct the input before retrying", rejected.llm_text)
+            self.assertNotIn(result.recovery_hint, rejected.llm_text)
         finally:
             core.close()
 

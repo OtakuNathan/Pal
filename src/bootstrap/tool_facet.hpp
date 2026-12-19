@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <unordered_map>
 #include <vector>
 
 namespace pal::native_v1::bootstrap {
@@ -46,6 +47,8 @@ struct ToolFacetManifest {
   std::vector<std::string> deadline_writes{};
   bool turn_destinations = false;
   std::vector<prompt::DeveloperGuide> guides{};
+  // Compiled from this generation's visible tools. Never included in the provider signature.
+  std::unordered_map<std::string, std::string> success_hints{};
 };
 
 struct ToolFacetInvokeRequest {
@@ -164,7 +167,7 @@ public:
 struct ToolFacetScope {
   std::unique_ptr<ToolFacet> facet;
   std::unique_ptr<ToolFacetRetirement> retirement;
-  std::unique_ptr<TaskEventSource> events{};
+  std::unique_ptr<TaskEventSource> events{}, observations{};
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).

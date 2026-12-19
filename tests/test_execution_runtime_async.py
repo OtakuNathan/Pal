@@ -40,7 +40,6 @@ def mount_slow_sync_tool(runtime: ExecutionRuntime) -> None:
             purpose="slow sync test tool",
             use_when="testing sync executor offload",
             do_not_use_when="outside this test",
-            failure_next_steps="inspect the test failure",
         ),
         execution=ToolExecutionSemantics(
             lifecycle_access=LifecycleAccess.SHARED,

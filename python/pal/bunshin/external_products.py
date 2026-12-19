@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from pal.bunshin.artifacts import ContentAddressedArtifactStore
 from pal.bunshin.candidate_snapshots import _validate_skeleton_candidate_paths
-from pal.bunshin.contracts import ActionEnvelope, AggregateSnapshot, AggregateType
+from pal.bunshin.contracts import ActionEnvelope, AggregateSnapshot, AggregateType, WorkflowRequestRejected
 from pal.bunshin.cycle_protocol import CycleAction
 from pal.bunshin.direct_contract import deliverable_paths
 from pal.bunshin.execution_values import workspace_content_fingerprint
@@ -19,56 +19,77 @@ from pal.bunshin.workspace_paths import repository_path_targets_control_plane
 from pal.bunshin.workspace_resources import exclusive_workspace_lock
 
 
+def _product_source(data: Mapping[str, Any]) -> Path:
+    location = data.get("repository")
+    if not isinstance(location, str) or not location.strip() or "\0" in location:
+        raise WorkflowRequestRejected("repository must name an existing product directory")
+    try:
+        source = Path(location).expanduser().resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError, RuntimeError) as exc:
+        raise WorkflowRequestRejected("repository must name an existing product directory") from exc
+    if not source.is_dir():
+        raise WorkflowRequestRejected("repository must name an existing product directory")
+    return source
+
+
 def submit_external_product(repository: BunshinRepository, artifacts: ContentAddressedArtifactStore,
                             data: Mapping[str, Any]) -> dict[str, Any]:
     workflow_id = str(data["workflow_id"])
     node_id = str(data["node_run_id"])
     identity = str(data["submission_id"])
     candidate = str(data.get("commit_sha") or "")
-    if not identity:
-        raise ValueError("external submission needs an identity")
+    if not identity.strip():
+        raise WorkflowRequestRejected("submission_id is required for an external product")
     workflow = repository.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
     node = repository.snapshots.read_snapshot(AggregateType.DAG_NODE_RUN, node_id)
     if workflow is None or node is None or node.workflow_id != workflow_id:
-        raise ValueError("unknown workflow or node")
+        raise WorkflowRequestRejected("unknown workflow or node; check workflow_id and node_run_id against the waiting product")
     if workflow.payload.get("owner") != str(data.get("actor") or "pal"):
-        raise ValueError("only the workflow owner may import a product")
+        raise WorkflowRequestRejected("only the workflow owner may import a product")
     from pal.bunshin.role_protocol import stable_hash
-    source = Path(str(data.get("repository") or "")).expanduser()
     bundle_fingerprint = ""
     if node.payload.get("execution_adapter") == "artifact_bundle.v2":
         from pal.bunshin.adapters import artifact_tree_fingerprint
-        if not data.get("repository") or not source.is_dir():
-            raise ValueError("external bundle requires an explicit directory")
-        bundle_fingerprint = artifact_tree_fingerprint(source)
+        bundle_fingerprint = artifact_tree_fingerprint(_product_source(data))
     submission_fingerprint = stable_hash({"request": dict(data), "bundle": bundle_fingerprint})
     previous = dict(node.payload.get("external_submission") or {})
     if previous.get("id") == identity:
         if previous.get("fingerprint") != submission_fingerprint:
-            raise ValueError("external submission id reused with different product")
+            raise WorkflowRequestRejected("external submission id reused with different product")
         return {"status": "imported", "submission_id": identity, "node_run_id": node_id, "candidate_digest": str(previous.get("digest") or previous.get("commit") or candidate)}
     if (workflow.state != "ACTIVE" or node.state != "WAITING_PRODUCT"
             or int(data["generation"]) != int(node.payload.get("graph_generation") or 0)):
-        raise ValueError("node is not waiting for this generation's external Git product")
+        raise WorkflowRequestRejected("node is not waiting for this generation's external product; check node_run_id and generation")
     if node.payload.get("execution_adapter") == "artifact_bundle.v2":
         return _import_bundle(repository, artifacts, node, data, submission_fingerprint, bundle_fingerprint)
-    if node.payload.get("execution_adapter") != "software_git.v2" or not re.fullmatch(r"[0-9a-f]{40}", candidate):
-        raise ValueError("external Git submission requires a full commit SHA")
+    if node.payload.get("execution_adapter") != "software_git.v2":
+        raise WorkflowRequestRejected("this node does not accept external Git products")
+    if not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        raise WorkflowRequestRejected("commit_sha must be a full 40-character lowercase hexadecimal Git commit ID")
     worktree = Path(str(node.payload["workspace_path"]))
-    source = Path(str(data["repository"])).expanduser().resolve(strict=True)
-    if not source.is_dir():
-        raise ValueError("external Git source must be a repository directory")
+    # A replayed Git receipt above must survive removal of the source checkout.
+    source = _product_source(data)
     with exclusive_workspace_lock(worktree):
         current = repository.snapshots.read_snapshot(AggregateType.DAG_NODE_RUN, node_id)
         if current is None or current.version != node.version:
-            raise ValueError("external submission lost node authority")
+            raise WorkflowRequestRejected("external submission lost node authority")
         execution = WorkflowCoordinator(repository).execution(workflow_id=workflow_id)
         name = str(node.payload.get("module_name") or node.payload["unit_id"])
         if execution.graph.nodes[name].producer_binding.participant != "null":
-            raise ValueError("external submission requires a null producer")
+            raise WorkflowRequestRejected("external submission requires a null producer")
         if _git(worktree, "status", "--porcelain", "--untracked-files=all").strip():
-            raise ValueError("external product cannot overwrite a dirty node workspace")
+            raise WorkflowRequestRejected("external product cannot overwrite a dirty node workspace")
+        manifest = artifacts.read_json(node.payload["architecture_manifest_ref"])
+        if manifest.get("domain") == "general":
+            if not isinstance(data.get("result_text"), str) or not data["result_text"].strip():
+                raise WorkflowRequestRejected("general external result requires result_text")
+            try:
+                paths = deliverable_paths({"deliverable_paths": [*manifest.get("deliverable_paths", []),
+                                                                 *list(data.get("deliverable_paths") or [])]})
+            except ValueError as exc:
+                raise WorkflowRequestRejected("deliverable_paths must contain permitted repository-relative files") from exc
         base = str(node.payload["base_sha"])
+        # Fetch can change local Git state. Later errors cannot promise not_started.
         _git(worktree, "fetch", "--no-tags", str(source), candidate)
         if not _git_is_ancestor(worktree, base, candidate):
             raise ValueError("external product does not preserve the node baseline")
@@ -79,13 +100,8 @@ def submit_external_product(repository: BunshinRepository, artifacts: ContentAdd
         for entry in _git(worktree, "ls-tree", "-r", candidate).splitlines():
             if entry.split(None, 1)[0] not in {"100644", "100755"}:
                 raise ValueError("external products must contain regular files")
-        manifest = artifacts.read_json(node.payload["architecture_manifest_ref"])
         report = {"status": "candidate_ready", "files_changed": changed, "work_items": []}
         if manifest.get("domain") == "general":
-            if not isinstance(data.get("result_text"), str) or not str(data["result_text"]).strip():
-                raise ValueError("general external result requires result_text")
-            paths = deliverable_paths({"deliverable_paths": [*manifest.get("deliverable_paths", []),
-                                                             *list(data.get("deliverable_paths") or [])]})
             for path in paths:
                 if not _git(worktree, "ls-tree", candidate, "--", f":(literal){path}").strip():
                     raise ValueError("external deliverable file is missing")
@@ -124,9 +140,7 @@ def _import_bundle(repository: BunshinRepository, artifacts: ContentAddressedArt
                    node: AggregateSnapshot, data: Mapping[str, Any], submission_fingerprint: str,
                    bundle_fingerprint: str) -> dict[str, Any]:
     from pal.bunshin.adapters import ArtifactBundleAdapter, artifact_tree_fingerprint
-    source = Path(str(data["repository"])).expanduser().resolve(strict=True)
-    if not source.is_dir():
-        raise ValueError("artifact product must be a directory")
+    source = _product_source(data)
     before = artifact_tree_fingerprint(source)
     contract = artifacts.read_json(node.payload["unit_contract_ref"])
     candidate_ref, digest = ArtifactBundleAdapter(artifacts.runtime_root, artifacts).snapshot_candidate(

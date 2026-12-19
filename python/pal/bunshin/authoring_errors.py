@@ -47,7 +47,7 @@ def authoring_error_result(
     details = {**progress.details, 'error': cause, 'error_type': type(exc).__name__}
     if invalid:
         text = f'{cause} {correction}'
-        result = rejection(invalid_code, text, details=details)
+        result = rejection(invalid_code, text, details=details, recovery_hint=correction)
     else:
         if progress.applied:
             effect, retry = EffectOutcome.APPLIED, RetryDirective.DO_NOT_RETRY
@@ -67,7 +67,7 @@ def authoring_error_result(
             from pal.shared.result_rendering import render_structured_for_llm
             text += '\nObserved state:\n' + render_structured_for_llm(progress.details)
         result = FailedResult(error_code='authoring_failed', error=cause, llm_text=text,
-                              effect=effect, retry=retry, details=details)
+                              effect=effect, retry=retry, details=details, recovery_hint=advice)
     return ToolExecutionResult(name=call.name, call_id=call.call_id, ok=False,
                                text=cause, llm_text=text, structured=details,
                                status=RuntimeStatus.INVALID if invalid else RuntimeStatus.ERROR,

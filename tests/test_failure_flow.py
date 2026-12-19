@@ -546,7 +546,6 @@ class FailureFlowTests(unittest.TestCase):
                     purpose="Inspect a deterministic safe-mode probe.",
                     use_when="the failure flow needs a side-effect-free diagnostic",
                     do_not_use_when="the runtime is not in this failure-flow test",
-                    failure_next_steps="surface the diagnostic failure",
                 ),
                 execution=DIRECT_NONE,
                 handler=safe_probe,

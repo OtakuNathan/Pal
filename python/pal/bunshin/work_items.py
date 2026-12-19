@@ -108,10 +108,6 @@ UPDATE_CHECKLIST_TOOL_SPEC: dict[str, Any] = {
             "Do not use it as contract truth or evidence, invent completed work, remove fixed "
             "playbook steps, or include a terminal submission call as a checklist item."
         ),
-        "failure_next_steps": (
-            "For validation rejection, correct the plan while preserving fixed and Manager-routed items "
-            "in order and at most one in_progress item. Otherwise follow the returned effect and retry directive."
-        ),
     },
     "InputModel": BunshinUpdateChecklistInput,
     "examples": UPDATE_CHECKLIST_EXAMPLES,
@@ -133,10 +129,6 @@ ADD_FINDING_TOOL_SPEC: dict[str, Any] = {
             "finding, or mark a real defect advisory. Advisory is only an optional p2 "
             "improvement whose omission satisfies every binding requirement and contract."
         ),
-        "failure_next_steps": (
-            "Correct the finding kind, priority, disposition, summary, or bounded locations "
-            "from the returned validation error; reconcile before retrying an applied write."
-        ),
     },
     "InputModel": BunshinAddFindingInput,
     "examples": ADD_FINDING_EXAMPLES,
@@ -151,7 +143,6 @@ UPDATE_FINDING_TOOL_SPEC = {
         "purpose": "Create or replace one current verifier draft finding before submission with one upsert tool.",
         "use_when": "To create, choose a never-used finding_id and expected_revision=0. To replace, use its current finding_id and revision from Role Working State or the prior update_finding result. Supply the complete finding fields; all finding kinds are editable.",
         "do_not_use_when": "Do not edit external or submitted history. A completed finding is still editable until submission; retain accurate defects.",
-        "failure_next_steps": "Check the current finding_id and revision in Role Working State (or the returned error), then retry with a new call after a conflicting edit.",
     },
     "InputModel": BunshinUpdateFindingInput,
     "idempotency": "keyed_idempotent", "retry_policy": "reconcile_first",
@@ -163,7 +154,6 @@ REMOVE_FINDING_TOOL_SPEC = {
         "purpose": "Delete one current verifier draft finding before submission while preserving its audit history.",
         "use_when": "Use the finding_id and revision from update_finding or Role Working State when you no longer endorse a current finding, regardless of its kind or completed status.",
         "do_not_use_when": "Do not erase external or submitted history or hide a real remaining defect. Removing a finding does not make failed or stale test evidence pass.",
-        "failure_next_steps": "Check the current finding_id and revision in Role Working State (or the returned error) and give a short reason. Submitted or pending accepted receipts freeze authoring.",
     },
     "InputModel": BunshinRemoveFindingInput,
     "idempotency": "keyed_idempotent", "retry_policy": "reconcile_first",

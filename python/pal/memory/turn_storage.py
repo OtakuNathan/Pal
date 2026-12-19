@@ -346,7 +346,7 @@ def apply_tool_success_hint(turn: L1TurnIR, result: ToolResultIR, hint: ToolSucc
     if actual != hint.alias:
         raise L1TurnProtocolError("invalid success hint or paired invocation alias")
     if result.ok and not seen(actual):
-        return replace(result, content=result.content + "\n\nNext tool hints: " + hint.body)
+        return replace(result, content=result.content + '\n\nTool result metadata: {"next_tool_hints":' + hint.body + '}')
     return result
 
 

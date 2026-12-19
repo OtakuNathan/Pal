@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Mapping, TYPE_CHECKING
 
 from pal.bunshin.artifacts import ArtifactRef, ContentAddressedArtifactStore
-from pal.bunshin.contracts import ActionEnvelope, AggregateSnapshot, AggregateType
+from pal.bunshin.contracts import ActionEnvelope, AggregateSnapshot, AggregateType, WorkflowRequestRejected
 from pal.bunshin.cycle_protocol import CycleAction, PlanCycleState
 from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.workflow_runtime import WorkflowCoordinator
@@ -33,29 +33,34 @@ def submit_external_plan(service: BunshinWorkflowService, data: Mapping[str, Any
     revision_id = str(data["node_run_id"])
     identity = str(data["submission_id"])
     ref = dict(data["artifact_ref"])
-    if not identity:
-        raise ValueError("plan submission identity required")
+    if not identity.strip():
+        raise WorkflowRequestRejected("submission_id is required for an external plan")
     workflow = repository.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
     revision = repository.snapshots.read_snapshot(AggregateType.ARCHITECTURE_REVISION, revision_id)
     if workflow is None or revision is None or revision.workflow_id != workflow_id:
-        raise ValueError("unknown workflow plan")
+        raise WorkflowRequestRejected("unknown workflow plan; check workflow_id and node_run_id against the waiting plan")
     if workflow.payload.get("owner") != str(data.get("actor") or "pal"):
-        raise ValueError("only the workflow owner may import a plan")
+        raise WorkflowRequestRejected("only the workflow owner may import a plan")
     previous = revision.payload.get("external_plan_submission")
     if previous == {"id": identity, "sha256": ref.get("sha256")}:
         return {"status": "imported", "submission_id": identity, "revision_id": revision_id}
     if (workflow.state != "ACTIVE" or revision.state != "WAITING_PRODUCT"
             or workflow.payload.get("architecture_revision_id") != revision_id):
-        raise ValueError("workflow is not waiting for this plan")
+        raise WorkflowRequestRejected("workflow is not waiting for this plan")
+    # Compilation can persist artifacts. Reject stale input before it starts,
+    # then recheck under the transaction to guard a concurrent transition.
+    cycle = repository.cycles.read_plan_cycle(workflow_id=workflow_id)
+    if cycle is None or cycle.state != PlanCycleState.WAITING_PRODUCT or cycle.generation != int(data["generation"]):
+        raise WorkflowRequestRejected("external plan generation is stale; check the current waiting plan and generation")
     record = repository.artifacts.read_artifact_record(str(ref.get("sha256") or ""))
     if not record or not record.get("durable") or record.get("artifact_type") != "ContractArtifact":
-        raise ValueError("external plan must be an actual durable ContractArtifact")
+        raise WorkflowRequestRejected("external plan must be an actual durable ContractArtifact")
     product = artifacts.read_json(ref)
     if product.get("requirements_ref") != revision.payload.get("requirements_ref"):
-        raise ValueError("external plan requirements do not match the current task")
+        raise WorkflowRequestRejected("external plan requirements do not match the current task")
     binding = artifacts.read_json(workflow.payload["family_binding_ref"])
     if binding["role_bindings"]["architect"]["participant"] != "null":
-        raise ValueError("Planner is not external")
+        raise WorkflowRequestRejected("Planner is not external")
     service._validate_external_architecture_ref(ref, trusted_required=False, family_binding_ref=workflow.payload["family_binding_ref"])
     compiled_ref = _compile_external_plan(service, workflow_id, product, binding, ref)
     with repository.transaction() as unit:

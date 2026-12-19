@@ -101,7 +101,6 @@ def test_authored_auxiliary_terms_are_distinct_from_objects_and_fingerprinted(ru
         mount_test_capability(runtime, alias='inspect_browser_fixture', canonical_path='op_test_browser_fixture',
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
             guidance=ToolGuidance(purpose='Inspect a connection.', use_when='Inspect a connection.',
-                failure_next_steps="Inspect the failure before retrying.",
                 do_not_use_when='Other tasks.', search_objects=('needle',), search_terms=auxiliary))
     mount(())
     old = runtime.registry_generation

@@ -33,7 +33,6 @@ class _MemoryDeclaration:
             purpose="Read durable memory by query or exact mem_ref from the active provider.",
             use_when="A durable fact, prior decision or repair experience is missing from the current context.",
             do_not_use_when="Current context already answers the question or you need live system state.",
-            failure_next_steps="Use targeted queries or copy the full fact: or case: reference. A different provider requires a separate switch.",
         ),
     )
     def recall(self, call: Any) -> None:

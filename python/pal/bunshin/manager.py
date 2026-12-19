@@ -18,7 +18,9 @@ from pal.foundation.sidecar import dispatch_sidecar_request, pack_sidecar_messag
 from pal.foundation.fd_lease import fd_lease_snapshot
 from pydantic import ValidationError
 from pal.bunshin.workflow_queries import WORKFLOW_QUERIES, apply_workflow_query
-from pal.bunshin.workflow_operations import WORKFLOW_WRITES, apply_workflow_write
+from pal.bunshin.workflow_operations import (
+    TASK_DELIVERY_REPLAY_FAILED, WORKFLOW_REQUEST_REJECTED, WORKFLOW_WRITES, apply_workflow_write,
+)
 from pal.bunshin.verifier_tool_diagnostics import VerifierToolDiagnostic, is_verifier_pack
 from pal.bunshin.producer_tool_diagnostics import (
     MAX_PRODUCER_TOOL_DIAGNOSTICS, ProducerToolDiagnostic, is_producer_pack,
@@ -38,7 +40,7 @@ from pal.bunshin.ipc import (
 )
 from pal.bunshin.harnesses import builtin_harness_generation
 from pal.bunshin.web_broker import web_result_to_payload
-from pal.bunshin.contracts import AggregateType
+from pal.bunshin.contracts import AggregateType, WorkflowRequestRejected
 from pal.bunshin.memory_source import (
     MemoryProposalSourceGuard, NativeMemoryProposalSourceGuard, PortableMemoryProposalSourceGuard,
     SourceCode, SourceObservation, SourceStage,
@@ -63,6 +65,18 @@ if TYPE_CHECKING:
 
 _DEFAULT_MAX_PARALLEL_NODES = 5
 _DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 600.0
+
+
+class _TaskDeliveryReplayFailed(RuntimeError):
+    """The binding is committed, but notification replay failed."""
+
+
+def _manager_error_kind(exc: Exception) -> str:
+    if isinstance(exc, WorkflowRequestRejected):
+        return WORKFLOW_REQUEST_REJECTED
+    if isinstance(exc, _TaskDeliveryReplayFailed):
+        return TASK_DELIVERY_REPLAY_FAILED
+    return "manager"
 
 
 @dataclass
@@ -319,7 +333,7 @@ class BunshinManager:
         return await dispatch_sidecar_request(
             request,
             self._call_method,
-            error_kind=lambda _exc: "manager",
+            error_kind=_manager_error_kind,
             logger=self.logger,
         )
 
@@ -483,10 +497,13 @@ class BunshinManager:
                 binding=dict(params.get("binding") or {}),
             )
             if bool(result.get("changed")):
-                self._replay_waiting_task_deliveries(
-                    str(params.get("task_id") or ""),
-                    binding_version=int(result.get("binding_version") or 0),
-                )
+                try:
+                    self._replay_waiting_task_deliveries(
+                        str(params.get("task_id") or ""),
+                        binding_version=int(result.get("binding_version") or 0),
+                    )
+                except Exception as exc:
+                    raise _TaskDeliveryReplayFailed("Task binding changed but replay failed") from exc
             self._wake_event.set()
             return result
         if workflow_method == "suppress_task_delivery":
@@ -1029,13 +1046,13 @@ class BunshinManager:
         wait = waits.get(clarification_id)
         if wait is not None:
             if wait["kind"] != "clarification" or (run_id and wait["request"].get("run_id") != run_id):
-                raise ValueError("clarification target does not match the suspended role")
+                raise WorkflowRequestRejected("clarification target does not match the suspended role")
             answers = list(payload.get("answers") or ())
             if not answers or any(not str(item.get("answer") or "").strip() for item in answers):
-                raise ValueError("clarification requires a non-empty answer")
+                raise WorkflowRequestRejected("clarification requires a non-empty answer")
             wanted = [q.get("id") or q.get("question_id") for q in wait["request"]["questions"]]
             if [item.get("question_id") for item in answers] != wanted:
-                raise ValueError("clarification answer does not match the requested questions")
+                raise WorkflowRequestRejected("clarification answer does not match the requested questions")
             answer = {"clarification_id": clarification_id, "answers": answers}
             delivery = record_clarification_answer(self.workflow_service, clarification_id, answer)
             if delivery:
@@ -1051,10 +1068,10 @@ class BunshinManager:
             None,
         )
         if state is None:
-            raise KeyError(f"unknown clarification target: {clarification_id or run_id}")
+            raise WorkflowRequestRejected("No pending clarification matches this answer; check read_bunshin_task_status")
         pending_id = str(state.pending_clarification.get("clarification_id") or "")
         if not clarification_id or clarification_id != pending_id:
-            raise ValueError("clarification response does not match the pending question")
+            raise WorkflowRequestRejected("clarification response does not match the pending question")
         clarification = dict(payload)
         task_revision = await asyncio.to_thread(
             self._append_architect_clarification,
@@ -1093,7 +1110,7 @@ class BunshinManager:
             if isinstance(item, Mapping)
         ]
         if len(questions) != 1 or not answers:
-            raise ValueError(
+            raise WorkflowRequestRejected(
                 "Architect task-ledger clarification requires one question and one answer"
             )
         question = questions[0]
@@ -1109,7 +1126,7 @@ class BunshinManager:
         )
         answer = str(answer_item.get("answer") or "")
         if not answer.strip():
-            raise ValueError("Architect task-ledger clarification answer is blank")
+            raise WorkflowRequestRejected("Architect task-ledger clarification answer is blank")
         return self.workflow_service.append_architect_clarification(
             {
                 "workflow_id": str(binding.get("workflow_id") or ""),
@@ -1178,12 +1195,12 @@ class BunshinManager:
         workflow_id = str(payload.get("workflow_id") or "").strip()
         answer = str(payload.get("answer") or "").strip()
         if not workflow_id or not answer:
-            raise ValueError("workflow_id and answer are required")
+            raise WorkflowRequestRejected("workflow_id and answer are required")
         durable = [wait for wait in self.workflow_service.repository.interaction_waits.pending(workflow_id=workflow_id)
                    if wait["kind"] == "clarification"]
         matches = self._pending_clarification_runs(workflow_id)
         if len(durable) + len(matches) != 1:
-            raise ValueError(
+            raise WorkflowRequestRejected(
                 f"workflow has {len(durable) + len(matches)} pending worker questions; expected exactly one"
             )
         if durable:

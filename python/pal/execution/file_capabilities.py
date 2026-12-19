@@ -77,9 +77,6 @@ FILE_READ_GUIDANCE = ToolGuidance(
         "Do not re-read an unchanged covered block after read_file returns an unchanged marker; "
         "use the earlier result unless the file changed or another range is needed."
     ),
-    failure_next_steps=(
-        "For READ_FAILED, check the path's permissions or existence with run_shell before retrying."
-    ),
     next_tool_hints=(
         NextToolHint(
             name="edit_file",
@@ -107,10 +104,6 @@ FILE_EDIT_GUIDANCE = ToolGuidance(
     do_not_use_when=(
         "Creating a file or replacing its complete contents (use write_file)."
     ),
-    failure_next_steps=(
-        "For WRITE_FAILED the commit outcome is uncertain: read the current file before deciding whether to retry. "
-        "Do not resubmit applied items."
-    ),
 )
 
 FILE_WRITE_GUIDANCE = ToolGuidance(
@@ -124,9 +117,6 @@ FILE_WRITE_GUIDANCE = ToolGuidance(
     do_not_use_when=(
         "Focused changes to an existing file (use edit_file). Do not overwrite an existing file from a partial, "
         "retired, or stale read snapshot."
-    ),
-    failure_next_steps=(
-        "For WRITE_FAILED the commit outcome is uncertain: read the current file before deciding whether to retry."
     ),
 )
 
@@ -194,7 +184,7 @@ def _reject_pre_effect_failure(result: IntrospectionResult, hints: dict[str, str
     error_code = str(structured.get("error_code") or structured.get("reason") or "invalid_request")
     if hints is _READ_RECOVERY_HINTS:
         return replace(result, effect_receipt=EffectReceipt(outcome=EffectOutcome.NONE),
-                       recovery_hint=hints.get(error_code, FILE_READ_GUIDANCE.failure_next_steps))
+                       recovery_hint=hints.get(error_code, "Check that the path exists and is readable before retrying."))
     receipt = result.effect_receipt
     if receipt is not None and receipt.outcome in {EffectOutcome.APPLIED, EffectOutcome.UNKNOWN}:
         return replace(result, recovery_hint=result.recovery_hint or hints.get(error_code, ""))

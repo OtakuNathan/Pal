@@ -2880,13 +2880,27 @@ public:
     if(values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp)) return fault(DialogueCode::invalid);
     h::InterjectionAppend input{{}, round_settled, std::move(timestamp), turn_->input.turn};
     input.members.reserve(values.size());
+    std::optional<h::ContextAppend> observation;
     for(auto& value : values) {
       if(!valid_identity(value.message) || !ir::valid_utf8(value.text) || !ir::valid_utf8(value.timestamp)) return fault(DialogueCode::invalid);
-      input.members.emplace_back(
-          h::InterjectionMember{h::IngressText{std::move(value.message), std::move(value.text), "{}", "user_request"}, std::move(value.timestamp)});
+      if(value.observation) {
+        if(!round_settled || values.size() != 1 || value.text.empty()) return fault(DialogueCode::invalid);
+        ir::Json payload = {{"role", "user"},
+                            {"parts", ir::Json::array({{{"kind", "text"}, {"text", std::move(value.text)}}})},
+                            {"state", "complete"},
+                            {"message_id", std::move(value.message)},
+                            {"semantic_kind", "runtime_context_artifact"},
+                            {"prompt_region", "active_history"},
+                            {"metadata", ir::Json::object()},
+                            {"replay", nullptr}};
+        observation.emplace(h::ContextAppend{h::ContextAppendKind::user, {{payload.dump()}}, {}, {}, "null", std::move(value.timestamp)});
+      } else
+        input.members.emplace_back(
+            h::InterjectionMember{h::IngressText{std::move(value.message), std::move(value.text), "{}", "user_request"}, std::move(value.timestamp)});
     }
     auto result = memory_->write([&](ColdMemory& memory) {
-      auto prepared = memory.records->prepare_interjection(turn_->input.turn, std::move(input), false);
+      auto prepared = observation ? memory.records->prepare_context(turn_->input.turn, std::move(*observation), false)
+                                  : memory.records->prepare_interjection(turn_->input.turn, std::move(input), false);
       if(prepared.outcome && prepared.changed) {
         prepared.outcome = memory.records->publish(prepared.ticket);
         if(!prepared.outcome) {

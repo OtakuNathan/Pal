@@ -223,8 +223,10 @@ count per tool, and replace/restore/compact/reset retire the exact removed
 record contributions. Draft assistant fragments cannot create tool results.
 The index is reconstructed from durable L1 during cold restore, so no second
 checkpoint authority or separate notebook can diverge.
-With `HISTORY_TOOL_HINT_ENABLED`, the frozen tool registry supplies
-one cold-rendered guidance body and its exact invocation alias. The
+The resident pins the frozen generation's guidance JSON and actual
+invocation alias. Execution clips the business output first and marks
+whether it appended a metadata object. L1 extends that object with
+`next_tool_hints` or creates it, without scanning untrusted stdout. The
 history owner checks the actual paired call, the result's success flag
 and the already published success index while preparing the same tool
 result candidate. It appends the guidance only if that alias has no

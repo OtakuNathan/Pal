@@ -592,6 +592,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       m.catalog.domains = "[]";
       ir::ToolDefinition def{"big_facet", "Returns large text", {{"type", "object"}}};
       m.provider_tools.push_back(def);
+      m.success_hints.emplace("big_facet", R"hint([{"name":"inspect","signature":"inspect()","use_when":"Inspect the retained data."}])hint");
       m.surface.rows.push_back({"big_facet", "sig-big", "big_facet"});
       m.dispatch.bindings.push_back({"plugin:big.read", std::string(ex::singleton), 1});
       m.dispatch.aliases.push_back({"big_facet", "plugin:big.read", ex::Mode::direct, true, 1});
@@ -611,6 +612,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       rep.status = "ok";
       rep.content = "HEAD-" + std::string(400, 'X') + "-TAIL";
       rep.provider_id = "mock.facet";
+      if(req.call_id == "cf1") rep.model_metadata_json = R"({"details":{"page":1}})";
       if(req.call_id == "cf-fail") {
         rep.ok = false;
         rep.status = "error";
@@ -657,9 +659,30 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
           {{"cf1", "big_facet", R"({"msg":"中文"})"}, {"cf2", "ghost_tool", "{}"}, {"cf-fail", "big_facet", "{}"}, {"cf-hint", "big_facet", "{\"page\":2}"}});
     saw_metadata = body.find("workspace_root") != std::string::npos && body.find("reconcile_first") != std::string::npos &&
                    body.find("Inspect the workspace before retrying.") != std::string::npos && body.find("Read the next page.") != std::string::npos;
-    auto first = body.find("Tool result metadata:");
-    auto second = body.find("Tool result metadata:", first + 1);
-    check(first != std::string::npos && second != std::string::npos && body.find("Tool result metadata:", second + 1) == std::string::npos);
+    auto advice = body.find("Inspect the workspace before retrying.");
+    check(advice != std::string::npos && body.find("Inspect the workspace before retrying.", advice + 1) == std::string::npos);
+    check(body.find("The response was lost.") < advice);
+    auto wire = ir::Json::parse(body, nullptr, false);
+    check(wire.is_object() && wire.contains("messages"));
+    unsigned hints = 0;
+    for(auto const& message : wire["messages"]) {
+      if(message.value("role", "") != "tool") continue;
+      auto const& parts = message["content"];
+      check(parts.is_array() && parts.size() == 1 && parts[0]["text"].is_string());
+      auto content = parts[0]["text"].get<std::string>();
+      constexpr std::string_view marker = "\n\nTool result metadata: ";
+      auto pos = content.find(marker);
+      if(pos == std::string::npos) continue;
+      check(content.find(marker, pos + 1) == std::string::npos);
+      auto meta = ir::Json::parse(content.substr(pos + marker.size()), nullptr, false);
+      check(meta.is_object());
+      if(meta.contains("next_tool_hints")) {
+        ++hints;
+        check(message["tool_call_id"] == "cf1" && meta["details"]["page"] == 1 && meta["next_tool_hints"][0]["name"] == "inspect");
+        check(content.substr(0, pos).find("[truncated by native execution]") != std::string::npos);
+      }
+    }
+    check(hints == 1);
     saw_truncated =
         body.find("HEAD-") != std::string::npos && body.find("-TAIL") != std::string::npos && body.find("[truncated by native execution]") != std::string::npos;
     saw_unknown_err = body.find("unknown_tool") != std::string::npos;
@@ -943,6 +966,13 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
       return completion_calls("sp-1", {{"cs1", "big_dump", "{}"}});
     }
     if(round == 2) {
+      auto wire = ir::Json::parse(body, nullptr, false);
+      check(wire.is_object() && wire.contains("messages"));
+      auto const& receipt = wire["messages"].back()["content"][0]["text"];
+      check(receipt.is_string());
+      auto const& text = receipt.get_ref<std::string const&>();
+      check(text.find("\n[spilled snapshot_id=") == 180);
+      check(text.find("call read_result_snapshot to inspect]") != std::string::npos);
       auto key = body.find("snapshot_id=\\\"");
       check(key != std::string::npos);
       key += 14;
@@ -961,11 +991,15 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
                                        {"mid", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":1})"},
                                        {"partial", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":5})"},
                                        {"emoji", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","offset":3,"limit":4})"},
-                                       {"cs7", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":18446744073709551615})"}});
+                                       {"cs7", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","limit":18446744073709551615})"},
+                                       {"typo", "read_result_snapshot", R"({"snapshot_id":")" + captured_id + R"(","private_misspelled_offset":195})"}});
     }
     unsigned invalid = 0;
     for(std::size_t pos = 0; (pos = body.find("invalid_arguments", pos)) != std::string::npos; ++pos) ++invalid;
-    check(invalid == 4);
+    check(invalid == 5);
+    check(body.find("offset must be a nonnegative integer") != std::string::npos);
+    check(body.find("limit must be an integer from 1 to 32768") != std::string::npos);
+    check(body.find("unexpected argument; accepted fields: snapshot_id, offset, limit") != std::string::npos);
     auto first = body.find("invalid_utf8_boundary");
     check(first != std::string::npos && body.find("invalid_utf8_boundary", first + 1) != std::string::npos);
     check(body.find(R"(\"content\":\"中\")") != std::string::npos);
@@ -1768,6 +1802,8 @@ void test_invocation_failures() {
     check(reply->receipt->retry == (started ? Retry::reconcile_first : argument ? Retry::correct_input : Retry::do_not_retry));
     check(reply->status == (started || argument ? "error" : "rejected"));
     check(reply->content == reply->structured_json);
+    auto guidance = nlohmann::json::parse(reply->model_metadata_json, nullptr, false);
+    check(guidance.is_object() && !guidance["recovery"].empty());
     auto parsed = nlohmann::json::parse(reply->content, nullptr, false);
     check(parsed.is_object() && parsed["ok"] == false && parsed["error"]["code"] == (name == "policy_denied" ? "approval_denied" : name));
     check(parsed["error"]["retry"] == (started ? "reconcile_first" : argument ? "correct_input" : "do_not_retry"));

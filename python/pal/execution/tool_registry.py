@@ -335,7 +335,7 @@ def compile_registry_generation(
             guidance = record.guidance if record.is_mcp else record.guidance.model_copy(update={
                 key: _project_llm_text(value, translations, unknown=unknown)
                 for key, value in record.guidance.model_dump(include={
-                    "purpose", "use_when", "do_not_use_when", "failure_next_steps"
+                    "purpose", "use_when", "do_not_use_when"
                 }).items()
             })
             next_tool_lines = _compile_next_tool_lines(
@@ -660,6 +660,28 @@ def _signature_type(schema: Any) -> str:
     return "value"
 
 
+def compile_tool_hint_signature(name: str, use_when: str, schema: Mapping[str, Any], *, direct: bool) -> ToolHintSignature:
+    """Render only field names and types from the mounted target contract."""
+    properties = schema.get("properties") or {}
+    required = frozenset(schema.get("required") or ())
+    fields = []
+    if isinstance(properties, Mapping):
+        # Never guess concrete argument values, including defaults or enum members.
+        keys = sorted(properties, key=lambda key: (key not in required, key))
+        for key in keys[:12]:
+            fields.append(f"{key}{'' if key in required else '?'}: {_signature_type(properties[key])}")
+        if len(keys) > 12:
+            fields.append("...")
+    if schema.get("type") not in (None, "object"):
+        fields = [_signature_type(schema)]
+    params = ", ".join(fields)
+    if direct:
+        signature = f"{name}({params})"
+    else:
+        signature = f"call_tool(name={json.dumps(name)}, args={{{params}}})"
+    return ToolHintSignature(name, signature, use_when.strip())
+
+
 def _compile_next_tool_signatures(
     record: CompiledToolRecord,
     direct_aliases: Mapping[str, CompiledToolRecord],
@@ -671,24 +693,9 @@ def _compile_next_tool_signatures(
         target = direct_aliases.get(hint.name) or indirect_aliases.get(hint.name)
         if target is None:
             continue  # availability validated by _compile_next_tool_lines
-        properties = target.input_schema.get("properties") or {}
-        required = frozenset(target.input_schema.get("required") or ())
-        fields = []
-        if isinstance(properties, Mapping):
-            # Never guess concrete argument values, including defaults or enum members.
-            keys = sorted(properties, key=lambda key: (key not in required, key))
-            for key in keys[:12]:
-                fields.append(f"{key}{'' if key in required else '?'}: {_signature_type(properties[key])}")
-            if len(keys) > 12:
-                fields.append("...")
-        if target.input_schema.get("type") not in (None, "object"):
-            fields = [_signature_type(target.input_schema)]
-        params = ", ".join(fields)
-        if hint.name in direct_aliases or target.native_function:
-            signature = f"{hint.name}({params})"
-        else:
-            signature = f"call_tool(name={json.dumps(hint.name)}, args={{{params}}})"
-        signatures.append(ToolHintSignature(hint.name, signature, hint.use_when.strip()))
+        signatures.append(compile_tool_hint_signature(
+            hint.name, hint.use_when, target.input_schema, direct=hint.name in direct_aliases or target.native_function,
+        ))
     return tuple(signatures)
 
 

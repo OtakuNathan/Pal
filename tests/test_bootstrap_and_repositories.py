@@ -922,7 +922,7 @@ class PalV2BootstrapTests(unittest.TestCase):
                         "",
                         "@capability_node(namespace=OPERATION_NAMESPACE, scope='demo_reload', kind='module', source='test', target_kind='module')",
                         "class DemoProvider:",
-                        "    @capability_action(namespace=OPERATION_NAMESPACE, scope='demo_reload', family='operation', action_name='ping', aliases=('demo_reload_ping',), guidance=ToolGuidance(purpose='Return the reload fixture version.', use_when='Testing plugin reload.', do_not_use_when='Outside this reload fixture.', failure_next_steps='Inspect the fixture plugin.'), execution=INDIRECT_NONE)",
+                        "    @capability_action(namespace=OPERATION_NAMESPACE, scope='demo_reload', family='operation', action_name='ping', aliases=('demo_reload_ping',), guidance=ToolGuidance(purpose='Return the reload fixture version.', use_when='Testing plugin reload.', do_not_use_when='Outside this reload fixture.'), execution=INDIRECT_NONE)",
                         "    def ping(self, call: CapabilityCall) -> CapabilityResult:",
                         "        _ = call",
                         "        return CapabilityResult(status='ok', text=VALUE, llm_text=VALUE)",

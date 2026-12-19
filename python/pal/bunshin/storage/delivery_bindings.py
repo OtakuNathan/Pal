@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Mapping
 from pal.foundation import utc_now
-from pal.bunshin.contracts import AggregateType
+from pal.bunshin.contracts import AggregateType, WorkflowRequestRejected
 from pal.bunshin.storage.connection_contracts import DatabasePort
 
 
@@ -83,7 +83,7 @@ class DeliveryBindingsStore:
                 (normalized_task_id,),
             ).fetchone()
             if row is None:
-                raise ValueError("Task has no delivery binding")
+                raise WorkflowRequestRejected("Task has no delivery binding; select a Task with an existing delivery target")
             current = json.loads(str(row["current_binding_json"]))
             if current == normalized:
                 return {**_delivery_binding_row(row), "changed": False}

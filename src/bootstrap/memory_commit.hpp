@@ -39,7 +39,8 @@ inline NativeToolSpec declaration(std::function<Enqueue(std::string, CommitDone)
                                     {"use_when", "Retrying a previously authorized memory candidate batch."},
                                     {"do_not_use_when", "Candidates have not received the user's final batch approval. Use the review UI."}}};
   tool.handler = NativeToolStart{[start = std::move(start)](ToolCallRequest request, NativeToolDone done) {
-    auto finish = [call = std::move(request.call_id), done = std::move(done)](CommitReply reply) {
+    enum class Origin { arguments, review };
+    auto finish = [call = std::move(request.call_id), done = std::move(done)](CommitReply reply, Origin origin = Origin::review) {
       ToolCallResult out;
       out.provider_id = "builtin:memory";
       auto& result = out.result.value;
@@ -54,25 +55,33 @@ inline NativeToolSpec declaration(std::function<Enqueue(std::string, CommitDone)
         result.content = "Memory review batch commit:\n" + reply.text;
         out.receipt = InvocationReceipt{InvocationKind::complete, *result.effect};
       } else {
-        auto error = Json{{"error_code", rejected                              ? "invalid"
+        auto error = Json{{"error_code", origin == Origin::arguments           ? "invalid_arguments"
+                                         : rejected                            ? "invalid"
                                          : reply.code == CommitCode::uncertain ? "settlement_unconfirmed"
                                                                                : "review_unavailable"},
                           {"kind", rejected ? "rejected" : "failed"},
                           {"effect", reply.code == CommitCode::uncertain ? "unknown" : "not_started"},
-                          {"retry", rejected ? "correct_input" : "reconcile_first"},
-                          {"recovery", "Open /memory_review with the batch ID. An unavailable provider leaves the draft intact."}};
+                          {"retry", rejected ? "correct_input" : "reconcile_first"}};
+        out.failure_advice = ToolCallResult::FailureAdvice{error["error_code"].get<std::string>(),
+                                                           origin == Origin::arguments ? "Supply only batch_id from an authorized memory review."
+                                                           : reply.code == CommitCode::uncertain
+                                                               ? "Ask the user to check /memory_review for this batch before any resubmission."
+                                                               : "Ask the user to open /memory_review and verify that this batch is still authorized."};
         out.result.structured_json = error.dump();
-        result.content = std::move(reply.text) + "\n\nTool result metadata: " + *out.result.structured_json;
+        result.content = std::move(reply.text);
         out.receipt = InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, *result.effect,
                                         rejected ? execution::Retry::correct_input : execution::Retry::reconcile_first};
       }
       done(std::move(out));
     };
+    auto invalid = [&](std::string reason) { finish({CommitCode::rejected, std::move(reason)}, Origin::arguments); };
     auto& args = request.arguments;
-    if(!args.is_object() || args.size() != 1 || !args.contains("batch_id") || !args.at("batch_id").is_string())
-      return finish({CommitCode::rejected, "invalid_arguments"});
+    if(!args.contains("batch_id")) return invalid("batch_id is required");
+    if(!args.at("batch_id").is_string()) return invalid("batch_id must be a string");
+    if(args.size() != 1) return invalid("unexpected argument; accepted field: batch_id");
     auto batch = args.at("batch_id").get<std::string>();
-    if(batch.empty() || batch.size() > 256 || batch.find('\0') != batch.npos) return finish({CommitCode::rejected, "invalid_arguments"});
+    if(batch.empty() || batch.size() > 256 || batch.find('\0') != batch.npos)
+      return invalid("batch_id must contain 1..256 bytes and no NUL; use the exact review batch ID");
     if(start(std::move(batch), finish) != Enqueue::queued) finish({CommitCode::unavailable, "Memory review owner unavailable."});
   }};
   return tool;

@@ -93,7 +93,6 @@ def test_internal_literal_data_and_valid_example_are_not_routing_prose(runtime):
     mount_test_capability(runtime, alias="literal_identity", canonical_path="op_literal_identity",
         InputModel=LiteralInput, OutputModel=LiteralInput,
         guidance=ToolGuidance(purpose="Echo a literal value.", use_when="Testing literal data.",
-                              failure_next_steps="Inspect the failure before retrying.",
                               do_not_use_when="Reading tool definitions; use op_tool_read."),
         execution=INDIRECT_NONE, examples=({"value": "op_tool_read"},),
         handler=lambda value: value)

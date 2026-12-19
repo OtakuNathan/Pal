@@ -1782,7 +1782,7 @@ public:
       return false;
     }
     ticket_ = transferred->ticket;
-    std::unique_ptr<TaskEventSource> events;
+    std::unique_ptr<TaskEventSource> events, observations;
     auto sink = std::make_unique<LocalResidentTextChannel>();
     auto* socket = sink.get(); // synchronous startup-only borrow
     if(!effects_.attach(loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
@@ -1929,6 +1929,7 @@ public:
         }
         observe_language = true;
         events = std::move(scope.events);
+        observations = std::move(scope.observations);
         tool_options.facet = std::move(scope.facet);
         if(installed) {
           tool_options.native_tools.push_back(
@@ -2170,7 +2171,13 @@ public:
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
-    if(package_jobs_) socket->bind_observations(std::move(background), [port = callback_] { return port->peek_package(); });
+    if(package_jobs_ || observations) socket->bind_observations(std::move(background), [port = callback_] { return port->peek_package(); });
+    if(observations) {
+      if(int rc = socket->bind_tool_observations(std::move(observations))) {
+        report({{"event", "error"}, {"stage", "tool_observation_source"}, {"system", rc}});
+        return false;
+      }
+    }
     if(events) {
       if(int rc = socket->change_events(std::move(events))) {
         report({{"event", "error"}, {"stage", "native_event_source_start"}, {"system", rc}});

@@ -85,6 +85,7 @@ from pal.execution.tool_registry import (
 from pal.execution.result_guidance import (
     action_key,
     normalize_affordances,
+    missing_recovery,
     resolve_failure_guidance,
 )
 from pal.shared import ToolExecutionResult
@@ -1682,12 +1683,6 @@ class ExecutionRuntime(ExecutionRuntimePort):
         """
         try:
             result = self._resolve_result_guidance(generation, result)
-            if (isinstance(result, (FailedResult, RejectedResult))
-                    and result.error_code != "invalid_arguments"
-                    and not result.affordances and not result.recovery_hint):
-                record = generation.record_for_alias(call.name)
-                if record is not None and record.guidance.failure_next_steps.strip():
-                    result = result.model_copy(update={"recovery_hint": record.guidance.failure_next_steps.strip()})
         except Exception as exc:
             # Guidance handling must never turn a delivered operation into a
             # new failure. Keep its recovery constraints and report this
@@ -1709,6 +1704,9 @@ class ExecutionRuntime(ExecutionRuntimePort):
                 )
             result = result.model_copy(update=updates)
         if isinstance(result, (FailedResult, RejectedResult)):
+            if not result.affordances and not result.recovery_hint.strip() and result.error_code != "invalid_arguments":
+                _LOGGER.warning("Tool %s failed without usable recovery guidance", call.name)
+                result = result.model_copy(update={"recovery_hint": missing_recovery(result.effect, result.retry)})
             # Redact the final failure projection, including provider output
             # rejected by validation. Preserve owner-authored errors and
             # receipts regardless of their length. Keep host evidence,
@@ -1983,14 +1981,9 @@ class ExecutionRuntime(ExecutionRuntimePort):
             if isinstance(raw_receipt, EffectReceipt):
                 receipt = raw_receipt
             if raw_status != RuntimeStatus.OK:
-                # Pick the best failure guidance instead of stacking every
-                # source (§6.1): handler-provided recovery wins; the declared
-                # fallback fills the recovery hint only when nothing more
-                # specific exists.
                 recovery_hint, owner_affordances = self._safe_failure_guidance(
                     handler_recovery_hint=str(raw.recovery_hint or ""),
                     handler_affordances=affordances,
-                    declared_failure_next_steps=record.guidance.failure_next_steps.strip(),
                 )
                 declared_retry = (raw_structured or {}).get("retry")
                 explicit_retry = (RetryDirective(declared_retry) if isinstance(declared_retry, str)
@@ -2166,17 +2159,15 @@ class ExecutionRuntime(ExecutionRuntimePort):
         *,
         handler_recovery_hint: str,
         handler_affordances: list[ToolAffordance],
-        declared_failure_next_steps: str,
     ) -> tuple[str, list[ToolAffordance]]:
         try:
             return resolve_failure_guidance(
                 handler_recovery_hint=handler_recovery_hint,
                 handler_affordances=handler_affordances,
-                declared_failure_next_steps=declared_failure_next_steps,
             )
         except Exception as exc:
             _LOGGER.warning("Unable to resolve failure guidance; retaining operation failure:\n%s", exception_report(exc))
-            hint = handler_recovery_hint or declared_failure_next_steps
+            hint = handler_recovery_hint
             return hint, []
 
     @staticmethod
@@ -2196,7 +2187,6 @@ class ExecutionRuntime(ExecutionRuntimePort):
         recovery_hint, affordances = ExecutionRuntime._safe_failure_guidance(
             handler_recovery_hint=str(getattr(exc, "recovery_hint", "") or ""),
             handler_affordances=list(getattr(exc, "affordances", ()) or ()),
-            declared_failure_next_steps=record.guidance.failure_next_steps.strip(),
         )
         return FailedResult(
             error_code=str(getattr(exc, "error_code", "handler_exception") or "handler_exception"),
@@ -2293,7 +2283,7 @@ class ExecutionRuntime(ExecutionRuntimePort):
             if not complete:
                 raise RuntimeError("delivery error metadata without complete result")
             metadata["delivery_error"] = result.output_error
-        if fields & MetadataField.RECOVERY:
+        if fields & MetadataField.RECOVERY and complete:
             metadata["recovery"] = hint
         if fields & MetadataField.AFFORDANCES:
             metadata["affordances"] = [item.model_dump(mode="json") for item in actions]
@@ -2308,9 +2298,14 @@ class ExecutionRuntime(ExecutionRuntimePort):
         metadata = cls._invocation_metadata_values(
             result, affordances=None if include_affordances else [], output_rules=output_rules,
         )
+        advice = ""
+        if isinstance(result, (RejectedResult, FailedResult)):
+            hint = result.recovery_hint.strip()
+            if hint and hint not in result.llm_text:
+                advice = "\n" + hint
         if not metadata:
-            return ""
-        return f"\n\nTool result metadata: {render_structured_for_llm(metadata)}"
+            return advice
+        return advice + f"\n\nTool result metadata: {render_structured_for_llm(metadata)}"
 
     @classmethod
     def _render_invocation_for_llm(cls, result: ToolInvocationResult, *,

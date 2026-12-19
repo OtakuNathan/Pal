@@ -29,8 +29,9 @@ from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.tool_facade import StrictToolModel, ToolGuidance
 from pal.execution.tool_semantics import DIRECT_CONTROL
 from pal.bunshin.workflow_operations import apply_workflow_write
+from pal.bunshin.contracts import WorkflowRequestRejected
 from pal.bunshin.workflow_queries import ManagerWorkflowQueries
-from pal.foundation.diagnostics import exception_reason
+from pal.foundation.diagnostics import diagnostic_reason, exception_reason
 from pal.foundation.sidecar import SidecarRpcError
 from pal.shared import (
     INTROSPECTION_NAMESPACE,
@@ -86,10 +87,6 @@ BUNSHIN_START_WORKFLOW_GUIDANCE = ToolGuidance(
         "Do not inspect or implement a delegated target concurrently in the foreground. After acceptance, do not poll status or create "
         "a proactive polling task. Clarification and review use callbacks; final results follow result_recipient. "
         "Read or briefly wait for an internal result when the current conversation needs it."
-    ),
-    failure_next_steps=(
-        "Correct invalid task, profile, workspace, operation, artifact, or approved skill input. If creation may have "
-        "succeeded, reconcile with read_bunshin_task_status before retrying; do not start a duplicate workflow."
     ),
 )
 
@@ -337,8 +334,18 @@ class BunshinPublicProvider:
         invalid = isinstance(exc, ValueError)
         if self.submit_operation is None:
             return _invalid(title, exc) if invalid else _error(title, exc)
+        return self._pre_submit_failure(title, exc)
+
+    @staticmethod
+    def _pre_submit_failure(title: str, exc: Exception) -> CapabilityResult:
+        invalid = isinstance(exc, ValueError)
+        # ValueError can also come from decoding a private RPC response.
+        reason = diagnostic_reason(str(exc), limit=512) if isinstance(exc, WorkflowRequestRejected) else ""
+        message = f"{title}: {reason}" if reason else title
         return CapabilityResult(
-            status=RuntimeStatus.INVALID if invalid else RuntimeStatus.ERROR, text=title, llm_text=title,
+            status=RuntimeStatus.INVALID if invalid else RuntimeStatus.ERROR, text=message, llm_text=message,
+            recovery_hint=("Verify the task and workflow selector with search_bunshin_tasks before correcting the request."
+                           if invalid else "Stop and report the Manager failure. The request was not submitted."),
             structured={"kind": "rejected", "retry": "correct_input" if invalid else "do_not_retry"},
             effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
         )
@@ -374,7 +381,6 @@ class BunshinPublicProvider:
             purpose="Read the effective Bunshin profile/family catalog from the sidecar.",
             use_when="Checking available Bunshin profiles and families before starting a workflow.",
             do_not_use_when="Starting a workflow (use start_bunshin_workflow). Checking task status (use read_bunshin_task_status).",
-            failure_next_steps="If sidecar not responding, check list_plugins for the bunshin plugin attach status.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderReadInput,
         aliases=("read_bunshin_catalog",),
@@ -466,7 +472,7 @@ class BunshinPublicProvider:
             search_objects=("product", "products", "plan", "plans", "commit", "commits", "workflow", "workflows"),
             use_when="The bound external planner or executor has completed its product.",
             do_not_use_when="A Bunshin worker is still responsible for production.",
-            failure_next_steps="Inspect the workflow and current generation before retrying."),
+            ),
         execution=INDIRECT_CONTROL,
     )
     def submit_external_product(self, call: CapabilityCall) -> CapabilityResult:
@@ -513,13 +519,7 @@ class BunshinPublicProvider:
             request = {**args, "actor": actor, "source_channel": channel, "delivery_binding": binding}
         except Exception as exc:
             if self.submit_workflow is not None:
-                invalid = isinstance(exc, ValueError)
-                message = "Invalid workflow selector." if invalid else "Workflow preparation failed before submission."
-                return CapabilityResult(
-                    status=RuntimeStatus.INVALID if invalid else RuntimeStatus.ERROR, text=message, llm_text=message,
-                    structured={"kind": "rejected", "retry": "correct_input" if invalid else "do_not_retry"},
-                    effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
-                )
+                return self._pre_submit_failure("Workflow preparation failed before submission", exc)
             if isinstance(exc, ValueError):
                 return _invalid("Bunshin workflow request invalid", exc)
             return _error("Bunshin workflow start failed", exc)
@@ -545,7 +545,6 @@ class BunshinPublicProvider:
             purpose="Publish a named durable Bunshin workflow artifact for later task calls.",
             use_when="When the user has a named architecture or design to reference in later workflow calls.",
             do_not_use_when="This does not execute the artifact. Not for unnamed or ad-hoc content.",
-            failure_next_steps="Correct invalid input; the Manager owns content hash and internal identity.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSubmitArtifactInput,
         aliases=("submit_bunshin_artifact",),
@@ -575,7 +574,6 @@ class BunshinPublicProvider:
             purpose="Search the durable Bunshin Task Ledger for the current actor.",
             use_when='Before claiming a workflow cannot be found. Empty query lists most recently updated Tasks. An empty result means no matching actor-owned Task was found; broaden the query before declaring the workflow missing.',
             do_not_use_when="Not for live workflow state (use read_bunshin_task_status).",
-            failure_next_steps="Correct invalid input; try a broader query if no results.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSearchInput,
         aliases=("search_bunshin_tasks",),
@@ -635,7 +633,6 @@ class BunshinPublicProvider:
                 "When workflow.human_review_available is true, call with view=human_review to read the durable review."
             ),
             do_not_use_when="Do not poll repeatedly after workflow acceptance; use read_bunshin_task_result when the conversation needs an internal result.",
-            failure_next_steps="Correct the Task title; reconcile with search_bunshin_tasks if the title is uncertain.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderStatusInput,
         aliases=("read_bunshin_task_status",),
@@ -650,7 +647,7 @@ class BunshinPublicProvider:
             )
             view = str(call.args.get("view") or "status")
             if view == "human_review" and not workflow_id:
-                raise ValueError("Task has no workflow waiting for human review")
+                raise WorkflowRequestRejected("Task has no workflow waiting for human review")
             payload = (
                 self.manager_request(
                     "task_status",
@@ -676,7 +673,7 @@ class BunshinPublicProvider:
             search_objects=("task", "tasks", "result", "results", "workflow", "workflows", "deliverable", "deliverables"),
             use_when="The current conversation needs the background task result.",
             do_not_use_when="Only inspecting progress; use read_bunshin_task_status instead.",
-            failure_next_steps="Inspect the Task status and try again after it settles."),
+            ),
         execution=INDIRECT_LOCAL_READ,
     )
     async def read_task_result(self, call: CapabilityCall) -> CapabilityResult:
@@ -717,7 +714,7 @@ class BunshinPublicProvider:
                 include_terminal=False,
             )
             if not workflow_id:
-                raise ValueError("Task has no active workflow to resume")
+                raise WorkflowRequestRejected("Task has no active workflow to resume")
             return self._write("resume_workflow", dict(
                 workflow_id=workflow_id,
                 actor=actor,
@@ -739,7 +736,6 @@ class BunshinPublicProvider:
             purpose="Discard the current execution attempt and restart from its accepted architecture or direct task baseline.",
             use_when="When execution policy or Coder behavior changed but the accepted architecture or direct task remains the intended baseline. Direct mode retains its pinned source snapshot and skips planning.",
             do_not_use_when="Not for architecture changes (start a new workflow). Not for transient failures (use resolve_bunshin_triage).",
-            failure_next_steps="Correct invalid input; reconcile with read_bunshin_task_status before retrying.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderRestartExecutionInput,
         aliases=("restart_bunshin_execution",),
@@ -754,7 +750,7 @@ class BunshinPublicProvider:
                 include_terminal=False,
             )
             if not workflow_id:
-                raise ValueError("Task has no active workflow to restart")
+                raise WorkflowRequestRejected("Task has no active workflow to restart")
             return self._write("restart_execution", dict(
                 workflow_id=workflow_id,
                 actor=actor,
@@ -775,7 +771,6 @@ class BunshinPublicProvider:
             purpose="Mark one TRIAGE_REQUIRED workflow item as manually handled and resume it.",
             use_when="After the blocker has actually been addressed. Copy the exact semantic subject from workflow status (e.g. module:ohos_font).",
             do_not_use_when="Does not accept a candidate, waive verification, or skip a gate.",
-            failure_next_steps="Correct invalid input; reconcile with read_bunshin_task_status before retrying.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderResolveTriageInput,
         aliases=("resolve_bunshin_triage",),
@@ -790,7 +785,7 @@ class BunshinPublicProvider:
                 include_terminal=False,
             )
             if not workflow_id:
-                raise ValueError("Task has no active workflow in triage")
+                raise WorkflowRequestRejected("Task has no active workflow in triage")
             return self._write("resolve_triage", dict(
                 workflow_id=workflow_id,
                 actor=actor,
@@ -812,7 +807,6 @@ class BunshinPublicProvider:
             purpose="Submit Accept/Edit/Reject for an architecture review.",
             use_when="When an inline review card is unavailable and the user needs to decide manually.",
             do_not_use_when="Not for live workflow state queries (use read_bunshin_task_status).",
-            failure_next_steps="Correct invalid input; the Manager validates actor, revision, and content atomically.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSubmitHumanDecisionInput,
         aliases=("submit_bunshin_human_decision",),
@@ -827,7 +821,7 @@ class BunshinPublicProvider:
                 include_terminal=False,
             )
             if not workflow_id:
-                raise ValueError("Task has no active workflow awaiting a decision")
+                raise WorkflowRequestRejected("Task has no active workflow awaiting a decision")
             return self._write("submit_human_decision", {
                 **{
                     key: value
@@ -856,7 +850,6 @@ class BunshinPublicProvider:
             purpose="Rebind one Task's Manager-owned reply target without changing its workflow.",
             use_when="Use only after the user explicitly names a Task and destination channel endpoint.",
             do_not_use_when="Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.",
-            failure_next_steps="Use list_channel_endpoints to find endpoint names or correct the exact Task title; never edit workflow state to repair delivery.",
         ),
         execution=INDIRECT_CONTROL,
     )
@@ -900,7 +893,6 @@ class BunshinPublicProvider:
             purpose="Answer the single pending Architect question for the named Task.",
             use_when="When the user's response is not one of the inline options.",
             do_not_use_when="Not for multiple-choice answers (use inline options when available).",
-            failure_next_steps="Correct invalid input; the Architect receives the answer through its existing tool call.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderAnswerQuestionInput,
         aliases=("answer_bunshin_question",),
@@ -915,7 +907,7 @@ class BunshinPublicProvider:
                 include_terminal=False,
             )
             if not workflow_id:
-                raise ValueError("Task has no active workflow question")
+                raise WorkflowRequestRejected("Task has no active workflow question")
             if self.manager_request is None:
                 raise RuntimeError("bunshin sidecar request path is unavailable")
             request = {
@@ -942,7 +934,6 @@ class BunshinPublicProvider:
             purpose="Pause, resume, cancel or archive the named Task's current Bunshin workflow.",
             use_when="Pause/cancel request an asynchronous stop. Resume continues a deliberately paused workflow or moves orphaned worker-owned work into TRIAGE_REQUIRED; it does not resolve blockers. Archive hides only a completed/rejected/cancelled workflow from default search while keeping its reusable Task active; include_archived=true finds its history.",
             do_not_use_when="Starting a workflow (use start_bunshin_workflow), discarding an execution attempt (use restart_bunshin_execution), or resolving a specific blocker (use resolve_bunshin_triage). Read progress with read_bunshin_task_status.",
-            failure_next_steps="Verify the Task title with search_bunshin_tasks and current state with read_bunshin_task_status before retrying. Active workflows must finish cancellation before archive; repeated archive reports no change.",
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderControlWorkflowInput,
         aliases=("control_bunshin_workflow",),
@@ -970,7 +961,7 @@ class BunshinPublicProvider:
                 include_restarting=operation == "cancel",
             )
             if not workflow_id:
-                raise ValueError("Task has no active workflow to control")
+                raise WorkflowRequestRejected("Task has no active workflow to control")
             return self._write("control_workflow", dict(
                 workflow_id=workflow_id,
                 command=operation,
@@ -992,7 +983,7 @@ class BunshinPublicProvider:
                 include_terminal=True,
             )
             if not workflow_id:
-                raise ValueError("Task has no workflow to archive")
+                raise WorkflowRequestRejected("Task has no workflow to archive")
             return self._write("archive_workflow", dict(
                 workflow_id=workflow_id,
                 actor=actor,
@@ -1026,12 +1017,17 @@ class BunshinPublicProvider:
     ) -> dict[str, Any]:
         requested = str(channel_id or "").strip()
         if not requested:
-            raise ValueError("channel_id is required")
+            raise WorkflowRequestRejected("channel_name is required")
         current = self._capture_delivery_binding(call)
         if requested == str(current.get("channel_id") or ""):
             return current
         if self.capture_destination is not None:
-            return self.capture_destination(str(call.meta.get("turn_id") or ""), requested)
+            try:
+                return self.capture_destination(str(call.meta.get("turn_id") or ""), requested)
+            except ValueError as exc:
+                raise WorkflowRequestRejected(
+                    "channel_name has no available Task destination; choose a channel with a configured reply target"
+                ) from exc
         if self.context is None:
             raise ValueError("channel runtime is unavailable")
         runtime = self.context.port_registry.get("channel:channel")

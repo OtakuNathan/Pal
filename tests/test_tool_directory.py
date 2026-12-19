@@ -121,7 +121,7 @@ def test_directory_summaries_are_bounded_and_do_not_change_full_contracts(runtim
     purpose = 'Inspect a model connection and its public metadata. ' * 30
     mount_test_capability(runtime, alias='inspect_llm_connection', canonical_path='op_test_llm_connection',
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-        guidance=ToolGuidance(purpose=purpose, use_when='Inspect a connection.', do_not_use_when='Other tasks.', failure_next_steps="Inspect the failure before retrying."))
+        guidance=ToolGuidance(purpose=purpose, use_when='Inspect a connection.', do_not_use_when='Other tasks.'))
     result = search(runtime, '', domain='llm')
     item = result['directory']['tools'][0]
     assert item['alias'] == 'inspect_llm_connection'

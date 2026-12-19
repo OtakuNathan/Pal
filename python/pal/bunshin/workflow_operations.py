@@ -7,6 +7,10 @@ if TYPE_CHECKING:
     from pal.bunshin.service import BunshinWorkflowService
 
 
+WORKFLOW_REQUEST_REJECTED = "workflow_request_rejected"
+TASK_DELIVERY_REPLAY_FAILED = "task_delivery_replay_failed"
+
+
 WORKFLOW_WRITES = frozenset({
     "control_workflow", "resume_workflow", "archive_workflow", "restart_execution",
     "resolve_triage", "submit_artifact", "submit_human_decision",

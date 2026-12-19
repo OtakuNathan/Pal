@@ -319,6 +319,8 @@ struct ContextAppend {
 // publication. It is not tool output and does not grant tool authority.
 struct ToolSuccessHint {
   std::string alias, body;
+  // Only the execution renderer can attest a real, nonempty metadata object.
+  bool metadata_suffix = false;
 };
 struct ToolResultPublicationInput {
   ir::AuthoredToolResult result;
@@ -1132,10 +1134,14 @@ class TurnTable final {
     }
     return result;
   }
+  struct AliasHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view alias) const noexcept { return std::hash<std::string_view>{}(alias); }
+  };
   struct Data {
     std::list<Record> records;
     std::map<std::string, std::list<Record>::iterator, std::less<>> index;
-    std::map<std::string, std::size_t, std::less<>> successes;
+    std::unordered_map<std::string, std::size_t, AliasHash, std::equal_to<>> successes;
     std::map<std::string, Preamble, std::less<>> preambles;
     std::size_t legacy_candidates = 0;
     SummaryIdentity summary;
@@ -1418,6 +1424,7 @@ class TurnTable final {
       if(alias.substr(start, count) != "call_tool") return alias;
     }
     auto found = call.arguments.find("name");
+    if(found == call.arguments.end()) found = call.arguments.find("alias");
     if(found == call.arguments.end() || !found->is_string()) return {};
     return trim_alias(found->get_ref<std::string const&>());
   }
@@ -4008,6 +4015,15 @@ private:
       data.index.emplace(node->turn.id, node);
       tokens.push_back(token);
     }
+    // Incremental publish merges prepared nodes. Grow buckets here, never
+    // shrink them under another pending ticket. Full replacements swap maps.
+    if(kind != TableChange::replace_all && !data.successes.empty()) {
+      auto& live = current_.successes;
+      if(data.successes.size() > live.max_size() - live.size()) return {{TableCode::limit, "tool success index capacity exhausted"}, {}, {}};
+      const auto required = live.size() + data.successes.size();
+      // Default load factor is 1. An empty table may have a single sentinel bucket.
+      if(live.bucket_count() <= 1 || required > live.bucket_count()) live.reserve(required);
+    }
     auto ticket = next_ticket_++;
     next_token_ += tokens.size();
     pending_.try_emplace(ticket, Candidate{kind, epoch_, std::move(data), {}});
@@ -4900,12 +4916,18 @@ private:
       if(alias.empty() || alias != hint->alias || hint->body.empty() || !ir::valid_utf8(hint->body))
         return {{TableCode::schema, "invalid success hint or paired invocation alias"}};
       if(result.ok && !current_.successes.contains(alias)) {
-        constexpr std::string_view separator = "\n\nNext tool hints: ";
-        const auto remaining = result.content.max_size() - result.content.size();
-        if(separator.size() > remaining || hint->body.size() > remaining - separator.size()) return {{TableCode::limit, "tool result hint extent overflow"}};
-        result.content.reserve(result.content.size() + separator.size() + hint->body.size());
+        // Never search untrusted stdout for a marker. Only extend the object
+        // appended by Execution. A repeated success leaves it byte-identical.
+        if(hint->metadata_suffix && (result.content.empty() || result.content.back() != '}')) return {{TableCode::schema, "invalid tool metadata suffix"}};
+        const std::string_view separator = hint->metadata_suffix ? ",\"next_tool_hints\":" : "\n\nTool result metadata: {\"next_tool_hints\":";
+        const auto base = result.content.size() - static_cast<std::size_t>(hint->metadata_suffix);
+        const auto remaining = result.content.max_size() - base;
+        if(separator.size() >= remaining || hint->body.size() >= remaining - separator.size()) return {{TableCode::limit, "tool result hint extent overflow"}};
+        result.content.reserve(base + separator.size() + hint->body.size() + 1);
+        result.content.resize(base);
         result.content.append(separator);
         result.content.append(hint->body);
+        result.content.push_back('}');
       }
     }
     // Preserve the exact visible predecessor and share its message leaves.

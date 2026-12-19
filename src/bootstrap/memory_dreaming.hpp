@@ -4,20 +4,23 @@
 namespace pal::native_v1::bootstrap::memory_dreaming {
 using Json = ir::Json;
 inline constexpr std::array operations{"status", "start", "resume", "report", "config", "configure", "enable", "disable"};
-inline bool valid(Json const& args) {
-  if(!args.is_object()) return false;
+inline std::string_view invalid_argument(Json const& args) {
+  if(!args.is_object()) return "arguments must be an object";
   for(auto const& [key, value] : args.items()) {
     if(key == "operation") {
-      if(!value.is_string() || std::ranges::find(operations, value.get<std::string>()) == operations.end()) return false;
+      if(!value.is_string() || std::ranges::find(operations, value.get_ref<std::string const&>()) == operations.end())
+        return "operation must be status, start, resume, report, config, configure, enable or disable";
     } else if(key == "dry_run") {
-      if(!value.is_boolean()) return false;
+      if(!value.is_boolean()) return "dry_run must be a boolean";
     } else if(key == "run_id") {
-      if(!value.is_null() && !value.is_string()) return false;
+      if(!value.is_null() && !value.is_string()) return "run_id must be a string or null";
     } else if(key == "config") {
-      if(!value.is_null() && !value.is_object()) return false;
-    } else return false;
+      if(!value.is_null() && !value.is_object()) return "config must be an object or null";
+    } else return "unexpected argument; accepted fields: operation, dry_run, run_id, config";
   }
-  return args.value("operation", Json{}) != "configure" || (args.contains("config") && args.at("config").is_object());
+  if(args.value("operation", Json{}) == "configure" && (!args.contains("config") || !args.at("config").is_object()))
+    return "config is required and must be an object when operation=configure";
+  return {};
 }
 inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::ReviewPort start, PluginControlDone terminal) {
   NativeToolSpec tool;
@@ -69,7 +72,7 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
                        {"do_not_use_when", "For immediate memory corrections, use update_memory."}}};
   tool.handler =
       NativeToolStart{[root = std::move(root), start = std::move(start), terminal = std::move(terminal)](ToolCallRequest request, NativeToolDone done) {
-        auto finish = [call = std::move(request.call_id), done = std::move(done)](std::string text, InvocationReceipt receipt) {
+        auto finish = [call = std::move(request.call_id), done = std::move(done)](std::string text, InvocationReceipt receipt, bool missing = false) {
           ToolCallResult out;
           out.provider_id = "builtin:memory";
           auto& result = out.result.value;
@@ -82,17 +85,27 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
             out.result.structured_json = text;
             result.content = "Dreaming:\n" + text;
           } else {
-            Json error{{"error_code", receipt.kind == InvocationKind::rejected ? "invalid_arguments" : "dreaming_unavailable"},
+            Json error{{"error_code", missing                                    ? "run_not_found"
+                                      : receipt.kind == InvocationKind::rejected ? "invalid_arguments"
+                                                                                 : "dreaming_unavailable"},
                        {"retry", receipt.retry == execution::Retry::correct_input ? "correct_input" : "reconcile_first"},
                        {"effect", receipt.effect == ir::Effect::unknown ? "unknown" : "not_started"}};
             out.result.structured_json = error.dump();
-            result.content = std::move(text) + "\n\nTool result metadata: " + *out.result.structured_json;
+            out.failure_advice =
+                ToolCallResult::FailureAdvice{error["error_code"].get<std::string>(),
+                                              missing ? "Use manage_memory_dreaming(operation=\"status\") to find an existing run_id before requesting resume."
+                                              : receipt.kind == InvocationKind::rejected ? "Correct the reported Dreaming arguments before resubmitting."
+                                              : receipt.effect == ir::Effect::unknown
+                                                  ? "Check manage_memory_dreaming(operation=\"status\") and the run report before repeating the operation."
+                                                  : "Check that Dreaming is available in this runtime before trying again."};
+            result.content = std::move(text);
           }
           out.receipt = receipt;
           done(std::move(out));
         };
         auto args = std::move(request.arguments);
-        if(!valid(args)) return finish("Invalid dreaming arguments.", {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
+        if(auto detail = invalid_argument(args); !detail.empty())
+          return finish("manage_memory_dreaming: " + std::string(detail), {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
         auto op = args.value("operation", std::string("status"));
         bool read = op == "config" || op == "report" || op == "status";
         bool preview = op == "start" && args.value("dry_run", false);
@@ -112,14 +125,21 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
         }
         auto code = start(
             "dreaming", std::move(args),
-            [finish, read, path = std::move(path)](PluginControlReply reply) {
+            [finish, read, manual = op == "start" || op == "resume", resume = op == "resume", path = std::move(path)](PluginControlReply reply) {
               if(reply.ok && !path.empty())
                 return finish(Json{{"status", "started"}, {"dry_run_root", path}}.dump(), {InvocationKind::complete, ir::Effect::applied});
               auto record = Json::parse(reply.text, nullptr, false);
-              if(reply.ok && record.is_object()) return finish(record.dump(), {InvocationKind::complete, read ? ir::Effect::none : ir::Effect::applied});
+              if(reply.ok && record.is_object()) {
+                if(resume && record.contains("status") && record["status"] == "not_found")
+                  return finish("Cannot resume Dreaming. The requested run_id does not exist.",
+                                {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input}, true);
+                // A reservation returns an existing run without starting a new attempt.
+                bool observed = manual && record.contains("status") && (record["status"] == "running" || (resume && record["status"] == "completed"));
+                return finish(record.dump(), {InvocationKind::complete, read || observed ? ir::Effect::none : ir::Effect::applied});
+              }
               if(reply.ok && reply.text.starts_with("Invalid dreaming configuration:"))
                 return finish(std::move(reply.text), {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
-              finish("Dreaming operation failed. Inspect the run report.",
+              finish("Dreaming operation failed.",
                      {InvocationKind::failed, read ? ir::Effect::not_started : ir::Effect::unknown, execution::Retry::reconcile_first});
             },
             preview ? terminal : PluginControlDone{});

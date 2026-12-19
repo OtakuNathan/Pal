@@ -358,6 +358,7 @@ class FaceIntrospectionProvider:
             return IntrospectionResult(
                 status=RuntimeStatus.INVALID,
                 text=f"invalid emotion: {emotion}",
+                recovery_hint="Choose one of the listed face names.",
                 llm_text=f"Invalid emotion '{emotion}'. Valid: {list(FACES)}",
             )
         socket_path = self.sidecar_manager.sidecar_socket if self.sidecar_manager else None
@@ -365,6 +366,7 @@ class FaceIntrospectionProvider:
             return IntrospectionResult(
                 status=RuntimeStatus.ERROR,
                 text="no sidecar manager",
+                recovery_hint="Ask the user to configure the panel sidecar before using this tool.",
                 llm_text="Face panel sidecar not configured.",
             )
         result = _send_command(f"{MANUAL_STATE_PREFIX}{_normalise(emotion)}", socket_path)
@@ -379,6 +381,7 @@ class FaceIntrospectionProvider:
         return IntrospectionResult(
             status=RuntimeStatus.ERROR,
             text=f"failed to show face: {reason}",
+            recovery_hint="Check the panel and its sidecar log before sending another command.",
             llm_text=f"Failed to show '{emotion}' on the colour panel: {reason}",
         )
 
@@ -395,7 +398,6 @@ class FaceIntrospectionProvider:
             purpose="Inspect the face panel's current expression, sidecar health, configuration and supported expressions together.",
             use_when="live panel health or current expression is needed",
             do_not_use_when="the request is to change the expression",
-            failure_next_steps="check the sidecar stderr log under the runtime data dir",
         ),
     )
     def status(self, call: IntrospectionCall) -> IntrospectionResult:

@@ -5,7 +5,6 @@ namespace pal::native_v1::bootstrap::channel_observation {
 namespace {
 using channel::EndpointObservation;
 ObservationPayload endpoint(channel::HubObservation view, std::string name, std::string database, std::string stamp) {
-  if(name.empty()) return ObservationRejected{"invalid_arguments", "Expected a nonempty endpoint name."};
   if(view.code != channel::HubCode::ok) return ObservationFailure{"channel_unavailable", "Channel owner unavailable", static_cast<int>(view.code)};
   if(view.rows.empty()) return ObservationRejected{"unknown_target", "Unknown endpoint name. Use list_channel_endpoints to find a published endpoint."};
   auto& row = view.rows.front();
@@ -131,11 +130,17 @@ NativeToolSpec endpoint_declaration(ObserveEndpoint observe, std::string root) {
   tool.handler = NativeToolPreparation{[observe = std::move(observe), db = root + "/pal.sqlite3"](ToolCallRequest request) -> NativeToolWork {
     auto& args = request.arguments;
     std::string name;
-    if(args.size() == 1 && args.contains("name") && args["name"].is_string()) name = text::strip(args["name"].get<std::string>());
-    auto view = name.empty() ? channel::HubObservation{channel::HubCode::invalid_snapshot} : observe(name);
-    return [view = std::move(view), name = std::move(name), db, request = std::move(request)]() mutable {
-      auto handler = inspection_handler(
-          "channel", [&](Json, std::string timestamp) { return endpoint(std::move(view), std::move(name), std::move(db), std::move(timestamp)); });
+    std::string_view invalid;
+    if(!args.contains("name")) invalid = "name is required";
+    else if(!args["name"].is_string()) invalid = "name must be a string";
+    else if(args.size() != 1) invalid = "unexpected argument; accepted field: name";
+    else if((name = text::strip(args["name"].get<std::string>())).empty() || name.find('\0') != name.npos) invalid = "name must be nonblank and contain no NUL";
+    auto view = invalid.empty() ? observe(name) : channel::HubObservation{channel::HubCode::invalid_snapshot};
+    return [view = std::move(view), name = std::move(name), invalid, db, request = std::move(request)]() mutable {
+      auto handler = inspection_handler("channel", [&](Json, std::string timestamp) -> ObservationPayload {
+        if(!invalid.empty()) return ObservationRejected{"invalid_arguments", std::string(invalid)};
+        return endpoint(std::move(view), std::move(name), std::move(db), std::move(timestamp));
+      });
       return handler(request);
     };
   }};

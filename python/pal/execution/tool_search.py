@@ -56,7 +56,6 @@ class ExecutionDiscoveryCapabilityMixin:
             purpose="Invoke one indirect capability by its exact alias.",
             use_when="Invoke a known indirect alias with the arguments you judge appropriate.",
             do_not_use_when="For direct capabilities — they must be invoked directly and are rejected here.",
-            failure_next_steps="Follow the returned error and recovery affordance.",
         ),
         aliases=("call_tool",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinCapabilityCallInput,
@@ -92,11 +91,6 @@ class ExecutionDiscoveryCapabilityMixin:
                 "list domains. Review full candidate contracts against the task; invoke directly if suitable."
             ),
             do_not_use_when="When you already know a callable alias and its contract in context, or to repeat an unchanged search.",
-            failure_next_steps=(
-                "Follow the returned usage_hint (review suggestions, directory.tools, or available_domains). Use "
-                "man_tool for plausible directory entries and read_file on the snapshot if output is shortened. "
-                "Stop if reasonable checks still reveal no suitable tool and report uncertainty."
-            ),
             next_tool_hints=(
                 NextToolHint(
                     name="man_tool",
@@ -134,7 +128,6 @@ class ExecutionDiscoveryCapabilityMixin:
             purpose="Read the full capability contract for an execution capability by exact alias.",
             use_when="When the capability contract is absent, changed, or insufficient for correct arguments and execution semantics. Reuse a valid contract already in context; do not read it before every call.",
             do_not_use_when="Searching for capabilities by query (use search_tools). Browsing a domain directory (use search_tools with domain only).",
-            failure_next_steps="If alias not found, use search_tools to discover the correct alias.",
             next_tool_hints=(
                 NextToolHint(
                     name="call_tool",

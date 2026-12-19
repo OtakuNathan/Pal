@@ -265,7 +265,6 @@ def register_test_tool(runtime, tool) -> str:
                 purpose=str(tool.description),
                 use_when="running this focused runtime test",
                 do_not_use_when="outside this test",
-                failure_next_steps="inspect the returned tagged failure",
             ),
             execution=ToolExecutionSemantics(
                 lifecycle_access=LifecycleAccess.SHARED,
@@ -789,7 +788,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                     purpose="Ping the demo provider.",
                     use_when="Testing operation-family alias compilation.",
                     do_not_use_when="Outside this focused test.",
-                    failure_next_steps="Inspect the returned test failure.",
                 ),
                 execution=INDIRECT_NONE,
             )
@@ -885,17 +883,13 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("boom: RuntimeError: boom", result.text)
         self.assertNotIn("Traceback", result.text)
-        # The declared fallback now rides the typed recovery field, rendered
-        # once through the metadata channel — never concatenated into the
-        # body and never accompanied by a fabricated man_tool affordance.
         self.assertNotIn("Failure next steps:", result.text)
-        self.assertIn('"recovery":"inspect the returned tagged failure"', result.text)
+        self.assertNotIn('"recovery":', result.text)
         self.assertEqual(result.structured["kind"], "failed")
         self.assertEqual(result.structured["error_code"], "handler_exception")
-        self.assertEqual(
-            result.structured["recovery_hint"],
-            "inspect the returned tagged failure",
-        )
+        advice = result.structured["recovery_hint"]
+        self.assertTrue(advice)
+        self.assertEqual(result.text.count(advice), 1)
         self.assertEqual(result.structured["affordances"], [])
 
     def test_execution_tools_introspection_includes_description_and_schema(self) -> None:
@@ -1096,9 +1090,6 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             "use bunshin directly",
             "bunshin status tools",
             "read_checklist/upsert/check/clear",
-            'failure_next_steps="Read-only."',
-            'failure_next_steps="No external dependencies."',
-            'failure_next_steps="Correct invalid input."',
             "Read-only-ish",
         )
         for fragment in stale_fragments:
@@ -1109,20 +1100,17 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         from scripts.audit_tool_discovery import declared_tools
 
         failures: list[str] = []
-        non_actions = {"Read-only.", "No external dependencies.", "Correct invalid input.", "Read-only-ish."}
         tools = declared_tools()
         self.assertTrue(tools)
         self.assertIn("show_emotion", {tool.alias for tool in tools})
         for tool in tools:
             guidance = tool.guidance
             label = f"{tool.source}:{tool.line}:{tool.alias}"
-            for field in ("purpose", "use_when", "do_not_use_when", "failure_next_steps"):
+            for field in ("purpose", "use_when", "do_not_use_when"):
                 if not str(getattr(guidance, field) or "").strip():
                     failures.append(f"{label}: empty {field}")
             if len(guidance.purpose) > 240:
                 failures.append(f"{label}: purpose is {len(guidance.purpose)} characters")
-            if str(guidance.failure_next_steps or "").strip() in non_actions:
-                failures.append(f"{label}: non-actionable failure guidance")
         self.assertEqual(failures, [])
 
     def test_tool_input_ids_explain_where_the_exact_value_comes_from(self) -> None:
@@ -1391,13 +1379,9 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertNotIn("scope", memory_recall_properties)
             memory_write = generation.indirect_aliases["remember_memory"]
             memory_write_description = memory_write.compiled_description
-            # Failure-time reconciliation lives in the declared fallback and
-            # result-side recovery, not in the standing description.
             self.assertNotIn("recall_memory", memory_write_description)
-            self.assertIn("reconcile with recall_memory", memory_write.guidance.failure_next_steps)
             self.assertIn("If a corresponding record is already recalled, use update_memory", memory_write_description)
             self.assertIn("semantic duplicates are handled by dreaming", memory_write_description)
-            self.assertIn("fact:/case:", memory_write.guidance.failure_next_steps)
             memory_write_properties = memory_write.input_schema["properties"]
             self.assertIn("star", memory_write_properties)
             self.assertIn("task_id", memory_write_properties)

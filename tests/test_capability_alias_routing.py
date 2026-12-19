@@ -64,7 +64,6 @@ def echo_capability(
             purpose="Echo test input",
             use_when="testing exact alias routing",
             do_not_use_when="outside this test",
-            failure_next_steps="correct the alias or input",
         ),
         execution=ToolExecutionSemantics(
             lifecycle_access=LifecycleAccess.SHARED,
@@ -139,7 +138,6 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                     purpose="Ping without a declared alias.",
                     use_when="Testing missing alias validation.",
                     do_not_use_when="Outside this focused test.",
-                    failure_next_steps="Declare exactly one semantic alias.",
                 ),
                 execution=INDIRECT_NONE,
             )
@@ -163,7 +161,6 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                     purpose="Ping with multiple declared aliases.",
                     use_when="Testing multiple alias validation.",
                     do_not_use_when="Outside this focused test.",
-                    failure_next_steps="Declare exactly one semantic alias.",
                 ),
                 execution=INDIRECT_NONE,
             )
@@ -287,7 +284,6 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                     purpose="Echo through one named provider.",
                     use_when="Testing parameterized target routing.",
                     do_not_use_when="No provider name is known.",
-                    failure_next_steps="List provider names before retrying.",
                 ),
                 examples=({"value": "test"},),
             )

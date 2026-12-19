@@ -136,7 +136,6 @@ class McpManagerPluginProvider:
             purpose="Inspect MCP manager process health, server counts and tool projection state.",
             use_when="Diagnosing MCP system health — manager process, projection, server count.",
             do_not_use_when="Listing servers (use list_mcp_servers). Checking one server (use read_mcp_server).",
-            failure_next_steps="If the manager failed, reload the MCP plugin; manage_mcp_server only targets one configured server.",
         ), aliases=("inspect_mcp_state",))
     def show(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
@@ -154,7 +153,6 @@ class McpManagerPluginProvider:
             purpose="List configured MCP servers.",
             use_when='Discovering which MCP servers are configured and their attach status. An empty list means no servers are currently discovered. After adding or correcting server configuration, use rescan_mcp_servers.',
             do_not_use_when="Checking manager health (use inspect_mcp_state). Reading one server's details (use read_mcp_server).",
-            failure_next_steps="If empty, no MCP servers are currently discovered. Check MCP config files and use rescan_mcp_servers after configuration changes.",
         ), aliases=("list_mcp_servers",))
     def list_servers(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
@@ -171,7 +169,6 @@ class McpManagerPluginProvider:
             purpose="Inspect one MCP server's observed connection, configuration, quarantine/errors and tool/prompt discovery snapshot.",
             use_when="Diagnosing one configured server or inspecting its discovered tools and prompts. Reads observed state without starting the manager or probing a new connection.",
             do_not_use_when="Listing all servers (use list_mcp_servers). Manager health (use inspect_mcp_state).",
-            failure_next_steps="If server not found, verify with list_mcp_servers.",
         ),
         InputModel=McpPluginMcpManagerPluginProviderReadInput,
         aliases=("read_mcp_server",),
@@ -213,7 +210,6 @@ class McpManagerPluginProvider:
             purpose="Rescan MCP server configs and refresh the tool projection.",
             use_when="After adding or modifying MCP server configuration files.",
             do_not_use_when="Restarting the manager (use manage_plugin operation=reload with name='mcp'). Attaching one server (use manage_mcp_server operation=attach).",
-            failure_next_steps="Use inspect_mcp_state and list_mcp_servers to reconcile current manager and server state. Correct config syntax or projection errors before retrying.",
         ), aliases=("rescan_mcp_servers",), execution=INDIRECT_CONTROL)
     def rescan(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
@@ -235,7 +231,6 @@ class McpManagerPluginProvider:
             purpose="Attach or detach one configured MCP server and refresh its published tools.",
             use_when="Use operation=attach to connect one server, or operation=detach to disconnect it. This controls the current connection without changing configured enabled state; rescan can reconnect enabled servers. After correcting a quarantined server and reconciling prior writes, attach explicitly; rescan does not retry quarantined servers.",
             do_not_use_when="Controlling the whole MCP plugin (use manage_plugin). Discovering changed configuration (use rescan_mcp_servers). Attach preserves an already attached server; it is not a forced restart.",
-            failure_next_steps="Inspect list_mcp_servers and read_mcp_server to reconcile current state before retrying. Use the exact configured server name; rescan first after configuration changes.",
         ),
         InputModel=McpPluginMcpManagerPluginProviderManageServerInput,
         aliases=("manage_mcp_server",), execution=INDIRECT_CONTROL,

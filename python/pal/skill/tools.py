@@ -31,7 +31,10 @@ def _skill_failure(service: SkillService, action: str, exc: Exception) -> Capabi
         llm_text=_render_skill_tool_payload(service, f"Skill {action} failed", structured),
         effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED) if rejected else None,
         recovery_hint=("Inspect the skill record and its stored file before retrying; either may already have changed."
-                       if not rejected and action in {"commit", "update"} else ""),
+                       if not rejected and action in {"commit", "update"} else
+                       "Correct the reported skill input before trying again." if rejected else
+                       "Use inspect_skill_state to check for an existing candidate before preparing another one."
+                       if action == "assimilation" else "Check the skill state and the reported cause before continuing."),
     )
 
 

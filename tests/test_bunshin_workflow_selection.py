@@ -173,3 +173,118 @@ def test_concurrent_one_click_starts_create_one_task_and_one_workflow(service, m
     channel, launched = accepted[0]
     assert (task_id, workflow_id) == (launched["task_id"], launched["workflow_id"])
     assert service.repository.delivery_bindings.read_task_delivery(task_id)["current"]["channel_id"] == channel
+
+
+@pytest.mark.parametrize(("method", "params", "expected"), [
+    ("restart_execution", {"workflow_id": "private-missing", "reason": "retry"}, "workflow not found"),
+    ("start_workflow", {"role_endpoints": []}, "role_endpoints"),
+    ("start_workflow", {"goal": "review", "profile": "private-unknown", "delivery_binding": {"channel_id": "local"}},
+     "unknown bunshin profile"),
+    ("submit_human_decision", {"workflow_id": "private-missing", "decision": "edit"}, "edit_instruction"),
+])
+def test_manager_reports_only_public_pre_admission_failures(service, method, params, expected):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pal.bunshin.ipc import BunshinManagerRpcError
+    from pal.bunshin.manager import BunshinManager
+    from pal.bunshin.workflow_operations import apply_workflow_write
+    from pal.plugins_builtin.bunshin.native_tools import _confirmed_rejection
+
+    async def invoke(name, data):
+        if name == "start_workflow":
+            return service.start_workflow(data)
+        return apply_workflow_write(service, name, data)
+
+    manager = SimpleNamespace(_call_method=invoke, logger=None)
+    request = {"method": method, "params": {**params, "actor": "nathan", "source_channel": "local"}}
+    response = asyncio.run(BunshinManager._dispatch(manager, request))
+    error = response["error"]
+    rejection = _confirmed_rejection(BunshinManagerRpcError("private-rpc", kind=error["kind"], payload=error))
+    assert rejection is not None, error["kind"]
+    assert expected in rejection.llm_text
+    assert "private-" not in rejection.llm_text
+    assert rejection.effect_receipt.outcome.value == "not_started"
+    assert rejection.structured["retry"] == "correct_input"
+
+
+@pytest.mark.parametrize(("subject", "reason"), [
+    ("", "multiple TRIAGE_REQUIRED"),
+    ("private-subject", "no TRIAGE_REQUIRED item matches"),
+    ("phase:workflow", "ambiguous"),
+])
+def test_triage_selector_rejects_before_dispatch(service, monkeypatch, subject, reason):
+    from types import SimpleNamespace
+    from pal.bunshin.contracts import WorkflowRequestRejected
+
+    candidate = SimpleNamespace(aggregate_type=AggregateType.WORKFLOW, payload={})
+    monkeypatch.setattr(BunshinWorkflowService, "_triage_candidates", lambda *_: (candidate, candidate))
+    with pytest.raises(WorkflowRequestRejected, match=reason) as failure:
+        service.resolve_triage(workflow_id="private-id", actor="nathan", source_channel="local",
+                               subject=subject, resolution="ready")
+    assert "private-" not in str(failure.value)
+
+
+def _dispatch_write(manager, method, params):
+    """Exercise Manager dispatch and tool projection with only the socket replaced."""
+    import asyncio
+    from pal.bunshin.ipc import BunshinManagerRpcError
+    from pal.plugins_builtin.bunshin.native_tools import _submit_operation
+
+    class Client:
+        def request_sync(self, name, arguments):
+            response = asyncio.run(manager._dispatch({"method": name, "params": arguments}))
+            if response["ok"]:
+                return response["result"]
+            error = response["error"]
+            raise BunshinManagerRpcError("private-rpc", kind=error["kind"], payload=error)
+
+    return _submit_operation(Client(), method, params, "test")
+
+
+@pytest.mark.parametrize(("method", "params", "expected"), [
+    ("submit_external_product", {"target": "node", "node_run_id": "missing", "generation": 1,
+                                 "submission_id": "s"}, "unknown workflow or node"),
+    ("submit_external_product", {"target": "plan", "node_run_id": "missing", "generation": 1,
+                                 "submission_id": "s", "artifact_ref": {}}, "unknown workflow plan"),
+    ("answer_workflow_question", {"answer": "private-answer"}, "0 pending worker questions"),
+    ("submit_human_decision", {"decision": "accept"}, "no pending human decision"),
+    ("rebind_task_delivery", {"task_id": "missing", "binding": {"channel_id": "local", "channel_kind": "socket",
+                              "reply_target": {"session_id": "private-route"}}}, "no delivery binding"),
+])
+def test_manager_write_refusal_reaches_tool_without_private_diagnostics(tmp_path, method, params, expected):
+    from pal.bunshin.manager import BunshinManager
+
+    manager = BunshinManager(tmp_path)
+
+    result = _dispatch_write(manager, method, {
+        "actor": "nathan", "source_channel": "local", "workflow_id": "private-id", **params,
+    })
+    assert result.effect_receipt.outcome.value == "not_started", result.llm_text
+    assert result.structured["retry"] == "correct_input"
+    assert expected in result.llm_text
+    assert "private-" not in result.llm_text
+
+
+def test_rebind_replay_failure_preserves_committed_effect(service, monkeypatch):
+    from pal.bunshin.manager import BunshinManager
+
+    manager = BunshinManager(service.runtime_root)
+    store = manager.workflow_service.repository.delivery_bindings
+    origin = {"channel_id": "old", "channel_kind": "socket", "reply_target": {"session_id": "private-old"}}
+    store.bind_task_delivery(task_id="task", binding=origin)
+    destination = {**origin, "channel_id": "new", "reply_target": {"session_id": "private-new"}}
+
+    def replay(*args, **kwargs):
+        raise RuntimeError("private-replay-diagnostic")
+
+    monkeypatch.setattr(manager, "_replay_waiting_task_deliveries", replay)
+
+    result = _dispatch_write(manager, "rebind_task_delivery", {
+        "task_id": "task", "task": "Selection regression", "binding": destination,
+    })
+    assert store.read_task_delivery("task")["binding_version"] == 2
+    assert result.effect_receipt.outcome.value == "applied"
+    assert result.structured["retry"] == "reconcile_first"
+    assert "binding changed" in result.llm_text and "replay" in result.llm_text
+    assert "private-" not in str(result)

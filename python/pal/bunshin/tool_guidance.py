@@ -10,7 +10,6 @@ TOOL_GUIDANCE_FIELDS = (
     "purpose",
     "use_when",
     "do_not_use_when",
-    "failure_next_steps",
 )
 
 
@@ -57,11 +56,6 @@ BUNSHIN_SYSTEM_TOOL_GUIDANCE_OVERRIDES = MappingProxyType(
                     "or builds through head, tail, or grep merely to shorten output; result budgeting handles large output, "
                     "while those pipelines hide the command that is stalled."
                 ),
-                "failure_next_steps": (
-                    "For a trapped Git command, use a permitted read-only subcommand or stop. For an ordinary command "
-                    "failure, inspect stdout, stderr, and exit status, correct the command or environment, and then "
-                    "rerun only when safe."
-                ),
             }
         ),
         "op_lsp_status": MappingProxyType(
@@ -70,10 +64,6 @@ BUNSHIN_SYSTEM_TOOL_GUIDANCE_OVERRIDES = MappingProxyType(
                     "Check the Manager-prepared bound worktree when LSP readiness is unknown, relevant "
                     "configuration changed, or an LSP operation reported a readiness problem. Reuse a successful "
                     "preparation or recent LSP result that establishes readiness for the unchanged worktree."
-                ),
-                "failure_next_steps": (
-                    "If unavailable or unhealthy, continue with source inspection, focused "
-                    "builds, and tests; do not repair the Manager-owned LSP environment."
                 ),
             }
         ),

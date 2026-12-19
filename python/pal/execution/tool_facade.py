@@ -176,11 +176,6 @@ class ToolGuidance(StrictToolModel):
     # Reviewed user intent phrases, kept separate from the public capability
     # contract. Retrieval may suggest a contract; phrases never grant execution.
     search_intents: tuple[str, ...] = ()
-    # Host-side failure fallback declaration. Every tool declares it: it
-    # intentionally does not enter the default model description; execution
-    # offers it only when a real failure result carries no more specific
-    # handler guidance.
-    failure_next_steps: str
     next_tool_hints: tuple[NextToolHint, ...] = ()
 
     @field_validator("search_objects", "search_terms", "search_enum_fields",
@@ -193,7 +188,7 @@ class ToolGuidance(StrictToolModel):
 
     @model_validator(mode="after")
     def validate_guidance(self) -> "ToolGuidance":
-        for field_name in ("purpose", "use_when", "do_not_use_when", "failure_next_steps"):
+        for field_name in ("purpose", "use_when", "do_not_use_when"):
             if not str(getattr(self, field_name)).strip():
                 raise ValueError(f"tool guidance {field_name} must be non-empty")
         names = [hint.name for hint in self.next_tool_hints]

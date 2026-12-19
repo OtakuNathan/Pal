@@ -31,7 +31,6 @@ def _guidance(*, purpose: str, hints: tuple[NextToolHint, ...] = ()) -> ToolGuid
         purpose=purpose,
         use_when="the focused guidance test needs this capability",
         do_not_use_when="negative-only-token must not enter tool search",
-        failure_next_steps="failure-only-token must not enter tool search",
         next_tool_hints=hints,
     )
 

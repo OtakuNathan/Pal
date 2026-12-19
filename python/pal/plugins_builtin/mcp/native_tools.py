@@ -165,6 +165,7 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
         except (ValidationError, Unresolvable) as exc:
             return FacetToolOutcome(
                 False, render_invalid_arguments(record.alias, exc, record.input_schema),
+                model_metadata={"recovery": "Correct the reported arguments against the MCP tool schema."},
                 structured={"error": {"code": "invalid_arguments", "retry": "correct_input"}},
                 status="error", receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
             )
@@ -205,6 +206,7 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
         def change(args: dict[str, Any], ctx: dict[str, Any]) -> FacetToolOutcome:
             if ctx["batch_size"] != 1:
                 return FacetToolOutcome(False, "Run this catalogue change as a single call.", status="rejected",
+                                        model_metadata={"recovery": "Run this catalogue change as a single call."},
                                         receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT))
             outcome = handler(args, ctx)
             if outcome.receipt and outcome.receipt.kind != "rejected":

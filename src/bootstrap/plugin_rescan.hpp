@@ -71,13 +71,14 @@ struct Request {
 inline std::optional<Request> validate(ToolCallRequest req, NativeToolDone done) {
   auto& args = req.arguments;
   bool exclusive = req.position.valid() && req.position.count == 1;
-  if(!exclusive || !args.is_object() ||
-     (!args.empty() && (args.size() != 1 || !args.contains("mode") || (args["mode"] != "scan" && args["mode"] != "scan_and_attach_new_first_party")))) {
-    done(result(std::move(req.call_id),
-                {{"ok", false},
-                 {"error",
-                  {{"code", exclusive ? "invalid_arguments" : "invalid_route"},
-                   {"message", exclusive ? "Expected scan or scan_and_attach_new_first_party." : "Plugin rescan requires an exclusive call."}}}},
+  std::string_view diagnostic;
+  if(!exclusive) diagnostic = "Plugin rescan requires an exclusive call.";
+  else if(!args.is_object()) diagnostic = "arguments must be an object";
+  else if(!args.empty() && (args.size() != 1 || !args.contains("mode"))) diagnostic = "unexpected argument; accepted field: mode";
+  else if(args.contains("mode") && args["mode"] != "scan" && args["mode"] != "scan_and_attach_new_first_party")
+    diagnostic = "mode must be scan or scan_and_attach_new_first_party";
+  if(!diagnostic.empty()) {
+    done(result(std::move(req.call_id), {{"ok", false}, {"error", {{"code", exclusive ? "invalid_arguments" : "invalid_route"}, {"message", diagnostic}}}},
                 InvocationKind::rejected, ir::Effect::not_started));
     return {};
   }

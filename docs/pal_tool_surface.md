@@ -476,7 +476,7 @@ python scripts/audit_tool_discovery.py --output test-logs/tool-discovery-catalog
 ```
 
 This imports definition modules without starting Pal or invoking tools. The CSV
-includes purpose, use_when, do_not_use_when, failure_next_steps, search_intents and
+includes purpose, use_when, do_not_use_when, search_intents and
 next_tool_hints so the readable contract can be reviewed beside its search metadata.
 It keeps unconditional words in `effective_vocabulary`, query-dependent rules in
 `search_term_rules`, and ranking scope words in `search_scope_terms`. It

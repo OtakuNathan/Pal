@@ -27,7 +27,7 @@ from pal.bunshin.contract_protocol import (
     software_contract_projection,
     validate_contract_payload,
 )
-from pal.bunshin.contracts import ActionEnvelope, AggregateSnapshot, AggregateType, DispatchResult, SubmissionInvariantError
+from pal.bunshin.contracts import ActionEnvelope, AggregateSnapshot, AggregateType, DispatchResult, SubmissionInvariantError, WorkflowRequestRejected
 from pal.bunshin.machines import LIVENESS_REQUIRED_STATES
 from pal.bunshin.human_review import task_revision_review_markdown
 from pal.bunshin.input_binding import (
@@ -353,55 +353,58 @@ class BunshinWorkflowService:
         delivery_binding = dict(data.get("delivery_binding") or {})
         operation = str(data.get("operation") or "new_requirement").strip().lower()
         if operation not in ROUTER_OPERATIONS:
-            raise ValueError(f"unsupported artifact router operation: {operation}")
+            raise WorkflowRequestRejected("operation is not a supported workflow operation")
         execution_mode = str(data.get("execution_mode") or "planned")
         if execution_mode not in {"planned", "direct"}:
-            raise ValueError("execution_mode must be planned or direct")
+            raise WorkflowRequestRejected("execution_mode must be planned or direct")
         if execution_mode == "direct" and operation != "new_requirement":
-            raise ValueError("direct mode requires new_requirement")
+            raise WorkflowRequestRejected("execution_mode=direct requires operation=new_requirement")
         raw_goal = str(data.get("goal") or "")
         goal = raw_goal.strip()
         artifact_ref = _artifact_ref_mapping(data.get("artifact_ref"))
         requirements_ref = _artifact_ref_mapping(data.get("requirements_ref"))
         if operation == "new_requirement" and not goal:
-            raise ValueError("new_requirement workflow requires goal")
+            raise WorkflowRequestRejected("goal is required for operation=new_requirement")
         if operation != "new_requirement" and not artifact_ref:
-            raise ValueError(f"{operation} requires artifact_ref")
+            raise WorkflowRequestRejected(
+                "The selected operation requires artifact_ref. In start_bunshin_workflow, "
+                "pass the submitted artifact name in the artifact field."
+            )
         if data.get("task_spec_file") is not None:
             if operation != "new_requirement" or requirements_ref:
-                raise ValueError("task_spec_file requires new_requirement without an existing task ledger")
+                raise WorkflowRequestRejected("task_spec_file requires new_requirement without an existing task ledger")
             data["task_spec"] = snapshot_task_spec_file(data.pop("task_spec_file"), data.get("task_spec"))
 
         task_id = str(data.get("task_id") or "").strip()
         task_was_selected = bool(task_id)
         if task_id == "__PROACTIVE__" and not data.get("scheduled_run_id") and not replacing_workflow_id:
-            raise ValueError("scheduled Task execution is owned by Proactive")
+            raise WorkflowRequestRejected("scheduled Task execution is owned by Proactive")
         create_task = None
         if not task_id:
             if not delivery_binding:
-                raise ValueError(
+                raise WorkflowRequestRejected(
                     "one-click start_workflow requires delivery_binding"
                 )
             task_id, create_task = self._prepare_task_for_workflow(data)
         if create_task is None:
             task = self.repository.snapshots.read_snapshot(AggregateType.TASK, task_id)
             if task is None or task.state != "ACTIVE":
-                raise ValueError("start_workflow requires an active task_id")
+                raise WorkflowRequestRejected("start_workflow requires an active task_id")
             task_payload = task.payload
         else:
             task_payload = create_task.payload
         workflow_id = str(data.get("workflow_id") or f"wf_{uuid4().hex}").strip()
         if task_was_selected and data.get("workspace"):
-            raise ValueError("workflow workspace is owned by Task; update the Task instead")
+            raise WorkflowRequestRejected("workspace is owned by the selected Task; omit workspace or update the Task")
         if task_was_selected and data.get("profile"):
-            raise ValueError("workflow profile is owned by Task; create a new Task to change it")
+            raise WorkflowRequestRejected("profile is owned by the selected Task; omit profile or create a new Task")
         frozen_execution_source = None
         if replacing_workflow_id:
             frozen_execution_source = self._workflow_snapshot(replacing_workflow_id)
             if frozen_execution_source.payload.get("task_id") != task_id:
-                raise ValueError("execution restart belongs to another Task")
+                raise WorkflowRequestRejected("execution restart belongs to another Task")
             if data.get("role_endpoints"):
-                raise ValueError("execution restart reuses the original workflow role endpoints")
+                raise WorkflowRequestRejected("execution restart reuses the original workflow role endpoints")
             for field in ("scheduled_run_id", "scheduled_task_name", "scheduled_request_fingerprint",
                           "frozen_delivery_binding", "channel_delivery_requested", "discard_output"):
                 if field in frozen_execution_source.payload:
@@ -414,14 +417,14 @@ class BunshinWorkflowService:
         task_revision = dict(self.artifacts.read_json(task_revision_ref))
         memory_policy = str(data.get("memory_policy") or dict(task_revision.get("policies") or {}).get("memory_policy") or "enabled")
         if memory_policy not in {"enabled", "disabled"}:
-            raise ValueError("memory_policy must be enabled or disabled")
+            raise WorkflowRequestRejected("memory_policy must be enabled or disabled")
         workflow_name = str(
             task_revision.get("title") or goal or "Bunshin workflow"
         ).strip()
         workspace = _normalize_workspace(task_revision.get("workspace"))
         family_binding_ref = _artifact_ref_mapping((frozen_execution_source.payload if frozen_execution_source else task_payload).get("family_binding_ref"))
         if not family_binding_ref:
-            raise ValueError("Task has no pinned FamilyBindingArtifact")
+            raise WorkflowRequestRejected("Task has no pinned FamilyBindingArtifact")
         primary_profile_id = str(task_payload.get("primary_profile_id") or "").strip()
         if frozen_execution_source is None and operation == "new_requirement" and not artifact_ref and primary_profile_id:
             try:
@@ -445,7 +448,7 @@ class BunshinWorkflowService:
             ).to_dict()
         effective_binding = self.artifacts.read_json(family_binding_ref)
         if workspace.get("managed_git") and execution_mode != "direct":
-            raise ValueError("managed Git tasks require direct execution; planned artifact tasks retain their existing workspace adapter")
+            raise WorkflowRequestRejected("managed Git tasks require direct execution; planned artifact tasks retain their existing workspace adapter")
         delivery_policy = ("files" if execution_mode == "direct" and effective_binding.get("family_id") == "general"
                            else "git" if effective_binding.get("execution_adapter") == "software_git.v2" else "artifact")
         if frozen_execution_source is not None:
@@ -455,21 +458,21 @@ class BunshinWorkflowService:
         else:
             recipient = data.get("result_recipient")
             if recipient not in (None, "resident", "channel"):
-                raise ValueError("result_recipient must be resident or channel")
+                raise WorkflowRequestRejected("result_recipient must be resident or channel")
             if recipient == "resident" and delivery_policy != "files":
-                raise ValueError("resident-only result delivery requires General Direct")
+                raise WorkflowRequestRejected("resident-only result delivery requires General Direct")
             channel_delivery_requested = recipient == "channel" if recipient is not None else delivery_policy != "files"
         research_mode = ResearchMode(str(data.get("research_mode") or ResearchMode.LOCAL_ONLY))
         task_spec = data.get("task_spec")
         if task_spec is not None and (not isinstance(task_spec, Mapping) or not task_spec):
-            raise ValueError("task_spec must be a non-empty object")
+            raise WorkflowRequestRejected("task_spec must be a non-empty object")
         if operation != "new_requirement" and task_spec is not None:
-            raise ValueError("task_spec is only valid for new_requirement workflows")
+            raise WorkflowRequestRejected("task_spec is only valid for operation=new_requirement")
         if requirements_ref and task_spec is not None:
-            raise ValueError("task_spec cannot be combined with an existing task ledger")
+            raise WorkflowRequestRejected("task_spec cannot be combined with an existing task ledger")
         if operation == "new_requirement" and not requirements_ref:
             if not isinstance(task_spec, Mapping) or not task_spec:
-                raise ValueError("new_requirement workflow requires task_spec")
+                raise WorkflowRequestRejected("operation=new_requirement requires task_spec or task_spec_file without an existing task ledger")
             requirements_ref = self.task_ledger.publish(
                 title=str(data.get("title") or goal or "Task"),
                 task_spec=dict(task_spec),
@@ -618,14 +621,14 @@ class BunshinWorkflowService:
                 )
                 if match:
                     if unit.queries.has_nonterminal_workflows_for_task(match):
-                        raise ValueError("Task already has an active workflow or execution restart.")
-                    raise ValueError("A matching Task was created during workflow start. Retry with its Task title.")
+                        raise WorkflowRequestRejected("Task already has an active workflow or execution restart.")
+                    raise WorkflowRequestRejected("A matching Task was created during workflow start. Retry with its Task title.")
                 unit.transitions.dispatch_task_with_delivery(create_task, binding=delivery_binding)
             current_task = unit.snapshots.read_snapshot(AggregateType.TASK, task_id)
             if current_task is None or current_task.state != "ACTIVE":
-                raise ValueError("start_workflow requires an active task_id")
+                raise WorkflowRequestRejected("start_workflow requires an active task_id")
             if current_task.payload.get("task_revision_ref") != task_revision_ref:
-                raise ValueError("Task context changed during workflow start. Retry with its current context.")
+                raise WorkflowRequestRejected("Task context changed during workflow start. Retry with its current context.")
             if replacing_workflow_id:
                 source = unit.snapshots.read_snapshot(AggregateType.WORKFLOW, replacing_workflow_id)
                 if (
@@ -635,18 +638,18 @@ class BunshinWorkflowService:
                     or source.payload.get("owner") != actor
                     or source.workflow_id == workflow_id
                 ):
-                    raise ValueError("execution restart no longer owns this Task")
+                    raise WorkflowRequestRejected("execution restart no longer owns this Task")
             if unit.queries.has_nonterminal_workflows_for_task(
                 task_id, workflow_id=workflow_id, replacing_workflow_id=replacing_workflow_id,
             ):
-                raise ValueError(
+                raise WorkflowRequestRejected(
                     "Task already has an active workflow or execution restart. Use the Task title with "
                     "status or control tools instead of starting another."
                 )
             if recovered_workflow_id:
                 latest = unit.search.latest_task_workflow(actor_id=actor, task_id=task_id)
                 if not latest or latest["workflow_id"] != recovered_workflow_id or latest["workflow_state"] != "CANCELLED":
-                    raise ValueError("Task workflow changed during cancelled plan recovery")
+                    raise WorkflowRequestRejected("Task workflow changed during cancelled plan recovery")
             if unit.delivery_bindings.read_task_delivery(task_id) is None:
                 unit.delivery_bindings.bind_task_delivery(task_id=task_id, binding=delivery_binding)
             result = unit.transitions.dispatch(
@@ -704,7 +707,7 @@ class BunshinWorkflowService:
     ) -> tuple[str, dict[str, Any]]:
         task_id = str(data.get("task_id") or "").strip()
         if not task_id:
-            raise ValueError("restart_cancelled_plan requires the same Task")
+            raise WorkflowRequestRejected("restart_cancelled_plan requires the same Task")
         inherited_fields = ("goal", "constraints", "approved_evidence", "references", "skill_refs")
         if (
             (data.get("operation") or "new_requirement") != "new_requirement"
@@ -714,25 +717,25 @@ class BunshinWorkflowService:
             or data.get("task_spec") is not None
             or data.get("task_spec_file") is not None
         ):
-            raise ValueError("restart_cancelled_plan reuses the original workflow inputs; supply the Task only")
+            raise WorkflowRequestRejected("restart_cancelled_plan reuses the original workflow inputs; supply the Task only")
         latest = self.repository.search.latest_task_workflow(actor_id=actor, task_id=task_id)
         if not latest or latest["workflow_state"] != "CANCELLED":
-            raise ValueError("restart_cancelled_plan requires the Task's latest workflow to be cancelled")
+            raise WorkflowRequestRejected("restart_cancelled_plan requires the Task's latest workflow to be cancelled")
         source = self._workflow_snapshot(str(latest["workflow_id"]))
         if not self._is_unapproved_plan(source):
-            raise ValueError("restart_cancelled_plan requires a workflow cancelled before plan acceptance")
+            raise WorkflowRequestRejected("restart_cancelled_plan requires a workflow cancelled before plan acceptance")
         if data.get("workflow_id") == source.workflow_id:
-            raise ValueError("restart_cancelled_plan requires a new workflow identity")
+            raise WorkflowRequestRejected("restart_cancelled_plan requires a new workflow identity")
         original = workflow_request_from_snapshot(self, source)
         revision_id = str(source.payload.get("architecture_revision_id") or "")
         ledger = original.get("requirements_ref")
         if revision_id:
             revision = self.repository.snapshots.read_snapshot(AggregateType.ARCHITECTURE_REVISION, revision_id)
             if revision is None or revision.workflow_id != source.workflow_id or not revision.payload.get("requirements_ref"):
-                raise ValueError("cancelled architecture revision has no recoverable task ledger")
+                raise WorkflowRequestRejected("cancelled architecture revision has no recoverable task ledger")
             ledger = revision.payload["requirements_ref"]
         if not ledger:
-            raise ValueError("cancelled plan has no recoverable task ledger")
+            raise WorkflowRequestRejected("cancelled plan has no recoverable task ledger")
         return source.workflow_id, {
             **{name: original.get(name) for name in (*inherited_fields, "research_mode")},
             **({"role_endpoints": original["role_endpoints"]}
@@ -802,14 +805,17 @@ class BunshinWorkflowService:
 
     def _prepare_task_for_workflow(self, data: Mapping[str, Any]) -> tuple[str, ActionEnvelope | None]:
         goal = str(data.get("goal") or data.get("objective") or "").strip()
-        primary_profile = self.catalog.profile(str(data.get("profile") or "").strip())
+        profile = str(data.get("profile") or "").strip()
+        if not profile:
+            raise WorkflowRequestRejected("profile is required when no existing Task is selected")
+        primary_profile = self.catalog.profile(profile)
         primary_profile_id = primary_profile.canonical_profile_id
         workspace = _normalize_workspace(data.get("workspace"))
         title = str(data.get("title") or goal or "Bunshin workflow").strip()
         from pal.bunshin.managed_workspace import managed_workspace
         workspace = managed_workspace(self.runtime_root, workspace, title, primary_profile.profile_group)
         if not workspace:
-            raise ValueError("one-click start_workflow requires workspace when task_id is omitted")
+            raise WorkflowRequestRejected("workspace is required when no existing Task is selected")
         owner = str(data.get("actor") or "pal")
         selection = dict(owner=owner, profile_id=primary_profile_id, workspace_key=_workspace_key(workspace), objective=goal)
         match = self.repository.search.matching_workflow_task(**selection)
@@ -895,7 +901,7 @@ class BunshinWorkflowService:
             elif isinstance(content, bytes):
                 raw = content
             else:
-                raise ValueError("non-JSON artifact content must be text or bytes")
+                raise WorkflowRequestRejected("non-JSON artifact content must be text or bytes")
             ref = self.artifacts.put_bytes(
                 raw,
                 artifact_type=artifact_type,
@@ -926,7 +932,7 @@ class BunshinWorkflowService:
             workflow = self.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, record.workflow_id)
             if workflow is not None and workflow.payload.get("owner") == actor:
                 return record.workflow_id
-        raise ValueError("Unknown external product target")
+        raise WorkflowRequestRejected("Unknown external product target; check target and node_run_id against the waiting plan or node")
 
     def resolve_task_selector(self, *, selector: str, actor: str) -> str:
         query = str(selector or "").strip()
@@ -945,9 +951,8 @@ class BunshinWorkflowService:
         if len(selected) == 1:
             return str(selected[0]["task_id"])
         if not selected:
-            raise ValueError(f"No active Bunshin task matches {query!r}.")
-        names = ", ".join(sorted({str(item.get("title") or "untitled task") for item in selected}))
-        raise ValueError(f"Task name {query!r} is ambiguous. Matching tasks: {names}")
+            raise WorkflowRequestRejected("No active Bunshin task matches task; use search_bunshin_tasks to find its exact title")
+        raise WorkflowRequestRejected("Task name is ambiguous; use search_bunshin_tasks and supply the exact Task title")
 
     def resolve_task_workflow_selector(
         self,
@@ -975,10 +980,9 @@ class BunshinWorkflowService:
             if len(active_tasks) == 1:
                 task_id = str(active_tasks[0].get("task_id") or "")
             elif len(active_tasks) > 1:
-                raise ValueError("Multiple active Tasks exist; supply the Task title.")
+                raise WorkflowRequestRejected("Multiple active Tasks exist; supply the Task title.")
         if not task_id:
-            detail = f" matching {query!r}" if query else ""
-            raise ValueError(f"No active Bunshin Task{detail}.")
+            raise WorkflowRequestRejected("No active Bunshin Task was found; use search_bunshin_tasks to find its exact title")
 
         workflows = self.repository.search.task_workflow_candidates(
             actor_id=actor,
@@ -1006,7 +1010,7 @@ class BunshinWorkflowService:
             alias=str(name or "").strip(),
         )
         if record is None:
-            raise ValueError(f"No submitted artifact named {name!r} exists.")
+            raise WorkflowRequestRejected("No submitted artifact matches artifact; supply the exact submitted artifact name")
         return _artifact_ref_from_record(record).to_dict()
 
     def workflow_status(self, workflow_id: str, *, view: str = "status") -> dict[str, Any]:
@@ -1075,14 +1079,14 @@ class BunshinWorkflowService:
         normalized = str(command).strip().lower()
         action_types = {"pause": "REQUEST_PAUSE", "cancel": "REQUEST_CANCEL"}
         if normalized not in action_types:
-            raise ValueError("workflow control command must be pause or cancel")
+            raise WorkflowRequestRejected("workflow control command must be pause or cancel")
         coordinator = WorkflowCoordinator(self.repository)
         with self.repository.transaction() as connection:
             # The scheduler may advance a newly created workflow before this
             # write begins. Bind the expected version under the same writer.
             workflow = connection.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
             if workflow is None:
-                raise ValueError(f"workflow not found: {workflow_id}")
+                raise WorkflowRequestRejected("workflow not found; check the current Task with read_bunshin_task_status")
             result = connection.transitions.dispatch(
                 ActionEnvelope(
                     action_type=action_types[normalized],
@@ -1118,28 +1122,30 @@ class BunshinWorkflowService:
     ) -> dict[str, Any]:
         summary = str(reason or "").strip()
         if not summary:
-            raise ValueError("execution restart requires a non-empty reason")
-        workflow = self._workflow_snapshot(workflow_id)
+            raise WorkflowRequestRejected("reason must be nonblank to restart execution")
+        workflow = self._workflow_for_request(workflow_id)
         if "REQUEST_EXECUTION_RESTART" not in self.repository.transitions.legal_actions(
             AggregateType.WORKFLOW,
             workflow.state,
         ):
-            raise ValueError(
-                f"workflow cannot restart execution from state {workflow.state}"
-            )
+            raise WorkflowRequestRejected(f"workflow cannot restart execution from state {workflow.state}")
         if workflow.payload.get("execution_mode") == "direct":
             manifest_ref = dict(workflow.payload.get("direct_execution_ref") or {})
         else:
             revision = self._accepted_architecture_revision_for_restart(workflow)
             manifest_ref = dict(revision.payload.get("architecture_manifest_ref") or {})
+        if not manifest_ref:
+            raise WorkflowRequestRejected("workflow has no execution manifest to restart from")
         manifest = dict(self.artifacts.read_json(manifest_ref))
         requirements_ref = dict(manifest.get("requirements_ref") or {})
         if not requirements_ref:
-            raise ValueError("accepted architecture has no bound task ledger")
+            raise WorkflowRequestRejected("accepted architecture has no bound task ledger")
+        if not workflow.payload.get("request_ref"):
+            raise WorkflowRequestRejected("workflow has no request artifact to restart from")
         request = workflow_request_from_snapshot(self, workflow)
         task_id = str(workflow.payload.get("task_id") or request.get("task_id") or "")
         if not task_id:
-            raise ValueError("workflow has no Task binding")
+            raise WorkflowRequestRejected("workflow has no Task binding")
         restart_request = {
             "task_id": task_id,
             "architecture_manifest_ref": manifest_ref,
@@ -1183,7 +1189,7 @@ class BunshinWorkflowService:
         actor: str,
         source_channel: str,
     ) -> dict[str, Any]:
-        workflow = self._workflow_snapshot(workflow_id)
+        workflow = self._workflow_for_request(workflow_id)
         if workflow.state == "PAUSED":
             with self.repository.transaction() as connection:
                 result = (connection or self.repository).transitions.dispatch(
@@ -1235,10 +1241,10 @@ class BunshinWorkflowService:
     ) -> dict[str, Any]:
         summary = str(resolution or "").strip()
         if not summary:
-            raise ValueError("manual triage resolution requires a non-empty resolution summary")
+            raise WorkflowRequestRejected("resolution must be nonblank to resolve triage")
         candidates = self._triage_candidates(workflow_id)
         if not candidates:
-            raise ValueError("workflow has no TRIAGE_REQUIRED item that can be resolved")
+            raise WorkflowRequestRejected("workflow has no TRIAGE_REQUIRED item that can be resolved")
         selected = _select_triage_candidate(candidates, subject=subject)
         if (selected.aggregate_type == AggregateType.DAG_NODE_RUN
                 and selected.payload.get("execution_mode") == "direct"
@@ -1275,9 +1281,9 @@ class BunshinWorkflowService:
             request = workflow_request_from_snapshot(self, workflow)
             request_requirements_ref = dict(request.get("requirements_ref") or {})
             if not manifest_requirements_ref:
-                raise ValueError("imported architecture has no task-ledger binding")
+                raise WorkflowRequestRejected("imported architecture has no task-ledger binding")
             if request_requirements_ref != manifest_requirements_ref:
-                raise ValueError(
+                raise WorkflowRequestRejected(
                     "cannot recover architecture review: workflow and skeleton task ledgers differ"
                 )
             resolution_payload.update(
@@ -1499,12 +1505,12 @@ class BunshinWorkflowService:
         data = dict(request)
         decision = str(data.get("decision") or "").strip().lower()
         if decision not in {"accept", "edit", "reject"}:
-            raise ValueError("human decision must be accept, edit, or reject")
+            raise WorkflowRequestRejected("human decision must be accept, edit, or reject")
         if decision == "edit":
             if not str(data.get("edit_instruction") or "").strip():
-                raise ValueError("architecture edit requires edit_instruction")
+                raise WorkflowRequestRejected("architecture edit requires edit_instruction")
         elif data.get("edit_instruction"):
-            raise ValueError("edit_instruction is valid only for decision=edit")
+            raise WorkflowRequestRejected("edit_instruction is valid only for decision=edit")
         token = str(data.get("decision_token") or "")
         if not token:
             token = self.repository.human_decisions.reissue_human_decision_token(
@@ -1684,9 +1690,9 @@ class BunshinWorkflowService:
         }
 
     def archive_workflow(self, *, workflow_id: str, actor: str, reason: str = "") -> dict[str, Any]:
-        workflow = self._workflow_snapshot(workflow_id)
+        workflow = self._workflow_for_request(workflow_id)
         if workflow.state not in {"COMPLETED", "REJECTED", "CANCELLED"}:
-            raise ValueError("only terminal V2 workflows can be archived")
+            raise WorkflowRequestRejected("only terminal V2 workflows can be archived")
         already_archived = bool(workflow.payload.get("archived"))
         if not already_archived:
             workflow = self.repository.transitions.dispatch(
@@ -1705,6 +1711,13 @@ class BunshinWorkflowService:
         return {"status": "archived", "workflow_id": workflow_id, "state": workflow.state,
                 "archived": True, "already_archived": already_archived, "archive_scope": "workflow",
                 "task_state": task.state if task is not None else "unknown"}
+
+    def _workflow_for_request(self, workflow_id: str) -> AggregateSnapshot:
+        """Only for admission, before a command can have changed workflow state."""
+        workflow = self.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
+        if workflow is None:
+            raise WorkflowRequestRejected("workflow not found; check the current Task with read_bunshin_task_status")
+        return workflow
 
     def _workflow_snapshot(self, workflow_id: str) -> AggregateSnapshot:
         workflow = self.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
@@ -1754,8 +1767,8 @@ class BunshinWorkflowService:
         if len(accepted) == 1:
             return accepted[0]
         if not accepted:
-            raise ValueError("workflow has no accepted architecture to restart from")
-        raise ValueError(
+            raise WorkflowRequestRejected("workflow has no accepted architecture to restart from")
+        raise WorkflowRequestRejected(
             "workflow has several accepted architecture revisions and no unique active revision"
         )
 
@@ -1768,12 +1781,12 @@ class BunshinWorkflowService:
     ) -> None:
         record = self.repository.artifacts.read_artifact_record(str(artifact_ref.get("sha256") or ""))
         if record is None or not record.get("durable"):
-            raise ValueError("external artifact is not durable")
+            raise WorkflowRequestRejected("external artifact is not durable")
         if trusted_required and not bool(dict(record.get("metadata") or {}).get("trusted_internal_source")):
-            raise ValueError("execute_trusted requires an internally trusted artifact source")
+            raise WorkflowRequestRejected("execute_trusted requires an internally trusted artifact source")
         artifact_type = str(record.get("artifact_type") or "")
         if artifact_type != CONTRACT_ARTIFACT:
-            raise ValueError("external execution requires a ContractArtifact")
+            raise WorkflowRequestRejected("external execution requires a ContractArtifact")
         artifact = dict(
             self.artifacts.read_json(_artifact_ref_from_record(record))
         )
@@ -1790,7 +1803,7 @@ class BunshinWorkflowService:
             architecture_binding.get("specialization_id") or ""
         )
         if contract_schema != expected_schema:
-            raise ValueError(
+            raise WorkflowRequestRejected(
                 f"{binding.get('family_id')} requires architecture "
                 f"specialization {expected_schema}"
             )
@@ -1822,7 +1835,7 @@ class BunshinWorkflowService:
             str(requirements_ref.get("sha256") or "")
         )
         if requirements_record is None or not requirements_record.get("durable"):
-            raise ValueError(
+            raise WorkflowRequestRejected(
                 "ContractArtifact has no durable requirements_ref"
             )
         if (
@@ -1834,7 +1847,7 @@ class BunshinWorkflowService:
                 str(bundle_ref.get("sha256") or "")
             )
             if bundle_record is None or not bundle_record.get("durable"):
-                raise ValueError(
+                raise WorkflowRequestRejected(
                     "software ContractArtifact has no durable git_bundle_ref"
                 )
             projected = {
@@ -1855,7 +1868,7 @@ class BunshinWorkflowService:
             finally:
                 review_workspace.cleanup()
             if review.verdict != "PASS":
-                raise ValueError(
+                raise WorkflowRequestRejected(
                     "external software ContractArtifact failed mechanical "
                     "declaration validation"
                 )
@@ -1901,21 +1914,21 @@ def workflow_request_from_snapshot(
 
 def _validate_start_workflow_shape(data: Mapping[str, Any]) -> None:
     if "restart_cancelled_plan" in data and not isinstance(data["restart_cancelled_plan"], bool):
-        raise ValueError("restart_cancelled_plan must be a boolean")
+        raise WorkflowRequestRejected("restart_cancelled_plan must be a boolean")
     if "source_files" in data:
-        raise ValueError(
+        raise WorkflowRequestRejected(
             "source_files was removed; supply task_spec or one task_spec_file"
         )
     workspace = data.get("workspace")
     if workspace is not None and not isinstance(workspace, Mapping):
-        raise ValueError("workflow workspace must be an object")
+        raise WorkflowRequestRejected("workflow workspace must be an object")
     endpoints = data.get("role_endpoints")
     if endpoints is not None and (
         not isinstance(endpoints, Mapping)
         or any(not isinstance(role, str) or not isinstance(endpoint, str) or not endpoint.strip()
                for role, endpoint in endpoints.items())
     ):
-        raise ValueError("workflow role_endpoints must be an object mapping roles to non-empty LLM endpoint IDs")
+        raise WorkflowRequestRejected("workflow role_endpoints must be an object mapping roles to non-empty LLM endpoint IDs")
     for field_name in (
         "constraints",
         "approved_evidence",
@@ -1924,22 +1937,22 @@ def _validate_start_workflow_shape(data: Mapping[str, Any]) -> None:
     ):
         value = data.get(field_name)
         if value is not None and not isinstance(value, (list, tuple)):
-            raise ValueError(f"workflow {field_name} must be an array")
+            raise WorkflowRequestRejected(f"workflow {field_name} must be an array")
     forbidden = {"sections", "requirements", "strengths", "requirement_files"}.intersection(data)
     if forbidden:
-        raise ValueError(
+        raise WorkflowRequestRejected(
             "V2 workflow input no longer accepts normalized Requirements fields: "
             + ", ".join(sorted(forbidden))
         )
     delivery_binding = data.get("delivery_binding")
     if delivery_binding is not None and not isinstance(delivery_binding, Mapping):
-        raise ValueError("workflow delivery_binding must be an object")
+        raise WorkflowRequestRejected("workflow delivery_binding must be an object")
     task_spec = data.get("task_spec")
     if task_spec is not None and not isinstance(task_spec, Mapping):
-        raise ValueError("workflow task_spec must be an object")
+        raise WorkflowRequestRejected("workflow task_spec must be an object")
     task_spec_file = data.get("task_spec_file")
     if task_spec_file is not None and (not isinstance(task_spec_file, str) or not task_spec_file.strip()):
-        raise ValueError("workflow task_spec_file must be a non-empty path string")
+        raise WorkflowRequestRejected("workflow task_spec_file must be a non-empty path string")
 
 
 
@@ -2038,10 +2051,8 @@ def _select_triage_candidate(
     if not query:
         if len(candidates) == 1:
             return candidates[0]
-        names = ", ".join(_triage_subject(item) for item in candidates)
-        raise ValueError(
-            "multiple TRIAGE_REQUIRED items exist; select one with subject. "
-            f"Available subjects: {names}"
+        raise WorkflowRequestRejected(
+            "multiple TRIAGE_REQUIRED items exist; use read_bunshin_task_status and supply the exact subject"
         )
     exact = tuple(
         item
@@ -2051,15 +2062,11 @@ def _select_triage_candidate(
     if len(exact) == 1:
         return exact[0]
     if len(exact) > 1:
-        kinds = ", ".join(
-            sorted(item.aggregate_type.value.replace("_", " ") for item in exact)
+        raise WorkflowRequestRejected(
+            "triage subject is ambiguous; inspect the TRIAGE_REQUIRED items before retrying"
         )
-        raise ValueError(
-            f"triage subject {subject!r} is ambiguous across: {kinds}"
-        )
-    names = ", ".join(_triage_subject(item) for item in candidates)
-    raise ValueError(
-        f"no TRIAGE_REQUIRED item matches subject {subject!r}. Available subjects: {names}"
+    raise WorkflowRequestRejected(
+        "no TRIAGE_REQUIRED item matches subject; use the exact subject from read_bunshin_task_status"
     )
 
 

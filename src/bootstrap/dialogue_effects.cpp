@@ -244,6 +244,16 @@ class DialogueTextEffects::Impl {
     void admitted(std::string id) noexcept override { admissions.push_back(std::move(id)); }
     RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key)
         : owner(std::move(access)), ticket(point), prefix(std::move(key)) {}
+    bool observe(std::string body) noexcept override {
+      auto now = dialogue_timestamp();
+      if(!now || body.empty()) return false;
+      auto outcome = owner->clarify(ticket, {{prefix + "observation", std::move(body), *now, true}}, *now);
+      if(auto* error = std::get_if<DialogueFault>(&outcome)) {
+        evidence.emplace(std::move(*error));
+        return false;
+      }
+      return std::get<DialogueClarified>(outcome).changed;
+    }
     bool publish(std::vector<std::string> messages) noexcept override {
       auto now = dialogue_timestamp();
       if(!now || messages.empty() || messages.size() > 64) {

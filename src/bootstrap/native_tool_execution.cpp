@@ -216,21 +216,9 @@ SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars, std::string
   if(!finished.failure.ok()) return failed(finished.failure);
 
   std::string hint = "\n[spilled snapshot_id=\"" + id + "\" total_bytes=" + std::to_string(text.size()) + "; call read_result_snapshot to inspect]";
-  static constexpr std::string_view marker = "\n...[truncated by native execution]...\n";
-  auto spill = execution::spill({text.size(), max_chars, max_chars, hint.size(), marker.size(), {}});
-  std::string preview;
-  if(spill.preview.code == execution::OutputCode::ok && spill.preview.kind == execution::PreviewKind::edges && spill.preview.count == 2) {
-    auto const& s0 = spill.preview.segments[0];
-    auto const& s1 = spill.preview.segments[1];
-    preview.append(text, 0, utf8::prefix_end(text, s0.end));
-    preview.append(marker);
-    preview.append(text, utf8::suffix_begin(text, s1.begin), std::string::npos);
-    preview.append(hint);
-  } else {
-    auto keep = max_chars > hint.size() ? max_chars - hint.size() : 0;
-    if(keep > 0) preview.append(text, 0, utf8::prefix_end(text, keep));
-    preview.append(hint);
-  }
+  // The read receipt is always visible and consumes none of the preview budget.
+  auto preview = clamp_inline_text(std::move(text), max_chars);
+  preview.append(hint);
   return {std::move(preview), std::move(finished.value)};
 }
 
@@ -290,6 +278,16 @@ std::string_view effect_label(ir::Effect value) {
   return "unknown";
 }
 
+std::string_view failure_instruction(ir::Effect effect, execution::Retry retry) noexcept {
+  using Retry = execution::Retry;
+  if(effect == ir::Effect::applied) return "Do not repeat the change. Inspect the affected state to recover the result.";
+  if(retry == Retry::do_not_retry) return "Stop here and report the blocker. Do not retry this operation.";
+  if(effect == ir::Effect::unknown || retry == Retry::reconcile_first)
+    return "Check the operation's actual state before retrying. If it cannot be verified, stop and ask the user.";
+  if(retry == Retry::correct_input) return "Check the tool contract and correct the reported input before retrying.";
+  return "Check the reported condition first. Retry only once it has cleared.";
+}
+
 void append_model_metadata(ToolCallResult& out, std::string const& metadata_json = {}) {
   const auto& receipt = out.receipt;
   const bool failure = !out.result.value.ok && receipt.has_value();
@@ -304,17 +302,41 @@ void append_model_metadata(ToolCallResult& out, std::string const& metadata_json
     metadata["effect"] = effect_label(receipt->effect);
     if(receipt->retry) metadata["retry"] = retry_label(*receipt->retry);
   }
-  for(auto key : {"error", "recovery"}) {
-    auto item = metadata.find(key);
-    if(item != metadata.end() && item->is_string()) {
-      auto const& text = item->get_ref<std::string const&>();
-      if(out.result.value.content.find(text) != std::string::npos) metadata.erase(item);
+  // Project public failure prose after clipping, outside the business output budget.
+  if(!out.stagnation_text) out.stagnation_text = out.result.value.content;
+  auto& content = out.result.value.content;
+  if(failure) {
+    auto append = [&](std::string_view text) {
+      if(!text.empty() && content.find(text) == std::string::npos) {
+        if(!content.empty()) content.push_back('\n');
+        content.append(text);
+      }
+    };
+    bool instructed = false;
+    if(out.failure_advice) {
+      metadata["error_code"] = std::move(out.failure_advice->code);
+      metadata["recovery"] = std::move(out.failure_advice->instruction);
+      out.failure_advice.reset();
     }
+    for(auto key : {"error", "recovery"}) {
+      auto item = metadata.find(key);
+      if(item == metadata.end()) continue;
+      if(item->is_string()) {
+        auto const& text = item->get_ref<std::string const&>();
+        if(text.find_first_not_of(" \r\n\t") != std::string::npos) {
+          append(text);
+          if(std::string_view(key) == "recovery") instructed = true;
+        }
+      }
+      metadata.erase(item);
+    }
+    auto actions = metadata.find("affordances");
+    if(!instructed && (actions == metadata.end() || !actions->is_array() || actions->empty()))
+      append(failure_instruction(receipt->effect, receipt->retry.value_or(execution::Retry::do_not_retry)));
   }
   if(metadata.empty()) return;
-  // Keep the repeat detector on the same bounded business text it saw before.
-  if(!out.stagnation_text) out.stagnation_text = out.result.value.content;
   out.result.value.content += "\n\nTool result metadata: " + metadata.dump();
+  if(out.success_hint) out.success_hint->metadata_suffix = true;
 }
 
 std::string snapshot_io_reason(std::string_view operation, int error) {
@@ -324,16 +346,22 @@ std::string snapshot_io_reason(std::string_view operation, int error) {
 ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, std::string message, std::string retry = "correct_input",
                                  std::string provider_id = "native.execution") {
   using Retry = execution::Retry;
+  if(retry == "correct_input" && (code == "unavailable" || code == "catalog_error" || code == "invalid_contract")) retry = "do_not_retry";
   const auto directive = retry == "correct_input"     ? Retry::correct_input
                          : retry == "safe"            ? Retry::safe
                          : retry == "reconcile_first" ? Retry::reconcile_first
                                                       : Retry::do_not_retry;
+  const auto advice = code == "unknown_tool" || code == "unknown_alias" ? "Use search_tools to find a currently available alias."
+                      : retry == "inspect_storage"                      ? "Ask the user to check the named subsystem before continuing."
+                                                                        : failure_instruction(ir::Effect::none, directive);
+  message += " ";
+  message += advice;
   ir::Json body = {{"ok", false}, {"error", {{"code", code}, {"message", message}, {"retry", retry_label(directive)}}}};
-  if(retry == "inspect_storage") body["error"]["recovery"] = "Inspect the named subsystem before retrying.";
   ToolCallResult out;
   out.result.value.call_id = req.call_id;
   out.result.value.name = req.tool_name;
-  const bool rejected = code == "invalid_arguments" || code == "invalid_route" || code == "unknown_tool" || code == "unknown_alias";
+  const bool rejected = code == "missing_execution_context" || code == "invalid_arguments" || code == "invalid_snapshot_id" || code == "invalid_route" ||
+                        code == "unknown_tool" || code == "unknown_alias";
   out.receipt =
       InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : ir::Effect::none, directive};
   body["error"]["effect"] = effect_label(out.receipt->effect);
@@ -655,6 +683,7 @@ struct NativeToolExecutionHost::Impl {
     TransformPolicy policy;
   };
   std::unordered_map<std::string, TransformBinding> transform_routes_;
+  std::unordered_map<std::string, std::string> success_hints_;
 
   struct DeferredResult {
     uv_timer_t handle{};
@@ -746,6 +775,7 @@ struct NativeToolExecutionHost::Impl {
     InvocationPin admission;
     FacetWorkJob(FacetAccess state, std::uint64_t generation) : admission(std::move(state), generation) {}
     ToolFacetInvokeRequest invoke_req;
+    std::optional<history::ToolSuccessHint> success_hint;
     std::optional<TransformPolicy> transform_policy;
     std::optional<recall_tool::Work> recall;
     std::optional<mutation_tool::Work> mutation;
@@ -1019,7 +1049,8 @@ struct NativeToolExecutionHost::Impl {
       }
       result["directory"] = {{"domain", query.domain}, {"total_count", directory.size()}, {"tools", std::move(directory)}};
       hint = raw_query.empty() ? "Domain directory requested." : "Directory entries are navigation only. No positive query evidence.";
-      hint += " Use man_tool for a plausible alias or query this domain. Read omitted snapshot content with read_file.";
+      hint +=
+          " Use man_tool for a plausible alias or query this domain. For a spilled snapshot_id use read_result_snapshot. Use read_file only for a file path.";
     } else if(!total && !plan.suggestions.empty()) {
       hint =
           query.domain.empty()
@@ -1081,12 +1112,14 @@ struct NativeToolExecutionHost::Impl {
   }
 
   ToolCallOutcome handle_read_snapshot(ToolCallRequest const& req) const {
-    if(snapshot_root_.empty()) return make_error_result(req, "unavailable", "result snapshot storage unavailable");
-    if(!req.arguments.is_object() || !req.arguments.contains("snapshot_id") || !req.arguments["snapshot_id"].is_string()) {
-      return make_error_result(req, "invalid_arguments", "read_result_snapshot requires string argument 'snapshot_id'");
-    }
+    auto invalid = [&](std::string detail) { return make_error_result(req, "invalid_arguments", "read_result_snapshot: " + std::move(detail)); };
+    for(auto const& [key, value] : req.arguments.items())
+      if(key != "snapshot_id" && key != "offset" && key != "limit") return invalid("unexpected argument; accepted fields: snapshot_id, offset, limit");
+    if(!req.arguments.contains("snapshot_id")) return invalid("snapshot_id is required");
+    if(!req.arguments["snapshot_id"].is_string()) return invalid("snapshot_id must be a string");
     auto id = trim_whitespace(req.arguments["snapshot_id"].get<std::string>());
-    if(!valid_snapshot_id(id)) return make_error_result(req, "invalid_snapshot_id", "invalid snapshot_id");
+    if(!valid_snapshot_id(id))
+      return make_error_result(req, "invalid_snapshot_id", "read_result_snapshot: snapshot_id must be 1..96 ASCII letters, digits, hyphens or underscores");
     std::size_t offset = 0;
     std::size_t limit = 4096;
     auto read_integer = [&](char const* key, std::uint64_t maximum, std::size_t& target, bool positive) {
@@ -1104,8 +1137,10 @@ struct NativeToolExecutionHost::Impl {
       target = static_cast<std::size_t>(value);
       return true;
     };
-    if(!read_integer("offset", std::numeric_limits<std::size_t>::max(), offset, false) || !read_integer("limit", 32768, limit, true))
-      return make_error_result(req, "invalid_arguments", "snapshot offset must be nonnegative and limit must be 1..32768");
+    if(!read_integer("offset", std::numeric_limits<std::size_t>::max(), offset, false))
+      return invalid("offset must be a nonnegative integer within the native size range");
+    if(!read_integer("limit", 32768, limit, true)) return invalid("limit must be an integer from 1 to 32768");
+    if(snapshot_root_.empty()) return make_error_result(req, "unavailable", "result snapshot storage unavailable", "inspect_storage");
     auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
     int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if(fd < 0 && errno != ENOENT) return make_error_result(req, "io_error", snapshot_io_reason("open", errno), "inspect_storage");
@@ -1190,8 +1225,9 @@ struct NativeToolExecutionHost::Impl {
     }
     if(bind_mutation_ && std::ranges::find(mutation_aliases_, alias) != mutation_aliases_.end()) {
       if(req.call_id.empty() || req.turn_id.empty())
-        return schedule_deferred(std::move(finish),
-                                 make_error_result(req, "invalid_arguments", alias + ": missing turn or call identifier", "correct_input", "builtin:memory"));
+        return schedule_deferred(std::move(finish), make_error_result(req, "missing_execution_context",
+                                                                      alias + ": the runtime did not supply a turn or call identifier. No write started.",
+                                                                      "do_not_retry", "builtin:memory"));
       auto prepared = mutation_tool::prepare(alias, std::move(req.arguments), req.turn_id + ":" + req.call_id + ":" + canonical);
       if(auto* error = std::get_if<mutation_tool::InvalidArguments>(&prepared))
         return schedule_deferred(std::move(finish),
@@ -1220,6 +1256,9 @@ struct NativeToolExecutionHost::Impl {
     if(management) job->management.emplace(std::move(*management));
     job->recall = std::move(recall);
     job->mutation = std::move(mutation);
+    // Own the cold-rendered body across reload. The history publication
+    // alone decides eligibility, including other calls in this same batch.
+    if(auto it = success_hints_.find(alias); it != success_hints_.end()) job->success_hint.emplace(history::ToolSuccessHint{alias, it->second});
     auto route = transform_routes_.find(alias);
     if(route != transform_routes_.end() && route->second.canonical == canonical && mode == "indirect") job->transform_policy = route->second.policy;
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
@@ -1290,6 +1329,7 @@ struct NativeToolExecutionHost::Impl {
          if(reply.receipt && !reply.receipt->valid(reply.ok)) { return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool receipt"}); }
          ToolCallResult out;
          out.receipt = reply.receipt;
+         if(!reply.ok && !out.receipt) out.receipt = InvocationReceipt{InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first};
          if(out.receipt) out.result.value.effect = out.receipt->effect;
          out.result.value.call_id = original.call_id;
          out.result.value.name = original.tool_name;
@@ -1314,7 +1354,7 @@ struct NativeToolExecutionHost::Impl {
          out.finalization_required = reply.finalization_required;
          out.stagnation_structured_json = std::move(reply.stagnation_structured_json);
          out.stagnation_text = std::move(reply.stagnation_text);
-         out.success_hint = std::move(reply.success_hint);
+         if(reply.ok) out.success_hint = self->success_hint ? std::move(self->success_hint) : std::move(reply.success_hint);
          out.contexts = std::move(reply.contexts);
          attach_spill(out, std::move(spilled.capture));
          if(reply.delivery_token && !reply.delivery_token->empty()) {
@@ -1397,6 +1437,10 @@ struct NativeToolExecutionHost::Impl {
     ToolCallOutcome deliver(ToolCallOutcome result) {
       if(auto* ok = std::get_if<ToolCallResult>(&result)) {
         ok->result.value.name = std::move(outer);
+        if(!ok->result.value.ok && !ok->receipt) {
+          ok->receipt = InvocationReceipt{InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first};
+          ok->result.value.effect = ir::Effect::unknown;
+        }
         auto spilled = spill_or_clamp(std::move(ok->result.value.content), limit, root);
         ok->result.value.content = std::move(spilled.text);
         attach_spill(*ok, std::move(spilled.capture));
@@ -1491,9 +1535,15 @@ struct NativeToolExecutionHost::Impl {
         if(resident_management_ && alias == "manage_plugin") {
           if(!management || canonical.canonical != "op_plugin_mgmt_manage" || !req.position.valid() || req.position.count != 1)
             return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "Plugin management requires an exclusive call."));
-          if(inner_args.size() != 2 || !inner_args.contains("name") || !inner_args["name"].is_string() || !inner_args.contains("operation") ||
-             !inner_args["operation"].is_string())
-            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "Expected exact plugin name and operation."));
+          auto invalid = [&](std::string detail) {
+            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "manage_plugin: " + std::move(detail)));
+          };
+          if(!inner_args.contains("name")) return invalid("name is required");
+          if(!inner_args["name"].is_string() || trim_whitespace(inner_args["name"].get_ref<std::string const&>()).empty())
+            return invalid("name must be a nonblank string");
+          if(!inner_args.contains("operation")) return invalid("operation is required");
+          if(!inner_args["operation"].is_string()) return invalid("operation must be a string");
+          if(inner_args.size() != 2) return invalid("unexpected argument; accepted fields: name, operation");
           auto name = inner_args["name"].get<std::string>();
           auto op = inner_args["operation"].get<std::string>();
           ToolPluginAction action;
@@ -1502,35 +1552,45 @@ struct NativeToolExecutionHost::Impl {
           else if(op == "enable") action = ToolPluginAction::enable;
           else if(op == "disable") action = ToolPluginAction::disable;
           else if(op == "reload") action = ToolPluginAction::reload;
-          else return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "Unsupported plugin operation."));
+          else return invalid("operation must be attach, detach, enable, disable or reload");
           if(!(*management)->manages(name))
             return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "No independently manageable tool plugin with this name."));
-          return defer(
-              [port = std::move(*management), req = std::move(req), finish = std::move(finish), name = std::move(name), op = std::move(op), action]() mutable {
-                auto code = port->begin(name, action, [name, op, req, finish](ToolPluginReceipt receipt) {
-                  ir::Json result = {{"plugin_id", name},
-                                     {"operation", op},
-                                     {"status", receipt.ok ? "ok" : "error"},
-                                     {"attached", receipt.attached},
-                                     {"enabled", receipt.enabled},
-                                     {"preference_unknown", receipt.preference_unknown},
-                                     {"logical_unload_committed", receipt.logical_unload_committed},
-                                     {"generation", receipt.generation}};
-                  auto out = receipt.ok ? make_ok_result(req, result, "builtin:plugins")
-                                        : make_error_result(req, "plugin_management_failed", receipt.diagnostic, "reconcile_first", "builtin:plugins");
-                  if(receipt.reconciliation_only) result["reconciliation_only"] = true;
-                  if(!receipt.ok) {
-                    out.receipt->retry = execution::Retry::reconcile_first;
-                    result["reason"] = receipt.diagnostic;
-                    out.result.structured_json = result.dump();
-                    out.result.value.content = *out.result.structured_json;
-                  }
-                  if(receipt.changed) out.result.value.effect = out.receipt->effect = ir::Effect::applied;
-                  else if(receipt.preference_unknown && !receipt.reconciliation_only) out.result.value.effect = out.receipt->effect = ir::Effect::unknown;
-                  finish(std::move(out));
-                });
-                if(code != Enqueue::queued) finish(make_error_result(req, "unavailable", "Plugin management is busy."));
-              });
+          return defer([port = std::move(*management), req = std::move(req), finish = std::move(finish), name = std::move(name), op = std::move(op),
+                        action]() mutable {
+            auto code = port->begin(name, action, [name, op, req, finish](ToolPluginReceipt receipt) {
+              ir::Json result = {{"plugin_id", name},
+                                 {"operation", op},
+                                 {"status", receipt.ok ? "ok" : "error"},
+                                 {"attached", receipt.attached},
+                                 {"enabled", receipt.enabled},
+                                 {"preference_unknown", receipt.preference_unknown},
+                                 {"logical_unload_committed", receipt.logical_unload_committed},
+                                 {"generation", receipt.generation}};
+              auto out = receipt.ok ? make_ok_result(req, result, "builtin:plugins")
+                                    : make_error_result(req, "plugin_management_failed", receipt.diagnostic, "reconcile_first", "builtin:plugins");
+              if(receipt.reconciliation_only) result["reconciliation_only"] = true;
+              if(!receipt.ok) {
+                out.receipt->retry = execution::Retry::reconcile_first;
+                result["reason"] = receipt.diagnostic;
+                out.result.structured_json = result.dump();
+                out.result.value.content = *out.result.structured_json;
+              }
+              if(receipt.changed) out.result.value.effect = out.receipt->effect = ir::Effect::applied;
+              else if(receipt.preference_unknown && !receipt.reconciliation_only) out.result.value.effect = out.receipt->effect = ir::Effect::unknown;
+              if(!receipt.ok) {
+                out.failure_advice = ToolCallResult::FailureAdvice{
+                    "plugin_management_failed",
+                    receipt.logical_unload_committed
+                        ? "Logical unload already committed. Check the saved enablement and current attachment before any further change. Do not repeat the unload."
+                    : receipt.preference_unknown ? "Verify saved enablement and current attachment before retrying. The saved preference is unconfirmed."
+                                                 : "Check the reported attachment and enablement, then resolve the reported blocker before retrying."};
+                append_model_metadata(out);
+              }
+              finish(std::move(out));
+            });
+            if(code == Enqueue::full) finish(make_error_result(req, "unavailable", "Plugin management is busy.", "safe"));
+            else if(code != Enqueue::queued) finish(make_error_result(req, "unavailable", "Plugin management did not accept the operation."));
+          });
         }
         if(auto found = native_handlers_.find(alias); found != native_handlers_.end()) {
           auto outer = std::move(req.tool_name);
@@ -1730,6 +1790,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   if(!merged.generation || merged.dispatch.generation != merged.generation || merged.catalog.generation != merged.generation ||
      (merged.search_rank && merged.search_rank->generation != merged.generation))
     return ToolHostError{ToolHostCode::invalid_manifest, "inconsistent tool facet generation"};
+  impl->success_hints_ = std::move(merged.success_hints);
   for(auto& route : merged.transform_routes) {
     if(!std::ranges::any_of(merged.dispatch.aliases,
                             [&](auto const& entry) {

@@ -30,11 +30,6 @@ write_action = capability_action(
             "Not for current runtime state or external facts. "
             "Do not invent mem_ref values. Canonical conflicts require explicit update."
         ),
-        failure_next_steps=(
-            "Use summary for prompt-ready text and search_text for retrieval; mem_ref prefixes (fact:/case:) are "
-            "part of the ref. If creation may have succeeded, reconcile with recall_memory using the candidate "
-            "text before retrying so a duplicate record is not created."
-        ),
     ),
     metadata={"omit_family_in_canonical": True, "native_function": True},
     InputModel=MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
@@ -61,7 +56,6 @@ update_action = capability_action(
             "Not for new memories (use remember_memory). "
             "Do not invent or shorten mem_ref values."
         ),
-        failure_next_steps="Correct invalid input and copy mem_ref exactly from recall_memory. If the update outcome is uncertain, use recall_memory with that exact mem_ref and reconcile its current content before following any retry affordance.",
     ),
     metadata={"omit_family_in_canonical": True, "native_function": True},
     InputModel=MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
@@ -85,7 +79,6 @@ delete_action = capability_action(
         do_not_use_when=(
             "Do not invent or shorten mem_ref values."
         ),
-        failure_next_steps="Correct invalid input and copy mem_ref exactly from recall_memory. If deletion may have succeeded, reconcile with recall_memory(mem_ref=<exact returned ref>) before following any retry affordance; do not issue a blind duplicate delete.",
     ),
     metadata={"omit_family_in_canonical": True, "native_function": True},
     InputModel=MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,

@@ -91,7 +91,7 @@ def mount_search(runtime, alias='manage_browser_tabs', **guidance):
         InputModel=MultiplexInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
         examples=({"operation": "list"},),
         guidance=ToolGuidance(purpose='Tabs', use_when='Requested', do_not_use_when='Other',
-                              failure_next_steps='Inspect the failure before retrying.', **guidance))
+                              **guidance))
 
 
 def search(runtime, query):
@@ -357,7 +357,6 @@ def test_workflow_operation_enums_reach_real_registry(runtime, tmp_path):
 def test_selected_enum_reference_is_resolved_without_indexing_other_enums():
     from pal.execution.discovery_terms import discovery_vocabulary
     guidance = ToolGuidance(purpose='Operate', use_when='Requested', do_not_use_when='Other',
-        failure_next_steps="Inspect the failure before retrying.",
         search_enum_fields=('operation',))
     schema = {'properties': {'operation': {'$ref': '#/$defs/Operation'},
                               'format': {'enum': ['json']}},

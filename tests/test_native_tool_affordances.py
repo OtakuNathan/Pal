@@ -144,3 +144,178 @@ def test_model_metadata_carries_partial_edit_facts_and_excludes_private_fields()
                             "Read the failed range; do not repeat the applied edit.")
     assert meta == {"details": {"applied_edit_indices": [0], "failed_edits": failed},
                     "recovery": "Read the failed range; do not repeat the applied edit."}
+
+
+@pytest.mark.parametrize("effect,retry,advice", [
+    ("not_started", "correct_input", "correct the reported input"),
+    ("unknown", "reconcile_first", "actual state"),
+    ("applied", "safe", "Do not repeat"),
+    ("none", "do_not_retry", "Stop here"),
+])
+def test_external_failure_contract_checked_after_action_filtering(tmp_path, monkeypatch, caplog, effect, retry, advice):
+    from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
+
+    def mount(register, _root, _policy):
+        def fail(_args, _ctx):
+            return facet.FacetToolOutcome(
+                False, "Provider rejected the workspace", provider_id="fixture",
+                receipt=facet.FacetReceipt("failed", EffectOutcome(effect), RetryDirective(retry)),
+                model_metadata={"code": "workspace", "recovery": "  ", "private": "secret"},
+                affordances=(ToolAffordance(tool="detached", reason="Not visible"),
+                             ToolAffordance(tool="probe", arguments={"offest": 1}, reason="Bad schema")),
+            )
+        register(facet.FacetToolDescriptor("probe", "probe", "probe", {"type": "object", "additionalProperties": False}), fail)
+
+    tools = _publish(tmp_path, monkeypatch, mount)
+    try:
+        reply = _invoke(tmp_path, tools["probe"], {})
+        assert reply[1] is False and reply[3] == "Provider rejected the workspace"
+        assert reply[13] == ("failed", effect, retry)
+        meta = json.loads(reply[6][0])
+        assert meta["code"] == "workspace" and meta["contract_error"] == "missing_failure_guidance"
+        assert advice in meta["recovery"]
+        assert "affordances" not in meta and "private" not in meta
+        assert "failed without usable recovery guidance" in caplog.text
+    finally:
+        assert facet.close_tool_facet(str(tmp_path)) == 0
+
+
+def test_unreceipted_external_failure_is_not_safe_to_replay(tmp_path, monkeypatch):
+    def mount(register, _root, _policy):
+        register(facet.FacetToolDescriptor("probe", "probe", "probe", {}),
+                 lambda *_: facet.FacetToolOutcome(False, "No receipt returned"))
+
+    tools = _publish(tmp_path, monkeypatch, mount)
+    try:
+        reply = _invoke(tmp_path, tools["probe"], {})
+        assert reply[13] == ("failed", "unknown", "reconcile_first")
+        assert "actual state" in json.loads(reply[6][0])["recovery"]
+    finally:
+        assert facet.close_tool_facet(str(tmp_path)) == 0
+
+
+def test_role_keeps_public_failure_and_discards_private_diagnostics():
+    from pal.bunshin.candidate_builder import _rejected
+    from pal.bunshin.native_tools import _outcome_from_result
+    from pal.shared.tool_protocol import new_tool_call
+
+    error = ToolRejectedError("Outstanding work", error_code="checklist_invalid",
+                              recovery_hint="Finish the work before updating the checklist.",
+                              details={"private": "secret"},
+                              affordances=[ToolAffordance(tool="inspect", reason="Inspect work")])
+    outcome = _outcome_from_result(_rejected(new_tool_call(name="submit_candidate", args={}), error))
+    assert outcome.receipt.as_tuple(False) == ("rejected", "not_started", "correct_input")
+    assert outcome.model_metadata == {"code": "checklist_invalid", "recovery": error.recovery_hint}
+    assert outcome.affordances[0].tool == "inspect"
+
+
+@pytest.mark.parametrize("status", ["not_resumable", "triage_requires_resolution"])
+def test_workflow_blocker_never_claims_resume_or_recommends_internal_action(status):
+    from pal.plugins_builtin.bunshin.native_tools import _submit_operation
+
+    class Manager:
+        def request_sync(self, method, params):
+            return {"workflow_id": "w", "status": status, "state": "blocked", "next_legal_action": "resolve_triage"}
+
+    failed = _submit_operation(Manager(), "resume_workflow", {"workflow_id": "w"}, "Resume")
+    assert failed.status == "error" and failed.structured["resumed"] is False
+    assert "resolve_triage" not in failed.llm_text
+    assert "read_bunshin_task_status" in failed.recovery_hint
+    assert ("resolve_bunshin_triage" in failed.recovery_hint) == (status == "triage_requires_resolution")
+
+
+def test_missing_shell_session_gives_inline_recovery_to_next_model_request(tmp_path):
+    import os
+
+    if os.environ.get("PAL_TEST_SHELL_NATIVE") != "1":
+        pytest.skip("requires installed native Shell")
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    from tests.native_service_fixture import installed_services
+
+    seen = []
+
+    def model(request):
+        seen.append(request["messages"])
+        if len(seen) == 1:
+            return _tool_calls_reply("missing", [("lookup", "call_tool", {
+                "alias": "read_shell_session", "arguments": {"session_id": 777777},
+            })])
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, shell_execution=True):
+            _send_socket_turn(tmp_path / "pal.sock", "exercise")
+            assert len(seen) == 2
+            body, = [str(m["content"]) for m in seen[1] if m["role"] == "tool"]
+            assert "invalid_session" in body, body
+            assert body.count("do not replay the command") == 1, body
+            text, metadata = body.split("Tool result metadata:")
+            assert "do not replay the command" in text and "not_started" in metadata
+            assert "missing_failure_guidance" not in body and '"recovery":' not in metadata
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_success_hint_compilation_uses_current_target_schema_and_scope(tmp_path, monkeypatch):
+    def mount(register, _root, _policy):
+        def unused(*_):
+            pytest.fail("hint compilation must not invoke any tools")
+
+        register(facet.FacetToolDescriptor("starter", "starter", "starter", {}, next_tool_hints=(
+            ("later", "After reviewing the result"), ("absent", "Not available here"),
+        )), unused)
+        register(facet.FacetToolDescriptor("later", "later", "later", {
+            "type": "object", "properties": {
+                "path": {"type": "string", "default": "private-default"},
+                "mode": {"type": "string", "enum": ["private-value"]},
+            }, "required": ["path"],
+        }, mode="indirect", requires_approval=True), unused)
+
+    tools = _publish(tmp_path, monkeypatch, mount)
+    try:
+        assert tools["starter"]["next_tool_hints"] == [{
+            "name": "later", "signature": 'call_tool(name="later", args={path: string, mode?: string})',
+            "use_when": "After reviewing the result",
+        }]
+        assert tools["starter"]["description"] == "starter"
+    finally:
+        assert facet.close_tool_facet(str(tmp_path)) == 0
+
+
+def test_progressive_hint_in_next_model_request(tmp_path):
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    from tests.native_service_fixture import installed_services
+
+    seen = []
+
+    def model(request):
+        seen.append(request["messages"])
+        if len(seen) <= 3:
+            number = str(len(seen))
+            plan = [] if number == "1" else [{"step": "private step " + number, "status": "pending"}]
+            return _tool_calls_reply("step" + number, [("write" + number, "upsert_checklist", {"plan": plan})])
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, "checklist"):
+            _send_socket_turn(tmp_path / "pal.sock", "exercise")
+            assert len(seen) == 4
+            rejected, first, repeat = [m["content"][0]["text"] for m in seen[-1] if m["role"] == "tool"]
+            assert "next_tool_hints" not in rejected and "not_started" in rejected
+            body, meta = first.split("\n\nTool result metadata: ")
+            assert "Checklist upserted" in body
+            hints = json.loads(meta)["next_tool_hints"]
+            assert hints[0]["name"] == "complete_checklist_step"
+            assert hints[0]["signature"] == "complete_checklist_step(step: string)"
+            assert hints[0]["use_when"] and "private step" not in meta
+            assert "next_tool_hints" not in repeat
+    finally:
+        server.shutdown()
+        server.server_close()

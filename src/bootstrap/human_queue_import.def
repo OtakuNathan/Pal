@@ -127,6 +127,9 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(close_tool_facet)
     DECL_CALLABLE(int, std::string)
 END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(tool_observation_binding)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::TaskEventBinding, std::string)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(task_event_binding)
     DECL_CALLABLE(::pal::native_v1::bootstrap::TaskEventBinding, std::string, ::pal::native_v1::bootstrap::ToolGeneration)
 END_CALLABLE_GROUP

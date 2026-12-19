@@ -6,7 +6,7 @@ import sqlite3
 import secrets
 from dataclasses import dataclass
 from typing import Any
-from pal.bunshin.contracts import ActionEnvelope
+from pal.bunshin.contracts import ActionEnvelope, WorkflowRequestRejected
 from pal.bunshin.storage.connection_contracts import DatabasePort
 
 
@@ -115,7 +115,7 @@ class HumanDecisionsStore:
         }
         missing = [key for key, value in required.items() if not str(value or "").strip()]
         if missing:
-            raise ValueError(f"human decision binding missing fields: {', '.join(missing)}")
+            raise WorkflowRequestRejected(f"human decision binding missing fields: {', '.join(missing)}")
         self.database.ensure_schema()
         now = _utc_datetime()
         token = secrets.token_urlsafe(32)
@@ -137,16 +137,16 @@ class HumanDecisionsStore:
                 for row in rows
             }
             if not bindings:
-                raise ValueError("current workflow has no pending human decision")
+                raise WorkflowRequestRejected("current workflow has no pending human decision")
             if len(bindings) != 1:
-                raise ValueError("current workflow has multiple pending human decisions")
+                raise WorkflowRequestRejected("current workflow has multiple pending human decisions")
             architecture_revision_id, manifest_sha = next(iter(bindings))
             artifact = connection.execute(
                 "SELECT durable FROM bunshin_artifacts WHERE sha256 = ?",
                 (manifest_sha,),
             ).fetchone()
             if artifact is None or int(artifact["durable"]) != 1:
-                raise ValueError("pending human decision references a non-durable artifact")
+                raise WorkflowRequestRejected("pending human decision references a non-durable artifact")
             connection.execute(
                 """
                 UPDATE bunshin_human_decisions

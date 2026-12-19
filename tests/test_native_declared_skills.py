@@ -297,10 +297,23 @@ def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
             assert reply[1] and marker in reply[12][0][0]
             if name == "pal.self.maintenance":
                 for term in ("native_model.common_strategy", "native_model.replay_contract",
-                             "/refresh_llm_endpoint", "bind_local_file_tools", "PAL_TEST_SHELL_NATIVE"):
+                             "/refresh_llm_endpoint", "bind_local_file_tools", "PAL_TEST_SHELL_NATIVE",
+                             "next_tool_hints", "first retained success", "read_result_snapshot"):
                     assert term in reply[12][0][0]
+            if name == "pal.plugin.development":
+                assert "missing_failure_guidance" in reply[12][0][0]
+        tools = {item["alias"]: item for item in json.loads(facet.describe_tool_facet(root))["tools"]}
+        assert tools["demo_status"]["next_tool_hints"] == [{
+            "name": "demo_details", "use_when": "Check the version of a ready demo.",
+            "signature": 'call_tool(name="demo_details", args={section: string})',
+        }]
         reply = _invoke(root, 1, "demo_status", {})
         assert reply[1] and reply[3] == "Demo is ready."
+        rejected = _invoke(root, 1, "demo_details", {"section": "unknown"})
+        assert not rejected[1] and rejected[13] == ("rejected", "not_started", "correct_input")
+        assert json.loads(rejected[6][0])["recovery"] == "Set section to version and try again."
+        corrected = _invoke(root, 1, "demo_details", {"section": "version"})
+        assert corrected[1] and corrected[3] == "Demo version 1."
     finally:
         assert facet.close_tool_facet(root) == 0
 

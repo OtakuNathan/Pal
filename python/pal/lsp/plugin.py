@@ -109,7 +109,6 @@ class LspManagerPluginProvider:
             purpose="Inspect LSP host health, a workspace's recorded readiness, or one selected server's complete diagnosis.",
             use_when="Omit selectors for passive host health. Supply workspace_root for passive workspace readiness. Supply name or file to actively check one server's binary, project context and initialization, optionally within workspace_root. Cached observations are historical. An absent preparation record does not block ordinary queries.",
             do_not_use_when="Routine code navigation or source diagnostics: call the relevant tool directly; it starts or reuses its server. Source errors and warnings belong to read_lsp_diagnostics.",
-            failure_next_steps="Follow the selected object's cause. Correct missing binaries or project configuration. Use prepare_lsp_workspace only when environment setup is needed; use manage_plugin operation=reload name=lsp for manager lifecycle recovery.",
         ),
         InputModel=LspPluginLspManagerPluginProviderStatusInput,
         aliases=("inspect_lsp_status",), execution=INDIRECT_LOCAL_READ,
@@ -139,7 +138,6 @@ class LspManagerPluginProvider:
             purpose="Configure a workspace's LSP project environment and optionally prewarm its language servers.",
             use_when='Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.',
             do_not_use_when="Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.",
-            failure_next_steps="Follow result-specific recovery. Use inspect_lsp_status with the workspace and optional server name; correct the reported environment or server problem before retrying. Reuse known tool contracts.",
             next_tool_hints=(
                 NextToolHint(name="inspect_lsp_status", use_when="Preparation was partial or failed and workspace-wide readiness must be inspected."),
             ),
@@ -159,7 +157,6 @@ class LspManagerPluginProvider:
             purpose="Read diagnostics (errors/warnings) for a file.",
             use_when='Checking compile errors or type issues after editing a file. A successful empty result means no diagnostics were reported. Diagnose readiness only when the operation reports an error.',
             do_not_use_when="Reading file content (use read_file). Searching code (use run_shell rg). No LSP server available.",
-            failure_next_steps="A successful empty result means no diagnostics were reported. Diagnose readiness only when the operation reports an error.",
         ), InputModel=LspPluginLspManagerPluginProviderDiagnosticsInput, aliases=("read_lsp_diagnostics",), execution=INDIRECT_LOCAL_READ)
     def diagnostics(self, call: CapabilityCall) -> CapabilityResult:
         return _capability_from_rpc("LSP diagnostics", self._request_or_error("diagnostics", dict(call.args or {})))
@@ -171,7 +168,6 @@ class LspManagerPluginProvider:
             purpose="Read hover information (type, docs) at a file position.",
             use_when="Checking a symbol's type signature or documentation at a specific location. A successful empty result means no hover information was returned at this position. Diagnose readiness only on a reported error.",
             do_not_use_when="Finding definitions (use find_lsp_symbol_locations). Reading file content (use read_file).",
-            failure_next_steps="A successful empty result means no hover information was returned at this position. Diagnose readiness only on a reported error.",
         ), InputModel=LspPluginLspManagerPluginProviderHoverInput, aliases=("read_lsp_hover",), execution=INDIRECT_LOCAL_READ)
     def hover(self, call: CapabilityCall) -> CapabilityResult:
         return _capability_from_rpc("LSP hover", self._request_or_error("hover", dict(call.args or {})))
@@ -185,7 +181,6 @@ class LspManagerPluginProvider:
             purpose="Find a symbol's definition or concrete implementations at a file position.",
             use_when="Choose kind=definition to locate where a symbol is defined; kind=implementation to locate concrete implementations of an interface or abstract method. Both use the same file position.",
             do_not_use_when="Finding usage locations: use find_lsp_references. Locating a symbol by name: use search_lsp_workspace_symbols.",
-            failure_next_steps="A successful empty result means no locations were returned. Check the position or use text search; inspect LSP readiness only on a reported error.",
         ), InputModel=LspPluginLspManagerPluginProviderSymbolLocationsInput,
         aliases=("find_lsp_symbol_locations",), execution=INDIRECT_LOCAL_READ,
     )
@@ -201,7 +196,6 @@ class LspManagerPluginProvider:
             purpose="Find references at a file position.",
             use_when='Finding all places that reference a symbol. A successful empty result means no references were returned. Diagnose readiness only on a reported error.',
             do_not_use_when="Finding definitions (use find_lsp_symbol_locations). Call hierarchy (use find_lsp_calls).",
-            failure_next_steps="A successful empty result means no references were returned. Diagnose readiness only on a reported error.",
         ), InputModel=LspPluginLspManagerPluginProviderReferencesInput, aliases=("find_lsp_references",), execution=INDIRECT_LOCAL_READ)
     def references(self, call: CapabilityCall) -> CapabilityResult:
         return _capability_from_rpc("LSP references", self._request_or_error("references", dict(call.args or {})))
@@ -215,7 +209,6 @@ class LspManagerPluginProvider:
             purpose="Find callers or callees of a symbol at a file position, preparing its call hierarchy internally.",
             use_when="Choose direction=callers for functions calling this symbol; direction=callees for functions this symbol calls. No separate preparation is required. All candidate hierarchy items are handled.",
             do_not_use_when="Finding all usage locations: use find_lsp_references.",
-            failure_next_steps="A successful empty result means no call relationships were returned. Inspect LSP readiness only on a reported error.",
         ), InputModel=LspPluginLspManagerPluginProviderCallsInput,
         aliases=("find_lsp_calls",), execution=INDIRECT_LOCAL_READ,
     )
@@ -231,7 +224,6 @@ class LspManagerPluginProvider:
             purpose="List document symbols (functions, classes, variables) for a file.",
             use_when='Mapping the structure of a file before reading it in detail. A successful empty result means no document symbols were returned. Read the file if its contents are needed; diagnose readiness only on a reported error.',
             do_not_use_when="Workspace-wide symbol search (use search_lsp_workspace_symbols). Reading file content (use read_file).",
-            failure_next_steps="A successful empty result means no document symbols were returned. Read the file if its contents are needed; diagnose readiness only on a reported error.",
         ), InputModel=LspPluginLspManagerPluginProviderDocumentSymbolsInput, aliases=("list_lsp_document_symbols",), execution=INDIRECT_LOCAL_READ)
     def document_symbols(self, call: CapabilityCall) -> CapabilityResult:
         return _capability_from_rpc("LSP document symbols", self._request_or_error("document_symbols", dict(call.args or {})))
@@ -244,7 +236,6 @@ class LspManagerPluginProvider:
             purpose="Search workspace symbols by name.",
             use_when='Finding where a symbol is defined across the entire workspace. A successful empty result means no matching symbols were returned. Refine the query or use text search if needed; diagnose readiness only on a reported error.',
             do_not_use_when="One file's symbols (use list_lsp_document_symbols). Text search (use run_shell rg).",
-            failure_next_steps="A successful empty result means no matching symbols were returned. Refine the query or use text search if needed; diagnose readiness only on a reported error.",
         ), InputModel=LspPluginLspManagerPluginProviderWorkspaceSymbolsInput, aliases=("search_lsp_workspace_symbols",), execution=INDIRECT_LOCAL_READ)
     def workspace_symbols(self, call: CapabilityCall) -> CapabilityResult:
         return _capability_from_rpc("LSP workspace symbols", self._request_or_error("workspace_symbols", dict(call.args or {})))
@@ -270,7 +261,6 @@ class LspManagerPluginProvider:
             purpose="Rescan LSP server configs and refresh health.",
             use_when="After adding or modifying LSP server configuration.",
             do_not_use_when="Restarting the manager (use manage_plugin operation=reload with name='lsp').",
-            failure_next_steps="Use inspect_lsp_status to reconcile manager readiness. Correct LSP config syntax or server availability before retrying.",
         ), aliases=("rescan_lsp_servers",), execution=INDIRECT_CONTROL)
     def rescan(self, call: IntrospectionCall | None = None) -> IntrospectionResult:
         _ = call

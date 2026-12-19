@@ -30,7 +30,6 @@ def test_word_search_distinguishes_install_and_uninstall_and_splits_alias(runtim
         mount_test_capability(runtime, alias=alias, canonical_path=f"op_test_{alias}",
                               InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
                               handler=lambda _: {}, guidance=ToolGuidance(
-                                  failure_next_steps="Inspect the failure before retrying.",
                                   purpose=purpose, use_when=purpose, do_not_use_when="unrelated task",
                                   search_objects=("dependency", "dependencies")))
     for query in ("install", "install dependencies", "install_package"):
@@ -50,7 +49,7 @@ def test_generic_word_hits_do_not_substitute_for_missing_domain(runtime):
     for alias in ("inspect_browser_status", "inspect_proactive_status"):
         mount_test_capability(runtime, alias=alias, canonical_path=f"op_test_{alias}",
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-            guidance=ToolGuidance(purpose="Inspect service status", use_when="Read service status", do_not_use_when="Other tasks", failure_next_steps="Inspect the failure before retrying."))
+            guidance=ToolGuidance(purpose="Inspect service status", use_when="Read service status", do_not_use_when="Other tasks"))
     result = runtime.execute_tool(new_tool_call(name="search_tools", args={"query": "git status"}))
     assert result.ok
     assert result.structured["hits"] == []
@@ -79,7 +78,6 @@ def test_all_query_words_match_without_alias_prefix_fallback(runtime):
         mount_test_capability(runtime, alias=alias, canonical_path=f"op_test_{alias}",
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
             guidance=ToolGuidance(purpose=purpose, use_when=purpose, do_not_use_when="Other tasks",
-                failure_next_steps="Inspect the failure before retrying.",
                 search_objects=("re",) if alias == "inspect_browser_engine" else ()))
 
     for query in ("browser_re", "browser re", "re browser", "browser re re"):
@@ -98,14 +96,14 @@ def test_all_query_words_match_without_alias_prefix_fallback(runtime):
 def test_missing_web_domain_excludes_unrelated_search_matches(runtime, action):
     mount_test_capability(runtime, alias=f"{action}_lsp_symbols", canonical_path=f"op_test_{action}_lsp_symbols",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-        guidance=ToolGuidance(purpose=f"{action.title()} workspace symbols", use_when="Locate symbols", do_not_use_when="Other tasks", failure_next_steps="Inspect the failure before retrying."))
+        guidance=ToolGuidance(purpose=f"{action.title()} workspace symbols", use_when="Locate symbols", do_not_use_when="Other tasks"))
     missing = runtime.execute_tool(new_tool_call(name="search_tools", args={"query": f"web {action}"}))
     assert missing.ok
     assert missing.structured["hits"] == []
 
     mount_test_capability(runtime, alias=f"{action}_web", canonical_path=f"op_test_{action}_web",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-        guidance=ToolGuidance(purpose=f"{action.title()} the public web", use_when="Research online", do_not_use_when="Local code", failure_next_steps="Inspect the failure before retrying."))
+        guidance=ToolGuidance(purpose=f"{action.title()} the public web", use_when="Research online", do_not_use_when="Local code"))
     for query in (f"web {action}", f"{action} web"):
         found = runtime.execute_tool(new_tool_call(name="search_tools", args={"query": query, "top_k": 5}))
         assert found.ok
@@ -159,7 +157,6 @@ def test_search_hit_supports_first_call_without_read_tool(runtime):
                           handler=lambda value: seen.append(value.model_dump()) or {},
                           examples=({"target": {"title": "primary"}},),
                           guidance=ToolGuidance(purpose="Inspect samples", use_when="Target is known; preparation is internal.",
-                                                failure_next_steps="Inspect the failure before retrying.",
                                                 do_not_use_when="No target is known."))
     result = runtime.execute_tool(new_tool_call(name="search_tools", args={"query": "inspect samples"}))
     hit = json.loads(result.llm_text)["hits"][0]
@@ -211,7 +208,6 @@ def test_task_words_preserve_forms_without_promoting_next_tool_hints(runtime):
     mount_test_capability(runtime, alias="find_control", canonical_path="op_test_find_control",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
                           guidance=ToolGuidance(purpose="Find a control", use_when="Locating controls",
-                                                failure_next_steps="Inspect the failure before retrying.",
                                                 do_not_use_when="No controls needed"))
     args = {"query": "find controls"}
     assert runtime._search_keywords(runtime.registry_generation, args)["hits"] == []
@@ -292,7 +288,6 @@ def test_alias_words_converge_without_description_contamination(runtime):
         mount_test_capability(runtime, alias=alias, canonical_path=f'op_test_{alias}',
                               InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
                               handler=lambda _: {}, guidance=ToolGuidance(
-                                  failure_next_steps="Inspect the failure before retrying.",
                                   purpose=purpose, use_when=when, do_not_use_when='Unrelated work.'))
     for query in ('remember_memory', 'remember memory', 'memory remember'):
         result = runtime.execute_tool(new_tool_call(name='search_tools', args={'query': query}))
@@ -494,7 +489,7 @@ def test_keyword_stage_does_not_infer_plural_forms(runtime, singular, plural):
     alias = f"get_{singular}"
     mount_test_capability(runtime, alias=alias, canonical_path=f"op_test_{alias}",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-        guidance=ToolGuidance(purpose=f"Get a {singular}", use_when="Requested", do_not_use_when="Other tasks", failure_next_steps="Inspect the failure before retrying."))
+        guidance=ToolGuidance(purpose=f"Get a {singular}", use_when="Requested", do_not_use_when="Other tasks"))
     assert runtime._search_keywords(runtime.registry_generation, {"query": f"get {plural}"})["hits"] == []
     exact = runtime.execute_tool(new_tool_call(name="search_tools", args={"query": f"get {singular}"}))
     assert [hit["alias"] for hit in exact.structured["hits"]] == [alias]

@@ -69,7 +69,6 @@ class CoreIntrospectionProvider:
             purpose="Inspect core runtime state, queued events, active turns, detached modules.",
             use_when='Diagnosing core health: event backlog, stuck turns, or checking which modules are detached. Queue backlog and active turns are current workload observations. The mode label alone does not prove maintenance or draining; defer activation while Pal is busy.',
             do_not_use_when="Checking control plane status (use pal control status). Checking execution tool count (use inspect_execution_state).",
-            failure_next_steps="Read-only diagnostic. If event queue is backed up, turns may be stuck. If modules are unexpectedly detached, investigate lifecycle.",
         ),
         aliases=("observe_core",),
     )

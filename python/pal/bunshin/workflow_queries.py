@@ -5,6 +5,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pal.bunshin.contracts import WorkflowRequestRejected
+
 if TYPE_CHECKING:
     from pal.bunshin.service import BunshinWorkflowService
 
@@ -43,7 +45,8 @@ def apply_workflow_query(
         else:
             raise ValueError("unknown public workflow query")
     except ValueError as exc:
-        return {"status": "rejected", "error": str(exc)}
+        return {"status": "rejected", "error": str(exc),
+                **({"public_reason": str(exc)} if isinstance(exc, WorkflowRequestRejected) else {})}
     return {"status": "resolved", "result": payload}
 
 
@@ -60,6 +63,15 @@ class ManagerWorkflowQueries:
     def _query(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         reply = self.request(method, params)
         if reply.get("status") == "rejected" and isinstance(reply.get("error"), str):
+            public_reason = reply.get("public_reason")
+            hints = {
+                "resolve_task_selector": "task could not be resolved; use search_bunshin_tasks to find its exact title",
+                "resolve_task_workflow_selector": "task or workflow could not be resolved; check the Task title and current workflow state",
+                "resolve_artifact_name": "artifact could not be resolved; use the exact submitted artifact name",
+                "external_product_workflow": "target or node_run_id could not be resolved to an active workflow",
+            }
+            if method in hints:
+                raise WorkflowRequestRejected(public_reason if isinstance(public_reason, str) and public_reason else hints[method])
             raise ValueError(reply["error"])
         if reply.get("status") != "resolved" or not isinstance(reply.get("result"), dict):
             raise RuntimeError("invalid Manager query receipt")

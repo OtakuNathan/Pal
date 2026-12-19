@@ -138,7 +138,6 @@ class LLMIntrospectionProvider:
             purpose="Inspect the LLM runtime and all loaded enabled endpoints, their capabilities, limits, current thinking and process usage in one call. The selected endpoint is labelled (active).",
             use_when="Checking the current model, listing endpoints, or diagnosing model capabilities and token/cost/cache accounting. Takes no arguments and always returns the same snapshot. Statistics cover the resident process, not the current turn or account balance.",
             do_not_use_when="Switching endpoints or changing thinking settings; selection is user-controlled through /model. This passive snapshot does not probe endpoint connectivity.",
-            failure_next_steps="An empty endpoint list means none are loaded and enabled, not that configuration files are absent. Missing selection or usage is reported explicitly; unavailable accounting is not a zero-cost measurement. Use the official LLM CLI for configuration inspection and repairs.",
         ),
         execution=INDIRECT_LOCAL_READ,
         aliases=("inspect_llm",),

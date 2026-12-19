@@ -1655,6 +1655,16 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
     for(auto key : {"description", "domain", "summary"})
       if(!item.contains(key) || !item[key].is_string()) return std::string("invalid tool description");
     if(!item.contains("input_schema") || !item["input_schema"].is_object()) return std::string("invalid tool schema");
+    if(auto hints = item.find("next_tool_hints"); hints != item.end()) {
+      if(!hints->is_array() || hints->empty()) return std::string("invalid next-tool hints");
+      for(auto const& hint : *hints) {
+        if(!hint.is_object() || hint.size() != 3) return std::string("invalid next-tool hint shape");
+        for(auto key : {"name", "signature", "use_when"})
+          if(!hint.contains(key) || !hint[key].is_string() || hint[key].get_ref<std::string const&>().empty())
+            return std::string("invalid next-tool hint field");
+      }
+      if(!manifest.success_hints.emplace(alias, hints->dump()).second) return std::string("duplicate next-tool hints");
+    }
     auto desc = item["description"].get<std::string>();
     auto domain = item["domain"].get<std::string>();
     auto summary = item["summary"].get<std::string>();
@@ -2037,7 +2047,18 @@ public:
       cleanup_ok_ = false;
       return {};
     }
-    std::unique_ptr<TaskEventSource> events;
+    std::unique_ptr<TaskEventSource> events, observations;
+    auto observation = checked(TaskEventBinding{}, [&] {
+      auto port = portal::import_from<portal::import_symbols::tool_observation_binding, Backend::context_t>(tool_facet_module);
+      return portal::call_tool_observation_binding(port, root);
+    });
+    if(observation.descriptor != -1) {
+      if(observation.descriptor >= 0) observations.reset(new(std::nothrow) PythonTaskEvents(root, std::move(observation)));
+      if(!observations) {
+        if(!retirement->close()) cleanup_ok_ = false;
+        return {};
+      }
+    }
     if(!mount.owned_provider.empty()) {
       auto binding = resolve_task_events(root, 1);
       if(binding.descriptor != -1) {
@@ -2048,7 +2069,7 @@ public:
         }
       }
     }
-    return {std::move(facet), std::move(retirement), std::move(events)};
+    return {std::move(facet), std::move(retirement), std::move(events), std::move(observations)};
   }
   std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
     if(!Py_IsInitialized() || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
