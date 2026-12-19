@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -343,6 +344,59 @@ def test_independent_legacy_and_native_cross_shape_switches(legacy_root, native_
             fixture.close()
 
     assert observed[0] == observed[1]
+
+
+def test_installed_replay_switch_roundtrip_and_semantic_handoff(legacy_root):
+    """Identical replay origins can switch in both directions before a cross-shape handoff."""
+    if not (prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")):
+        pytest.skip("installed private native release prefix not supplied")
+    cli = Path(prefix).resolve() / "bin/pal"
+    fixture = OperatorProvider()
+    try:
+        with tempfile.TemporaryDirectory(prefix="pal-switch-replay-") as tmp:
+            root = Path(tmp) / "r"
+            args, env = prepare_checkout(legacy_root, cli, fixture, root, matrix=True)
+            db = sqlite3.connect(root / "pal.sqlite3")
+            try:
+                db.row_factory = sqlite3.Row
+                source = dict(db.execute("SELECT * FROM llm_endpoints WHERE endpoint_id=?",
+                                         ("openai-gpt-6.2-sol",)).fetchone())
+                # Keep the loopback URL, credential reference and replay contract.
+                source.update(provider="mirror", endpoint_id="mirror-gpt-6.2-sol")
+                db.execute("INSERT INTO llm_endpoints VALUES (" + ",".join("?" for _ in source) + ")",
+                           tuple(source.values()))
+                db.commit()
+            finally:
+                db.close()
+            actions = ["SWITCH_FIRST", "SWITCH_WARM", ("switch", "mirror-gpt-6.2-sol"), "SWITCH_MIRROR",
+                       ("switch", "openai-gpt-6.2-sol"), "SWITCH_RETURN",
+                       ("switch", "anthropic-claude-opus-5.5"), "SWITCH_AFTER"]
+            env["PAL_TRACE_CLOSED_INPUT"] = "1"
+            replies = run_host(args, env, root, actions, native=True, tag="switch-replay")
+            log = (root.parent / "host-switch-replay.log").read_text()
+            assert re.findall(r"closed-input adopted=(\d+) shared=(\d)", log) == [("2", "1"), ("3", "1")]
+            for i in (2, 4):
+                assert "compact_checkpoint" not in json.loads(replies[i])
+            assert json.loads(replies[6])["compact_checkpoint"] > 0
+            run_host(args, env, root, ["SWITCH_RESTART"], native=True, tag="switch-restart")
+            assert len(fixture.requests) == 7
+            for i, (path, body) in enumerate(fixture.requests):
+                raw = json.dumps(body)
+                if i < 5:
+                    assert path.endswith("/responses") and body["model"] == "gpt-6.2-sol"
+                    assert "SWITCH_FIRST" in raw
+                    if i >= 2:
+                        assert "opaque-fixture-1" in raw and "SWITCH_MIRROR" in raw
+                    if i >= 3:
+                        assert "SWITCH_RETURN" in raw
+                    assert ("The final visible JSON checkpoint" in raw) == (i == 4)
+                else:
+                    assert path.endswith("/messages") and body["model"] == "claude-opus-5.5"
+                    assert "fixture continuity after model handoff" in raw and "SWITCH_AFTER" in raw
+                    assert "opaque-fixture" not in raw and "SWITCH_FIRST" not in raw
+                    assert ("SWITCH_RESTART" in raw) == (i == 6)
+    finally:
+        fixture.close()
 
 
 def assert_process_usage(text, *, native, successes, failures=0):

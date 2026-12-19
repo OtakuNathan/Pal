@@ -63,7 +63,15 @@ def build():
     return Path(root).resolve()
 
 
-def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False, heartbeat_response=False, reply=None):
+def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(), real_sse=False, heartbeat_response=False, reply=None, model_id=None):
+    options = []
+    if model_id is not None:
+        assert model_id and not instructions and not marker
+        options.append(f"model={model_id}")
+    elif instructions:
+        options.append("instructions")
+    elif marker:
+        options.append(marker if isinstance(marker, str) else "marker-explicit")
     seen = []
     lock = threading.Lock()
 
@@ -105,8 +113,7 @@ def exchange(build, shape, steps, *, instructions=False, marker=False, fail_at=(
     thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     try:
         result = subprocess.run([str(build / "native_model_projection_driver"), str(build / f"pal_model_{shape.value}.so"),
-                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1",
-                                 *(["instructions"] if instructions else [marker if isinstance(marker, str) else "marker-explicit"] if marker else [])],
+                                 shape.value, f"http://127.0.0.1:{server.server_port}/v1", *options],
                                 input=json.dumps(steps, ensure_ascii=False), text=True, capture_output=True, timeout=40)
         assert result.returncode == 0, (result.stdout, result.stderr)
         return json.loads(result.stdout), seen
@@ -957,3 +964,122 @@ def test_completion_dual_marker_same_message_orders_interior_before_last(build):
                 "message_id": p["id"], "parent_item_type": p["parent"]} for p in points]
     assert [p["id"] for p in points] == ["stable", "multi", "multi"]
     assert applied == portable["applied_marker_paths"]
+
+
+def test_closed_responses_checkpoint_restarts_without_left_ir(build, tmp_path):
+    """Use the installed shape's actual reused chunks, never a re-encoded L."""
+    if not (build / "native_closed_wire_checkpoint_driver").exists():
+        pytest.skip("requires resident journal and closed wire checkpoint driver")
+    shape = WireShape.OPENAI_RESPONSE
+    base = tool_request()
+    large = "private-checkpoint-marker-😀" + '甲\n"\\' * 25000
+    left = (text(MessageRole.USER, large, "u1"), text(MessageRole.ASSISTANT, "accepted", "a1"))
+    addition = (text(MessageRole.USER, "lookup", "u2"),
+                LLMMessageIR(MessageRole.ASSISTANT, (ToolCallIR("old", "lookup", {"x": 4}),), message_id="call"),
+                LLMMessageIR(MessageRole.TOOL, (ToolResultIR("old", "lookup", "ok"),), message_id="result"),
+                text(MessageRole.ASSISTANT, "finished", "a2"))
+    right = replace(base, messages=(text(MessageRole.USER, "fresh R", "tail"),))
+    next_right = replace(base, messages=(text(MessageRole.USER, "changed R 👋", "next"),))
+    metrics, seen = exchange(build, shape, [
+        entry("seal", right, segment=left, left_stamp=stamp(1)),
+        dict(entry("reuse", right), capture_prefix=True),
+        entry("extend", right, segment=addition, left_stamp=stamp(2)),
+        dict(entry("reuse", right), capture_prefix=True),
+        entry("reuse", next_right),
+        entry("full", right),
+        entry("full", next_right),
+    ])
+    chunks = metrics[3]["prefix_chunks"]
+    assert len(chunks) == 2 and chunks[:1] == metrics[1]["prefix_chunks"]
+    assert seen[2] == seen[3] and "".join(c["wire"] for c in chunks).encode() in seen[3]
+
+    # This independent oracle indexes actual emitted object boundaries. The
+    # cold reader receives neither IR nor the previous request envelope.
+    blocks = []
+    for ordinal, (receipt, messages) in enumerate(zip(chunks, (left, addition), strict=True)):
+        chunk = receipt["wire"]
+        ends = []
+        pos = 0
+        for message in messages:
+            if ordinal or pos:
+                assert chunk[pos] == ","
+                pos += 1
+            _, pos = json.JSONDecoder().raw_decode(chunk, pos)
+            ends.append(len(chunk[:pos].encode()))
+        assert pos == len(chunk)
+        assert ends == receipt["ends"]
+        blocks.append({**receipt, "satellite": {
+            "message_ids": [m.message_id for m in messages], "private": "never-emit",
+        }})
+
+    def invoke(action, payload):
+        result = subprocess.run([build / "native_closed_wire_checkpoint_driver", action, tmp_path],
+                                input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    sizes = invoke("write", {"blocks": blocks})
+    assert len(sizes) == 2 and 0 < sizes[1] < sizes[0] // 10
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert b"private-checkpoint-marker" not in path.read_bytes()
+    recovered = invoke("read", json.loads(seen[5]))
+    changed = invoke("read", json.loads(seen[6]))
+    assert changed["request"].encode() == seen[4] != seen[3]
+    assert changed["index"] == recovered["index"]
+    assert recovered["request"].encode() == seen[3]
+    assert "never-emit" not in recovered["request"]
+    for restored, block in zip(recovered["index"], blocks, strict=True):
+        assert restored["satellite"] == block["satellite"] and restored["ends"] == block["ends"]
+        assert "wire" not in restored
+    # Distinct binding, fresh request root, identical closed-input contract.
+    # Build the independent full-IR oracle through a new shape instance.
+    target = "offline-compatible"
+    full = replace(next_right, messages=left + addition + next_right.messages)
+    _, target_wire = exchange(build, shape, [entry("full", next_right), entry("full", full)], model_id=target)
+    assert json.loads(target_wire[1])["model"] == target != json.loads(seen[4])["model"]
+    switch = {"shape": shape.value, "generation": "closed-input-v1",
+              "policy": "ordinary/no-markers/medium", "request": json.loads(target_wire[0])}
+    switched = invoke("switch", switch)
+    assert switched["request"].encode() == target_wire[1]
+    assert switched["index"] == recovered["index"]
+    for mismatch in ({"shape": WireShape.ANTHROPIC_MESSAGES.value},
+                     {"generation": "closed-input-v2"}, {"policy": "ordinary/no-markers/high"}):
+        assert invoke("switch", switch | mismatch) == {"refusal": "incompatible"}
+    # Failed checks and a compatible read must leave the original usable.
+    assert invoke("read", json.loads(seen[5])) == recovered
+
+    log, = (tmp_path / "data/core").glob("resident_state.v2.*.log")
+    # Each write receipt includes replacement of the fixed-size authenticated head.
+    head_size = (log.parent / "resident_state.v2.head").stat().st_size
+    assert log.stat().st_size + len(sizes) * head_size == sum(sizes)
+    with log.open("r+b") as disk:
+        disk.seek(-1, os.SEEK_END)
+        last = disk.read(1)
+        disk.seek(-1, os.SEEK_END)
+        disk.write(bytes([last[0] ^ 1]))
+    assert invoke("reject", {}) == {"rejected": True}
+    print("wire bytes", [len(chunk["wire"].encode()) for chunk in chunks], "journal write bytes including head", sizes)
+
+
+@pytest.mark.parametrize("destination", ["compatible", "changed", "unbound", "reordered", "replacement"])
+def test_responses_switch_reuses_only_admitted_closed_ranges(build, destination):
+    left = (text(MessageRole.USER, "大" * 40000, "a"), text(MessageRole.USER, "b", "b"))
+    request = replace(tool_request(), messages=(text(MessageRole.USER, "new R", "right"),))
+    ranges = [(0, 1), (1, 1)]
+    target = list(reversed(ranges)) if destination == "reordered" else ranges
+    replacement = left if destination == "replacement" else None
+    rows, bodies = exchange(build, WireShape.OPENAI_RESPONSE, [
+        dict(entry("detached", request, segment=left), ranges=ranges, exchange_probe=True),
+        dict(entry("detached", request, segment=replacement), ranges=target, destination=destination),
+    ])
+    source, result = map(json.loads, bodies)
+    assert source["model"] == "offline" and result["model"] == "other"
+    items = source["input"]
+    if destination == "reordered":
+        items[0], items[1] = items[1], items[0]
+    assert result["input"] == items
+    if destination == "compatible":
+        assert rows[1]["reused"] >= 120000 and rows[1]["sealed"] < 10000
+    else:
+        assert rows[1]["reused"] == 0 and rows[1]["sealed"] >= 120000

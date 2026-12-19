@@ -132,6 +132,7 @@ struct ResponsesConverter {
     // wire chunks are independently droppable from the *local* manifest.
     std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
     std::optional<MarkerProjection> markers;
+    bool transferable = true;
     bool placeholder = false;
     std::optional<WireDiagnosticProjection> diagnostics;
     ir::WireComponent diagnostic_owner = ir::WireComponent::history;
@@ -150,6 +151,53 @@ struct ResponsesConverter {
     bool compact_markers() const noexcept { return purpose == ProjectionPurpose::compact_markers; }
     bool raw_auxiliary() const noexcept { return purpose == ProjectionPurpose::raw_marker_auxiliary; }
   };
+  // Bump when ordinary closed input bytes or their semantic validation change.
+  static constexpr auto closed_contract = "openai_response/input-v1";
+  static bool plain_input(EndpointConfig const& config) noexcept {
+    return !config.wire_policy && !config.continuation && owns_cache_affinity(config) && !config.model_options.contains("cache_marker_policy") &&
+           config.generation_transport == GenerationTransport::http;
+  }
+  static std::size_t adopt_input(EndpointConfig const& config, ir::Request const& request, std::optional<ProjectionState>& incoming, WireStorage& storage,
+                                 std::size_t local) {
+    auto* exchange = dynamic_cast<ExchangeStorage*>(&storage);
+    if(!exchange || !exchange->latest || !plain_input(config)) return 0;
+    auto const& last = *exchange->latest;
+    if(last.contract != closed_contract || last.endpoint == config.endpoint_id || last.thinking != request.policy.thinking_level ||
+       !replay_binding(config, shape, last.endpoint, last.model) || last.ranges.size() <= local)
+      return 0;
+    auto slices = request.frozen_input->slices();
+    if(last.ranges.size() > slices.size() ||
+       !std::ranges::equal(last.ranges, slices | std::views::take(last.ranges.size()), [](auto const& id, auto slice) { return id.matches(slice); }))
+      return 0;
+    auto& state = incoming.emplace(projection_state(request, false, ProjectionPurpose::ordinary));
+#if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
+    state.prefix_arena.packed = last.chunks.size();
+#endif
+    state.input.frozen = last.chunks;
+    state.input.frozen_items = last.items;
+    return last.ranges.size();
+  }
+  static void publish_input(EndpointConfig const& config, ir::Request const& request, ProjectionState const& state, WireStorage& storage, std::size_t adopted) {
+    auto* exchange = dynamic_cast<ExchangeStorage*>(&storage);
+    if(!exchange) return;
+    // Diagnostic contains only counts, and reports actual backing identity
+    // after packing, never just a successful replay admission.
+    if(adopted && exchange->latest && std::getenv("PAL_TRACE_CLOSED_INPUT")) {
+      auto const& previous = exchange->latest->chunks;
+      bool shared = previous.size() <= state.input.frozen.size() &&
+                    std::ranges::equal(previous, state.input.frozen | std::views::take(previous.size()), [](auto a, auto b) { return a.shares_backing(b); });
+      std::fprintf(stderr, "closed-input adopted=%zu shared=%d\n", adopted, shared);
+    }
+    if(!plain_input(config) || !state.transferable || state.suppressible || state.input.seam || !state.input.frozen_items || state.markers || state.lineage ||
+       state.diagnostics) {
+      exchange->latest.reset();
+      return;
+    }
+    ClosedInput next{closed_contract, config.endpoint_id, config.model_id, state.thinking, {}, state.input.frozen, state.input.frozen_items};
+    next.ranges.reserve(request.frozen_input->slices().size());
+    for(auto slice : request.frozen_input->slices()) next.ranges.push_back(slice.identity());
+    exchange->latest.emplace(std::move(next));
+  }
   static bool can_inspect_projection(ProjectionState const& state, ProjectionPurpose purpose) noexcept {
     return purpose == ProjectionPurpose::raw_marker_auxiliary && state.purpose == ProjectionPurpose::ordinary && state.markers.has_value() &&
            !state.raw_controls_removed;
@@ -364,6 +412,7 @@ struct ResponsesConverter {
         if(auto error = message.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
              auto const& payload = wire_replay.payload;
              if(payload.is_object() && payload.contains("_pal_compaction")) {
+               state.transferable = false;
                if(state.lineage) return unsupported_request("socket continuation requires semantic checkpoint history");
                bool preserves_spans = true;
                if(auto error = append_native_window(config, state, payload, first, preserves_spans)) return error;
@@ -454,8 +503,10 @@ struct ResponsesConverter {
           } else if(auto* image = std::get_if<ir::Image>(&part)) content.push_back(response_image(lease::access::make_ro(*image)));
           else return unsupported_request("responses user content part");
         }
-        if(auto error =
-               message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) { return append_user_effort(config, state, marker, !content.empty()); }))
+        if(auto error = message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) {
+             state.transferable = false;
+             return append_user_effort(config, state, marker, !content.empty());
+           }))
           return error;
         if(!content.empty()) {
           auto block = content.size() - 1;
@@ -468,7 +519,7 @@ struct ResponsesConverter {
     return {};
   }
 #if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
-  static bool supports_contiguous_http(EndpointConfig const& config) noexcept { return stateful_generation(config); }
+  static bool supports_contiguous_http(EndpointConfig const& config) noexcept { return stateful_generation(config) || plain_input(config); }
   static bool contiguous_main_prefix(ir::Request const& request) noexcept { return request.logical_scope_id == "pal:resident"; }
   static bool owns_contiguous_prefix(ProjectionState const& state) noexcept { return bool(state.prefix_arena); }
   static ShapeStatus pack_committed_prefix(ProjectionState& state, WireStorage& storage) {

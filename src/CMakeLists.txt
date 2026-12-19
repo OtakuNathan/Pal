@@ -2232,6 +2232,19 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     add_executable(native_model_projection_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/model_projection_driver.cpp)
     target_include_directories(native_model_projection_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_projection_driver PRIVATE pal_native_model_registry pal_native_http pthread)
+    if(TARGET pal_native_manifest)
+        add_executable(native_closed_wire_checkpoint_driver
+            persistence/memory_checkpoint_metadata.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/closed_wire_checkpoint_driver.cpp)
+        target_include_directories(native_closed_wire_checkpoint_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+            ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_closed_wire_checkpoint_driver PRIVATE pal_native_model_registry pal_native_http
+            pal_native_manifest OpenSSL::Crypto pthread)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(native_closed_wire_checkpoint_driver PRIVATE -fno-exceptions)
+            target_compile_definitions(native_closed_wire_checkpoint_driver PRIVATE JSON_NOEXCEPTION)
+        endif()
+    endif()
 endif()
 
 # Explicit, relocatable native entry bundle. This component is not part of a

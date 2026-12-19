@@ -1,5 +1,6 @@
 #pragma once
 #include "human_prompt_debug.hpp"
+#include "closed_input.hpp"
 #include "cache_anchor_book.hpp"
 #include "settings_store.hpp"
 #include "cache_configuration.hpp"
@@ -512,7 +513,7 @@ public:
   bool cancel(http::RequestId id) noexcept override { return pool_->cancel(id); }
   void shutdown() noexcept { pool_->shutdown(); }
 };
-class HostWireStorage final : public WireStorage {
+class HostWireStorage final : public ExchangeStorage {
 public:
   http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
   std::unique_ptr<http::UploadArena> reserve_upload(std::size_t capacity) override {
