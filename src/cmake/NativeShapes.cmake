@@ -73,6 +73,13 @@ function(pal_native_add_shape_tests)
     endif()
     add_test(NAME native_shape_validation_noexcept_test COMMAND native_shape_validation_noexcept_driver)
     set_tests_properties(native_shape_validation_noexcept_test PROPERTIES LABELS native-shape TIMEOUT 60)
+    add_executable(native_responses_pipeline_benchmark EXCLUDE_FROM_ALL
+        ${native_root}/../tests/isolated_demo/developer/responses_pipeline_benchmark.cpp)
+    target_include_directories(native_responses_pipeline_benchmark PRIVATE
+        ${native_root}/model/shapes ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+    target_compile_options(native_responses_pipeline_benchmark PRIVATE -fno-exceptions)
+    target_compile_definitions(native_responses_pipeline_benchmark PRIVATE JSON_NOEXCEPTION)
+    target_link_libraries(native_responses_pipeline_benchmark PRIVATE pal_native_ir pthread)
     add_custom_target(pal_native_shape_tests DEPENDS native_shape_validation_noexcept_driver)
 
     if(PAL_NATIVE_MODEL_NOEXCEPT)
