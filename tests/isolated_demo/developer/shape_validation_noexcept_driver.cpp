@@ -231,8 +231,9 @@ void legacy_extension_contract() {
   }
 }
 using ScanMode = ir::JsonScanMode;
-constexpr std::array scanner_modes{ScanMode::reference, ScanMode::scalar, ScanMode::scalar_batch, ScanMode::avx2, ScanMode::avx512, ScanMode::automatic};
-constexpr std::array scanner_names{"reference", "scalar", "scalar_batch", "avx2", "avx512", "automatic"};
+constexpr std::array scanner_modes{ScanMode::reference, ScanMode::scalar, ScanMode::scalar_batch, ScanMode::avx2,
+                                   ScanMode::avx512,    ScanMode::neon,   ScanMode::automatic};
+constexpr std::array scanner_names{"reference", "scalar", "scalar_batch", "avx2", "avx512", "neon", "automatic"};
 bool equal_wire(aw::Event const& a, aw::Event const& b) {
   return a.kind == b.kind && a.name == b.name && a.index == b.index && a.payload.dump() == b.payload.dump() && a.usage.dump() == b.usage.dump() &&
          a.delta_kind == b.delta_kind && a.text == b.text && a.stop_reason == b.stop_reason && a.report_payload == b.report_payload &&
@@ -385,7 +386,64 @@ void compare_tokens(std::string_view wire) {
     }
   }
 }
+// A rejected block must expose precisely the same token prefix and
+// diagnostic as the scalar grammar, even if another string shares it.
+void compare_utf8_block(std::string_view wire) {
+  TokenTrace expected;
+  auto reference = ir::scan_json(wire, expected, ScanMode::scalar);
+  for(auto mode : {ScanMode::avx512, ScanMode::neon, ScanMode::automatic}) {
+    if(!ir::json_scan_available(mode)) continue;
+    TokenTrace actual;
+    auto result = ir::scan_json(wire, actual, mode);
+    check(bool(result) == bool(reference));
+    if(result) check(result->kind == reference->kind && result->diagnostic == reference->diagnostic);
+    check(actual.tokens == expected.tokens);
+  }
+}
+void utf8_block_contract() {
+  // Exercise all lead/second-byte pairs, including C0/C1, overlong
+  // sequences, UTF-16 surrogates and code points above U+10FFFF.
+  for(unsigned offset : {8u, 61u, 62u, 63u, 64u}) {
+    auto prefix = std::string("[1,\"") + std::string(offset - 4, 'x');
+    for(unsigned lead = 128; lead <= 255; ++lead) {
+      for(unsigned next = 0; next <= 255; ++next) {
+        auto wire = prefix;
+        wire += static_cast<char>(lead);
+        wire += static_cast<char>(next);
+        if(lead >= 0xe0) wire += '\x80';
+        if(lead >= 0xf0) wire += '\x80';
+        wire += "你好🌱\",true]";
+        compare_utf8_block(wire);
+      }
+    }
+  }
+  for(unsigned n = 0; n < 64; ++n) {
+    std::string wire = "[\"" + std::string(n, 'x');
+    auto first = wire.size();
+    for(unsigned i = 0; i < 18; ++i) wire += "é中🌱";
+    auto end = wire.size();
+    wire += R"(\n\"\\尾","下一条"])";
+    compare_utf8_block(wire);
+    for(auto pos = first; pos < end; ++pos) {
+      for(unsigned byte : {0x22u, 0x5cu, 0x7fu, 0x80u, 0xbfu, 0xe0u, 0xffu}) {
+        auto broken = wire;
+        broken[pos] = static_cast<char>(byte);
+        compare_utf8_block(broken);
+      }
+    }
+    compare_utf8_block("\"" + std::string(128, '\x80') + "\"");
+  }
+}
 void response_scanner_contract() {
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+  check(ir::json_scan_available(ScanMode::neon));
+#else
+  check(!ir::json_scan_available(ScanMode::neon));
+  TokenTrace unavailable;
+  auto refusal = ir::scan_json("{}", unavailable, ScanMode::neon);
+  check(refusal && refusal->kind == ir::ErrorKind::schema && unavailable.tokens.empty());
+#endif
+  utf8_block_contract();
   for(auto wire :
       {std::string_view(R"({"a":[null,true,false,0,-0,1,-1,18446744073709551615,-9223372036854775808,1.0,1e+06,-0.0,5e-324,1e-400,18446744073709551616]})"),
        std::string_view(R"(["\u0000","\uD83C\uDF31","a\\b\r\n\t\f\b\/\"","你好","🌱"])"), std::string_view(R"({"a":1e400})"),
@@ -455,6 +513,14 @@ void response_scanner_contract() {
     auto* start = region + page - wire.size();
     std::copy(wire.begin(), wire.end(), start);
     compare_scanners({start, wire.size()});
+    auto dense = std::string(1, char(34)) + std::string(n, 'x');
+    for(unsigned i = 0; i < 32; ++i) dense += "中🌱";
+    dense += '"';
+    auto* edge = region + page - dense.size();
+    std::copy(dense.begin(), dense.end(), edge);
+    compare_utf8_block({edge, dense.size()});
+    edge[dense.size() - 1] = static_cast<char>(0xf4);
+    compare_utf8_block({edge, dense.size()});
   }
   check(munmap(region, page * 2) == 0);
 #endif

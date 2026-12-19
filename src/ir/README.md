@@ -200,7 +200,7 @@ error semantics and bounds. This is not a claim of SIMD throughput or of
 eliminating all open replay JSON.
 
 
-## Batched scalar/AVX2/AVX-512 scanner
+## Batched scalar, AVX2, AVX-512 and NEON scanner
 
 The new scanner keeps one bounded JSON grammar source and compiles its
 scalar and batched cursor policies. Batched policies classify each 64-byte
@@ -209,6 +209,34 @@ view once and compress string stops and non-whitespace locations into two
 there is no full-document intermediate token tape or per-token IO wake.
 AVX2 handles complete 32-byte chunks and a bounded scalar tail. AVX-512BW
 uses a 64-byte masked tail load; neither backend reads past the input view.
+
+On AVX-512BW the same masked load also checks unescaped UTF-8. Lead-byte
+masks predict the exact continuation positions. Extra checks enforce the
+second-byte bounds for E0, ED, F0 and F4. Only complete, validated scalars
+inside a block may skip the scalar cursor. Initial continuation bytes and
+incomplete trailing sequences remain stops. If the masks disagree, all
+high bytes in that block remain stops so the grammar still reports the
+first error in input order. JSON escapes and surrogate pairs retain their
+existing handling. AVX2 and scalar dispatch are unchanged.
+
+Little-endian AArch64 builds with NEON enabled select it automatically for
+inputs of at least 64 bytes. Four 16-byte loads and pairwise sums pack the
+comparison results into the same two cursor masks. NEON shares the UTF-8
+continuation and block-boundary checks with AVX-512BW. Illegal leads and
+E0, ED, F0 and F4 stay visible to the scalar checker. The last partial
+block uses bounded scalar classification. An explicit request for
+`JsonScanMode::neon` on an unsupported build fails before token delivery.
+
+For performance measurements, run the following on the target machine
+with a Release test build. The direct Responses benchmark compares scalar
+(batch -1) with automatic dispatch (batch 0) using English and Chinese
+samples. Use emulation only for correctness checks.
+
+```sh
+cmake --build build/native-release --target native_shape_validation_noexcept_driver native_responses_pipeline_benchmark -j4
+build/native-release/native_shape_validation_noexcept_driver
+build/native-release/native_responses_pipeline_benchmark --direct
+```
 
 The grammar emits the same owning token types and typed failures. It
 validates UTF-8, JSON escapes (including surrogate pairs), number grammar,
