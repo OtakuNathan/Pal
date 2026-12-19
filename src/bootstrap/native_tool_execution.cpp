@@ -684,6 +684,7 @@ struct NativeToolExecutionHost::Impl {
   };
   std::unordered_map<std::string, TransformBinding> transform_routes_;
   std::unordered_map<std::string, std::string> success_hints_;
+  std::unordered_map<std::string, std::string> echo_tags_;
 
   struct DeferredResult {
     uv_timer_t handle{};
@@ -776,6 +777,7 @@ struct NativeToolExecutionHost::Impl {
     FacetWorkJob(FacetAccess state, std::uint64_t generation) : admission(std::move(state), generation) {}
     ToolFacetInvokeRequest invoke_req;
     std::optional<history::ToolSuccessHint> success_hint;
+    std::string echo_tag;
     std::optional<TransformPolicy> transform_policy;
     std::optional<recall_tool::Work> recall;
     std::optional<mutation_tool::Work> mutation;
@@ -1259,6 +1261,7 @@ struct NativeToolExecutionHost::Impl {
     // Own the cold-rendered body across reload. The history publication
     // alone decides eligibility, including other calls in this same batch.
     if(auto it = success_hints_.find(alias); it != success_hints_.end()) job->success_hint.emplace(history::ToolSuccessHint{alias, it->second});
+    if(auto it = echo_tags_.find(alias); it != echo_tags_.end()) job->echo_tag = it->second;
     auto route = transform_routes_.find(alias);
     if(route != transform_routes_.end() && route->second.canonical == canonical && mode == "indirect") job->transform_policy = route->second.policy;
     job->invoke_req = {req.turn_id,     req.call_id,     std::move(alias),   std::move(canonical), std::move(args_json),
@@ -1355,6 +1358,8 @@ struct NativeToolExecutionHost::Impl {
          out.stagnation_structured_json = std::move(reply.stagnation_structured_json);
          out.stagnation_text = std::move(reply.stagnation_text);
          if(reply.ok) out.success_hint = self->success_hint ? std::move(self->success_hint) : std::move(reply.success_hint);
+         out.echo_tag = std::move(self->echo_tag);
+         out.echo_alias = std::move(self->invoke_req.alias);
          out.contexts = std::move(reply.contexts);
          attach_spill(out, std::move(spilled.capture));
          if(reply.delivery_token && !reply.delivery_token->empty()) {
@@ -1434,9 +1439,11 @@ struct NativeToolExecutionHost::Impl {
   struct NativeOutput {
     std::string outer, root;
     std::size_t limit{};
+    std::string alias{};
     ToolCallOutcome deliver(ToolCallOutcome result) {
       if(auto* ok = std::get_if<ToolCallResult>(&result)) {
         ok->result.value.name = std::move(outer);
+        ok->echo_alias = std::move(alias);
         if(!ok->result.value.ok && !ok->receipt) {
           ok->receipt = InvocationReceipt{InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first};
           ok->result.value.effect = ir::Effect::unknown;
@@ -1456,6 +1463,7 @@ struct NativeToolExecutionHost::Impl {
   };
   Enqueue invoke_native(NativeOperation const& operation, ToolCallRequest req, std::string outer, NativeToolDone finish) {
     NativeOutput output{std::move(outer), snapshot_root_, max_inline_chars_};
+    if(output.outer != req.tool_name) output.alias = req.tool_name;
     if(auto* start = std::get_if<NativeToolStart>(&operation)) {
       return defer([begin = *start, req = std::move(req), output = std::move(output), finish = std::move(finish)]() mutable {
         begin(std::move(req),
@@ -1568,6 +1576,7 @@ struct NativeToolExecutionHost::Impl {
                                  {"generation", receipt.generation}};
               auto out = receipt.ok ? make_ok_result(req, result, "builtin:plugins")
                                     : make_error_result(req, "plugin_management_failed", receipt.diagnostic, "reconcile_first", "builtin:plugins");
+              out.echo_alias = "manage_plugin";
               if(receipt.reconciliation_only) result["reconciliation_only"] = true;
               if(!receipt.ok) {
                 out.receipt->retry = execution::Retry::reconcile_first;
@@ -1791,6 +1800,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
      (merged.search_rank && merged.search_rank->generation != merged.generation))
     return ToolHostError{ToolHostCode::invalid_manifest, "inconsistent tool facet generation"};
   impl->success_hints_ = std::move(merged.success_hints);
+  impl->echo_tags_ = std::move(merged.echo_tags);
   for(auto& route : merged.transform_routes) {
     if(!std::ranges::any_of(merged.dispatch.aliases,
                             [&](auto const& entry) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "tool_transform.hpp"
+#include "../channel/tool_echo.hpp"
 #include "../model/inspection.hpp"
 #include "../model/cache_policy_observation.hpp"
 #include "memory_checkpoint.hpp"
@@ -144,6 +145,7 @@ struct DialogueAcceptedBatch {
 struct DialogueToolRecorded {
   DialogueTicket ticket;
   std::size_t remaining = 0;
+  std::size_t position = 0;
 };
 // The ordinary record needs explicit closure. An accepted response
 // is an owning receipt of RAM publication, not durable checkpoint proof.
@@ -408,6 +410,8 @@ public:
   [[nodiscard]] std::optional<DialogueFault> publish_tool_result(DialogueTicket, std::string, ir::AuthoredToolResult, std::string, bool,
                                                                  std::optional<history::ToolSuccessHint>, std::vector<history::ToolContextBody>);
   [[nodiscard]] DialogueStep finish_tool_result(DialogueTicket, bool);
+  [[nodiscard]] channel::ToolEcho tool_echo(DialogueToolRecorded, std::string_view call_id, std::string_view tag, std::uint64_t round,
+                                            std::uint64_t activity_id = 0, std::string_view alias = {}) const;
   [[nodiscard]] DialogueStep abort_batch(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;

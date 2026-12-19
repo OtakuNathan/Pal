@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pal.channel.endpoints.socket_protocol import pack_socket_message
+from pal.tty.interactions import CONTROL_CARDS
 
 
 class SocketSessionError(RuntimeError):
@@ -31,6 +32,7 @@ class SocketSession:
     read_message: Callable[[Any], Awaitable[dict[str, Any]]]
     request_id_factory: Callable[[], str]
     pack_message: Callable[[dict[str, Any]], bytes] = pack_socket_message
+    control_cards: bool = False
     _response_queues: dict[str, asyncio.Queue[dict[str, Any]]] = field(
         default_factory=dict,
         init=False,
@@ -52,6 +54,7 @@ class SocketSession:
                 "type": message_type,
                 "request_id": request_id,
                 "text": text,
+                **({"control_cards_v1": True} if self.control_cards and message_type == "slash_command" else {}),
             }
         )
         return request_id
@@ -61,15 +64,18 @@ class SocketSession:
         *,
         interaction_id: str,
         button_token: str,
+        interaction_kind: str = "",
         input_values: dict[str, str] | None = None,
     ) -> str:
         request_id = str(self.request_id_factory())
+        card = self.control_cards and interaction_kind in CONTROL_CARDS
         await self._write(
             {
                 "type": "interaction_result",
                 "request_id": request_id,
                 "interaction_id": str(interaction_id),
                 "button_token": str(button_token),
+                **({"control_cards_v1": True, "interaction_kind": interaction_kind} if card else {}),
                 **({"input_values": input_values} if input_values is not None else {}),
             }
         )

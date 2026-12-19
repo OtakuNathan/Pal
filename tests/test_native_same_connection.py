@@ -36,12 +36,14 @@ def test_same_connection_controls_during_generation(tmp_path: Path, mode: str):
         with installed_services(root, url), socket.socket(socket.AF_UNIX) as conn:
             if mode == "tty":
                 output = StringIO()
-                lines = iter(["HOLD_MAIN", "/status", "/btw SIDE_QUERY", "/interrupt", "/exit"])
+                lines = iter(["HOLD_MAIN", "/control", "/status", "/btw SIDE_QUERY", "/interrupt", "/exit"])
 
                 class Prompt:
                     async def prompt_async(self, prompt):
                         line = next(lines)
                         if line == "/status":
+                            assert "Pal Control Panel" in output.getvalue()
+                        if line == "/control":
                             assert await asyncio.to_thread(started.wait, 4)
                         if line == "/exit":
                             assert "in_turn" in output.getvalue()
@@ -52,7 +54,7 @@ def test_same_connection_controls_during_generation(tmp_path: Path, mode: str):
                 repl = TtyRepl(
                     root / "pal.sock", open_unix_connection=asyncio.open_unix_connection,
                     read_message=read_socket_message,
-                    request_id_factory=iter(["main", "status", "side", "stop"]).__next__,
+                    request_id_factory=iter(["main", "panel", "status", "side", "stop"]).__next__,
                     prompt_session=Prompt(), console=Console(file=output, width=240),
                 )
                 assert asyncio.run(asyncio.wait_for(repl.run(), 6))

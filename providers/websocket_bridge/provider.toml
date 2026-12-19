@@ -9,3 +9,7 @@ version = "0.2.0"
 enabled = true
 
 reload_modules = ["runtime", "sidecar", "sidecar_main", "protocol"]
+
+[native_physical]
+module = "pal.channel.native_installed_provider"
+endpoint_types = ["websocket_bridge"]

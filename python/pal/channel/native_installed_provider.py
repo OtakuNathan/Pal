@@ -166,6 +166,18 @@ def open_channel_generation(
         return -1
 
 
+def channel_echo_fd(ticket: str) -> int:
+    """Return the optional write endpoint for this exact physical generation."""
+    package = _attempts.get(ticket)
+    return -2 if package is None else package.registry.echo_fd(ticket)
+
+
+def channel_tool_activity(ticket: str) -> int:
+    """Negotiate detailed activity once, for this physical generation only."""
+    package = _attempts.get(ticket)
+    return -1 if package is None else package.registry.tool_activity(ticket)
+
+
 def channel_auth_fields(ticket: str) -> str:
     """Return names only for the exact physical instance. Missing tickets fail closed."""
     try:

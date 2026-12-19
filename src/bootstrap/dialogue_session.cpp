@@ -436,7 +436,7 @@ HumanControlPlan command_plan(control::CommandLexeme command, std::optional<Comm
     return {route, command.arguments.empty() ? std::string{} : std::move(command.arguments.front())};
   }
   if(!command.arguments.empty()) route = HumanControlRoute::catalogue;
-  return {route, std::move(command.raw)};
+  return {route, std::move(command.raw), {}, kind == Command::control && command.arguments.empty()};
 }
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence evidence(std::optional<DialogueStep> step) {
@@ -1539,6 +1539,12 @@ public:
     }
     return command_plan(std::move(command), panel->command);
   }
+  // Observe mounted declarations without consuming a draft or opening a second control transaction.
+  HumanReply active_panel() {
+    if(!on_owner() || !generation_ || !controls_mounted() || (phase_.state() != S::Ready && phase_.state() != S::Consuming))
+      return HumanFailed{HumanError::not_ready};
+    return command_catalogue(true);
+  }
   HumanControlPlan classify_control(std::string text) const {
     if(!on_owner() || !generation_ || !controls_mounted() || (phase_.state() != S::Ready && phase_.state() != S::Consuming) || !valid_human_text(text))
       return {HumanControlRoute::unavailable, {}};
@@ -2104,6 +2110,7 @@ HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& j
 }
 HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
+HumanReply HumanDialogueSession::active_panel() { return impl_->active_panel(); }
 HumanControlPlan HumanDialogueSession::classify_control(std::string text) const { return impl_->classify_control(std::move(text)); }
 std::optional<channel::CommandMenu> HumanDialogueSession::command_menu() { return impl_->command_menu(); }
 HumanPanelSelection HumanDialogueSession::select_panel(HumanMenuChoice input, std::uint64_t scope) { return impl_->select_panel(std::move(input), scope); }

@@ -49,6 +49,7 @@ struct ToolFacetManifest {
   std::vector<prompt::DeveloperGuide> guides{};
   // Compiled from this generation's visible tools. Never included in the provider signature.
   std::unordered_map<std::string, std::string> success_hints{};
+  std::unordered_map<std::string, std::string> echo_tags{};
 };
 
 struct ToolFacetInvokeRequest {

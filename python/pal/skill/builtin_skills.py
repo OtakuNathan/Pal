@@ -44,6 +44,20 @@ binding can conflict with replay or effort pins. Preserve the session
 and report the conflict. Only compact with authorization. Never delete
 history, edit the recovery ledger or bypass a failed binding check.
 
+### Diagnose missing tool progress in a chat
+
+Check the loaded channel generation and its render_tool policy. On the
+main chat path a committed, acknowledged tool result can emit tool_echo
+with tool_name, ok, elapsed_ms and round. Only successful calls with a
+declared echo_tag can add public data. Telegram only shows Checklist
+updates. Telegram, TTY and CLI keep run_shell silent. Check the Socket
+frame and tool_echo_refused diagnostic on a private runtime. A missing
+card is no reason to rerun a write. Check state with read_checklist. For a
+display change edit the channel provider, use manage_plugin with
+operation="reload", then inspect the receipt and verify on a private
+thread. A rescan or endpoint reconnect alone keeps the old code.
+See docs/pal_channel_contract.md and tests/test_native_tool_echo.py.
+
 ### Diagnose tool results seen by the model
 
 Reproduce in an isolated root with a loopback model. Compare the provider
@@ -615,6 +629,15 @@ Leave argument values to the model. Never append a metadata marker to content
 or maintain a plugin-local seen set. Use a result-specific ToolAffordance
 only when the actual result justifies a concrete action, such as reading a
 returned session. These actions and failure recovery bypass success deduplication.
+
+The channel already receives the tool name, success flag and elapsed
+time for settled chat calls. To supply extra public facts on success,
+set echo_tag on FacetToolDescriptor and return structured["echo"]
+with that tag and a small public payload
+object. Use structured["channel_event"] for an overriding update such as
+a clear. Include only display-safe facts. Omit delivery targets, private
+results and styling. The host handles delivery to the active chat.
+Keep model-facing guidance in the normal tool result.
 
 For each failed call, give the public cause in content and an accurate FacetReceipt.
 Put occurrence-specific instructions in model_metadata["recovery"] or provide a
@@ -1228,6 +1251,21 @@ output human slash authority. Verify startup, delivery, withdrawal and
 cleanup on a private endpoint before enabling the real channel. See
 providers/telegram/native_physical.py for a working contribution.
 The legacy builder described below alone cannot register a native channel.
+
+For optional progress implement async def render_tool_echo(self, handle,
+frame) on the physical provider. Send only to the supplied handle. Use
+pal.channel.tool_echo.render_tool_echo(frame) for the shared display or
+subclass BaseToolRenderer locally and call its render(frame). Override
+render_tool(self, echo) by echo.tool_name. Return a ChannelMessage for
+a custom view, None to ignore or super().render_tool(echo) for defaults.
+Keep ordinary run_shell notifications quiet. Only trusted, transient
+workspaces should declare supports_tool_activity = True. Pair started and
+finished by response handle and activity.id. A started frame has ok=None.
+Clear on terminal even if a frame was dropped. Commands and diffs may
+contain secrets. Never dump arbitrary payloads. Slow sends must yield
+to the provider loop. Use the regular reply path for required delivery.
+Verify an edit and a clear in the original thread, plus a slow or failing
+render while the final answer arrives. No style registration is needed.
 
 ## Legacy Python provider reference
 

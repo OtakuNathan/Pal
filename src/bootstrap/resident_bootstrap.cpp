@@ -2167,6 +2167,10 @@ public:
              if(auto* plan = std::get_if<HumanControlPlan>(&selected)) return std::move(*plan);
              if(auto* refused = std::get_if<HumanRefused>(&selected)) return control_frames(HumanResidentReply{std::move(*refused)}, false, false);
              return control_frames(HumanResidentReply{std::get<HumanFailed>(std::move(selected))}, false, false);
+           },
+           [this] {
+             auto reply = host_ && ticket_ ? host_->active_text_panel(*ticket_) : HumanReply{HumanFailed{HumanError::not_ready}};
+             return control_frames(HumanResidentReply{std::move(reply)}, false, false, bool(cache_owner_));
            })) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
@@ -2432,6 +2436,9 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
                          {"delivery_failed", service.channel_close.delivery_failed},
                          {"observation_completed", service.channel_close.observation_completed},
                          {"observation_failed", service.channel_close.observation_failed},
+                         {"echo_accepted", service.channel_close.echo_accepted},
+                         {"echo_refused", service.channel_close.echo_refused},
+                         {"echo_duplicates", service.channel_close.echo_duplicates},
                          {"preview_accepted", service.channel_close.preview_accepted},
                          {"preview_delivered", service.channel_close.preview_delivered},
                          {"preview_failed", service.channel_close.preview_failed},

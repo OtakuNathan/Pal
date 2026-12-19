@@ -68,6 +68,8 @@ struct ToolCallResult {
     std::string code, instruction;
   };
   std::optional<FailureAdvice> failure_advice{};
+  std::string echo_tag{};   // pinned by the invocation's mounted descriptor
+  std::string echo_alias{}; // resolved by execution, independent of the model's outer call_tool name
   void settle(ToolFacetDeliveryAction action, DeliveryDone reply) const {
     auto const& local = action == ToolFacetDeliveryAction::commit ? commit_delivery : action == ToolFacetDeliveryAction::abort ? abort_delivery : acknowledge;
     bool ok = !local || local();

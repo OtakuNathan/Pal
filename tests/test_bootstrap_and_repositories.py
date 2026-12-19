@@ -4123,6 +4123,42 @@ class PalV2TelegramEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.endpoint._turn_stream_text)
         self.assertFalse(self.endpoint.outbox)
 
+    async def test_native_telegram_renders_only_the_public_checklist_in_the_origin_thread(self) -> None:
+        from types import SimpleNamespace
+        from providers.telegram.native_physical import TelegramPhysical
+        from pal.channel.contracts import ChannelDeliveryError
+        from pal.checklist.capabilities import ChecklistIntrospectionProvider
+        from pal.checklist.service import ChecklistService
+        from pal.execution.contracts import CapabilityCall
+
+        handle = self.endpoint.build_response_handle(reply_target={"chat_id": "42", "thread_id": "7"})
+        provider = SimpleNamespace(_bound=True, binding=SimpleNamespace(endpoint=handle.endpoint_id), _telegram=self.endpoint)
+        tool = ChecklistIntrospectionProvider(ChecklistService())
+        started = tool.upsert(CapabilityCall(name="upsert_checklist", args={"plan": [{"step": "a"}, {"step": "b"}]}))
+        progress = tool.check(CapabilityCall(name="complete_checklist_step", args={"step": "a"}))
+        finished = tool.check(CapabilityCall(name="complete_checklist_step", args={"step": "b"}))
+        for name in ("run_shell", "read_file", "search_tools"):
+            await TelegramPhysical.render_tool_echo(provider, handle, {
+                "type": "tool_echo", "round": 1, "tool_name": name, "tag": "", "ok": True,
+                "elapsed_ms": 24, "payload": {"text": "must never be sent"},
+            })
+        self.assertFalse(self.fake_bot.actions)
+        for facts in ({"tag": "unknown"}, {"tag": "checklist", "payload": {}},
+                      started.structured["echo"], progress.structured["echo"],
+                      finished.structured["channel_event"], finished.structured["channel_event"]):
+            await TelegramPhysical.render_tool_echo(provider, handle, {"type": "tool_echo", "round": 1, **facts})
+        actions = self.fake_bot.actions
+        self.assertEqual([name for name, _ in actions], [
+            "message", "pin_chat_message", "edit_message_text", "unpin_chat_message", "delete_message",
+        ])
+        self.assertEqual(actions[0][1]["message_thread_id"], 7)
+        self.assertIn("✅ a", actions[2][1]["text"])
+        self.assertEqual(actions[2][1]["message_id"], actions[4][1]["message_id"])
+        self.assertFalse(self.endpoint._tagged_message_targets)
+        provider._bound = False
+        with self.assertRaises(ChannelDeliveryError):
+            await TelegramPhysical.render_tool_echo(provider, handle, started.structured["echo"])
+
     async def test_real_checklist_completion_echo_cleans_telegram_for_both_paths(self) -> None:
         from types import SimpleNamespace
         from pal.checklist.capabilities import ChecklistIntrospectionProvider
@@ -4146,7 +4182,12 @@ class PalV2TelegramEndpointTests(unittest.IsolatedAsyncioTestCase):
                     plan = [{"step": str(i) + "x" * 899, "status": "completed" if i < 4 else "pending"} for i in range(5)]
                     created = provider.upsert(CapabilityCall(name="upsert_checklist", args={"plan": plan}))
                     self.assertGreater(len(created.structured["markdown"]), 4000)
-                    self.assertLess(len(created.structured["echo"]["markdown"]), 2000)
+                    from pal.channel.tool_echo import render_tool_echo
+                    message = render_tool_echo(created.structured["echo"])
+                    self.assertIsNotNone(message)
+                    self.assertLess(len(message.text), 2000)
+                    # This fixture deliberately feeds the frozen host's Markdown protocol.
+                    created.structured["echo"]["markdown"] = message.text
                     await executor._maybe_echo_tool_result_async(continuation, SimpleNamespace(name="upsert", call_id="create"), created)
                     args = {"step": plan[-1]["step"]} if method == "check" else {
                         "plan": [{**item, "status": "completed"} for item in plan]}

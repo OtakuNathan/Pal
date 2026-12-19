@@ -1,3 +1,4 @@
+#include "../execution/tool_activity.hpp"
 #include "dialogue.hpp"
 #include "semantic_compact.hpp"
 #include "opaque_compact.hpp"
@@ -740,6 +741,7 @@ class DialogueOwner::Impl {
     h::ToolRollbackPin rollback;
     std::vector<ir::SnapshotRef> captures;
     bool declared;
+    std::size_t position;
   };
   std::optional<Publication> publication_;
   std::optional<DialogueFault> publish_tool_ready(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
@@ -760,6 +762,7 @@ class DialogueOwner::Impl {
     auto captures = result.value.snapshot_refs;
     if(!captures.empty() && !commit_delivery) return fault(DialogueCode::reference_owner);
     h::ToolRollbackPin proof;
+    std::size_t position = 0;
     auto outcome = memory_->write([&](ColdMemory& state) -> h::TableLookup {
       auto& table = *state.records;
       auto prepared = table.prepare_typed_tool_result(turn.input.turn, std::move(msg_id), std::move(result), std::move(timestamp), bool(commit_delivery), false,
@@ -771,13 +774,14 @@ class DialogueOwner::Impl {
         if(!aborted) turn.report.cleanup = history_fault(aborted);
         return {published, {}};
       }
+      position = prepared.position;
       proof = std::move(prepared.rollback);
       return {{}, prepared.token};
     });
     if(!outcome.outcome) return history_fault(outcome.outcome);
     turn.active = outcome.token;
     turn.completion.reset();
-    publication_.emplace(Publication{ticket, std::move(call_id), std::move(proof), std::move(captures), declared});
+    publication_.emplace(Publication{ticket, std::move(call_id), std::move(proof), std::move(captures), declared, position});
     return {};
   }
   DialogueStep finish_tool_ready(DialogueTicket ticket, bool committed) {
@@ -850,7 +854,7 @@ class DialogueOwner::Impl {
     }
     DialogueTicket next_ticket{session_, next_++, DialogueOperation::record_tool};
     turn.completion = next_ticket;
-    return DialogueToolRecorded{next_ticket, turn.expected_calls.size() - turn.recorded_calls};
+    return DialogueToolRecorded{next_ticket, turn.expected_calls.size() - turn.recorded_calls, publication.position};
   }
   DialogueStep abort_batch_ready(DialogueTicket ticket) {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
@@ -2822,6 +2826,19 @@ public:
     return side_result(side_.begin(*model_, std::get<pr::TransientProjection>(std::move(captured)), scope, scope + ":answer", turn.input.timeout_ms, false,
                                    false, m::HumanGenerateKind::tool_transform));
   }
+  channel::ToolEcho tool_echo(DialogueToolRecorded receipt, std::string_view call_id, std::string_view tag, std::uint64_t round, std::uint64_t activity_id,
+                              std::string_view alias) const {
+    if(!on_owner() || !exact_completion(receipt.ticket, S::ToolBatch) || receipt.ticket.operation != DialogueOperation::record_tool)
+      return {channel::EchoCode::stale};
+    return memory_->read([&](ColdMemory const& memory) {
+      channel::ToolEcho value{channel::EchoCode::stale};
+      memory.records->visit_tool_result(turn_->input.turn, turn_->active, receipt.position, call_id, [&](ir::ToolResult const& result) {
+        value = channel::capture_echo(result, tag, round);
+        if(activity_id) value.activity = execution::activity_finish(activity_id, alias.empty() ? std::string_view(result.name) : alias, result);
+      });
+      return value;
+    });
+  }
   DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
                                   std::function<bool()> commit_delivery, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
     auto error =
@@ -3529,6 +3546,10 @@ DialogueStep DialogueOwner::record_tool_result(DialogueTicket ticket, std::strin
 std::optional<DialogueFault> DialogueOwner::publish_tool_result(DialogueTicket ticket, std::string id, ir::AuthoredToolResult result, std::string stamp,
                                                                 bool commit, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
   return impl_->publish_tool_result(ticket, std::move(id), std::move(result), std::move(stamp), commit, std::move(hint), std::move(contexts));
+}
+channel::ToolEcho DialogueOwner::tool_echo(DialogueToolRecorded receipt, std::string_view call_id, std::string_view tag, std::uint64_t round,
+                                           std::uint64_t activity_id, std::string_view alias) const {
+  return impl_->tool_echo(receipt, call_id, tag, round, activity_id, alias);
 }
 DialogueStep DialogueOwner::finish_tool_result(DialogueTicket ticket, bool committed) { return impl_->finish_tool_result(ticket, committed); }
 DialogueStep DialogueOwner::abort_batch(DialogueTicket ticket) { return impl_->abort_batch(ticket); }

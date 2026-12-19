@@ -41,8 +41,14 @@ def register_native_tools(
     """Mount the real builtin checklist tools for one private runtime root."""
     del runtime_root  # the cursor is not stored under the runtime root
     set_approval_policy(_deny_approval)
+
+    def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+        if descriptor.alias in {"upsert_checklist", "complete_checklist_step", "close_checklist"}:
+            descriptor = replace(descriptor, echo_tag="checklist")
+        register(descriptor, handler)
+
     session = mount_native_tool_provider(
-        register,
+        publish,
         ChecklistIntrospectionProvider(service=ChecklistService()),
         module_id="checklist",
         lifecycle_scope=MODULE_TIER_DETACHABLE,

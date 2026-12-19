@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from typing import Any
 
 
+CONTROL_CARDS = frozenset({"control_panel", "model_menu", "model_switch_confirmation", "reset_confirmation"})
+
+
 @dataclass(frozen=True)
 class TtyInteractionOption:
     label: str

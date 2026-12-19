@@ -10,8 +10,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from rich.console import Console
+
 from pal.channel.endpoints import DEFAULT_SOCKET_FILENAME
 from pal.channel.endpoints.socket_protocol import read_socket_message
+from pal.channel.tool_echo import render_tool_echo, show_tool_activity
+from pal.tty.render import control_markdown
 from pal.tty.session import SocketSession
 from pal.tty.ui import TtyRepl
 
@@ -50,17 +54,26 @@ async def send_message(socket_path: Path, text: str) -> SocketClientTranscript:
                         reasoning_open = True
                     print(chunk, end="", flush=True)
                 continue
+            if payload_type == "tool_echo":
+                if message := render_tool_echo(payload):
+                    print(message.text, file=sys.stderr, flush=True)
+                continue
             if payload_type == "text_delta":
                 chunk = str(payload.get("text") or "")
                 if chunk:
                     transcript.text_parts.append(chunk)
+                display = payload.get("text_display")
+                if isinstance(display, str) and display.strip() and sys.stdout.isatty():
+                    Console(file=sys.stdout).print(control_markdown(display), end="")
+                elif chunk:
                     print(chunk, end="", flush=True)
                 continue
             if payload_type == "op_tool_call":
                 tool_call = dict(payload.get("op_tool_call") or {})
                 transcript.tool_calls.append(tool_call)
                 tool_name = str(tool_call.get("name") or "tool")
-                print(f"\n[tool] {tool_name}", file=sys.stderr, flush=True)
+                if show_tool_activity(tool_name, tool_call.get("args")):
+                    print(f"\n[tool] {tool_name}", file=sys.stderr, flush=True)
                 continue
             if payload_type == "llm_done":
                 finish_reason = str(payload.get("finish_reason") or "")

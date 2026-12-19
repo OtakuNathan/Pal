@@ -16,12 +16,13 @@ import re
 from typing import Any, cast
 
 from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
+from pal.channel.tool_echo import BaseToolRenderer, ToolEcho
 from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import CommandMenu, IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
 from pal.execution.native_approval import attach_presenter
 from pal.foundation import AttachmentSpec, EventEnvelope
-from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ChannelStreamUpdate, ResponseHandle
+from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ChannelMessage, ChannelStreamUpdate, ResponseHandle
 from pal.shared.enums import ChannelStreamUpdateKind, EventKind, LLMFinishReason, SourceKind
 
 from .endpoint import TelegramChannelEndpoint, TelegramChannelEndpointFactory, _safe_int
@@ -250,6 +251,20 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             return False
 
 
+class TelegramToolRenderer(BaseToolRenderer):
+    """Only update the one progress card. Ordinary receipts stay silent."""
+
+    def render_tool(self, echo: ToolEcho) -> ChannelMessage | None:
+        if echo.tag != "checklist" or echo.tool_name not in (
+            "", "upsert_checklist", "complete_checklist_step", "close_checklist",
+        ):
+            return None
+        return super().render_tool(echo)
+
+
+_TOOL_RENDERER = TelegramToolRenderer()
+
+
 class TelegramPhysical(NativeEndpointAdapter):
     def __init__(self, binding: PhysicalBinding, offer: IngressOffer) -> None:
         if binding.provider != "telegram" or binding.kind != "telegram" or binding.version != _VERSION:
@@ -315,6 +330,13 @@ class TelegramPhysical(NativeEndpointAdapter):
             return None
         scope = f"{self._telegram.endpoint.endpoint_id}:{chat}:root:{actor}"
         return scope, self._telegram._build_reply_target(chat_id=chat, user_id=actor)
+
+    async def render_tool_echo(self, handle: ResponseHandle, frame: dict[str, Any]) -> None:
+        if not self._bound or handle.endpoint_id != self.binding.endpoint:
+            raise _rejected("native_echo_route")
+        message = _TOOL_RENDERER.render(frame)
+        if message is not None:
+            await self._telegram._send_channel_message_async(handle, message)
 
     async def _present(self, handle: ResponseHandle, frames: tuple[NativeFrame, ...], kind: str) -> None:
         target = handle.reply_target

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pal.channel.tool_echo import render_tool_echo
 from pal.checklist.capabilities import (
     ChecklistIntrospectionProvider,
     register_with_core as register_checklist_with_core,
@@ -209,7 +210,9 @@ class TestChecklistCapabilities:
         assert echo["tag"] == "checklist"
         assert echo["payload"]["action"] == "check"
         assert echo["payload"]["done"] == 1
-        assert "✅ a" in echo["markdown"]
+        assert "markdown" not in echo
+        message = render_tool_echo(echo)
+        assert message and "✅ a" in message.text
 
     def test_check_without_active_returns_error(self):
         result = self.provider.check(CapabilityCall(name="complete_checklist_step", args={"step": "a"}))
@@ -245,10 +248,13 @@ class TestChecklistCapabilities:
                  "status": "completed" if i < 50 else "pending"} for i in range(64)]
         result = self.provider.upsert(CapabilityCall(name="upsert_checklist", args={"plan": plan}))
         echo = result.structured["echo"]
-        assert len(echo["markdown"]) < 2000
-        assert "phase-50:" in echo["markdown"]
-        assert "48 earlier steps" in echo["markdown"]
-        assert "8 more steps" in echo["markdown"]
+        assert len(echo["payload"]["steps"]) == 8
+        assert all(len(row["step"]) <= 160 and row["clipped"] for row in echo["payload"]["steps"])
+        message = render_tool_echo(echo)
+        assert message and len(message.text) < 2000
+        assert "phase-50:" in message.text
+        assert "48 earlier steps" in message.text
+        assert "8 more steps" in message.text
         shown = self.provider.show(CapabilityCall(name="read_checklist", args={}))
         assert shown.structured["plan"] == plan
         assert result.structured["plan"] == plan

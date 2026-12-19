@@ -1,5 +1,6 @@
 #include "frozen_compact_input.hpp"
 #include "warm_suffix.hpp"
+#include "../../../src/channel/tool_echo.hpp"
 #include "../../../src/model/replay_guard.hpp"
 #include "compact_checkpoint.hpp"
 #include "checkpoint_recovery.hpp"
@@ -375,10 +376,46 @@ void tool_result_publication() {
   check(table.prepare_tool_result("t", "result", part.dump(), "time", true, true, ToolSuccessHint{"inspect", ""}).outcome.code == TableCode::schema);
   auto prepared = table.prepare_typed_tool_result("t", "result", {result, {}, {}}, "time", true, true, hint);
   check(bool(prepared.outcome) && prepared.rollback.value && !table.has_successful_tool("inspect").seen);
+  int visits = 0;
+  auto observe = [&](ir::ToolResult const& entry) {
+    check(entry.name == result.name && entry.content.starts_with(result.content));
+    ++visits;
+  };
+  check(!table.visit_tool_result("t", prepared.token, prepared.position, "c", observe));
   check(table.lookup("t").token.value == draft.token.value);
   check(ir::Json::parse(read_tool_reference_facts(prepared.references).payload, nullptr, false) == part["snapshot_refs"]);
   check(bool(table.publish(prepared.ticket)));
   check(table.has_successful_tool("inspect").seen && !table.open_round("t").token.value);
+  check(!table.visit_tool_result("t", draft.token, prepared.position, "c", observe));
+  check(!table.visit_tool_result("t", prepared.token, prepared.position, "d", observe));
+  check(!table.visit_tool_result("t", prepared.token, 0, "c", observe));
+  check(!table.visit_tool_result("t", prepared.token, prepared.position + 1, "c", observe));
+  check(table.visit_tool_result("t", prepared.token, prepared.position, "c", observe) && visits == 1);
+  {
+    using namespace pal::native_v1::channel;
+    auto entry = result;
+    entry.ok = true;
+    entry.structured = ir::Json{{"secret", "private"}, {"echo", {{"tag", "note"}, {"dedupe_key", "once"}, {"payload", {{"value", "public"}}}}}};
+    auto plain = capture_echo(entry, "", 1);
+    check(plain.code == EchoCode::ready && plain.ok && plain.tool_name == "call_tool" && std::move(plain).frame()["payload"].empty());
+    check(capture_echo(entry, "other", 1).code == EchoCode::malformed);
+    auto copy = capture_echo(entry, "note", 1);
+    check(copy.code == EchoCode::ready && copy.dedupe == "once");
+    (*entry.structured)["echo"]["payload"]["value"] = std::string(24576, 'x');
+    check(capture_echo(entry, "note", 1).code == EchoCode::oversized);
+    check(std::move(copy).frame() == ir::Json{{"type", "tool_echo"},
+                                              {"round", 1},
+                                              {"tool_name", "call_tool"},
+                                              {"ok", true},
+                                              {"elapsed_ms", 0},
+                                              {"tag", "note"},
+                                              {"payload", {{"value", "public"}}}});
+    (*entry.structured)["channel_event"] = ir::Json{{"tag", "note"}, {"payload", {{"action", "clear"}}}};
+    check(capture_echo(entry, "note", 2).payload.at("action") == "clear");
+    entry.ok = false;
+    auto failed = capture_echo(entry, "note", 2);
+    check(failed.code == EchoCode::ready && !failed.ok && std::move(failed).frame()["payload"].empty());
+  }
   auto visible = ir::Json::parse(original, nullptr, false);
   visible["revision"] = 2;
   auto hinted_json = tool_json;
@@ -399,6 +436,7 @@ void tool_result_publication() {
   check(table.has_successful_tool("inspect").seen);
   check(bool(table.publish(undo.ticket)) && !table.has_successful_tool("inspect").seen);
   check(table.read("t", undo.token).payload == original && undo.token.value != draft.token.value);
+  check(!table.visit_tool_result("t", prepared.token, prepared.position, "c", observe) && visits == 1);
   check(std::get<MessageSeries>(table.read_messages("t", undo.token)) == original_pin);
   check(published_pin->size() == 3 && published_pin->back().message_id == "result");
   check(table.prepare_tool_rollback("t", "c", prepared.rollback, false).outcome.code == TableCode::stale);

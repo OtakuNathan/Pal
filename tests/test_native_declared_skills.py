@@ -298,10 +298,15 @@ def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
             if name == "pal.self.maintenance":
                 for term in ("native_model.common_strategy", "native_model.replay_contract",
                              "/refresh_llm_endpoint", "bind_local_file_tools", "PAL_TEST_SHELL_NATIVE",
-                             "next_tool_hints", "first retained success", "read_result_snapshot"):
+                             "next_tool_hints", "first retained success", "read_result_snapshot",
+                             "tool_echo_refused", "run_shell"):
                     assert term in reply[12][0][0]
             if name == "pal.plugin.development":
                 assert "missing_failure_guidance" in reply[12][0][0]
+                assert "echo_tag" in reply[12][0][0]
+            if name == "pal.channel.provider.development":
+                assert "BaseToolRenderer" in reply[12][0][0]
+                assert "super().render_tool(echo)" in reply[12][0][0]
         tools = {item["alias"]: item for item in json.loads(facet.describe_tool_facet(root))["tools"]}
         assert tools["demo_status"]["next_tool_hints"] == [{
             "name": "demo_details", "use_when": "Check the version of a ready demo.",

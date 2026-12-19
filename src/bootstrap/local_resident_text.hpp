@@ -14,6 +14,7 @@ struct LocalResidentChannelReport {
   int system = 0;
   std::uint64_t observation_failed = 0, observation_completed = 0;
   std::uint64_t offered = 0, outbox_accepted = 0, delivered = 0, delivery_failed = 0;
+  std::uint64_t echo_accepted = 0, echo_refused = 0, echo_duplicates = 0;
   std::uint64_t preview_accepted = 0, preview_delivered = 0, preview_failed = 0, preview_refused = 0;
   bool configuration_closed = false, configuration_failure = false;
   std::uint64_t configuration_accepted = 0, configuration_delivered = 0, configuration_failed = 0;
@@ -53,6 +54,7 @@ using LocalReviewPort = std::function<Enqueue(ReviewRequest, channel::UserRoute,
 using LocalPluginControl = std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalPanelResult = std::variant<HumanControlPlan, channel::HumanFrames>;
+using LocalPanelView = std::function<channel::HumanFrames()>;
 using LocalPanelResolver = std::function<LocalPanelResult(HumanMenuChoice, std::uint64_t)>;
 using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 struct LocalStatusFacts {
@@ -111,7 +113,8 @@ public:
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
   [[nodiscard]] bool start(uv_loop_s&, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
-                           LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
+                           LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {},
+                           LocalPanelView = {}) noexcept;
   // A null source requests withdrawal at the route publication boundary.
   void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
   [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment) const;
@@ -130,6 +133,8 @@ public:
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
   void interject(std::string_view, std::string_view, InterjectionAccess) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
+  bool tool_activity(std::string_view, std::string_view) const noexcept override;
+  void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept override;
   bool finish_tool_message(DialogueTextDelivery) noexcept override;
   void diagnose(DialogueTextDiagnostic) noexcept override;
   void settled(DialogueTextSettlement) noexcept override;

@@ -95,6 +95,8 @@ public:
   virtual OpeningContext take_opening_context(std::string_view, std::string_view) noexcept { return {}; }
   virtual void interject(std::string_view, std::string_view, InterjectionAccess) noexcept {}
   virtual void preview(DialogueTextDelivery) noexcept {}
+  virtual bool tool_activity(std::string_view, std::string_view) const noexcept { return false; }
+  virtual void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept {}
   [[nodiscard]] virtual bool finish_tool_message(DialogueTextDelivery) noexcept { return false; }
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}

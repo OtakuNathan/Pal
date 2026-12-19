@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from io import StringIO
 from pathlib import Path
 from typing import Any, Callable
 
@@ -12,9 +13,27 @@ from rich.live import Live
 from rich.markdown import Markdown
 from rich.text import Text
 
-from pal.tty.interactions import TtyInteraction
+from pal.channel.tool_echo import BaseToolRenderer, ToolEcho, show_tool_activity
+from pal.shared.agent_io import ChannelMessage
+from pal.tty.interactions import CONTROL_CARDS, TtyInteraction
 
 _THINKING_PREVIEW_MAX_CHARS = 240
+
+
+def control_markdown(text: str) -> Markdown:
+    """Keep owner-authored card rows separate even inside a Markdown quote."""
+    return Markdown("  \n".join(text.splitlines()), hyperlinks=False)
+
+
+def choice_prompt(interaction: TtyInteraction) -> str:
+    """ChoiceInput expects plain text. Keep the rendered prompt inside the transient menu."""
+    if not interaction.text.strip():
+        return "Choose an action:"
+    if interaction.interaction_kind not in CONTROL_CARDS:
+        return interaction.text
+    output = StringIO()
+    Console(file=output, force_terminal=False, color_system=None).print(control_markdown(interaction.text))
+    return "\n".join(line.strip() for line in output.getvalue().splitlines()).strip()
 
 
 class OutputBoundary:
@@ -99,6 +118,14 @@ class AssistantBodyRenderer:
         return Text(body)
 
 
+class TtyToolRenderer(BaseToolRenderer):
+    def render_tool(self, echo: ToolEcho) -> ChannelMessage | None:
+        if echo.tool_name == "read_file":
+            status = "File read" if echo.ok else "File read failed"
+            return ChannelMessage(text=f"[read_file] {status} · {echo.elapsed_ms} ms")
+        return super().render_tool(echo)
+
+
 class TtyRenderer:
     """Render reasoning, tools, errors and assistant Markdown distinctly."""
 
@@ -109,6 +136,7 @@ class TtyRenderer:
         live_factory: Callable[..., Live] = Live,
         markdown_factory: Callable[[str], Markdown] = Markdown,
     ) -> None:
+        self._tool_renderer = TtyToolRenderer()
         self._output = output
         self._live_factory = live_factory
         self._markdown_factory = markdown_factory
@@ -152,6 +180,15 @@ class TtyRenderer:
             body.append("\n" + literal(caption), style="default")
         body.append("\n" + literal(path), style="default")
         await self._output.render(body)
+
+    async def control(self, text: str) -> None:
+        await self.thinking_close()
+        # A control card arrives complete. Print once, without Live's height limit.
+        await self._output.render(control_markdown(text))
+
+    async def tool_echo(self, frame: dict[str, Any]) -> None:
+        if message := self._tool_renderer.render(frame):
+            await self._output.render(Text(message.text))
 
     async def notification(self, text: str) -> None:
         body = str(text or "").strip()
@@ -225,15 +262,19 @@ class TtyRenderer:
         suffix = f" {preview}" if preview else " …"
         return Text(f"[thinking]{suffix}", style="dim italic", overflow="ellipsis", no_wrap=True)
 
-    async def tool_call(self, name: str) -> None:
-        await self.thinking_close()
-        await self._output.render(Text(f"[tool] {name}", style="cyan"))
+    async def tool_call(self, name: str, args: object = None) -> None:
+        if show_tool_activity(name, args):
+            await self.thinking_close()
+            await self._output.render(Text(f"[tool] {name}", style="cyan"))
 
     async def interaction(self, interaction: TtyInteraction) -> None:
         await self.thinking_close()
         renderables: list[Any] = []
         if interaction.text.strip():
-            renderables.append(self._markdown_factory(interaction.text))
+            if interaction.interaction_kind in CONTROL_CARDS:
+                renderables.append(control_markdown(interaction.text))
+            else:
+                renderables.append(self._markdown_factory(interaction.text))
         if interaction.options:
             choices = Text()
             for index, option in enumerate(interaction.options, start=1):

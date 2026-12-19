@@ -580,23 +580,189 @@ A transient chat-action delivery failure is logged and retried at the normal
 interval while owners remain. It does not count as an END or affect model work.
 
 
+## Socket control displays
+
+Native control replies such as `/status`, `/control`, `/model` and `/think`
+carry the existing diagnostic in `text_delta.text` and the owner-authored
+Markdown card in `text_delta.text_display`. The TTY and an interactive
+one-shot client render the card once, preserving individual status rows.
+Piped stdout and the client transcript keep the original text. Clients
+use ordinary text when the optional display field is absent. Never infer
+a control event by parsing the content of a model response.
+
+The interactive TTY requests menus with `control_cards_v1: true` on slash
+commands. It returns this flag and the card's `interaction_kind` alongside
+the opaque interaction ID and button token on each selection. The owner
+validates the pending choice against the same connection and generation.
+The client never converts a button label to a command. One-shot clients
+omit the flag and continue receiving text. Memory review and approval
+responses keep their existing protocol.
+
+### Active-turn control and provider coverage
+
+While a generation or another control owns the dialogue, bare `/control`
+reads the mounted public command catalogue. It returns human-readable text
+without issuing button tokens, replacing a draft, or reserving another
+control transaction. Reopen it when idle to make a selection. The native
+owner resolves the command against the mounted route before taking this
+path. `/status`, `/interrupt` and an eligible `/btw` retain their own routes.
+Configuration changes, confirmations and destructive actions keep the
+ordinary admission checks.
+
+| Surface | Native presentation and boundary | Focused regression |
+| --- | --- | --- |
+| TTY and local socket | Interactive menus on opt-in connections, human display plus machine transcript, concurrent read-only panel | `tests/test_native_same_connection.py`, `tests/test_native_channel_management.py`, `tests/test_tty.py`, `tests/test_socket_client.py` |
+| Telegram | Inline cards, edits and Back, actor binding, memory review, cache notices, execution consent | `tests/isolated_demo/developer/test_native_telegram_physical.py` |
+| Desktop Avatar | Transient session-bound cards, opaque selections, editable memory items, task cards and per-request approvals | Desktop Avatar repository, `tests/test_native_cards.py`, `tests/test_duplex_sidecar.py`, browser suites |
+| Voice Intercom | Text HTTP reply. Explicit control completion or failure settles only the matching waiter, even without a generation event | Voice Intercom repository, `test_native_physical.py` |
+| WebSocket Bridge | Ordinary peer messages only. Slash and control-plane input rejected before native admission | `tests/test_native_channel_matrix.py`, `tests/websocket_bridge_provider/` |
+
+Run installed-service tests with a private prefix built from the same
+revision as the native executable and language image. The two external
+providers run their own tests against the checkout's Python package.
+The bridge and Telegram wheels must each include `provider.toml` and
+`native_physical.py`. A package build does not activate a running endpoint.
+
+## Tool result echoes on the native resident
+
+An echo is a best-effort presentation for the originating human chat.
+For every committed and acknowledged tool result, including a failure,
+the channel can receive the round, resolved tool name, success flag and
+elapsed milliseconds. Indirect `call_tool` invocations carry the selected
+alias. The channel decides whether to show anything. The hub transports
+facts and has no display policy.
+
+To supply additional public facts on success, the tool declares
+`FacetToolDescriptor(echo_tag="checklist", ...)` for its mounted generation.
+This declaration stays out of the provider tool schema, model text,
+success hints and prompt prefix. Only public data belongs under
+`structured.echo.payload`. A `structured.channel_event` takes
+precedence over `structured.echo` when both exist. Each declaration must
+contain the exact tag and an object payload. A nonempty optional
+`dedupe_key` (up to 128 bytes) limits an admitted presentation to once per
+tag and turn. A failed admission consumes no key.
+
+The dialogue owner waits for publication, any attached context and the
+tool delivery acknowledgement. On an eligible chat call it borrows the
+exact L1 record at the saved position, checks its revision and call ID,
+and projects the receipt and any declared public facts. The channel takes a
+bounded copy while the read lease is in scope. No borrow survives the
+call. No history scan, additional model message or public event-bus
+broadcast is involved. The projection has a 24 KiB structural budget
+and a maximum depth of 12. Failed calls and tools without a declaration
+have an empty payload. Private sibling fields, arguments, tool text,
+error details and reply addresses stay behind. Never put a secret inside
+the payload.
+
+A round finishes all local echo admission decisions before the next
+round's content can begin. Delivery can overlap inference. An ignored
+tag, full queue, expired route, rendering failure or lost network ACK
+cannot roll back a tool or initiate a retry. During shutdown, queued
+presentations may be discarded. The closed report counts admissions,
+refusals and duplicates separately. A Socket echo also consumes one
+physical preview credit. Inspect `tool_echo_refused` for a redacted stage
+and code. A successful admission does not certify a rendered card.
+
+Socket uses a distinct frame with the originating request ID.
+
+```json
+{"type":"tool_echo","request_id":"req-1","round":1,"tool_name":"read_file","ok":true,"elapsed_ms":13,"tag":"","payload":{}}
+```
+
+```json
+{"type":"tool_echo","request_id":"req-1","round":2,"tool_name":"close_checklist","ok":true,"elapsed_ms":4,"tag":"checklist","payload":{"action":"clear","active":false}}
+```
+
+CLI shows progress on stderr. TTY renders literal text. The frame neither
+finishes a response nor contributes to the assistant transcript. Installed
+physical channels can implement `async render_tool_echo(handle, frame)`.
+Portal negotiates a one-way, mount-local datagram mailbox when the
+provider opens. The writer sends at most 32 KiB without waiting. The
+provider resolves a live route token to a detached response handle and
+removes the token before rendering. There is no caller-selected target.
+The loop serializes up to 32 waiting presentations independently of
+ordinary reply credits. Under pressure it may replace an older pending
+update for the same token and tag, or for the same token and tool name
+when the tag is empty. Each render has a 15 second deadline.
+A provider without the callback keeps its existing delivery API.
+
+### Optional live workspace
+
+An installed physical provider that implements `render_tool_echo` can
+declare `supports_tool_activity = True` on that provider. Portal negotiates
+this capability at mount time. Enable it only for a trusted workspace.
+The native owner checks the originating reply route before preparing a
+preview. Other routes, including Telegram and Socket, retain the small
+receipt format above.
+
+Both phases use the same mailbox and callback. Group by the active response
+handle and `activity.id`, a positive sequence within the turn. The model's
+call ID stays private.
+
+* `activity.phase == "started"` carries an 8 KiB argument preview and
+  `arguments_truncated`. The outer `ok` is null. This records an invocation
+  attempt before dispatch. It proves neither submission nor completion.
+* `activity.phase == "finished"` accompanies the normal acknowledged
+  receipt. Success can include a bounded `patch` and `patch_truncated`
+  for file edits, or `background` and `session_id` for an active shell
+  session. Background means the process can still be running.
+
+Known credential keys are redacted recursively. Command text, ordinary
+strings and diffs can still contain sensitive data. Keep them in the
+originating workspace only. The diff preview is capped at 16 KiB within
+the 32 KiB datagram. Treat either phase as lossy. Accept a finish without
+a start and clear pending rows on terminal delivery, including cancellation
+or an aborted publication. A transform resume emits no second start.
+
+### Channel display policy
+
+Use `pal.channel.tool_echo.render_tool_echo(frame)` for the shared
+`ChannelMessage` or `None`. The default display shows a short status and
+time, renders Checklist updates and keeps `run_shell` quiet. It never
+dumps an arbitrary payload. TTY customizes `read_file`. Telegram only
+renders Checklist changes. Shell activity stays silent on all three
+built-in surfaces, including the older Socket `op_tool_call` path.
+
+A provider can keep a renderer in its own module and pass the frame to
+`renderer.render(frame)` inside its callback. Send a returned message
+only to the supplied handle. Returning `None` skips delivery.
+
+```python
+from pal.channel.tool_echo import BaseToolRenderer, ToolEcho
+from pal.shared.agent_io import ChannelMessage
+
+
+class PanelTools(BaseToolRenderer):
+    def render_tool(self, echo: ToolEcho) -> ChannelMessage | None:
+        if echo.tool_name == "search_tools":
+            return None
+        if echo.tool_name == "read_file" and echo.ok:
+            return ChannelMessage(text=f"Read complete in {echo.elapsed_ms} ms")
+        return super().render_tool(echo)
+
+
+renderer = PanelTools()
+```
+
+There is no style registry. Reload the provider with `manage_plugin`
+and `operation="reload"` to publish a provider-local change. Inspect
+the lifecycle result and verify a fresh turn on the same endpoint.
+A resident ABI change requires a matched build and external activation.
+
 ### Checklist completion delivery
 
-The final `complete_checklist_step` and a fully completed `upsert_checklist` close the
-local cursor atomically and declare one independent `channel_event` with
-`tag=checklist`, `action=clear` and `active=false`. Core routes it through the same
-ordered message/stream queue as display updates, independently of echo text limits.
-The complete snapshot remains in the tool result;
-closure is not an extra verification requirement. Telegram unpins and deletes
-its tracked checklist message. Explicit `active=false` also retires legacy check
-messages. A missing tracked message is a no-op, not a new chat notification.
-Delete failures preserve the target for existing channel delivery retries.
+Creating or changing an active plan publishes counts and a window of up
+to eight steps near the first unfinished step. Each step is bounded to
+160 characters. The full plan remains available to `read_checklist`.
+Identical writes and failed checks are silent. Completing the last step,
+upserting a completed plan or closing an active checklist publishes a
+small clear event without the plan. Telegram reuses one message per
+chat and thread, edits it in place, then unpins and deletes it. Repeated
+clears with no tracked message are silent. A failed deletion retains
+the target for a subsequent clear.
 
-Active checklist echoes display at most eight steps near the first unfinished
-step, with each step shortened to 160 characters and omitted counts shown. This
-presentation limit does not shorten the stored plan or `read_checklist` result.
-Clear events carry no plan or completion markdown, so a long checklist cannot
-suppress cleanup. Channel control metadata stays out of the LLM-facing text.
+Exercise this path with `tests/test_native_tool_echo.py` against a private
+installation and an offline model.
 
 ## Silent Output
 
@@ -612,12 +778,10 @@ The recovery socket has a finite buffer, ACK timeout, and unconfirmed frame repl
 
 ## Tool Activity Presentation
 
-Desktop-avatar turns can show an ephemeral tool workspace below the checklist:
-actual tool names, folded arguments, execution status, and structured `edit_file` /
-`write_file` diffs. Native shell sessions still running appear as background work.
-This optional channel projection does not alter tool results, approvals, result
-paging, or conversation history. It retains at most 100 calls per turn; argument
-and diff previews are limited to 8 KiB and 64 KiB respectively. Explicit sensitive
-argument keys are redacted in the display copy; arbitrary text and diffs are not
-secret-scanned. The workspace clears when the turn ends. The matching updated
-`desktop_avatar` provider and client are required; other channels are unchanged.
+The native `desktop_avatar` provider uses the
+[optional live workspace](#optional-live-workspace) to update the existing
+sidecar below the checklist. It retains the latest 100 calls in memory and
+clears them on terminal delivery. The same row shows the resolved tool name,
+folded arguments, execution status and any structured file diff. A running
+shell session appears as background work. This view is independent of
+approvals, result paging and conversation history.

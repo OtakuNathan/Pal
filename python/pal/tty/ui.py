@@ -12,7 +12,7 @@ from typing import Any
 from rich.console import Console
 
 from pal.tty.interactions import TtyInteraction
-from pal.tty.render import AssistantBodyRenderer, OutputBoundary, TtyRenderer
+from pal.tty.render import AssistantBodyRenderer, OutputBoundary, TtyRenderer, choice_prompt
 from pal.tty.session import SocketDisconnected, SocketProtocolError, SocketSession
 
 
@@ -78,6 +78,7 @@ class TtyRepl:
             writer,
             read_message=self._read_message,
             request_id_factory=self._request_id_factory,
+            control_cards=True,
         )
         await renderer.connection_ready(self._socket_path)
         await renderer.help_hint()
@@ -134,7 +135,7 @@ class TtyRepl:
                         interaction_selector=interaction_selector, background=True,
                     ))
                     continue
-                if replies and command not in {"/interrupt", "/status"} and not self._pending_interactions:
+                if replies and command not in {"/interrupt", "/status", "/control"} and not self._pending_interactions:
                     if any(await asyncio.gather(*replies.values())):
                         return True
                     replies.clear()
@@ -266,6 +267,7 @@ class TtyRepl:
             return False
         request_id = await session.send_interaction_result(
             interaction_id=interaction.interaction_id, button_token=token,
+            interaction_kind=interaction.interaction_kind,
             **({"input_values": values} if values else {}),
         )
         return await self._handle_response_loop(
@@ -363,6 +365,7 @@ class TtyRepl:
                     return False
                 request_id = await session.send_interaction_result(
                     interaction_id=interaction.interaction_id, button_token=selected,
+                    interaction_kind=interaction.interaction_kind,
                     **({"input_values": values} if values else {}),
                 )
                 render_as_markdown = True
@@ -456,7 +459,7 @@ class TtyRepl:
             )
 
         selector = ChoiceInput[str | None](
-            message=interaction.text or "Choose an action:",
+            message=choice_prompt(interaction),
             options=[
                 (option.token, option.label)
                 for option in interaction.options
@@ -513,14 +516,21 @@ class TtyRepl:
                 await renderer.thinking_delta(chunk)
             return None
         if payload_type == "text_delta":
+            display = payload.get("text_display")
+            if isinstance(display, str) and display.strip():
+                await renderer.control(display)
+                return None
             chunk = str(payload.get("text") or "")
             if chunk:
                 await renderer.thinking_close()
                 body.feed(chunk)
             return None
+        if payload_type == "tool_echo":
+            await renderer.tool_echo(payload)
+            return None
         if payload_type == "op_tool_call":
             tool_call = dict(payload.get("op_tool_call") or {})
-            await renderer.tool_call(str(tool_call.get("name") or "tool"))
+            await renderer.tool_call(str(tool_call.get("name") or "tool"), tool_call.get("args"))
             return None
         if payload_type == "llm_error":
             chunk = str(payload.get("error_text") or payload.get("text") or "unknown error")

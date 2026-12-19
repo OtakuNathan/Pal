@@ -102,6 +102,8 @@ class FacetToolDescriptor:
     output_schema: dict[str, Any] | None = field(default=None, kw_only=True)
     # Target alias and condition only. The captured generation supplies the signature.
     next_tool_hints: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
+    # Explicitly opt in to a public result subtree. Never part of the model schema.
+    echo_tag: str = field(default="", kw_only=True)
 
 
 @dataclass
@@ -617,6 +619,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                         provider_schema=row.get("provider_schema"),
                         output_schema=row.get("output_schema"),
                         next_tool_hints=tuple((name, when) for name, when in row.get("next_tool_hints", ())),
+                        echo_tag=row.get("echo_tag", ""),
                     )
                     alias = descriptor.alias
                     provider_id = descriptor.provider_id
@@ -787,6 +790,9 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         check_scope()
         if type(descriptor) is not FacetToolDescriptor or not callable(handler):
             raise ValueError("invalid tool registration")
+        tag = descriptor.echo_tag
+        if type(tag) is not str or len(tag) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_.-" for c in tag):
+            raise ValueError("invalid public echo tag")
         if type(descriptor.requires_approval) is not bool or type(descriptor.inspect_registry) is not bool:
             raise ValueError("invalid tool authority flags")
         if type(descriptor.consent) is not str or descriptor.consent not in ("none", "on_request", "required"):
@@ -1225,6 +1231,8 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
                     "input_contract", "use_when", "do_not_use_when", "execution", "tags",
                 ) if key in record
             }
+        if desc.echo_tag:
+            tools_list[-1]["echo_tag"] = desc.echo_tag
         if hints := _success_hints(session, desc):
             tools_list[-1]["next_tool_hints"] = hints
         if desc.output_schema is not None:

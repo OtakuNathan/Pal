@@ -8,6 +8,7 @@
 #include "../channel/recovery_endpoint.hpp"
 #include "../channel/hub_mount.hpp"
 #include "../channel/human_presentation.hpp"
+#include "../channel/tool_echo.hpp"
 #include "../channel/user_route.hpp"
 #include <functional>
 #include <uv.h>
@@ -93,6 +94,13 @@ public:
   virtual LocalDeliveryAdmission present_attachment(HumanReplyRoute route, TaskAttachment) noexcept {
     return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
   }
+  // A provider mailbox accepts detached data without reserving a normal
+  // preview/terminal receipt. Local stream writes use their exact byte credit.
+  virtual bool tool_activity() const noexcept { return false; }
+  virtual bool accepts_echo() const noexcept { return false; }
+  virtual LocalDeliveryAdmission post_echo(HumanReplyRoute route, ir::Json) noexcept {
+    return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
+  }
   virtual LocalDeliveryAdmission present_preview(HumanReplyRoute, channel::HumanFrames) noexcept = 0;
   virtual std::optional<LocalDeliveryReceipt> take_delivery() noexcept = 0;
   // A notice gets a fresh transport ticket. Its admission and subsequent
@@ -175,6 +183,9 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_attachment(HumanReplyRoute, TaskAttachment);
   // A preview is optional local presentation, not terminal admission.
   [[nodiscard]] LocalDeliveryAdmission present_preview(HumanReplyRoute, channel::HumanFrames);
+  // No receipt when the provider has no echo transport.
+  [[nodiscard]] bool tool_activity(HumanReplyRoute) const noexcept;
+  [[nodiscard]] std::optional<LocalDeliveryAdmission> post_echo(HumanReplyRoute, channel::ToolEcho);
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();

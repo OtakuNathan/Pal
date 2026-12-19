@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "../execution/tool_activity.hpp"
 #include "core_events.hpp"
 #include "../prompt/core_guidance.hpp"
 #include "../kernel/stagnation.hpp"
@@ -284,8 +285,9 @@ class DialogueTextEffects::Impl {
     Boundary boundary;
     std::optional<TextRef> text;
     std::optional<ActiveBatch> batch;
-    std::uint64_t round_index = 0, observed_calls = 0;
+    std::uint64_t round_index = 0, observed_calls = 0, tool_started_ns = 0;
     bool stop_latched = false;
+    bool show_activity = false;
     bool invoking_tool = false;
     std::string last_tool_name, last_tool_summary;
     std::optional<channel::UserRoute> opening_route{};
@@ -1108,6 +1110,7 @@ class DialogueTextEffects::Impl {
     active_->invoking_tool = true;
     const bool resumed_once = resumed.has_value();
     if(!resumed_once) {
+      active_->tool_started_ns = uv_hrtime();
       auto component = call.name;
       if(component == "call_tool") {
         for(auto key : {"alias", "name"}) {
@@ -1124,6 +1127,14 @@ class DialogueTextEffects::Impl {
       turn_event_["tool_count"] = ++active_->observed_calls;
       tool_event_["tool_count"] = active_->observed_calls;
       tool_event_["round"] = active_->round_index + 1;
+      active_->show_activity = active_->lease.kind == TurnKind::chat && sink_->tool_activity(active_->binding, active_->message);
+      if(active_->show_activity) {
+        channel::ToolEcho started{channel::EchoCode::ready};
+        started.round = active_->round_index + 1;
+        started.tool_name = tool_event_["component"].get<std::string>();
+        started.activity = execution::activity_start(call, active_->observed_calls);
+        sink_->tool_echo(active_->binding, active_->message, std::move(started));
+      }
       events_.fire("turn.tool_call_before", tool_event_, events_.observed() && position.index == 0 ? observed_model() : nullptr);
     }
     ToolCallRequest request{active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, position, true, std::move(resumed)};
@@ -1251,25 +1262,35 @@ class DialogueTextEffects::Impl {
       if(committed && whole) port->owner->delivering_->full_publication(port->owner->active_->opening_route->scope);
       auto result = std::move(*port->owner->delivering_);
       port->owner->delivering_.reset();
-      result.settle(
-          committed ? ToolFacetDeliveryAction::acknowledge : ToolFacetDeliveryAction::abort,
-          [port, step = std::move(step), published = committed, call_id = std::move(call_id), tool_ok, stop_after_batch, advice](bool settled) mutable {
-            port->owner->active_->invoking_tool = false;
-            const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";
-            if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
-              port->owner->active_->boundary = std::move(*recorded);
-              ++port->owner->active_->batch->recorded;
-              if(!settled) return port->owner->fault_pending({FaultKind::transport, Extent::applied, detail});
-              return port->owner->complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
-            }
-            auto error = port->owner->stopped_or_failed(step, Extent::applied);
-            if(!settled) {
-              error.diagnostic += "; ";
-              error.diagnostic += detail;
-            }
-            port->owner->save_boundary(std::move(step));
-            port->owner->complete<Invoke>(std::move(error));
-          });
+      result.settle(committed ? ToolFacetDeliveryAction::acknowledge : ToolFacetDeliveryAction::abort,
+                    [port, step = std::move(step), published = committed, call_id = std::move(call_id), tool_ok, stop_after_batch, advice,
+                     echo_tag = std::move(result.echo_tag), echo_alias = std::move(result.echo_alias)](bool settled) mutable {
+                      port->owner->active_->invoking_tool = false;
+                      const char* detail = published ? "tool delivery acknowledgement failed after publication" : "tool delivery abort failed";
+                      if(auto* recorded = std::get_if<DialogueToolRecorded>(&step)) {
+                        // This exact receipt has survived L1 commit, context publication and
+                        // delivery acknowledgement. Neither retries nor replay invoke this edge.
+                        if(settled && port->owner->active_->lease.kind == TurnKind::chat) {
+                          auto& active = *port->owner->active_;
+                          auto echo = port->owner->owner_->tool_echo(*recorded, call_id, echo_tag, active.round_index + 1,
+                                                                     active.show_activity ? active.observed_calls : 0, echo_alias);
+                          if(!echo_alias.empty()) echo.tool_name = std::move(echo_alias);
+                          echo.elapsed_ms = (uv_hrtime() - active.tool_started_ns) / 1000000;
+                          port->owner->sink_->tool_echo(active.binding, active.message, std::move(echo));
+                        }
+                        port->owner->active_->boundary = std::move(*recorded);
+                        ++port->owner->active_->batch->recorded;
+                        if(!settled) return port->owner->fault_pending({FaultKind::transport, Extent::applied, detail});
+                        return port->owner->complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
+                      }
+                      auto error = port->owner->stopped_or_failed(step, Extent::applied);
+                      if(!settled) {
+                        error.diagnostic += "; ";
+                        error.diagnostic += detail;
+                      }
+                      port->owner->save_boundary(std::move(step));
+                      port->owner->complete<Invoke>(std::move(error));
+                    });
     };
     if(refused) return accepted(false);
     delivering_->settle(ToolFacetDeliveryAction::commit, std::move(accepted));

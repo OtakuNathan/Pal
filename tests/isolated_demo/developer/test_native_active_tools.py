@@ -487,6 +487,9 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
     try:
         db = _seed(root, url)
         with sqlite3.connect(db) as conn:
+            # Six rounds include full search and man results plus discovery
+            # metadata. The small compact fixture overflows even without echoes.
+            conn.execute("UPDATE llm_endpoints SET context_window=8192")
             conn.execute("DELETE FROM channel_endpoints")
             conn.execute(
                 "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -504,6 +507,12 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
             frames = _send_socket_turn(root / "pal.sock", "track the work with your checklist")
             joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
             assert "Builtin plugin tools succeeded." in joined_text, json.dumps(frames)
+            echoes = [frame for frame in frames if frame["type"] == "tool_echo"]
+            assert [(f["round"], f["tool_name"], f["payload"].get("action")) for f in echoes] == [
+                (1, "upsert_checklist", "upsert"), (1, "complete_checklist_step", "check"),
+                (2, "search_tools", None), (3, "man_tool", None), (4, "read_checklist", None), (5, "close_checklist", "clear"),
+            ]
+            assert all(frame["payload"] == {} and not frame["tag"] for frame in echoes[2:5])
         finally:
             proc.send_signal(signal.SIGINT)
             stdout_rest, stderr_text = proc.communicate(timeout=20)

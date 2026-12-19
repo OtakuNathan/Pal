@@ -340,6 +340,10 @@ std::optional<channel::CommandMenu> HumanDialogueHost::text_command_menu(std::ui
   if(!impl_->text_admitted(ticket)) return {};
   return impl_->human->command_menu();
 }
+HumanReply HumanDialogueHost::active_text_panel(std::uint64_t ticket) {
+  if(!impl_->text_admitted(ticket)) return HumanFailed{HumanError::not_ready};
+  return impl_->human->active_panel();
+}
 HumanControlPlan HumanDialogueHost::classify_text_control(std::uint64_t ticket, std::string text) const {
   if(!impl_->text_admitted(ticket)) return {HumanControlRoute::unavailable, {}};
   return impl_->human->classify_control(std::move(text));

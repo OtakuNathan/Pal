@@ -417,6 +417,7 @@ struct TableToolPrepared {
   TableNumber ticket{}, token{};
   ToolRollbackPin rollback{};
   ToolReferencePin references{};
+  std::size_t position = 0;
 };
 struct ContinuityAnchorRequest {
   bool valid = true;
@@ -3310,6 +3311,21 @@ public:
     }
     return matched;
   }
+  // Called synchronously under the Memory owner's read Lease. Context messages
+  // may already follow the result, so use the publication position, never back().
+  template <class Visit> bool visit_tool_result(std::string const& id, TableNumber token, std::size_t position, std::string_view call_id, Visit visit) const {
+    if(!on_owner()) return false;
+    auto it = current_.index.find(id);
+    if(it == current_.index.end()) return false;
+    auto const& record = *it->second;
+    if(record.token != token.value || record.turn.state != TurnState::active || position >= visible_extent(record)) return false;
+    auto const& message = visible_at(record, position);
+    if(message.role != ir::Role::tool || message.parts.size() != 1) return false;
+    auto* result = std::get_if<ir::ToolResult>(&message.parts.front());
+    if(!result || result->call_id != call_id) return false;
+    visit(*result);
+    return true;
+  }
   [[nodiscard]] TableBoundaryRead read_boundary(std::string const& id, TableNumber token, TableNumber count, bool prefix) const {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome, {}};
@@ -4950,9 +4966,11 @@ private:
     added.emplace_back(std::move(message));
     auto sealed = source.append_to_prefix(source->size(), std::move(added));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
-    return prepare_owned_value(
-        {id, TurnState::active, revision + 1, record.turn.metadata, std::get<MessageSeries>(std::move(sealed)), record.turn.conversation}, std::move(rollback),
-        include_refs);
+    auto prepared =
+        prepare_owned_value({id, TurnState::active, revision + 1, record.turn.metadata, std::get<MessageSeries>(std::move(sealed)), record.turn.conversation},
+                            std::move(rollback), include_refs);
+    prepared.position = source->size();
+    return prepared;
   }
 
 public:

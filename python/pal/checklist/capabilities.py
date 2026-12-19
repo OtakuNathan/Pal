@@ -63,22 +63,16 @@ def _checklist_echo(action: str, snapshot: Any) -> dict[str, Any]:
     cursor = next((index for index, item in enumerate(plan) if item["status"] != "completed"), 0)
     start = max(0, cursor - 2)
     end = min(len(plan), start + 8)
-    lines = [f"Checklist progress {snapshot.done}/{snapshot.total}"]
-    if start:
-        lines.append(f"… {start} earlier steps")
+    # Only the public progress window crosses the channel boundary.
+    steps = []
     for item in plan[start:end]:
         step = " ".join(item["step"].split())
-        if len(step) > 160:
-            step = step[:159] + "…"
-        mark = "✅" if item["status"] == "completed" else "⬜"
-        lines.append(f"{mark} {step}")
-    if end < len(plan):
-        lines.append(f"… {len(plan) - end} more steps")
+        steps.append({"step": step[:160], "clipped": len(step) > 160, "status": item["status"]})
     return {
-        "markdown": "\n".join(lines),
         "tag": "checklist",
         "payload": {"action": action, "active": snapshot.active,
-                    "done": snapshot.done, "total": snapshot.total},
+                    "done": snapshot.done, "total": snapshot.total,
+                    "first": start, "steps": steps},
     }
 
 

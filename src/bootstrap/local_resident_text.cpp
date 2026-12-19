@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <new>
 #include <map>
+#include <set>
 #include <thread>
 #define SM_DEF "local_resident_text_phase.inc"
 #include "jacquard/machine.hpp"
@@ -255,6 +256,7 @@ class LocalResidentTextChannel::Impl {
     // Only unadmitted frames may travel with a later physical batch.
     channel::HumanFrames deferred;
     std::size_t deferred_bytes = 0;
+    std::set<std::pair<std::string, std::string>> echoed{};
     channel::HumanFrames with_deferred(channel::HumanFrames tail) {
       if(deferred.empty()) return tail;
       for(auto& frame : tail) deferred.emplace_back(std::move(frame));
@@ -330,6 +332,7 @@ class LocalResidentTextChannel::Impl {
   static constexpr std::size_t review_binding_limit = 64;
   LocalControlResolver classify_;
   LocalPanelResolver panel_;
+  LocalPanelView panel_view_;
   LocalHumanBoundary retire_advice_;
   LocalStatusPort status_;
   LocalTurnSettlementRender terminal_render_;
@@ -691,6 +694,10 @@ class LocalResidentTextChannel::Impl {
       if(text) return begin_side(std::move(request.message), std::move(*text), true);
       admission(
           socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), error_reply("Invalid native side question.")));
+      return;
+    }
+    if(request.command == HumanImmediateControl::panel) {
+      admission(socket_->deliver_immediate(request.message.envelope.route, std::move(request.message.request_id), panel_view_()));
       return;
     }
     auto frames = request.command == HumanImmediateControl::interrupt ? (claim ? interrupt(std::move(claim)) : control_reply("No active turn.")) : status();
@@ -1106,6 +1113,7 @@ class LocalResidentTextChannel::Impl {
     cache_authority_.reset();
     classify_ = {};
     panel_ = {};
+    panel_view_ = {};
     retire_advice_ = {};
     status_ = {};
     side_port_ = {};
@@ -1250,8 +1258,11 @@ class LocalResidentTextChannel::Impl {
       // A finalizing ordinary turn retains its route but no longer
       // accepts interruption. Do not redirect its queued stop to a
       // side question until the ordinary settlement has retired.
-      if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_,
-                                                [this](std::string text) { return immediate_control(classify_(std::move(text)).route); })) {
+      if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_, [this](std::string text) {
+           auto plan = classify_(std::move(text));
+           if(plan.public_panel && panel_view_) return std::optional{HumanImmediateControl::panel};
+           return immediate_control(plan.route);
+         })) {
         // A control may share the conversation but never an active request.
         auto route = request->message.envelope.route;
         if((pending_ && pending_->route == route) || (side_route_ && side_route_->presentation.route == route) ||
@@ -1429,7 +1440,7 @@ public:
   bool start(uv_loop_t& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory, HumanLoopIngress ingress,
              LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice, LocalStatusPort status,
              LocalSidePort side_port, LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
-             LocalCacheReminderPort cache, LocalPanelResolver panel) noexcept {
+             LocalCacheReminderPort cache, LocalPanelResolver panel, LocalPanelView view) noexcept {
     if(!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer || !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
        !catalogue || !review || !classify || !retire_advice || !status || !side_port.begin || !side_port.interrupt || !configuration_port || !terminal_render) {
       report_.system = UV_EINVAL;
@@ -1448,6 +1459,7 @@ public:
     review_ = std::move(review);
     classify_ = std::move(classify);
     panel_ = std::move(panel);
+    panel_view_ = std::move(view);
     retire_advice_ = std::move(retire_advice);
     status_ = std::move(status);
     side_port_ = std::move(side_port);
@@ -1547,6 +1559,42 @@ public:
     turn.preview_paused = false;
     flush_tool_messages(turn);
     return true;
+  }
+  bool tool_activity(std::string_view binding, std::string_view message) const noexcept {
+    return on_owner() && socket_ && pending_ && !pending_->terminal && pending_->binding == binding && pending_->message == message &&
+           socket_->tool_activity(pending_->route);
+  }
+  void tool_echo(std::string_view binding, std::string_view message, channel::ToolEcho echo) noexcept {
+    auto refuse = [&](const char* reason, unsigned code) {
+      ++report_.echo_refused;
+      std::fprintf(stderr, "pal-diag {\"event\":\"tool_echo_refused\",\"stage\":\"%s\",\"code\":%u}\n", reason, code);
+    };
+    if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return refuse("route", 0);
+    if(echo.code != channel::EchoCode::ready) return refuse("projection", static_cast<unsigned>(echo.code));
+    auto& seen = pending_->echoed;
+    std::optional<std::pair<std::string, std::string>> key;
+    if(!echo.dedupe.empty()) {
+      key.emplace(echo.tag, std::move(echo.dedupe));
+      if(seen.contains(*key) || seen.size() >= 256) {
+        if(seen.contains(*key)) ++report_.echo_duplicates;
+        else refuse("dedupe_capacity", 0);
+        if(echo.activity.is_null()) return;
+        // Suppress the repeated card, but settle this distinct workspace row.
+        key.reset();
+        echo.tag.clear();
+        echo.payload = nullptr;
+      }
+    }
+    // The current batch's submissions precede the next round's first
+    // content on this lane. No render or network join at the round fence.
+    collect_deliveries();
+    auto sent = socket_->post_echo(pending_->route, std::move(echo));
+    if(!sent) return;
+    if(!sent->accepted()) return refuse("admission", static_cast<unsigned>(sent->code));
+    // Only a local stream write consumes a physical preview credit.
+    if(sent->total) admission(*sent);
+    if(key) seen.insert(std::move(*key));
+    ++report_.echo_accepted;
   }
   void preview(DialogueTextDelivery value) noexcept {
     if(!on_owner() || !socket_ || value.text.empty()) return;
@@ -1798,10 +1846,10 @@ bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel:
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
                                      LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
-                                     LocalCacheReminderPort cache, LocalPanelResolver panel) noexcept {
+                                     LocalCacheReminderPort cache, LocalPanelResolver panel, LocalPanelView view) noexcept {
   return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
                       std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
-                      std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
+                      std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel), std::move(view));
 }
 void LocalResidentTextChannel::prepare_attachment(std::string turn, TaskAttachment file, AttachmentReady done) const {
   impl_->prepare_attachment(std::move(turn), std::move(file), std::move(done));
@@ -1836,6 +1884,12 @@ void LocalResidentTextChannel::interject(std::string_view binding, std::string_v
   impl_->interject(binding, message, std::move(port));
 }
 bool LocalResidentTextChannel::finish_tool_message(DialogueTextDelivery value) noexcept { return impl_->finish_tool_message(std::move(value)); }
+bool LocalResidentTextChannel::tool_activity(std::string_view binding, std::string_view message) const noexcept {
+  return impl_->tool_activity(binding, message);
+}
+void LocalResidentTextChannel::tool_echo(std::string_view binding, std::string_view message, channel::ToolEcho echo) noexcept {
+  impl_->tool_echo(binding, message, std::move(echo));
+}
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept { impl_->preview(std::move(value)); }
 void LocalResidentTextChannel::diagnose(DialogueTextDiagnostic value) noexcept { impl_->diagnose(std::move(value)); }
 void LocalResidentTextChannel::settled(DialogueTextSettlement value) noexcept { impl_->settled(std::move(value)); }

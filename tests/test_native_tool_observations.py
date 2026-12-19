@@ -1,5 +1,6 @@
 """Resident Shell follow-ups through the installed facet and a loopback model."""
 import asyncio
+import json
 import os
 import re
 import threading
@@ -7,6 +8,7 @@ import time
 
 import pytest
 
+from pal.channel.tool_echo import render_tool_echo
 from tests.isolated_demo.developer.test_native_active_tools import (
     _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
@@ -132,13 +134,48 @@ def test_silent_shell_exit_has_status(tmp_path):
     server, url = _start_model_server(model)
     try:
         with installed_services(tmp_path, url, shell_execution=True):
-            _send_socket_turn(tmp_path / "pal.sock", "exercise")
+            frames = _send_socket_turn(tmp_path / "pal.sock", "exercise")
+            echoes = [frame for frame in frames if frame["type"] == "tool_echo"]
+            assert len(echoes) == 2
+            assert all(e["tool_name"] == "run_shell" and e["payload"] == {} and render_tool_echo(e) is None for e in echoes)
+            assert "exit 7" not in json.dumps(echoes) and "returncode" not in json.dumps(echoes)
             assert len(seen) == 2
             receipts = [str(m["content"]).replace(" ", "") for m in seen[-1] if m["role"] == "tool"]
             assert len(receipts) == 2
             for receipt, code in zip(receipts, (0, 7)):
                 assert f'"returncode":{code}' in receipt, receipt
                 assert "read_shell_session" not in receipt
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(os.environ.get("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed native Shell")
+def test_workspace_file_and_background_session(tmp_path):
+    from tests.test_native_tool_echo import _workspace_provider
+
+    seen = []
+    filename = tmp_path / "example.txt"
+
+    def model(req):
+        seen.append(req)
+        if len(seen) == 1:
+            return _tool_calls_reply("workspace", [
+                ("file", "write_file", {"file_path": str(filename), "content": "new line\n"}),
+                ("shell", "run_shell", {"cmd": "sleep 0.6", "wait_ms": 10}),
+            ])
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, shell_execution=True, channel_fixture=_workspace_provider):
+            deadline = time.monotonic() + 6
+            while not (tmp_path / "order").exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            frames = [json.loads(line) for line in (tmp_path / "activity").read_text().splitlines()]
+            assert len(frames) == 4, frames
+            assert "new line" in frames[1]["activity"]["patch"]
+            assert frames[3]["activity"]["background"] and frames[3]["activity"]["session_id"] > 0
     finally:
         server.shutdown()
         server.server_close()

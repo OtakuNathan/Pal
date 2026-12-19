@@ -7,6 +7,7 @@
 #include <new>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/socket.h>
 #include <cerrno>
 #include <cstdio>
 
@@ -392,6 +393,25 @@ public:
   }
   LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string request, channel::HumanFrames frames) noexcept override {
     return deliver(route, std::move(request), std::move(frames));
+  }
+  bool tool_activity() const noexcept override { return accepts_echo() && port_->tool_activity(); }
+  bool accepts_echo() const noexcept override { return port_ && port_->echo_fd() >= 0; }
+  LocalDeliveryAdmission post_echo(HumanReplyRoute route, ir::Json frame) noexcept override {
+    constexpr auto kind = LocalDeliveryKind::preview;
+    auto it = active_.find(route.request);
+    if(closing_ || failure_ || it == active_.end() || it->second.route != route || it->second.terminal || port_->echo_fd() < 0)
+      return {LocalDeliveryCode::wrong_route, route, 0, kind};
+    // Only a token for a live response handle on this exact mount. Never
+    // transfer or reconstruct a private route, never join a physical ACK.
+    frame["route_token"] = it->second.token;
+    auto bytes = ir::Json::to_msgpack(frame);
+    if(bytes.size() > 32768) return {LocalDeliveryCode::frame_limit, route, 0, kind};
+    auto sent = ::send(port_->echo_fd(), bytes.data(), bytes.size(), MSG_DONTWAIT);
+    auto code = sent == static_cast<ssize_t>(bytes.size())                                  ? LocalDeliveryCode::ok
+                : sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) ? LocalDeliveryCode::busy
+                : sent < 0 && errno == EMSGSIZE                                             ? LocalDeliveryCode::frame_limit
+                                                                                            : LocalDeliveryCode::io;
+    return {code, route, 0, kind};
   }
   LocalDeliveryAdmission present_preview(HumanReplyRoute route, channel::HumanFrames frames) noexcept override {
     return send(route, {}, std::move(frames), LocalDeliveryKind::preview);
