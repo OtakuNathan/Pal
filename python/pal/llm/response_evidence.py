@@ -56,7 +56,9 @@ class NativeProviderEvidence:
         if "output_reasoning_ids" in value and (not isinstance(ids, list) or not all(isinstance(item, str) for item in ids)):
             raise invalid()
         if "prompt_cache_diagnostics" in value and (not isinstance(diagnostics, dict) or not set(diagnostics) <= {
-                "type", "reason", "comparison_response_id"}):
+                "type", "reason", "comparison_response_id", "comparison_reusable_tokens", "cache_missed_tokens"}
+                or any(key in diagnostics and (type(diagnostics[key]) is not int or diagnostics[key] < 0)
+                       for key in ("comparison_reusable_tokens", "cache_missed_tokens"))):
             raise invalid()
         identity = (value.get("provider_generation_id"), value.get("returned_model"),
                     value.get("actual_provider"), value.get("service_tier"))
@@ -182,6 +184,11 @@ class WireResponseEvidence:
                 # Best-effort request diagnostics, never a per-marker receipt.
                 self.prompt_cache_diagnostics = {k: thaw_json(diagnostics[k]) for k in
                     ("type", "reason", "comparison_response_id") if k in diagnostics}
+                if self.wire_shape is WireShape.OPENAI_RESPONSE:
+                    for key in ("comparison_reusable_tokens", "cache_missed_tokens"):
+                        count = diagnostics.get(key)
+                        if type(count) is int and 0 <= count <= 2**64 - 1:
+                            self.prompt_cache_diagnostics[key] = count
             identity_object = source is nested or any(k in source for k in ("output", "content", "choices", "steps"))
             if identity_object:
                 for wire_key, attr in (("id", "provider_generation_id"), ("model", "returned_model"),

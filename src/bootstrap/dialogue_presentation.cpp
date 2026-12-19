@@ -31,8 +31,7 @@ static_assert(contiguous_codes(model_extent_text) && nonempty_text(model_extent_
 namespace {
 // Diagnostic strings can carry model-authored field names. Keep the published
 // diagnostic bounded and valid UTF-8 before it enters a human event or a log.
-std::string bounded_diagnostic(std::string_view raw) {
-  constexpr std::size_t limit = 512;
+std::string bounded_diagnostic(std::string_view raw, std::size_t limit = 512) {
   std::string result;
   result.reserve(std::min(raw.size(), limit));
   for(std::size_t i = 0; i < raw.size() && result.size() < limit;) {
@@ -81,10 +80,11 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
     result["model_kind"] = static_cast<int>(failure.kind);
     result["model_extent"] = static_cast<int>(failure.extent);
     if(failure.http_status) result["http_status"] = *failure.http_status;
-    // Only publish a known local semantic refusal, never provider diagnostic frames or payloads.
-    if(failure.kind == m::FailureKind::unsupported && failure.extent == m::Extent::not_submitted &&
-       failure.diagnostic == "selected endpoint does not support image input")
-      result["diagnostic"] = "selected endpoint does not support image input";
+    // This projection also reaches channels. Only publish bounded local
+    // validation reasons, never provider diagnostics or request values.
+    if(!failure.diagnostic.empty() && failure.extent == m::Extent::not_submitted &&
+       (failure.kind == m::FailureKind::invalid_request || failure.kind == m::FailureKind::unsupported))
+      result["diagnostic"] = bounded_diagnostic(failure.diagnostic, 2048);
   };
   if(auto* model = std::get_if<m::Failure>(&fault->evidence)) model_failure(*model);
   if(auto* preparation = std::get_if<m::HostCataloguePrepared>(&fault->evidence)) {

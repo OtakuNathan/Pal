@@ -152,6 +152,8 @@ struct RootWireEdits {
   std::string_view number_field, array_field, omit_field;
   std::optional<std::size_t> number_chunk, array_end_chunk, omitted_chunk;
   bool array_nonempty = false;
+  std::string_view replace_field{};
+  std::optional<std::size_t> replaced_chunk{};
 };
 
 // A synchronous, request-local builder. The first refusal is retained and
@@ -305,6 +307,15 @@ public:
         }
         flush();
         edit->number_chunk = chunks_.size();
+        json(*it);
+        flush();
+      } else if(edit && !edit->replace_field.empty() && it.key() == edit->replace_field) {
+        if(found != splices.end()) {
+          reject(invalid_shape_request("wire replacement cannot edit a spliced field"));
+          return;
+        }
+        flush();
+        edit->replaced_chunk = chunks_.size();
         json(*it);
         flush();
       } else if(edit && it.key() == edit->array_field) {

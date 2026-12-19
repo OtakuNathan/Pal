@@ -276,6 +276,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         discard_policy(attempt);
       }
       if constexpr(requires { Converter::join_attempt(generation_policy_owner, attempt); }) {
+        if constexpr(requires { Converter::observe_generation(config, generation_policy_owner, attempt, result); })
+          Converter::observe_generation(config, generation_policy_owner, attempt, result);
         auto* completed = std::get_if<Completed>(&result);
         if(Converter::stateful_generation(config) && completed && completed->response && completed->response->finish_reason != ir::Finish::error) {
           if(auto error = Converter::join_attempt(generation_policy_owner, attempt)) return std::move(*error);
@@ -336,9 +338,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                                                  generation_policy_owner, attempt, evidence);
                    }) {
         stateful = Converter::stateful_generation(config);
-        if(stateful)
+        if(stateful) {
+          if constexpr(requires { Converter::configure_generation(attempt, !cmd.expected_wire); }) Converter::configure_generation(attempt, !cmd.expected_wire);
           prepared = Converter::prepare_stateful(config, wire_input, cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
                                                  generation_policy_owner, attempt, evidence);
+        }
       }
       if(!stateful && cmd.cache_scope) return complete<GenerateResult>(done, invalid_shape_request("cache scope requires a stateful native shape"));
       if(!stateful) {

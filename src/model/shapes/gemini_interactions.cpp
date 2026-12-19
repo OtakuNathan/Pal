@@ -25,6 +25,7 @@ struct GeminiConverter {
       state.lineage.emplace();
       if(!state.lineage->initialize()) return cache_digest_refused();
     }
+    std::size_t message_index = 0;
     for(auto const& message : batch) {
       auto first = steps.size();
       bool head = message.role == ir::Role::system || (message.role == ir::Role::developer && message.prompt_region != ir::Region::active_dynamic);
@@ -37,26 +38,34 @@ struct GeminiConverter {
         if(auto error = message.read_replay([&](ir::Replay const& value) -> ShapeStatus {
              auto const& replay = value.payload;
              if(!replay.is_object() || replay.size() != 1 || !replay.contains("steps") || !replay.at("steps").is_array())
-               return unsupported_request("interaction replay envelope");
+               return unsupported_request("interaction replay.payload must contain only a steps array: " + message_site(message_index, message));
              SemanticDraftCore semantic(std::string(message.message_id));
+             std::size_t replay_index = 0;
              for(auto const& step : replay.at("steps")) {
                auto decoded = read_gemini_step(semantic, step, steps.size(), false);
-               if(auto* error = std::get_if<ir::Error>(&decoded)) return request_ir_failure(*error);
+               if(auto* error = std::get_if<ir::Error>(&decoded)) {
+                 auto refused = request_ir_failure(*error);
+                 refused.diagnostic = "interaction replay.payload.steps[" + std::to_string(replay_index) + "] invalid: " + message_site(message_index, message);
+                 return refused;
+               }
                steps.push_back(step);
+               ++replay_index;
              }
              auto matched = semantic.matches_result(message.parts);
              if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-             if(!std::get<0>(matched)) return unsupported_request("interaction replay semantics");
+             if(!std::get<0>(matched))
+               return unsupported_request("interaction replay semantics: " + message_site(message_index, message) + " " + message_shape(message));
              return {};
            }))
           return error;
       } else if(message.role == ir::Role::assistant) {
-        for(auto const& part : message.parts) {
+        for(std::size_t part_index = 0; part_index < message.parts.size(); ++part_index) {
+          auto const& part = message.parts[part_index];
           if(auto* text = std::get_if<ir::Text>(&part))
             steps.push_back({{"type", "model_output"}, {"content", ir::Json::array({{{"type", "text"}, {"text", text->text}}})}});
           else if(auto* call = std::get_if<ir::ToolCall>(&part))
             steps.push_back({{"type", "function_call"}, {"id", call->call_id}, {"name", call->name}, {"arguments", call->arguments}});
-          else return unsupported_request("interaction part without native replay");
+          else return unsupported_request("interaction part without native replay: " + part_site(message_index, message, part_index));
         }
       } else if(message.role == ir::Role::tool) {
         for(auto const& part : message.parts) {
@@ -69,13 +78,14 @@ struct GeminiConverter {
         }
       } else {
         ir::Json content = ir::Json::array();
-        for(auto const& part : message.parts) {
+        for(std::size_t part_index = 0; part_index < message.parts.size(); ++part_index) {
+          auto const& part = message.parts[part_index];
           if(auto* text = std::get_if<ir::Text>(&part)) content.push_back({{"type", "text"}, {"text", text->text}});
           else if(auto* image = std::get_if<ir::Image>(&part)) {
             auto rendered = gemini_image(lease::access::make_ro(*image));
             if(auto* error = std::get_if<Failure>(&rendered)) return std::move(*error);
             content.push_back(std::move(std::get<ir::Json>(rendered)));
-          } else return unsupported_request("interaction user content part");
+          } else return unsupported_request("interaction user content part: " + part_site(message_index, message, part_index));
         }
         steps.push_back({{"type", "user_input"}, {"content", std::move(content)}});
       }
@@ -85,6 +95,7 @@ struct GeminiConverter {
         if(message.replay && message.read_replay([](ir::Replay const& replay) { return !replay.source_payload; }) && first < steps.size())
           if(auto error = state.lineage->mark(std::string(message.message_id))) return error;
       }
+      ++message_index;
     }
     return {};
   }
@@ -111,7 +122,9 @@ struct GeminiConverter {
   }
   static ShapeResult<ir::Json> projection_payload(EndpointConfig const& config, ir::Request const& request, ProjectionState& state) {
     ir::Json generation = {{"max_output_tokens", request.policy.max_output_tokens}};
-    if(request.policy.thinking_budget_tokens) return unsupported_request("interaction thinking budget");
+    if(request.policy.thinking_budget_tokens)
+      return unsupported_request("interaction thinking budget: request.policy.thinking_budget_tokens=" +
+                                 std::to_string(*request.policy.thinking_budget_tokens));
     bool thinking = request.policy.thinking_level && *request.policy.thinking_level != ir::Thinking::off;
     if(thinking) {
       auto effort = thinking_wire(*request.policy.thinking_level);
@@ -128,7 +141,9 @@ struct GeminiConverter {
                      {"generation_config", std::move(generation)},
                      {"store", model_boolean(config, "store", true)}};
     if(!request.request_instructions.empty()) {
-      if(!root_instructions_enabled(config)) return unsupported_request("interaction request instructions policy");
+      if(!root_instructions_enabled(config))
+        return unsupported_request("interaction request instructions policy: request.request_instructions length=" +
+                                   std::to_string(request.request_instructions.size()));
       if(state.lineage)
         if(auto error = state.lineage->append_system(request.request_instructions)) return std::move(*error);
       state.system.append(request.request_instructions);

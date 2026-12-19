@@ -345,6 +345,10 @@ class ResponsesDecoder final {
       ir::Json safe = ir::Json::object();
       for(auto key : {"type", "reason", "comparison_response_id"})
         if(auto found = diagnostics->find(key); found != diagnostics->end()) safe[key] = *found;
+      for(auto key : {"comparison_reusable_tokens", "cache_missed_tokens"})
+        if(auto found = diagnostics->find(key);
+           found != diagnostics->end() && (found->is_number_unsigned() || (found->is_number_integer() && found->get<std::int64_t>() >= 0)))
+          safe[key] = *found;
       evidence.cache_diagnostics = std::move(safe);
     }
     return {};

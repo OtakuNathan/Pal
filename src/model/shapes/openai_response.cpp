@@ -7,6 +7,8 @@
 #include "tool_wire.hpp"
 #include "responses_keepalive.hpp"
 #include "socket_generation_backend.hpp"
+#include <cstdio>
+#include <cstdlib>
 
 namespace pal::native_v1::model::shapes {
 struct ResponsesConverter {
@@ -71,6 +73,12 @@ struct ResponsesConverter {
   static bool enabled(EndpointConfig const& config, char const* key, bool fallback = false) {
     auto it = config.model_options.find(key);
     return it == config.model_options.end() ? fallback : it->is_boolean() && it->get<bool>();
+  }
+  // Opt-in diagnostic: never enabled unless the resident environment asks
+  // for it, and only ever asks the provider to explain cache reuse.
+  static bool prompt_cache_diagnostics_enabled() noexcept {
+    auto const* value = std::getenv("PAL_PROMPT_CACHE_DIAGNOSTICS");
+    return value && std::string_view(value) == "1";
   }
   static bool declared(EndpointConfig const& config, ir::Json const& value) {
     auto it = config.model_options.find("thinking_levels");
@@ -616,11 +624,18 @@ struct ResponsesConverter {
   struct GenerationState {
     std::optional<responses_keepalive::Carrier> carrier;
     std::uint64_t sequence = 0;
+    // Diagnostic baseline: the most recent completed provider response id.
+    std::string last_response_id;
   };
   struct GenerationAttempt {
     std::optional<responses_keepalive::Carrier> carrier;
     std::uint64_t capture = 0;
+    bool diagnostics_enabled = false;
+    std::optional<ir::Json> cache_report;
   };
+  static void configure_generation(GenerationAttempt& attempt, bool native_owned) noexcept {
+    attempt.diagnostics_enabled = native_owned && prompt_cache_diagnostics_enabled();
+  }
   static bool stateful_generation(EndpointConfig const& config) noexcept { return enabled(config, "response_keepalive"); }
   static bool keepalive_current(GenerationState const& state, KeepaliveTicket const& ticket) noexcept {
     auto* marker = std::get_if<MarkerCarrierTicket>(&ticket);
@@ -635,6 +650,52 @@ struct ResponsesConverter {
   }
   static void discard_attempt(GenerationState&, GenerationAttempt& attempt) noexcept { attempt.carrier.reset(); }
   static ShapeStatus join_attempt(GenerationState&, GenerationAttempt&) noexcept { return {}; }
+  static bool diagnostic_identifier(std::string_view value) noexcept {
+    return !value.empty() && value.size() <= 256 &&
+           value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/") == value.npos;
+  }
+  static void observe_generation(EndpointConfig const& config, GenerationState& owner, GenerationAttempt& attempt, Observation const& result) {
+    if(!attempt.cache_report) return;
+    auto* completed = std::get_if<Completed>(&result);
+    auto* failed = std::get_if<Failure>(&result);
+    if(!completed && !failed) return;
+    auto event = std::move(*attempt.cache_report);
+    attempt.cache_report.reset();
+    auto const& facts = completed ? completed->evidence : failed->evidence;
+    event["event"] = "prompt_cache_diagnostics";
+    event["endpoint"] = config.endpoint_id;
+    event["model"] = config.model_id;
+    event["status"] = completed ? "completed" : "failed";
+    if(failed) {
+      event["failure_kind"] = static_cast<int>(failed->kind);
+      if(failed->http_status) event["http_status"] = *failed->http_status;
+    }
+    if(completed && completed->response) event["finish_reason"] = static_cast<int>(completed->response->finish_reason);
+    if(facts.generation_id && diagnostic_identifier(*facts.generation_id)) event["response_id"] = *facts.generation_id;
+    if(completed && completed->response && facts.generation_id && diagnostic_identifier(*facts.generation_id) &&
+       (completed->response->finish_reason == ir::Finish::stop || completed->response->finish_reason == ir::Finish::tool_calls))
+      owner.last_response_id = *facts.generation_id;
+    auto const* usage = facts.usage ? &*facts.usage : completed && completed->response ? &completed->response->usage : nullptr;
+    auto count = [&](char const* key, std::int64_t ir::Usage::* member) {
+      event[key] = nullptr;
+      if(usage && std::ranges::find(usage->reported_fields, key) != usage->reported_fields.end()) event[key] = usage->*member;
+    };
+    count("input_tokens", &ir::Usage::input_tokens);
+    count("cached_input_tokens", &ir::Usage::cached_input_tokens);
+    count("cache_write_input_tokens", &ir::Usage::cache_write_input_tokens);
+    event["prompt_cache_diagnostics"] = nullptr;
+    if(facts.cache_diagnostics) {
+      ir::Json safe = ir::Json::object();
+      for(auto key : {"type", "reason", "comparison_response_id"})
+        if(auto it = facts.cache_diagnostics->find(key);
+           it != facts.cache_diagnostics->end() && it->is_string() && diagnostic_identifier(it->get_ref<std::string const&>()))
+          safe[key] = *it;
+      for(auto key : {"comparison_reusable_tokens", "cache_missed_tokens"})
+        if(auto it = facts.cache_diagnostics->find(key); it != facts.cache_diagnostics->end()) safe[key] = *it;
+      event["prompt_cache_diagnostics"] = std::move(safe);
+    }
+    std::fprintf(stderr, "pal-diag %s\n", event.dump().c_str());
+  }
   static std::optional<KeepaliveTicket> accept_carrier(GenerationState& state, GenerationAttempt& attempt, bool authorized) noexcept {
     if(!authorized || !attempt.carrier || !attempt.capture || attempt.capture != state.sequence) return {};
     state.carrier = std::move(attempt.carrier);
@@ -645,6 +706,8 @@ struct ResponsesConverter {
                                                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     std::optional<responses_keepalive::Carrier> claim;
+    attempt.diagnostics_enabled = attempt.diagnostics_enabled && context.purpose == GenerationPurpose::conversation &&
+                                  request.logical_scope_id == "pal:resident" && !(scope && scope->compact_claim);
     if(scope && scope->compact_claim) {
       if(!scope->keepalive_requested || request.logical_scope_id != "pal:resident" || !keepalive_current(owner, *scope->compact_claim))
         return failure(FailureKind::closed, Extent::not_submitted, "Responses compact carrier retired");
@@ -658,6 +721,21 @@ struct ResponsesConverter {
     }
     auto finish = [&](ProjectionState& state, ir::Json& body) -> ShapeResult<http::Request> {
       if(auto error = finalize_projection_generation(config, request, state, body, &evidence)) return std::move(*error);
+      if(attempt.diagnostics_enabled && evidence.markers && !evidence.markers->gateway) {
+        auto points = ir::Json::array();
+        for(auto const& point : evidence.markers->points)
+          points.push_back({{"item", point.item},
+                            {"lane", static_cast<int>(point.lane)},
+                            {"block", point.block},
+                            {"estimated_prefix_tokens", point.prefix_tokens},
+                            {"continuity_only", point.continuity_only}});
+        attempt.cache_report =
+            ir::Json{{"comparison_response_id", nullptr}, {"marker_scan_stopped", state.markers->index().stopped()}, {"markers", std::move(points)}};
+        if(!owner.last_response_id.empty()) {
+          body.at("prompt_cache_options")["comparison_response_id"] = owner.last_response_id;
+          (*attempt.cache_report)["comparison_response_id"] = owner.last_response_id;
+        }
+      }
       if(claim) {
         if(!evidence.markers) return unsupported_request("Responses compact marker proof missing");
         if(auto error = responses_keepalive::compact_proof_error(claim->markers, *evidence.markers)) return unsupported_request(std::move(*error));

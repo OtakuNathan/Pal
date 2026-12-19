@@ -170,7 +170,8 @@ std::string body_bytes(http::Request const& request) {
   return text;
 }
 
-int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool rollover = false, bool capped = false, bool emit = false) {
+int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool rollover = false, bool capped = false, bool emit = false,
+                            bool diagnostics = false) {
   struct FixtureStrategy final : m::CommonStrategy {
     m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
       std::vector<m::MarkerPath> paths;
@@ -207,12 +208,27 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
     return ir_test::take(ir::NativeValues::seal_left({"prefix", std::to_string(epoch) + "/" + std::to_string(revision), revision, epoch}, std::move(segment),
                                                      std::move(parent)));
   };
+  unsigned response_number = 0;
   auto receive = [&](m::GenerateResult const& opened) {
     if(auto* error = std::get_if<m::Failure>(&opened)) std::cerr << error->diagnostic << '\n';
     check(std::holds_alternative<m::StreamOpened>(opened));
     auto id = std::get<m::StreamOpened>(opened).id;
     io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
-    io->observations.emplace_back(http::Chunk{std::string(fixtures[2].payload)});
+    std::string payload(fixtures[2].payload);
+    if(diagnostics) {
+      auto response = ir_test::take(ir::parse_json(payload));
+      response["id"] = "fixture-response-" + std::to_string(++response_number);
+      if(response_number == 2) {
+        response["usage"]["input_tokens_details"] = {{"cached_tokens", 0}, {"cache_write_tokens", 0}};
+        response["prompt_cache_diagnostics"] = {{"type", "cache_miss"},
+                                                {"reason", "tools_changed"},
+                                                {"comparison_reusable_tokens", 42},
+                                                {"cache_missed_tokens", 40},
+                                                {"private", "never-log-fixture"}};
+      }
+      payload = response.dump();
+    }
+    io->observations.emplace_back(http::Chunk{std::move(payload)});
     io->observations.emplace_back(http::End{});
     bool heartbeat = false;
     for(int i = 0; i < 16; ++i) {
@@ -253,13 +269,14 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
   auto [original, joined] = send(std::move(cmd));
   const auto original_bytes = body_bytes(original);
   check(original.chunk_body && original_bytes.find("prompt_cache_breakpoint") != std::string::npos);
-  check((storage->arenas > 0) == arena_expected);
+  if(!diagnostics) check((storage->arenas > 0) == arena_expected);
 
   auto grow_part = batch("grow", std::string(rollover ? 5 * 1024 * 1024 + 333 : 320 * 1024, 'z') + " 中文", ir::Region::settled_history);
   snapshot.push_back(ir_test::take(ir::MessageSlice::select(grow_part, 0, 1)));
   initial.frozen_input = ir_test::take(ir::NativeValues::seal_input(snapshot));
   auto grow = gen(initial, "ordinary-2");
   grow.streaming = false;
+  if(diagnostics) grow.cache_scope = m::GenerationCacheScope{"turn", "turn", true};
   auto [next, joined_next] = send(std::move(grow));
   check(body_bytes(original) == original_bytes);
   check(!arena_expected || storage->arenas >= 2);
@@ -270,12 +287,31 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
   }
   const auto growth_allocations = storage->arenas;
 
-  check(bool(joined.carrier));
-  auto [heartbeat, ignored_ping] = receive(run(service->prepare_keepalive({*joined.carrier, 1000}), *io));
+  auto carrier = diagnostics ? joined_next.carrier : joined.carrier;
+  check(bool(carrier));
+  auto [heartbeat, ignored_ping] = receive(run(service->prepare_keepalive({*carrier, 1000}), *io));
   const auto ping = ir_test::take(ir::parse_json(body_bytes(heartbeat)));
   check(ping.at("max_output_tokens") == 16 && !ping.contains("stream"));
   check(body_bytes(heartbeat).find("Reply only with PING") != std::string::npos);
-  check(body_bytes(heartbeat).find(std::string(128, 'z')) == std::string::npos);
+  if(diagnostics) {
+    const auto compare = "comparison_response_id";
+    auto first_options = ir_test::take(ir::parse_json(original_bytes)).at("prompt_cache_options");
+    auto next_options = ir_test::take(ir::parse_json(body_bytes(next))).at("prompt_cache_options");
+    check(!first_options.contains(compare) && next_options.at(compare) == "fixture-response-1");
+    next_options.erase(compare);
+    check(ping.at("prompt_cache_options") == next_options);
+    auto refused = initial;
+    ir::Message image;
+    image.role = ir::Role::user;
+    image.message_id = "sensitive-message-id";
+    image.parts.emplace_back(ir::Image{"https://example.invalid/private?signature=never-log-fixture", "image/png"});
+    refused.messages = ir_test::take(ir::NativeValues::seal_messages({std::move(image)}));
+    auto rejected = run(service->generate(gen(std::move(refused), "refusal")), *io);
+    const auto& error = std::get<m::Failure>(rejected);
+    check(error.extent == m::Extent::not_submitted && error.diagnostic.find("part[0] kind=image source_bytes=") != std::string::npos);
+    check(error.diagnostic.find("never-log-fixture") == std::string::npos && error.diagnostic.find("sensitive-message-id") == std::string::npos &&
+          !io->request);
+  } else check(body_bytes(heartbeat).find(std::string(128, 'z')) == std::string::npos);
   auto side = *seed;
   side.frozen_input = detached;
   side.logical_scope_id = "side:fixture";
@@ -639,7 +675,8 @@ int main(int argc, char** argv) {
   if(round_prefix) return sealed_round_corpus(*descriptor, spec, std::string_view(argv[4]) == "arena");
   if(responses_prefix) {
     check(spec.shape == "openai_response");
-    return responses_prefix_corpus(*descriptor, std::string_view(argv[4]) == "arena");
+    auto mode = std::string_view(argv[4]);
+    return responses_prefix_corpus(*descriptor, mode == "arena", false, false, false, mode == "diagnostics");
   }
   if(chat_prefix) return ordinary_prefix_corpus(*descriptor, spec, std::string_view(argv[4]) == "arena");
   if(encode) {
