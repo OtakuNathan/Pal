@@ -1189,15 +1189,18 @@ struct NativeToolExecutionHost::Impl {
       recall.emplace(std::move(binding.operation), std::move(*query));
     }
     if(bind_mutation_ && std::ranges::find(mutation_aliases_, alias) != mutation_aliases_.end()) {
-      auto prepared = mutation_tool::prepare(alias, std::move(req.arguments), req.turn_id + ":" + req.call_id + ":" + canonical);
-      if(!prepared || req.call_id.empty() || req.turn_id.empty())
+      if(req.call_id.empty() || req.turn_id.empty())
         return schedule_deferred(std::move(finish),
-                                 make_error_result(req, "invalid_arguments", "Invalid " + alias + " arguments", "correct_input", "builtin:memory"));
+                                 make_error_result(req, "invalid_arguments", alias + ": missing turn or call identifier", "correct_input", "builtin:memory"));
+      auto prepared = mutation_tool::prepare(alias, std::move(req.arguments), req.turn_id + ":" + req.call_id + ":" + canonical);
+      if(auto* error = std::get_if<mutation_tool::InvalidArguments>(&prepared))
+        return schedule_deferred(std::move(finish),
+                                 make_error_result(req, "invalid_arguments", alias + ": " + error->diagnostic, "correct_input", "builtin:memory"));
       auto binding = bind_mutation_();
       if(!binding.operation || binding.provider.empty() || binding.generation.empty())
         return schedule_deferred(std::move(finish),
                                  make_error_result(req, "unavailable", "Memory provider is not ready for writes", "inspect_storage", "builtin:memory"));
-      mutation.emplace(std::move(binding), std::move(*prepared));
+      mutation.emplace(std::move(binding), std::get<memory::mutation::Request>(std::move(prepared)));
     }
     if(!facet_owner_->calls.try_acquire()) return Enqueue::closed;
     const auto generation = resumed_generation ? resumed_generation : generation_;

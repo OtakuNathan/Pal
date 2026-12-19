@@ -3,6 +3,7 @@
 #include "../history/memory_mutation_facet.hpp"
 #include <algorithm>
 #include <pal_native/text_trim.hpp>
+#include <variant>
 
 namespace pal::native_v1::bootstrap::mutation_tool {
 namespace mutation = memory::mutation;
@@ -34,31 +35,59 @@ inline std::string title(std::string_view value) {
   return result;
 }
 
-inline std::optional<mutation::Request> prepare(std::string_view alias, Json args, std::string id) {
-  if(!args.is_object() || id.empty()) return {};
+struct InvalidArguments {
+  std::string diagnostic;
+};
+using Prepared = std::variant<mutation::Request, InvalidArguments>;
+
+inline Prepared prepare(std::string_view alias, Json args, std::string id) {
+  if(!args.is_object()) return InvalidArguments{"expected an argument object"};
+  if(id.empty()) return InvalidArguments{"missing mutation identifier"};
   bool write = alias == "remember_memory", correct = alias == "update_memory", erase = alias == "forget_memory";
-  if(!write && !correct && !erase) return {};
+  if(!write && !correct && !erase) return InvalidArguments{"unsupported memory mutation tool"};
   for(auto item = args.begin(); item != args.end(); ++item) {
     std::string_view key = item.key();
     if(!erase && key == "topics") {
-      if(!item->is_array()) return {};
-      for(auto const& topic : *item)
-        if(!topic.is_string()) return {};
+      if(!item->is_array()) return InvalidArguments{"topics must be an array of strings"};
+      for(std::size_t i = 0; i < item->size(); ++i)
+        if(!(*item)[i].is_string()) return InvalidArguments{"topics[" + std::to_string(i) + "] must be a string"};
     } else if(!erase && key == "star") {
-      if(!item->is_object() || item->size() != 4) return {};
-      for(auto field : {"situation", "task", "action", "result"}) {
-        auto it = item->find(field);
-        if(it == item->end() || !it->is_string() || text::strip(it->get<std::string>()).empty()) return {};
-      }
-    } else if(!item->is_string() || !((!write && key == "mem_ref") || (erase && key == "reason") || (correct && key == "content") ||
-                                      (write && (key == "kind" || key == "summary" || key == "search_text" || key == "source_event_id" || key == "task_id"))))
-      return {};
+      // Validate the record-kind constraint before inspecting STAR fields.
+      continue;
+    } else if((!write && key == "mem_ref") || (erase && key == "reason") || (correct && key == "content") ||
+              (write && (key == "kind" || key == "summary" || key == "search_text" || key == "source_event_id" || key == "task_id"))) {
+      if(!item->is_string()) return InvalidArguments{std::string(key) + " must be a string"};
+    } else {
+      // Do not echo caller-provided keys or values in diagnostics.
+      return InvalidArguments{write     ? "unexpected argument; allowed fields: kind, summary, search_text, source_event_id, task_id, topics, star"
+                              : correct ? "unexpected argument; allowed fields: mem_ref, content, topics, star"
+                                        : "unexpected argument; allowed fields: mem_ref, reason"};
+    }
   }
   auto ref = text::strip(args.value("mem_ref", std::string{}));
-  if(!write && ref.empty()) return {};
+  if(!write && ref.empty()) return InvalidArguments{"mem_ref is required and must not be blank"};
   if(erase) return mutation::Request{Action::check_forget, {}, Json(ref).dump()};
   auto summary = text::strip(args.value(write ? "summary" : "content", std::string{}));
-  if(summary.empty()) return {};
+  if(summary.empty()) return InvalidArguments{write ? "summary is required and must not be blank" : "content is required and must not be blank"};
+  auto kind = args.value("kind", std::string{});
+  auto search = text::strip(args.value("search_text", std::string{}));
+  if(write) {
+    if(kind != "fact" && kind != "case") return InvalidArguments{"kind is required and must be fact or case"};
+    if(search.empty()) return InvalidArguments{"search_text is required and must not be blank"};
+    if(kind == "case" && !args.contains("star")) return InvalidArguments{"star is required when kind is case"};
+    if(kind == "fact" && args.contains("star")) return InvalidArguments{"star is not allowed when kind is fact; omit star"};
+  } else if(ref.starts_with("fact:") && args.contains("star")) {
+    return InvalidArguments{"star is not allowed for a fact: mem_ref; omit star"};
+  }
+  if(auto star = args.find("star"); star != args.end()) {
+    if(!star->is_object()) return InvalidArguments{"star must be an object"};
+    for(auto field : {"situation", "task", "action", "result"}) {
+      auto it = star->find(field);
+      if(it == star->end() || !it->is_string() || text::strip(it->get_ref<std::string const&>()).empty())
+        return InvalidArguments{std::string("star.") + field + " is required and must be a nonblank string"};
+    }
+    if(star->size() != 4) return InvalidArguments{"star contains an unexpected field; allowed fields: situation, task, action, result"};
+  }
   Json payload = Json::object();
   Json dto = {{"mutation_id", std::move(id)}, {"summary", summary}};
   if(args.contains("topics")) dto["topics"] = std::move(args["topics"]);
@@ -67,9 +96,6 @@ inline std::optional<mutation::Request> prepare(std::string_view alias, Json arg
     for(auto const& [field, value] : payload.items()) dto[field + "_text"] = text::strip(value.get<std::string>());
   }
   if(write) {
-    auto kind = args.value("kind", std::string{});
-    auto search = text::strip(args.value("search_text", std::string{}));
-    if(search.empty() || (kind != "fact" && kind != "case") || (kind == "case") != args.contains("star")) return {};
     auto task = text::strip(args.value("task_id", std::string{}));
     if(!task.empty()) {
       dto["task_id"] = task;
@@ -81,7 +107,6 @@ inline std::optional<mutation::Request> prepare(std::string_view alias, Json arg
     dto["search_text"] = search;
     dto["payload"] = std::move(payload);
   } else {
-    if(ref.starts_with("fact:") && args.contains("star")) return {};
     dto["document_id"] = ref;
     dto["search_text"] = summary;
     dto["payload_patch"] = std::move(payload);
