@@ -605,7 +605,8 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
         server.server_close()
 
 
-def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path):
+@pytest.mark.parametrize("manual_chars", [0, 30000, 90000], ids=["short", "long", "over-limit"])
+def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path, manual_chars):
     """`inject_skill` through the Portal tool facet: its manual reaches the model as user-side context.
 
     The tool is a Python plugin action whose result declares a context message.
@@ -627,18 +628,21 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path):
         requests.append(req)
         if state["round"] == 1:
             return _tool_calls_reply("i1", [("i-inject", "call_tool", {"alias": "inject_skill", "arguments": {"name": "deploy-checks"}})])
-        return _text_reply("i2", "The manual is in context.")
+        return _text_reply("i2", "Inspected the receipt.")
 
     server, url = _start_model_server(handle_model)
     try:
         db = _seed(root, url)
+        if manual_chars:
+            with sqlite3.connect(db) as conn:
+                conn.execute("UPDATE llm_endpoints SET context_window=131072")
         writer = PalV2Database(db)
         writer.initialize([SkillModel])
         try:
             SkillRepository().upsert_skill(SkillDescriptor(
                 skill_id="deploy-checks", module_id="plugin", title="Deploy checks",
                 summary="Run the deploy checks before a release.",
-                manual_text="Run the deploy checks, then read every result.", activation_terms=("deploy", "release"),
+                manual_text="Run the deploy checks, then read every result." + "界" * manual_chars, activation_terms=("deploy", "release"),
             ))
         finally:
             writer.close()
@@ -659,7 +663,7 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path):
             _read_ready_event(proc)
             frames = _send_socket_turn(root / "pal.sock", "load the deploy checks skill before you start")
             joined_text = "".join(f.get("text", "") for f in frames if isinstance(f.get("text"), str))
-            assert "The manual is in context." in joined_text, frames
+            assert "Inspected the receipt." in joined_text, frames
         finally:
             proc.send_signal(signal.SIGINT)
             stdout_rest, stderr_text = proc.communicate(timeout=20)
@@ -677,10 +681,21 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path):
             return "".join(str(part.get("text") or "") for part in content if isinstance(part, dict)) if isinstance(content, list) else ""
 
         tool_at = next(i for i, message in enumerate(messages) if message["role"] == "tool")
-        assert 'Skill "deploy-checks" loaded; its manual follows in <skill> conversation context.' in shown(messages[tool_at])
-        manual_at = next(i for i, message in enumerate(messages) if "Run the deploy checks, then read every result." in shown(message))
-        assert manual_at == tool_at + 1 and roles[manual_at] == "user" and roles[-1] != "user" or manual_at == len(messages) - 1
-        assert shown(messages[manual_at]).startswith("<skill") and shown(messages[manual_at]).rstrip().endswith("</skill>")
+        receipt = shown(messages[tool_at])
+        assert "context_purpose" not in json.dumps(requests[0]["tools"])
+        assert not list((root / "data/result-snapshots").glob("*.txt"))
+        if manual_chars == 90000:
+            assert "prompt_context_limit" in receipt and "262144" in receipt
+            assert "loaded" not in receipt and "manual follows" not in receipt
+            assert all("Run the deploy checks, then read every result." not in shown(m) for m in messages)
+            return
+        assert 'Skill "deploy-checks" loaded; its manual follows in <skill> conversation context.' in receipt
+        assert "界" not in receipt
+        assert roles[tool_at + 1] == "user"
+        manual = shown(messages[tool_at + 1])
+        assert manual.startswith("<skill") and manual.rstrip().endswith("</skill>")
+        assert "Run the deploy checks, then read every result." in manual
+        assert manual.count("界") == manual_chars
     finally:
         server.shutdown()
         server.server_close()

@@ -189,6 +189,7 @@ def _serialize_descriptor(desc: Any) -> dict[str, Any]:
         "provider_schema": desc.provider_schema,
         "next_tool_hints": list(desc.next_tool_hints),
         "echo_tag": desc.echo_tag,
+        "context_purpose": desc.context_purpose,
         "consent": desc.consent,
     }
 

@@ -1,4 +1,5 @@
 #include "local_resident_text.hpp"
+#include "../execution/observation_receipt.hpp"
 #include "attachment_file.hpp"
 #include "../channel/endpoint_data.hpp"
 #include "dialogue.hpp"
@@ -92,11 +93,14 @@ struct EventJob {
   std::string claim;
   TaskDisposition disposition = TaskDisposition::refused;
   std::optional<TaskSelection> selection;
+  std::string snapshot_root{};
+  std::optional<ir::SnapshotRef> discard{};
 };
 struct EventReply {
   std::unique_ptr<TaskEventSource> source;
   TaskRead result;
   std::optional<TaskDecision> decision{};
+  std::optional<ir::SnapshotRef> capture{};
 };
 EventReply execute(EventJob job) noexcept {
   if(job.selection) {
@@ -110,7 +114,23 @@ EventReply execute(EventJob job) noexcept {
     if((poll && (*poll == TaskPoll::empty || *poll == TaskPoll::retained)) || (!poll && job.disposition != TaskDisposition::accepted))
       result = TaskPoll::failed;
   }
-  return {std::move(job.source), std::move(result)};
+  if(job.discard) execution::discard_observation(std::move(*job.discard), job.snapshot_root);
+  EventReply reply{std::move(job.source), std::move(result)};
+  if(job.snapshot_root.empty()) return reply;
+  auto* notice = std::get_if<TaskNotice>(&reply.result);
+  auto* content = notice ? std::get_if<TaskContent>(&notice->content) : nullptr;
+  auto* text = content ? std::get_if<std::string>(content) : nullptr;
+  if(!text) return reply;
+  auto receipt = execution::prepare_observation(std::move(*text), notice->id, std::move(job.snapshot_root));
+  if(!receipt) {
+    // Keep the original with its provider. Never ACK data we failed to save.
+    std::fprintf(stderr, "pal-diag {\"event\":\"observation_snapshot_failed\"}\n");
+    reply.result = reply.source->settle(std::move(notice->claim), TaskDisposition::refused);
+    return reply;
+  }
+  reply.capture = std::move(receipt->capture);
+  *text = std::move(receipt->text);
+  return reply;
 }
 template <class Job, class Result> class ChannelWork final : public flux_foundry::fast_awaitable_base<ChannelWork<Job, Result>, Result, UserRouteWriteError> {
   std::optional<Job> job_;
@@ -474,6 +494,7 @@ class LocalResidentTextChannel::Impl {
   TaskEventWatch observation_watch_;
   std::unique_ptr<TaskEventSource> tool_source_;
   std::optional<TaskNotice> tool_notice_;
+  std::optional<ir::SnapshotRef> tool_capture_;
   EventReceiver::Mailbox tool_mailbox_;
   lease::access::shared_access<EventReceiver::Mailbox const> tool_mailbox_port_ = lease::access::make_ro(std::as_const(tool_mailbox_));
   bool tool_job_ = false;
@@ -489,7 +510,13 @@ class LocalResidentTextChannel::Impl {
     static constexpr auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
     auto runner = flux_foundry::make_runner_view(blueprint, EventReceiver{tool_mailbox_port_});
-    if(!runner(EventJob{loop_, std::move(tool_source_), std::move(claim), disposition, {}})) {
+    if(!runner(EventJob{loop_,
+                        std::move(tool_source_),
+                        std::move(claim),
+                        disposition,
+                        {},
+                        root_ + "/data/result-snapshots",
+                        disposition == TaskDisposition::refused ? std::exchange(tool_capture_, {}) : std::nullopt})) {
       tool_job_ = false;
       return event_error(UV_ENOMEM);
     }
@@ -503,6 +530,7 @@ class LocalResidentTextChannel::Impl {
     if(auto* notice = std::get_if<TaskNotice>(&reply.result)) {
       auto* body = std::get_if<TaskContent>(&notice->content);
       if(!body || !std::holds_alternative<std::string>(*body) || tool_notice_) return event_error(UV_EPROTO);
+      tool_capture_ = std::move(reply.capture);
       tool_notice_.emplace(std::move(*notice));
     } else {
       auto code = std::get<TaskPoll>(reply.result);
@@ -514,6 +542,7 @@ class LocalResidentTextChannel::Impl {
   }
   void settle_tool(TaskDisposition disposition) noexcept {
     auto notice = std::exchange(tool_notice_, {});
+    if(disposition != TaskDisposition::refused) tool_capture_.reset();
     tool_work(std::move(notice->claim), disposition);
   }
   std::string tool_text() const { return std::get<std::string>(std::get<TaskContent>(tool_notice_->content)); }
@@ -1200,7 +1229,7 @@ class LocalResidentTextChannel::Impl {
     auto claim = source_();
     if(!claim && tool_notice_) {
       claim = [this]() -> std::optional<ObservationOpening> {
-        return ObservationOpening{"tool-observation:" + tool_notice_->claim, tool_text(), tool_notice_->route};
+        return ObservationOpening{"tool-observation:" + tool_notice_->claim, tool_text(), tool_notice_->route, {}, tool_capture_};
       };
     }
     if(!claim) return;
@@ -1520,7 +1549,7 @@ public:
       const auto& route = *pending_->observation_origin;
       const auto& source = tool_notice_->route;
       if(route.endpoint == source.endpoint && route.channel == source.channel && route.scope == source.scope && route.reply_target == source.reply_target) {
-        if(port->observe(tool_text())) settle_tool(TaskDisposition::accepted);
+        if(port->observe(tool_text(), tool_capture_)) settle_tool(TaskDisposition::accepted);
       }
     }
     for(auto receipt : socket_->interject(pending_->route, std::move(port))) admission(receipt);

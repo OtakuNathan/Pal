@@ -1063,7 +1063,7 @@ def test_common_bundle_recovers_durable_active_compact_before_archive_join(tmp_p
 
 
 @pytest.mark.parametrize("provider", ["valid", "bad_compact", "bad_profile", "held_compact", "opaque_valid", "opaque_refused", "opaque_held",
-    "opaque_tight", "opaque_count_error", "opaque_required_count_error", "opaque_count_held", "opaque_count_fits"], indirect=True)
+    "opaque_tight", "opaque_count_error", "opaque_required_count_error", "opaque_count_held", "opaque_count_fits", "opaque_summary_only"], indirect=True)
 def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, provider, compact_gate, request):
     import asyncio
     from itertools import count
@@ -1139,6 +1139,11 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 assert operations().count("responses") == 1 and "compact" not in operations(), operations()
             else:
                 assert len(seen) == 1
+            if mode == "opaque_summary_only":
+                assert (await send("/compact"))[-1]["type"] == "done"
+                right_input = right * 10
+            else:
+                right_input = right
             if debug:
                 assert not log_path.exists()
                 assert (await send("/log start"))[-1]["type"] == "done"
@@ -1166,7 +1171,9 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                     release.set()
                 second = await pending
             else:
-                second = await send(right)
+                second = await send(right_input)
+            if mode == "opaque_summary_only":
+                assert "context budget" in json.dumps(second) and "no longer exists" not in json.dumps(second), second
             if valid:
                 assert second[-1]["type"] == "llm_done" and ("answer 2" if opaque else "answer 3") in json.dumps(second), (second, [(body.get("_fixture_path"), len(json.dumps(body))) for body in seen])
                 if opaque:
@@ -1233,6 +1240,13 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
             successor = json.dumps(requests[1])
             assert "private right marker" in successor and "private left marker" not in successor
         assert all(r["submission_extent"] == 2 for r in outcomes)
+    if mode == "opaque_summary_only":
+        assert operations().count("responses") == operations().count("compact") == 1
+        saved = open_resident_journal(root, read_only=True).read()
+        turns = saved["modules"]["memory"]["payload"]["l1_turns"]
+        assert turns[0]["messages"][0]["semantic_kind"] == "runtime_context_summary"
+        assert turns[-1]["state"] == "aborted"
+        return
     if opaque:
         generations = [body for body in seen if operation(body) == "responses"]
         first = json.dumps(generations[0])

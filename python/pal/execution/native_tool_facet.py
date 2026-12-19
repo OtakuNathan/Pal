@@ -104,6 +104,8 @@ class FacetToolDescriptor:
     next_tool_hints: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
     # Explicitly opt in to a public result subtree. Never part of the model schema.
     echo_tag: str = field(default="", kw_only=True)
+    # Applies only to attached contexts, never to the receipt or async observations.
+    context_purpose: Literal["tool_output", "prompt_context"] = field(default="tool_output", kw_only=True)
 
 
 @dataclass
@@ -620,6 +622,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                         output_schema=row.get("output_schema"),
                         next_tool_hints=tuple((name, when) for name, when in row.get("next_tool_hints", ())),
                         echo_tag=row.get("echo_tag", ""),
+                        context_purpose=row.get("context_purpose", "tool_output"),
                     )
                     alias = descriptor.alias
                     provider_id = descriptor.provider_id
@@ -790,6 +793,8 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         check_scope()
         if type(descriptor) is not FacetToolDescriptor or not callable(handler):
             raise ValueError("invalid tool registration")
+        if type(descriptor.context_purpose) is not str or descriptor.context_purpose not in ("tool_output", "prompt_context"):
+            raise ValueError("invalid tool context purpose")
         tag = descriptor.echo_tag
         if type(tag) is not str or len(tag) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_.-" for c in tag):
             raise ValueError("invalid public echo tag")
@@ -1231,6 +1236,8 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
                     "input_contract", "use_when", "do_not_use_when", "execution", "tags",
                 ) if key in record
             }
+        if desc.context_purpose != "tool_output":
+            tools_list[-1]["context_purpose"] = desc.context_purpose
         if desc.echo_tag:
             tools_list[-1]["echo_tag"] = desc.echo_tag
         if hints := _success_hints(session, desc):

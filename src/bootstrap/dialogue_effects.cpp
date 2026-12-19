@@ -245,10 +245,10 @@ class DialogueTextEffects::Impl {
     void admitted(std::string id) noexcept override { admissions.push_back(std::move(id)); }
     RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key)
         : owner(std::move(access)), ticket(point), prefix(std::move(key)) {}
-    bool observe(std::string body) noexcept override {
+    bool observe(std::string body, std::optional<ir::SnapshotRef> capture) noexcept override {
       auto now = dialogue_timestamp();
       if(!now || body.empty()) return false;
-      auto outcome = owner->clarify(ticket, {{prefix + "observation", std::move(body), *now, true}}, *now);
+      auto outcome = owner->clarify(ticket, {{prefix + "observation", std::move(body), *now, true, std::move(capture)}}, *now);
       if(auto* error = std::get_if<DialogueFault>(&outcome)) {
         evidence.emplace(std::move(*error));
         return false;
@@ -1103,7 +1103,8 @@ class DialogueTextEffects::Impl {
                            std::move(frozen_tools),
                            tools_enabled,
                            std::move(opening.handoffs),
-                           observation ? DialogueSource::observation : DialogueSource::human}));
+                           observation ? DialogueSource::observation : DialogueSource::human,
+                           observation ? std::move(observation->capture) : std::nullopt}));
   }
   void submit_tool(Ticket ticket, std::size_t part_index, CallPosition position, std::optional<ToolTransformResult> resumed = {}) {
     auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[part_index]);

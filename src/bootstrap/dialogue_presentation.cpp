@@ -75,6 +75,8 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
     result["history_code"] = static_cast<int>(history->code);
     if(history->diagnostic == "compact requires nonempty closed left")
       result["diagnostic"] = "No closed history is available to compact. Check context capacity, tool definitions and current input.";
+    if(history->diagnostic == "left is already the compact summary") result["history_reason"] = "summary_only";
+    else if(history->diagnostic == "compact requires nonempty closed left") result["history_reason"] = "no_closed_history";
   }
   const auto model_failure = [&](m::Failure const& failure) {
     result["model_kind"] = static_cast<int>(failure.kind);
@@ -1293,6 +1295,8 @@ std::string fault_human(Json const& fault) {
     if(!text.empty()) return text;
   }
   if(fault.contains("history_code") && fault.at("history_code").is_number_integer()) {
+    if(fault.value("history_reason", "") == "summary_only") return "The only closed history is already a summary. There is nothing more to compact.";
+    if(fault.value("history_reason", "") == "no_closed_history") return "No closed conversation history is available to compact.";
     auto text = code_text(table_code_text, fault.at("history_code").get<int>());
     if(!text.empty()) return std::string(text);
   }
@@ -1350,6 +1354,12 @@ std::string event_failure_human(Json const& event) {
     auto text = std::string(name == "turn_failed" ? "Pal could not complete this turn." : "Pal could not complete the side question.");
     if(event.value("cancelled", false)) text = append_sentence(std::move(text), "The request was cancelled before it completed.");
     auto reason = fault_reason(event, "failure");
+    if(auto detail = event.find("failure");
+       detail != event.end() && detail->is_object() &&
+       (detail->value("history_reason", "") == "summary_only" || detail->value("history_reason", "") == "no_closed_history"))
+      reason =
+          append_sentence(std::move(reason),
+                          "The active turn exceeded the context budget. Check completed tool actions before continuing with smaller inputs or output limits.");
     if(!reason.empty()) text = append_sentence(std::move(text), reason);
     if((event.contains("cleanup") && event.at("cleanup").is_object()) || (event.contains("persistence") && event.at("persistence").is_object()) ||
        (event.contains("accounting_code") && !event.at("accounting_code").is_null()))

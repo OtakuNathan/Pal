@@ -86,8 +86,10 @@ def test_shell_watched_completion(tmp_path, mode):
         server.server_close()
 
 
-def test_origin_bound_claims_and_shutdown():
+def test_origin_bound_claims_and_shutdown(monkeypatch):
     from pal.execution.tool_observations import ToolObservations
+    monkeypatch.setattr("pal.execution.tool_observations._MAX_QUEUED_BYTES", 17)
+    monkeypatch.setattr("pal.execution.tool_observations._MAX_PACKET_BYTES", 6)
 
     async def exercise():
         port = ToolObservations()
@@ -98,22 +100,28 @@ def test_origin_bound_claims_and_shutdown():
                 asyncio.create_task(submit(text)) for text in ("cancel", "first", "second")
             ]
             await asyncio.sleep(0)
+            with pytest.raises(ValueError, match="Portal limit"):
+                await submit("界界界")
+            with pytest.raises(RuntimeError, match="queue unavailable"):
+                await submit("x")
             cancelled.cancel()
             await asyncio.gather(cancelled, return_exceptions=True)
             packet = await asyncio.to_thread(port.take)
             assert packet[2:] == ("first", *route)
+            assert port.queued_bytes == 6
             assert port.take() == 3
             assert port.settle("unknown", 1) == 3
             assert await asyncio.to_thread(port.settle, packet[0], 1) == 1
             assert await first == 1
             assert port.settle(packet[0], 1) == 3
             assert port.take()[2:] == ("second", *route)
+            assert port.queued_bytes == 0
         finally:
             port.close()
         with pytest.raises(asyncio.CancelledError):
             await second
         with pytest.raises(RuntimeError):
-            await submit("after close")
+            await submit("closed")
 
     asyncio.run(exercise())
 
@@ -176,6 +184,129 @@ def test_workspace_file_and_background_session(tmp_path):
             assert len(frames) == 4, frames
             assert "new line" in frames[1]["activity"]["patch"]
             assert frames[3]["activity"]["background"] and frames[3]["activity"]["session_id"] > 0
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(os.environ.get("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed native Shell")
+@pytest.mark.parametrize("active", [True, False], ids=["active", "idle"])
+def test_observation_snapshot_survives_restart(tmp_path, active):
+    from pal.memory.persistence.journal import open_resident_journal
+
+    seen = []
+    observed = threading.Event()
+    snapshot = None
+
+    def model(req):
+        messages = req["messages"]
+        seen.append(messages)
+        if snapshot:
+            if messages[-1]["role"] == "tool":
+                return _text_reply("read", "verified")
+            return _tool_calls_reply("fetch", [("read", "read_result_snapshot", {
+                "snapshot_id": snapshot, "offset": 500000, "limit": 128,
+            })])
+        if len(seen) == 1:
+            return _tool_calls_reply("start", [("long", "run_shell", {
+                "cmd": """sleep 0.5; python3 -c "print('start-'+'Z'*1200000+'-end')" """,
+                "wait_ms": 10,
+            })])
+        if active and len(seen) == 2:
+            return _tool_calls_reply("busy", [("other", "run_shell", {"cmd": "sleep 1", "wait_ms": 3000})])
+        if len(seen) >= 3:
+            observed.set()
+        return _text_reply("answer", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, shell_execution=True):
+            _send_socket_turn(tmp_path / "pal.sock", "exercise")
+            assert observed.wait(8), len(seen)
+            previews = [str(m["content"]) for m in seen[-1] if "Shell completion" in str(m["content"])]
+            preview, = previews
+            assert "start-ZZZ" in preview and "ZZZ-end" in preview
+            assert preview.count("Z") <= 5000 and len(preview) < 6000 and "read_result_snapshot" in preview
+            assert any("done" in str(m["content"]) for m in seen[-1] if m["role"] == "assistant") != active
+            time.sleep(0.3)
+        state = open_resident_journal(tmp_path, read_only=True).read()
+        turns = state["modules"]["memory"]["payload"]["l1_turns"]
+        refs = [ref for turn in turns for message in turn["messages"]
+                for ref in message["metadata"].get("result_snapshots", [])]
+        ref, = refs
+        snapshot = ref["snapshot_id"]
+        assert snapshot in preview and ref["path"] not in preview
+        assert "Z"*1200000 in (tmp_path / "data/result-snapshots" / (snapshot + ".txt")).read_text()
+        with installed_services(tmp_path, url, shell_execution=True, restart=True):
+            _send_socket_turn(tmp_path / "pal.sock", "verify")
+            assert "Z"*100 in str(seen[-1][-1]["content"])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("extra", [0, 1, 40000])
+def test_context_purpose_is_pinned_at_registration(tmp_path, extra):
+    receipt = "fixture-upsert_checklist"
+    size = 5000 - len(receipt) + extra
+    text = ("界😀" * size)[:size]
+
+    def fixture(directory):
+        with (directory / "checklist/native_tools.py").open("a") as stream:
+            stream.write('''
+from pal.execution.native_tool_facet import FacetToolContext, FacetToolOutcome, FacetDeliveryHandle
+
+_mount = register_native_tools
+
+def register_native_tools(register, runtime_root, set_approval_policy):
+    def capture(descriptor, handler):
+        prompt = descriptor.alias == "complete_checklist_step"
+
+        def invoke(args, ctx):
+            def abort():
+                (runtime_root / "aborted").touch()
+
+            body = FacetToolContext("界" * 45000 if prompt else ("界😀" * SIZE)[:SIZE], "runtime_context",
+                                    {"context_purpose": "prompt_context"})
+            return FacetToolOutcome(ok=True, content="fixture-" + descriptor.alias,
+                                    contexts=(body, body) if prompt else (body,),
+                                    delivery=FacetDeliveryHandle(commit=lambda: True, abort=abort))
+
+        if prompt:
+            descriptor = replace(descriptor, context_purpose="prompt_context")
+        register(descriptor, invoke)
+    return _mount(capture, runtime_root, set_approval_policy)
+'''.replace("SIZE", str(size)))
+
+    seen = []
+
+    def model(req):
+        seen.append(req["messages"])
+        if len(seen) == 1:
+            return _tool_calls_reply("output", [("one", "upsert_checklist", {"plan": [{"step": "first"}]})])
+        if len(seen) == 2:
+            return _tool_calls_reply("instructions", [("two", "complete_checklist_step", {"step": "first"})])
+        return _text_reply("finished", "done")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, "checklist", package_fixture=fixture):
+            frames = _send_socket_turn(tmp_path / "pal.sock", "exercise")
+        assert len(seen) == 3, str(frames)[-900:]
+        preview = str(seen[1][-1]["content"])
+        assert receipt in str(seen[1][-2]["content"])
+        assert ("read_result_snapshot" in preview) == bool(extra)
+        if extra:
+            marker = "\n...[truncated by native execution]...\n"
+            assert preview.count("界") + preview.count("😀") + len(marker) + len(receipt) == 5000
+            assert text[:100] in preview and text[-100:] in preview
+        else:
+            assert text in preview
+        assert "prompt_context_limit" in str(seen[2][-1]["content"])
+        assert "fixture-complete_checklist_step" not in str(seen[2])
+        assert (tmp_path / "aborted").exists()
+        snapshots = list((tmp_path / "data/result-snapshots").glob("*.txt"))
+        assert [p.read_text() for p in snapshots] == ([text] if extra else [])
     finally:
         server.shutdown()
         server.server_close()

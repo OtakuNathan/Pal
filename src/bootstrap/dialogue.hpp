@@ -354,10 +354,12 @@ struct DialogueInput {
   bool tools_enabled = false;
   std::vector<background::Item> handoffs{};
   DialogueSource source = DialogueSource::human;
+  std::optional<ir::SnapshotRef> observation_capture{};
 };
 struct DialogueClarification {
   std::string message, text, timestamp;
   bool observation = false;
+  std::optional<ir::SnapshotRef> capture{};
 };
 struct DialogueClarified {
   bool changed;

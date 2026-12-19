@@ -55,6 +55,12 @@ std::uint64_t session_identity() noexcept {
 }
 DialogueFault fault(DialogueCode code) { return {code, {}}; }
 template <class T> DialogueFault fault(DialogueCode code, T evidence) { return {code, DialogueEvidence(std::move(evidence))}; }
+ir::Json observation_metadata(std::optional<ir::SnapshotRef> const& ref) {
+  if(!ref) return ir::Json::object();
+  ir::Json item = {{"snapshot_id", ref->snapshot_id},       {"path", ref->path},        {"digest", ref->digest}, {"size_bytes", ref->size_bytes},
+                   {"origin_call_id", ref->origin_call_id}, {"coverage", ref->coverage}};
+  return {{"result_snapshots", ir::Json::array({std::move(item)})}};
+}
 DialogueFault history_fault(h::TableOutcome value) { return fault(DialogueCode::history, value); }
 DialogueFault model_fault(m::Failure value) { return fault(DialogueCode::model, std::move(value)); }
 RecoveryEvidence recovery_evidence(ColdRestoreResult const& value) {
@@ -2523,6 +2529,7 @@ public:
             phase == S::SealingRound || phase == S::RoundSettled || phase == S::RoundQueued || phase == S::Saving);
   }
   static bool valid_text_input(DialogueInput const& input) {
+    if(input.observation_capture && input.source != DialogueSource::observation) return false;
     if(input.source == DialogueSource::observation &&
        (input.transient || input.human_body || input.text.empty() || !input.handoffs.empty() || input.turn != input.message))
       return false;
@@ -2642,9 +2649,12 @@ public:
     auto opening = memory_->write([&](ColdMemory& state) {
       auto& table = *state.records;
       const bool observation = turn.input.source == DialogueSource::observation;
-      h::IngressMessage body = turn.input.human_body ? h::IngressMessage{h::IngressParts{turn.input.message, std::move(*turn.input.human_body)}}
-                                                     : h::IngressMessage{h::IngressText{turn.input.message, std::move(turn.input.text), "{}",
-                                                                                        observation ? "runtime_context_artifact" : "user_request"}};
+      h::IngressMessage body =
+          turn.input.human_body
+              ? h::IngressMessage{h::IngressParts{turn.input.message, std::move(*turn.input.human_body)}}
+              : h::IngressMessage{h::IngressText{turn.input.message, std::move(turn.input.text),
+                                                 turn.input.observation_capture ? observation_metadata(turn.input.observation_capture).dump() : "{}",
+                                                 observation ? "runtime_context_artifact" : "user_request"}};
       turn.input.human_body.reset();
       // A source timestamp marks a human contribution in the conversation
       // projection. An internal observation has no human author.
@@ -2697,6 +2707,7 @@ public:
       return prepared;
     });
     if(!opening.outcome) return fail_before_stream(history_fault(opening.outcome));
+    if(turn.input.observation_capture) turn.captures.push_back(std::move(*turn.input.observation_capture));
     turn.record = true;
     turn.report.history_opened = true;
     turn.active = opening.token;
@@ -2908,7 +2919,7 @@ public:
                             {"message_id", std::move(value.message)},
                             {"semantic_kind", "runtime_context_artifact"},
                             {"prompt_region", "active_history"},
-                            {"metadata", ir::Json::object()},
+                            {"metadata", observation_metadata(value.capture)},
                             {"replay", nullptr}};
         observation.emplace(h::ContextAppend{h::ContextAppendKind::user, {{payload.dump()}}, {}, {}, "null", std::move(value.timestamp)});
       } else
@@ -2929,6 +2940,7 @@ public:
     });
     if(!result.outcome) return history_fault(result.outcome);
     if(result.changed) {
+      if(observation && values.front().capture) turn_->captures.push_back(std::move(*values.front().capture));
       turn_->active = result.token;
       turn_->clarified = true;
     }

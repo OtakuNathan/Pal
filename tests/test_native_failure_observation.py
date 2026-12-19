@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -31,16 +32,20 @@ def test_installed_failure_window_and_snapshot_delivery(tmp_path, unavailable):
         if broken:
             return {"error": {"message": "synthetic-private-body", "code": "unavailable"}}
         if pending:
-            return _tool_calls_reply(f"read-{index}", [(f"inspect-{index}", "call_tool", pending.pop())])
+            name, args = pending.pop()
+            return _tool_calls_reply(f"read-{index}", [(f"inspect-{index}", name, args)])
         return _text_reply(f"done-{index}", "Checked.")
 
-    def inspect(**args):
+    def invoke(name, args):
         index = len(requests)
-        pending.append({"name": "inspect_failure", "args": args})
+        pending.append((name, args))
         frames = _send_socket_turn(root / "pal.sock", "Inspect recent failures.", f"read-{index}")
         assert "Checked." in str(frames), frames
         msg, = [m for m in requests[-1]["messages"] if m.get("tool_call_id") == f"inspect-{index}"]
         return _message_texts({"messages": [msg]})
+
+    def inspect(**args):
+        return invoke("call_tool", {"name": "inspect_failure", "args": args})
 
     server, url = _start_model_server(respond)
     try:
@@ -70,7 +75,24 @@ def test_installed_failure_window_and_snapshot_delivery(tmp_path, unavailable):
                 assert "file_path" not in partial["reports_file"]
                 assert directory.read_text() == "occupied"
                 directory.unlink()
-            snapshot = json.loads(inspect())
+            text = inspect()
+            if not unavailable:
+                spill = re.search(r'\n\[spilled snapshot_id="([a-f0-9]{32})" total_bytes=(\d+)', text)
+                assert spill and spill.start() == 5000 and "read_result_snapshot" in text
+                offset, total = 0, int(spill[2])
+                parts = []
+                while offset < total:
+                    page = json.loads(invoke("read_result_snapshot", {
+                        "snapshot_id": spill[1], "offset": offset, "limit": 32768,
+                    }))
+                    assert page["offset"] == offset and page["total_bytes"] == total
+                    assert 0 < len(page["content"]) <= 5000
+                    assert page["bytes_read"] == len(page["content"].encode())
+                    offset += page["bytes_read"]
+                    assert page["eof"] == (offset == total)
+                    parts.append(page["content"])
+                text = "".join(parts)
+            snapshot = json.loads(text)
             if unavailable:
                 assert snapshot["recent_diagnostics"] == partial["recent_diagnostics"]
                 assert not snapshot["diagnostics"]["partial"] and Path(snapshot["reports_file"]["file_path"]).exists()

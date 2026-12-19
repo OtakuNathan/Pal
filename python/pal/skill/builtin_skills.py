@@ -639,6 +639,13 @@ a clear. Include only display-safe facts. Omit delivery targets, private
 results and styling. The host handles delivery to the active chat.
 Keep model-facing guidance in the normal tool result.
 
+For an intact manual like inject_skill, declare context_purpose="prompt_context"
+on FacetToolDescriptor at registration. Return a short receipt and put the
+manual in FacetToolOutcome.contexts as FacetToolContext. The host publishes
+these as user messages after the batch. Keep their combined UTF-8 text within
+256 KiB per call or the entire injection fails. Ordinary tool output and
+session notifications use the standard 5,000-character output budget even in user messages.
+
 For each failed call, give the public cause in content and an accurate FacetReceipt.
 Put occurrence-specific instructions in model_metadata["recovery"] or provide a
 usable ToolAffordance with a reason. The host folds recovery into the error after

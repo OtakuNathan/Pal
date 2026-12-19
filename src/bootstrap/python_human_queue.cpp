@@ -1673,6 +1673,10 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
     for(auto key : {"description", "domain", "summary"})
       if(!item.contains(key) || !item[key].is_string()) return std::string("invalid tool description");
     if(!item.contains("input_schema") || !item["input_schema"].is_object()) return std::string("invalid tool schema");
+    if(auto purpose = item.find("context_purpose"); purpose != item.end()) {
+      if(*purpose == "prompt_context") manifest.context_purposes.emplace(alias, ContentPurpose::prompt_context);
+      else if(*purpose != "tool_output") return std::string("invalid tool context purpose");
+    }
     if(auto tag = item.find("echo_tag"); tag != item.end()) {
       if(!tag->is_string()) return std::string("invalid channel echo tag");
       auto const& name = tag->get_ref<std::string const&>();

@@ -971,7 +971,8 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
       auto const& receipt = wire["messages"].back()["content"][0]["text"];
       check(receipt.is_string());
       auto const& text = receipt.get_ref<std::string const&>();
-      check(text.find("\n[spilled snapshot_id=") == 180);
+      check(text.starts_with("中😀"));
+      check(text.find("\n[spilled snapshot_id=") == 180 - 2 + std::string_view("中😀").size());
       check(text.find("call read_result_snapshot to inspect]") != std::string::npos);
       auto key = body.find("snapshot_id=\\\"");
       check(key != std::string::npos);

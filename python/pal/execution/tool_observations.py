@@ -14,6 +14,9 @@ from typing import Callable, Awaitable
 
 Route = tuple[str, str, str, str]
 Packet = tuple[str, str, str, str, str, str, str]
+# Transport limits only. Execution owns the much smaller model preview.
+_MAX_PACKET_BYTES = 16 * 1024 * 1024
+_MAX_QUEUED_BYTES = 64 * 1024 * 1024
 
 
 class ToolObservations:
@@ -23,26 +26,31 @@ class ToolObservations:
         self.reader.setblocking(False)
         self.writer.setblocking(False)
         self.lock = threading.Lock()
-        self.pending: deque[Packet] = deque()
+        self.pending: deque[tuple[Packet, int]] = deque()
+        self.queued_bytes = 0
         self.receipts: dict[str, asyncio.Future[int]] = {}
         self.claimed: str | None = None
         self.closed = False
 
     def bind(self, route: Route) -> Callable[[str], Awaitable[int]]:
         async def submit(text: str) -> int:
-            if not text or "\0" in text or len(text.encode()) > 1024 * 1024:
+            if not text or "\0" in text:
                 raise ValueError("invalid tool observation")
+            size = len(text.encode())
+            if size > _MAX_PACKET_BYTES:
+                raise ValueError("tool observation exceeds the 16 MiB Portal limit")
             claim = uuid.uuid4().hex
             packet = (claim, "tool-" + claim, text, *route)
             receipt = asyncio.get_running_loop().create_future()
             with self.lock:
-                if self.closed or len(self.receipts) >= 64:
+                if self.closed or len(self.receipts) >= 64 or self.queued_bytes + size > _MAX_QUEUED_BYTES:
                     raise RuntimeError("tool observation queue unavailable")
                 # A single edge suffices while the queue remains nonempty.
                 if not self.pending and self.writer.send(b"1") != 1:
                     raise RuntimeError("tool observation wake failed")
                 self.receipts[claim] = receipt
-                self.pending.append(packet)
+                self.queued_bytes += size
+                self.pending.append((packet, size))
             return await receipt
         return submit
 
@@ -51,7 +59,8 @@ class ToolObservations:
             if self.closed or self.claimed:
                 return 3
             while self.pending:
-                packet = self.pending.popleft()
+                packet, size = self.pending.popleft()
+                self.queued_bytes -= size
                 if not self.pending and self.reader.recv(1) != b"1":
                     return 3
                 key = packet[0]
@@ -80,6 +89,7 @@ class ToolObservations:
             self.reader.close()
             self.writer.close()
             self.pending.clear()
+            self.queued_bytes = 0
             for receipt in self.receipts.values():
                 if not receipt.done():
                     receipt.cancel()

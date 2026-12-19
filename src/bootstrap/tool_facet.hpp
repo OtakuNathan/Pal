@@ -19,6 +19,8 @@ namespace pal::native_v1::bootstrap {
 
 enum class ToolFacetLifecycleKind : unsigned { begin_turn = 1, seal_batch = 2, interrupt_turn = 3, end_turn = 4 };
 
+enum class ContentPurpose { tool_output, prompt_context };
+
 struct ToolFacetManifest {
   std::uint64_t generation = 1;
   std::vector<ir::ToolDefinition> provider_tools;
@@ -50,6 +52,7 @@ struct ToolFacetManifest {
   // Compiled from this generation's visible tools. Never included in the provider signature.
   std::unordered_map<std::string, std::string> success_hints{};
   std::unordered_map<std::string, std::string> echo_tags{};
+  std::unordered_map<std::string, ContentPurpose> context_purposes{};
 };
 
 struct ToolFacetInvokeRequest {

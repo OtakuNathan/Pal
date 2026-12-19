@@ -5,8 +5,7 @@
 #include "dialogue.hpp"
 #include "recall_tool.hpp"
 #include "mutation_tool.hpp"
-#include "../execution/output_geometry.hpp"
-#include "../execution/snapshot_file_io.hpp"
+#include "../execution/output_receipt.hpp"
 #include "../execution/tool_delivery.hpp"
 #include <list>
 #include <algorithm>
@@ -32,6 +31,23 @@
 #include <uv.h>
 #include <utility/close_gate.h>
 
+#include "../execution/observation_receipt.hpp"
+
+namespace pal::native_v1::execution {
+std::optional<ObservationReceipt> prepare_observation(std::string text, std::string origin, std::string root) {
+  if(prefix_bytes(text, default_inline_chars) == text.size()) return ObservationReceipt{std::move(text)};
+  auto receipt = spill_or_clamp(std::move(text), default_inline_chars, root);
+  if(!receipt.capture) return std::nullopt;
+  auto& ref = *receipt.capture;
+  return ObservationReceipt{std::move(receipt.text), ir::SnapshotRef{std::move(ref.id), std::move(ref.path), std::move(ref.digest), ref.size, std::move(origin),
+                                                                     std::move(ref.coverage)}};
+}
+void discard_observation(ir::SnapshotRef ref, std::string root) {
+  auto removed = snapshots::files::remove_snapshot(std::move(root), {std::move(ref.snapshot_id), std::move(ref.path), std::move(ref.digest), ref.size_bytes,
+                                                                     std::move(ref.origin_call_id), std::move(ref.coverage)});
+  if(!removed.ok()) std::fprintf(stderr, "pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":%d}\n", removed.system_error);
+}
+}
 namespace pal::native_v1::bootstrap {
 namespace {
 
@@ -184,44 +200,6 @@ bool valid_snapshot_id(std::string_view id) noexcept {
 
 namespace snapshot_files = execution::snapshots::files;
 
-struct SpillOutcome {
-  std::string text;
-  std::optional<execution::snapshots::Ref> capture;
-};
-
-std::string clamp_inline_text(std::string text, std::size_t max_chars);
-
-SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars, std::string const& snapshot_root) {
-  if(!max_chars || text.size() <= max_chars) return {std::move(text), {}};
-  if(snapshot_root.empty()) return {clamp_inline_text(std::move(text), max_chars), {}};
-
-  auto unavailable = [&](std::string_view reason) -> SpillOutcome {
-    auto preview = clamp_inline_text(std::move(text), max_chars);
-    preview.append("\n[snapshot unavailable: ").append(reason).append("]");
-    return {std::move(preview), {}};
-  };
-  auto identity = snapshot_files::fresh_identity();
-  if(!identity.failure.ok()) return unavailable("identity generation failed");
-  auto id = std::move(identity.value);
-  using Writer = snapshot_files::OpenWriter;
-  auto failed = [&](snapshot_files::Failure error) {
-    return unavailable("stage=" + std::to_string(static_cast<int>(error.stage)) + " code=" + std::to_string(static_cast<int>(error.code)) +
-                       " errno=" + std::to_string(error.system_error) + " cleanup=" + std::to_string(error.cleanup_error));
-  };
-  auto opened = Writer::open({snapshot_root, id, {}, "full"});
-  if(!opened.failure.ok()) return failed(opened.failure);
-  auto written = Writer::append(std::move(opened.value), text);
-  if(!written.failure.ok()) return failed(written.failure);
-  auto finished = Writer::finish(std::move(written.value));
-  if(!finished.failure.ok()) return failed(finished.failure);
-
-  std::string hint = "\n[spilled snapshot_id=\"" + id + "\" total_bytes=" + std::to_string(text.size()) + "; call read_result_snapshot to inspect]";
-  // The read receipt is always visible and consumes none of the preview budget.
-  auto preview = clamp_inline_text(std::move(text), max_chars);
-  preview.append(hint);
-  return {std::move(preview), std::move(finished.value)};
-}
-
 void attach_spill(ToolCallResult& out, std::optional<execution::snapshots::Ref> capture) {
   if(!capture) return;
   auto ref = std::move(*capture);
@@ -239,6 +217,39 @@ void attach_spill(ToolCallResult& out, std::optional<execution::snapshots::Ref> 
     auto removed = snapshot_files::remove_snapshot(std::move(root), std::move(ref));
     return (!prev_abort || prev_abort()) && removed.ok();
   };
+}
+
+// Prompt material is indivisible. Admission precedes both publication and
+// spill so a rejected attachment cannot leave a partial prompt or a file.
+constexpr std::size_t prompt_context_bytes = 256 * 1024;
+bool prompt_fits(std::vector<history::ToolContextBody> const& contexts) noexcept {
+  auto remaining = prompt_context_bytes;
+  for(auto const& body : contexts) {
+    if(body.content.size() > remaining) return false;
+    remaining -= body.content.size();
+  }
+  return true;
+}
+
+// Charge body and attached output to one invocation. Snapshot
+// references, recovery guidance and delivery metadata sit outside the budget.
+void budget_receipt(ToolCallResult& out, std::size_t limit, std::string const& root, ContentPurpose purpose = ContentPurpose::tool_output) {
+  if(!limit) return;
+  auto remaining = limit;
+  auto publish = [&](std::string& text) {
+    if(text.empty()) return;
+    if(execution::prefix_bytes(text, remaining) == text.size()) {
+      remaining -= execution::catalog_text_detail::scalar_count(text);
+      return;
+    }
+    auto receipt = execution::spill_or_clamp(std::move(text), remaining, root);
+    remaining = 0;
+    text = std::move(receipt.text);
+    attach_spill(out, std::move(receipt.capture));
+  };
+  publish(out.result.value.content);
+  if(purpose == ContentPurpose::tool_output)
+    for(auto& body : out.contexts) publish(body.content);
 }
 
 std::string make_signature(ir::ToolDefinition const& def) {
@@ -344,7 +355,7 @@ std::string snapshot_io_reason(std::string_view operation, int error) {
 }
 
 ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, std::string message, std::string retry = "correct_input",
-                                 std::string provider_id = "native.execution") {
+                                 std::string provider_id = "native.execution", ir::Effect effect = ir::Effect::none) {
   using Retry = execution::Retry;
   if(retry == "correct_input" && (code == "unavailable" || code == "catalog_error" || code == "invalid_contract")) retry = "do_not_retry";
   const auto directive = retry == "correct_input"     ? Retry::correct_input
@@ -353,7 +364,10 @@ ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, s
                                                       : Retry::do_not_retry;
   const auto advice = code == "unknown_tool" || code == "unknown_alias" ? "Use search_tools to find a currently available alias."
                       : retry == "inspect_storage"                      ? "Ask the user to check the named subsystem before continuing."
-                                                                        : failure_instruction(ir::Effect::none, directive);
+                                                                        : failure_instruction(effect, directive);
+  // A local rejection has no business body. Bound reflected input before
+  // adding the recovery instruction and keep this structured receipt intact.
+  message = execution::clamp_inline_text(std::move(message), 2048);
   message += " ";
   message += advice;
   ir::Json body = {{"ok", false}, {"error", {{"code", code}, {"message", message}, {"retry", retry_label(directive)}}}};
@@ -362,8 +376,7 @@ ToolCallResult make_error_result(ToolCallRequest const& req, std::string code, s
   out.result.value.name = req.tool_name;
   const bool rejected = code == "missing_execution_context" || code == "invalid_arguments" || code == "invalid_snapshot_id" || code == "invalid_route" ||
                         code == "unknown_tool" || code == "unknown_alias";
-  out.receipt =
-      InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : ir::Effect::none, directive};
+  out.receipt = InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, rejected ? ir::Effect::not_started : effect, directive};
   body["error"]["effect"] = effect_label(out.receipt->effect);
   out.result.value.content = body.dump();
   out.result.value.effect = out.receipt->effect;
@@ -386,21 +399,6 @@ ToolCallResult make_ok_result(ToolCallRequest const& req, ir::Json structured, s
   out.result.value.status = "ok";
   out.result.structured_json = std::move(dumped);
   out.provider_id = std::move(provider_id);
-  return out;
-}
-
-std::string clamp_inline_text(std::string text, std::size_t max_chars) {
-  if(!max_chars || text.size() <= max_chars) return text;
-  static constexpr std::string_view marker = "\n...[truncated by native execution]...\n";
-  auto plan = execution::head_tail({text.size(), max_chars, marker.size()});
-  if(plan.code != execution::OutputCode::ok || plan.kind != execution::PreviewKind::edges || plan.count != 2) {
-    return text.substr(0, utf8::prefix_end(text, max_chars));
-  }
-  std::string out;
-  out.reserve(max_chars);
-  out.append(text, 0, utf8::prefix_end(text, plan.segments[0].end));
-  out.append(marker);
-  out.append(text, utf8::suffix_begin(text, plan.segments[1].begin), std::string::npos);
   return out;
 }
 
@@ -667,7 +665,7 @@ struct NativeToolExecutionHost::Impl {
   std::unordered_map<std::string, NativeOperation> native_handlers_; // alias -> handler
   std::size_t direct_count_ = 0;
   std::size_t indirect_count_ = 0;
-  std::size_t max_inline_chars_ = 65536;
+  std::size_t max_inline_chars_ = execution::default_inline_chars;
   std::string snapshot_root_;
   bool discovery_builtins_ = false;
   bool snapshot_reader_builtin_ = false;
@@ -685,6 +683,7 @@ struct NativeToolExecutionHost::Impl {
   std::unordered_map<std::string, TransformBinding> transform_routes_;
   std::unordered_map<std::string, std::string> success_hints_;
   std::unordered_map<std::string, std::string> echo_tags_;
+  std::unordered_map<std::string, ContentPurpose> context_purposes_;
 
   struct DeferredResult {
     uv_timer_t handle{};
@@ -778,18 +777,23 @@ struct NativeToolExecutionHost::Impl {
     ToolFacetInvokeRequest invoke_req;
     std::optional<history::ToolSuccessHint> success_hint;
     std::string echo_tag;
+    ContentPurpose context_purpose = ContentPurpose::tool_output;
     std::optional<TransformPolicy> transform_policy;
     std::optional<recall_tool::Work> recall;
     std::optional<mutation_tool::Work> mutation;
     ToolCallRequest original;
-    std::size_t max_inline_chars = 65536;
+    std::size_t max_inline_chars = execution::default_inline_chars;
     std::string snapshot_root;
     std::function<void(ToolCallOutcome)> finish;
     std::optional<lease::access::shared_access<Management const>> management;
   };
 
   Enqueue schedule_deferred(std::function<void(ToolCallOutcome)> finish, ToolCallOutcome outcome) noexcept {
-    return defer([finish = std::move(finish), outcome = std::move(outcome)]() mutable {
+    return defer([finish = std::move(finish), outcome = std::move(outcome), limit = max_inline_chars_, root = snapshot_root_]() mutable {
+      // Local failures are metadata. Snapshot pages have already been
+      // bounded before encoding, and must never spill into another snapshot.
+      if(auto* result = std::get_if<ToolCallResult>(&outcome); result && result->result.value.ok && result->result.value.name != "read_result_snapshot")
+        budget_receipt(*result, limit, root);
       if(finish) finish(std::move(outcome));
     });
   }
@@ -1142,6 +1146,7 @@ struct NativeToolExecutionHost::Impl {
     if(!read_integer("offset", std::numeric_limits<std::size_t>::max(), offset, false))
       return invalid("offset must be a nonnegative integer within the native size range");
     if(!read_integer("limit", 32768, limit, true)) return invalid("limit must be an integer from 1 to 32768");
+
     if(snapshot_root_.empty()) return make_error_result(req, "unavailable", "result snapshot storage unavailable", "inspect_storage");
     auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
     int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
@@ -1189,6 +1194,7 @@ struct NativeToolExecutionHost::Impl {
       if(!ir::valid_utf8(std::string_view(chunk).substr(0, checked)))
         return make_error_result(req, "invalid_snapshot_encoding", "snapshot contains invalid UTF-8", "inspect_storage");
       if(!end) return make_error_result(req, "invalid_utf8_boundary", "increase limit to at least 4 bytes to read a UTF-8 character");
+      if(max_inline_chars_) end = execution::prefix_bytes(std::string_view(chunk).substr(0, end), max_inline_chars_);
       chunk.resize(end);
     }
     return make_ok_result(req, {{"ok", true},
@@ -1261,6 +1267,7 @@ struct NativeToolExecutionHost::Impl {
     // Own the cold-rendered body across reload. The history publication
     // alone decides eligibility, including other calls in this same batch.
     if(auto it = success_hints_.find(alias); it != success_hints_.end()) job->success_hint.emplace(history::ToolSuccessHint{alias, it->second});
+    if(auto it = context_purposes_.find(alias); it != context_purposes_.end()) job->context_purpose = it->second;
     if(auto it = echo_tags_.find(alias); it != echo_tags_.end()) job->echo_tag = it->second;
     auto route = transform_routes_.find(alias);
     if(route != transform_routes_.end() && route->second.canonical == canonical && mode == "indirect") job->transform_policy = route->second.policy;
@@ -1296,9 +1303,11 @@ struct NativeToolExecutionHost::Impl {
          // A physical invocation may have reserved a delivery even when
          // its consumer retired or its transport receipt failed. No L1
          // publication happened, so release that reservation on the owner.
-         auto abort_unpublished = [&](Fault failure) noexcept {
+         auto abort_unpublished = [&](Fault failure, std::optional<ToolCallResult> rejection = {}) noexcept {
            bool live = self->admission.state->alive.load(std::memory_order_acquire);
-           auto finish = [done = live ? std::move(cb) : std::function<void(ToolCallOutcome)>{}, error = std::move(failure)](bool released) mutable {
+           auto finish = [done = live ? std::move(cb) : std::function<void(ToolCallOutcome)>{}, error = std::move(failure),
+                          rejection = std::move(rejection)](bool released) mutable {
+             if(released && done && rejection) return done(std::move(*rejection));
              if(!released) error.diagnostic += "; unpublished delivery abort failed";
              if(done) done(std::move(error));
              else if(!released) std::fputs("native tool delivery abort failed after consumer retirement\n", stderr);
@@ -1347,8 +1356,18 @@ struct NativeToolExecutionHost::Impl {
            out.result.value.snapshot_refs.push_back(
                {std::move(capture.id), std::move(path), std::move(capture.digest), capture.bytes, original.call_id, std::move(capture.coverage)});
          }
-         auto spilled = spill_or_clamp(std::move(reply.content), max_chars, snap_root);
-         out.result.value.content = std::move(spilled.text);
+         if(self->context_purpose == ContentPurpose::prompt_context) {
+           if(!reply.ok) reply.contexts.clear();
+           else if(!prompt_fits(reply.contexts)) {
+             auto effect = out.receipt ? out.receipt->effect : ir::Effect::unknown;
+             auto rejected = make_error_result(original, "prompt_context_limit",
+                                               "No prompt was injected. Attached instructions exceed the " + std::to_string(prompt_context_bytes) +
+                                                   " byte limit. Request a shorter version or read the material in sections.",
+                                               "do_not_retry", "native.execution", effect);
+             return abort_unpublished({FaultKind::schema, Extent::uncertain, "prompt context exceeds budget"}, std::move(rejected));
+           }
+         }
+         out.result.value.content = std::move(reply.content);
          out.result.value.ok = reply.ok;
          out.result.value.status = reply.status.empty() ? (reply.ok ? "ok" : "error") : std::move(reply.status);
          if(!reply.structured_json.empty()) out.result.structured_json = std::move(reply.structured_json);
@@ -1361,7 +1380,7 @@ struct NativeToolExecutionHost::Impl {
          out.echo_tag = std::move(self->echo_tag);
          out.echo_alias = std::move(self->invoke_req.alias);
          out.contexts = std::move(reply.contexts);
-         attach_spill(out, std::move(spilled.capture));
+         budget_receipt(out, max_chars, snap_root, self->context_purpose);
          if(reply.delivery_token && !reply.delivery_token->empty()) {
            auto custody =
                self->admission.delivery(std::move(*reply.delivery_token), std::exchange(out.commit_delivery, {}), std::exchange(out.abort_delivery, {}));
@@ -1448,9 +1467,7 @@ struct NativeToolExecutionHost::Impl {
           ok->receipt = InvocationReceipt{InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first};
           ok->result.value.effect = ir::Effect::unknown;
         }
-        auto spilled = spill_or_clamp(std::move(ok->result.value.content), limit, root);
-        ok->result.value.content = std::move(spilled.text);
-        attach_spill(*ok, std::move(spilled.capture));
+        budget_receipt(*ok, limit, root);
         append_model_metadata(*ok);
       }
       return result;
@@ -1475,7 +1492,8 @@ struct NativeToolExecutionHost::Impl {
       if(!work) return schedule_deferred(std::move(finish), Fault{FaultKind::unavailable, Extent::not_applied, "native work preparation failed"});
       return submit_lane<NativeDelivery, ToolCallOutcome>({std::move(work), std::move(output)}, std::move(finish));
     }
-    return schedule_deferred(std::move(finish), output.deliver(std::get<NativeToolHandler>(operation)(req)));
+    auto result = std::get<NativeToolHandler>(operation)(req);
+    return defer([finish = std::move(finish), output = std::move(output), result = std::move(result)]() mutable { finish(output.deliver(std::move(result))); });
   }
 
   Enqueue submit(ToolCallRequest req, std::function<void(ToolCallOutcome)> finish,
@@ -1563,9 +1581,9 @@ struct NativeToolExecutionHost::Impl {
           else return invalid("operation must be attach, detach, enable, disable or reload");
           if(!(*management)->manages(name))
             return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "No independently manageable tool plugin with this name."));
-          return defer([port = std::move(*management), req = std::move(req), finish = std::move(finish), name = std::move(name), op = std::move(op),
-                        action]() mutable {
-            auto code = port->begin(name, action, [name, op, req, finish](ToolPluginReceipt receipt) {
+          return defer([port = std::move(*management), req = std::move(req), finish = std::move(finish), name = std::move(name), op = std::move(op), action,
+                        limit = max_inline_chars_, root = snapshot_root_]() mutable {
+            auto code = port->begin(name, action, [name, op, req, finish, limit, root](ToolPluginReceipt receipt) {
               ir::Json result = {{"plugin_id", name},
                                  {"operation", op},
                                  {"status", receipt.ok ? "ok" : "error"},
@@ -1586,6 +1604,7 @@ struct NativeToolExecutionHost::Impl {
               }
               if(receipt.changed) out.result.value.effect = out.receipt->effect = ir::Effect::applied;
               else if(receipt.preference_unknown && !receipt.reconciliation_only) out.result.value.effect = out.receipt->effect = ir::Effect::unknown;
+              budget_receipt(out, limit, root);
               if(!receipt.ok) {
                 out.failure_advice = ToolCallResult::FailureAdvice{
                     "plugin_management_failed",
@@ -1801,6 +1820,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     return ToolHostError{ToolHostCode::invalid_manifest, "inconsistent tool facet generation"};
   impl->success_hints_ = std::move(merged.success_hints);
   impl->echo_tags_ = std::move(merged.echo_tags);
+  impl->context_purposes_ = std::move(merged.context_purposes);
   for(auto& route : merged.transform_routes) {
     if(!std::ranges::any_of(merged.dispatch.aliases,
                             [&](auto const& entry) {

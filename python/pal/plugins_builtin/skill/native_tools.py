@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,8 @@ def _mount(register: FacetRegister, runtime_root: Path, set_approval_policy: Cal
         delivery = SkillDelivery(repository, owner, runtime_root) if writable else None
 
         def publish(descriptor: FacetToolDescriptor, handler: FacetToolHandler) -> None:
+            if descriptor.alias == "inject_skill":
+                descriptor = replace(descriptor, context_purpose="prompt_context")
             if delivery is not None and descriptor.alias in _WRITES:
                 handler = delivery.wrap(descriptor.alias, handler)
             register(descriptor, handler)
