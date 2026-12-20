@@ -2,14 +2,51 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import socket
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
+from pal.foundation.sidecar import (
+    MAX_SIDECAR_FRAME_BYTES,
+    SIDECAR_READ_CHUNK_BYTES,
+    pack_sidecar_message,
+    read_sidecar_message_sync,
+)
 
 
 SkillView = Callable[[], Awaitable[list[list[str]] | None]]
+READ_PACKET_BYTES = 1024
+_CONTINUE = b"+"
+
+
+class IncompleteRoleRequest(ValueError):
+    def __init__(self, received: int, expected: int):
+        super().__init__(f"Bunshin read request truncated ({received}/{expected} bytes)")
+
+
+async def receive_role_request(client: socket.socket, packet: bytes) -> dict[str, Any]:
+    """A request and its reply fd arrive together. Only large frames use a tail."""
+    if len(packet) < 4:
+        raise IncompleteRoleRequest(len(packet), 4)
+    total = 4 + int.from_bytes(packet[:4], "big")
+    if total > MAX_SIDECAR_FRAME_BYTES + 4 or len(packet) > total:
+        raise ValueError("invalid Bunshin read frame length")
+    if len(packet) < min(READ_PACKET_BYTES, total):
+        raise IncompleteRoleRequest(len(packet), min(READ_PACKET_BYTES, total))
+    frame = io.BytesIO(packet)
+    if total > len(packet):
+        # The receiver owns the stream before any bytes can be queued on it.
+        loop = asyncio.get_running_loop()
+        frame.seek(len(packet))
+        await loop.sock_sendall(client, _CONTINUE)
+        while frame.tell() < total:
+            chunk = await loop.sock_recv(client, min(SIDECAR_READ_CHUNK_BYTES, total - frame.tell()))
+            if not chunk:
+                raise IncompleteRoleRequest(frame.tell(), total)
+            frame.write(chunk)
+        frame.seek(0)
+    return read_sidecar_message_sync(frame)
 
 
 class RoleReads:
@@ -23,20 +60,17 @@ class RoleReads:
 
     def request(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
         frame = pack_sidecar_message({"operation": operation, "arguments": args})
+        packet = frame[:READ_PACKET_BYTES]
         local, remote = socket.socketpair()
         with local:
             with remote:
-                # Queue the request before publishing its private stream. A single
-                # timed send can be short. Waiting for the whole frame here could
-                # deadlock on a small socket buffer before the reader has its fd.
                 local.settimeout(60)
-                sent = local.send(frame)
-                if not sent:
-                    raise ConnectionError("Bunshin read request not queued")
-                if socket.send_fds(self._requests, [b"R"], [remote.fileno()]) != 1:
+                if socket.send_fds(self._requests, [packet], [remote.fileno()]) != len(packet):
                     raise ConnectionError("Bunshin read request not delivered")
-            if sent < len(frame):
-                local.sendall(memoryview(frame)[sent:])
+            if len(packet) < len(frame):
+                if local.recv(1) != _CONTINUE:
+                    raise ConnectionError("Bunshin read stream not admitted")
+                local.sendall(memoryview(frame)[len(packet):])
             with local.makefile("rb") as stream:
                 receipt = read_sidecar_message_sync(stream)
         if receipt.get("error") == "incomplete_request":
