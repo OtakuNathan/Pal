@@ -21,6 +21,7 @@ from pal.channel.native_endpoint_record import read_physical_endpoint
 from pal.channel.native_physical_provider import CommandMenu, IngressOffer, PhysicalBinding, PhysicalProvider, PhysicalRegistration
 from pal.channel.native_physical_queue import CacheHotResult, CacheNoticeShow, NativeBody, NativeFrame, NativeHumanPart, SLEEP_NOTICE_TEXT, TaskRouteRefused, valid_cache_projection
 from pal.execution.native_approval import attach_presenter
+from pal.execution.native_tool_facet import IncomingArtifact, channel_artifact_receiver
 from pal.foundation import AttachmentSpec, EventEnvelope
 from pal.shared.agent_io import ChannelDeliveryError, ChannelEnvelope, ChannelMessage, ChannelStreamUpdate, ResponseHandle
 from pal.shared.enums import ChannelStreamUpdateKind, EventKind, LLMFinishReason, SourceKind
@@ -33,6 +34,13 @@ _LOG = logging.getLogger(__name__)
 _VERSION = "0.3.25"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
+_MAX_FILE_BYTES = 20 * 1024 * 1024
+_FILE_ERRORS = {
+    "native_file_owner": "Pal cannot receive files while the Artifact plugin is unavailable. Check the plugin and resend the file.",
+    "native_file_limit": "Pal cannot download this attachment. Send a file of at most 20 MiB.",
+    "native_file_download": "Pal could not download the complete attachment. Please resend the file.",
+    "native_file_store": "Pal could not store this attachment. Check storage and the Artifact plugin before resending.",
+}
 _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
 
 
@@ -100,34 +108,92 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         encoded = base64.b64encode(raw).decode("ascii")
         return ("image", f"data:{media_type};base64,{encoded}", media_type)
 
-    async def _native_body(self, message: Any) -> NativeBody:
+    async def _native_file(self, item: Any, fallback: str) -> IncomingArtifact:
+        receive = channel_artifact_receiver(str(self.runtime_root))
+        if receive is None:
+            raise _rejected("native_file_owner")
+        declared = _safe_int(getattr(item, "file_size", None))
+        if declared is not None and not 0 <= declared <= _MAX_FILE_BYTES:
+            raise _rejected("native_file_limit")
+        file_id = getattr(item, "file_id", None)
+        if not file_id or not self.application:
+            raise _rejected("native_file_download")
+        try:
+            remote = await self.application.bot.get_file(file_id)
+            actual = _safe_int(getattr(remote, "file_size", None))
+            size = actual if actual is not None else declared
+            if size is None or (declared is not None and declared != size):
+                raise _rejected("native_file_download")
+            if not 0 <= size <= _MAX_FILE_BYTES:
+                raise _rejected("native_file_limit")
+            data = await remote.download_as_bytearray()
+            if len(data) != size:
+                raise _rejected("native_file_download")
+        except ChannelDeliveryError:
+            raise
+        except Exception as exc:
+            raise _rejected("native_file_download") from exc
+        name = str(getattr(item, "file_name", "") or fallback)
+        mime = str(getattr(item, "mime_type", "") or "")
+        if not re.fullmatch(r"[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+", mime) or len(mime) > 128:
+            mime = ""
+        task = asyncio.create_task(asyncio.to_thread(receive, "telegram", name, mime, bytes(data)))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A thread already copying the file cannot be cancelled.
+            try:
+                await self._abort_file(await task)
+            except Exception as error:
+                _LOG.error("Cancelled Telegram attachment import failed: %s", type(error).__name__)
+            raise
+        except Exception as exc:
+            raise _rejected("native_file_store") from exc
+
+    async def _abort_file(self, artifact: IncomingArtifact) -> None:
+        try:
+            if not await asyncio.to_thread(artifact.abort):
+                _LOG.error("Telegram attachment retirement pending")
+        except Exception as error:
+            _LOG.error("Telegram attachment retirement failed: %s", type(error).__name__)
+
+    async def _native_body(self, message: Any) -> tuple[NativeBody, IncomingArtifact | None]:
         text = str(getattr(message, "text", None) or getattr(message, "caption", None) or "")
         if len(text.encode("utf-8")) > _MAX_TEXT or "\0" in text:
             raise _rejected("native_text_limit")
-        # The independent graph cannot yet expose arbitrary artifacts.
-        # Refuse such an input explicitly, rather than sending its caption
-        # as if the accompanying attachment had been accepted.
-        if any(getattr(message, name, None) for name in ("audio", "voice", "video", "video_note", "animation", "sticker")):
-            raise _rejected("native_artifact_unavailable")
         document = getattr(message, "document", None)
         photos = getattr(message, "photo", None) or []
         images: list[NativeHumanPart] = []
-        if document is not None:
-            media_type = str(getattr(document, "mime_type", "") or "")
-            if not media_type.startswith("image/"):
-                raise _rejected("native_artifact_unavailable")
+        # Telegram also populates document for animations. Consume it just once.
+        media_type = str(getattr(document, "mime_type", "") or "")
+        if document is not None and media_type.startswith("image/"):
             images.append(await self._native_image(document, media_type))
+        else:
+            for kind, fallback in (("document", "document.bin"), ("audio", "audio.bin"), ("voice", "voice.ogg"),
+                                   ("video", "video.mp4"), ("video_note", "video.mp4"), ("animation", "animation.bin"),
+                                   ("sticker", "sticker.bin")):
+                item = getattr(message, kind, None)
+                if item is None:
+                    continue
+                if len(text.encode("utf-8")) > _MAX_TEXT - 1024:
+                    raise _rejected("native_text_limit")
+                artifact = await self._native_file(item, fallback)
+                # Prefix the caption so a slash in a file caption stays user data.
+                notice = (f"Attachment: {artifact.file_name} ({artifact.size_bytes} bytes). "
+                          f'Use inspect_artifact_info(artifact_id="{artifact.artifact_id}") for local paths, '
+                          "then read_file for text.")
+                return notice + ("\n" + text if text else ""), artifact
         if photos:
             images.append(await self._native_image(photos[-1], "image/jpeg"))
         if not images:
             if not text:
                 raise _rejected("native_empty_message")
-            return text
+            return text, None
         parts: list[NativeHumanPart] = [("text", text)] if text else []
         parts.extend(images)
         if sum(len(value.encode("utf-8")) for part in parts for value in part[1:]) > _MAX_BODY:
             raise _rejected("native_image_limit")
-        return tuple(parts)
+        return tuple(parts), None
 
     async def _on_update(self, update: Any, context: Any) -> None:
         _ = context
@@ -215,8 +281,9 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
                 else:
                     await self._send_reply_async(handle, "Memory review input is unavailable. Reopen the review.")
             return
+        artifact = None
         try:
-            body = await self._native_body(message)
+            body, artifact = await self._native_body(message)
             actor = f"{chat_id}:{thread or 'root'}:{user_id}"
             envelope = self.emit_normalized(
                 EventEnvelope(event_kind=EventKind.USER_MESSAGE, source_kind=SourceKind.CHANNEL,
@@ -229,8 +296,12 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         except Exception as error:
             # Provider-owned, fixed human diagnostic; no raw exception,
             # attachment data, endpoint secret or model turn is fabricated.
-            _LOG.warning("Native Telegram ingress refused: %s", type(error).__name__)
-            await self._send_reply_async(handle, "Pal could not confirm acceptance of this message or attachment on the native channel.")
+            if artifact is not None:
+                await self._abort_file(artifact)
+            reason = error.reason if isinstance(error, ChannelDeliveryError) else ""
+            _LOG.warning("Native Telegram ingress refused: %s", reason if reason in _FILE_ERRORS else type(error).__name__)
+            await self._send_reply_async(handle, _FILE_ERRORS.get(
+                reason, "Pal could not confirm acceptance of this message or attachment on the native channel."))
             return
         await self._send_receipt_marker_async(handle, {})
 

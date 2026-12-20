@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from pal.artifact.capabilities import ArtifactIntrospectionProvider
@@ -28,7 +29,8 @@ from pal.execution.contracts import CapabilityResult
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetDeliveryHandle, FacetToolDescriptor, FacetToolHandler, FacetToolSession
 from pal.execution.tool_facade import EffectOutcome
 from pal.foundation import PalV2Database
-from pal.foundation.artifact import StoredArtifact
+from pal.foundation.artifact import ArtifactIngestor, StoredArtifact
+from pal.artifact.contracts import ARTIFACT_STATUS_PARTIAL, ARTIFACT_STATUS_READY
 from pal.plugins_builtin.native_tool_support import FacetCustodyFactory, NativeToolMountError, mount_native_tool_provider
 
 
@@ -94,6 +96,26 @@ def register_native_tools(
             raise NativeToolMountError("artifact: invalid stored import result")
         return result
 
+    def receive(scope: str, channel: str, name: str, mime: str, data: bytes) -> native_tool_facet.IncomingArtifact:
+        if len(data) > service.policy.limits.max_original_bytes:
+            raise ValueError("artifact size limit")
+        # The manager retains its own original. Discard the private download
+        # after registration, including on a processing or storage failure.
+        with TemporaryDirectory(dir=root) as staging:
+            stored = ArtifactIngestor(Path(staging)).store_bytes(
+                channel_kind=channel, bucket_id="inbox", file_name=name, content=data, mime_type=mime,
+            )
+            ref = service.register_ingested(stored, scope_key=scope, turn_id="", source_channel=channel)
+
+        def abort() -> bool:
+            return service.retire(ref.artifact_id, reason="channel_ingress_refused", scope_key=scope)
+
+        if ref.status not in (ARTIFACT_STATUS_READY, ARTIFACT_STATUS_PARTIAL):
+            if not abort():
+                raise RuntimeError("channel artifact cleanup pending")
+            raise RuntimeError("channel artifact processing failed")
+        return native_tool_facet.IncomingArtifact(ref.artifact_id, ref.file_name, len(data), abort)
+
     def info_for_turn(artifact_id: str, turn_id: str) -> dict[str, Any]:
         scope = host.artifact_scope_for_turn(turn_id)
         if not scope:
@@ -104,7 +126,7 @@ def register_native_tools(
         register, provider, module_id="artifact", lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True,
         actions=NATIVE_ARTIFACT_ALIASES, run_coroutines=True, custody={"import_artifact": custody},
     )
-    return replace(session, artifacts=native_tool_facet.FacetArtifactPort(import_stored, custody, info_for_turn))
+    return replace(session, artifacts=native_tool_facet.FacetArtifactPort(import_stored, custody, info_for_turn, receive))
 
 
 def _prepare_tables(path: Path) -> None:

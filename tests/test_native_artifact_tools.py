@@ -246,3 +246,113 @@ def test_missing_metadata_image_refuses_before_provisioning(tmp_path, monkeypatc
     finally:
         native_repository.installed_artifact_factory.cache_clear()
         facet.close_tool_facet(str(root))
+
+
+def test_telegram_files_reach_the_same_artifact_scope_as_tools(native_module, tmp_path, monkeypatch):
+    import asyncio
+    import re
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from pal.channel.native_physical_provider import PhysicalBinding
+    from pal.channel.native_physical_queue import NativePhysicalQueue
+    from tests.isolated_demo.developer.test_native_telegram_physical import VERSION, _endpoint_row, _seed
+    from tests.runtime_channel_providers import load_runtime_channel_provider_module
+
+    root = _root(tmp_path / "runtime")
+    _endpoint_row(_seed(root, "http://127.0.0.1:1"))
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    queue = NativePhysicalQueue("telegram-fixture", lambda: None)
+    binding = PhysicalBinding(root, "telegram-fixture", "telegram", "telegram", VERSION, "physical-1")
+    physical = module.TelegramPhysical(binding, queue.offer)
+    endpoint = physical.endpoint
+    sources = [("计划.md", "text/markdown", "私有正文".encode()), ("data.bin", "application/octet-stream", b"x\x00\xff")]
+
+    async def run():
+        endpoint.start_async = AsyncMock()
+        endpoint.stop_async = AsyncMock()
+        endpoint._authorized = endpoint._polling_running = True
+        bot = SimpleNamespace(send_message=AsyncMock(), set_message_reaction=AsyncMock(), get_file=AsyncMock())
+        endpoint.application = SimpleNamespace(bot=bot)
+        await physical.start()
+
+        async def send(number, source, *, size=None):
+            name, mime, data = source
+            item = SimpleNamespace(file_name="../" + name, file_id="private-file", file_size=len(data) if size is None else size,
+                                   mime_type=mime)
+            bot.get_file.return_value = SimpleNamespace(file_path="https://secret/", file_size=len(data),
+                                                        download_as_bytearray=AsyncMock(return_value=bytearray(data)))
+            message = SimpleNamespace(chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200), message_id=number,
+                                      caption="/status" if number == 1 else "", document=item)
+            await endpoint._on_update(SimpleNamespace(callback_query=None, effective_message=message), None)
+            return queue.take_input()
+
+        try:
+            assert await send(3, sources[0], size=module._MAX_FILE_BYTES + 1) is None
+            bot.get_file.assert_not_awaited()
+            assert await send(4, sources[0], size=1) is None
+            assert queue.fence(True) == 0
+            assert await send(5, sources[0]) is None
+            assert queue.fence(False) == 0
+            entered, release = threading.Event(), threading.Event()
+            receive = facet.channel_artifact_receiver(str(root))
+
+            def delayed(*args):
+                entered.set()
+                assert release.wait(3)
+                return receive(*args)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(module, "channel_artifact_receiver", lambda _: delayed)
+                task = asyncio.create_task(send(6, sources[0]))
+                assert await asyncio.to_thread(entered.wait, 3)
+                task.cancel()
+                release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            bot.set_message_reaction.assert_not_awaited()
+            assert not list(root.glob("artifacts/managed/*/*/original/*"))
+            ids = []
+            for number, source in enumerate(sources, 1):
+                actor, request, _, body = await send(number, source)
+                assert actor == "100:root:200" and request == f"100:{number}"
+                assert body.startswith("Attachment: " + source[0]) and (number != 1 or body.endswith("/status"))
+                assert all(secret not in body for secret in ("../", "私有正文", "private-file", "secret", str(root)))
+                ids.append(re.search(r'art_[0-9a-f]{16}', body).group())
+            assert bot.set_message_reaction.await_count == 2
+            return ids
+        finally:
+            await physical.stop()
+
+    try:
+        assert facet.open_tool_facet(str(root)) == 0
+        ids = asyncio.run(run())
+        assert facet.lifecycle_tool_facet(str(root), BEGIN_TURN, "turn-1") == 0
+        tools = {tool["alias"]: tool for tool in json.loads(facet.describe_tool_facet(str(root)))["tools"]}
+        for identity, (_, _, data) in zip(ids, sources, strict=True):
+            result = _invoke(root, tools["inspect_artifact_info"], {"artifact_id": identity})
+            assert result[1], result
+            original = json.loads(result[4])["files"]["original"]["file_path"]
+            assert Path(original).read_bytes() == data
+        assert facet.lifecycle_tool_facet(str(root), END_TURN, "turn-1") == 0
+    finally:
+        queue.close()
+        facet.close_tool_facet(str(root))
+
+
+def test_channel_receiver_is_fenced_during_artifact_withdrawal(native_module, tmp_path):
+    root = str(_root(tmp_path / "root"))
+    try:
+        assert facet.open_tool_facet(root) == 0
+        receive = facet.channel_artifact_receiver(root)
+        assert receive is not None
+        entry = "pal.plugins_builtin.artifact.native_tools"
+        assert json.loads(fixture_calls.stage_tool_generation(root, 1, 2, entry, False))["ok"]
+        assert facet.channel_artifact_receiver(root) is None
+        with pytest.raises(RuntimeError, match="detached"):
+            receive("telegram", "notes.md", "text/markdown", b"later")
+        assert fixture_calls.release_tool_generation(root, 2) == 0
+        assert receive("telegram", "notes.md", "text/markdown", b"retry").abort()
+    finally:
+        facet.close_tool_facet(root)
+    assert facet.channel_artifact_receiver(root) is None
