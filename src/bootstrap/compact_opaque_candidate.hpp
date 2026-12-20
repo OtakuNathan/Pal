@@ -21,9 +21,7 @@ opaque_identity(ir::Replay const& replay) {
         return !value.empty() && ir::valid_utf8(value) && value.find('\0') == value.npos;
     };
     if (replay.source_payload || !valid_id(replay.endpoint_id) || !valid_id(replay.model_id) ||
-        !model::replay::window_schema(replay) ||
-        !model::replay::ordinary_window_output(replay.payload["output"]) ||
-        ir::validate_wire_json(replay.payload))
+        !model::replay::window_schema(replay) || ir::validate_wire_json(replay.payload))
         return invalid("invalid opaque compact replay value");
     auto const& marker = replay.payload["_pal_compaction"];
     auto bound = marker.find("input_token_upper_bound"), prefix = marker.find("covered_prefix");

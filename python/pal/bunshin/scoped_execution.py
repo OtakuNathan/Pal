@@ -154,7 +154,6 @@ _WORKSPACE_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Replace this invocation's memory proposals with at most five most useful durable candidates; zero is allowed.",
             "use_when": 'Submit the complete selected batch. Template: {"candidates":[{"kind":"fact","title":"...","summary":"...","source_excerpt":"...","topics":[],"why_durable":"..."}]}. Cases also require star with situation/task/action/result; preserve evidence and uncertainty.',
             "do_not_use_when": "This is a proposal, not a memory write. The host will ask the user to review each item and explicitly submit the batch.",
-            "failure_next_steps": "Correct the reported fields and resubmit the complete batch; never invent missing evidence.",
         },
         "InputModel": BunshinMemoryCandidatesInput,
     },
@@ -165,7 +164,6 @@ _WORKSPACE_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Write the profile-declared structured output artifact.",
             "use_when": "Create a declared output artifact. An existing filename receives a new numbered name; use edit_workflow_artifact to replace it.",
             "do_not_use_when": "Architect roles must edit the Manager-preseeded architect.yaml instead. Do not write undeclared outputs.",
-            "failure_next_steps": "For rejected input, correct the relative path or complete content. After a write failure, inspect the returned path and effect before retrying.",
         },
         "InputModel": BunshinScopedExecutionOpBunshinArtifactWriteInput,
     },
@@ -177,7 +175,6 @@ _WORKSPACE_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Append to or replace one existing profile output artifact.",
             "use_when": "Supply relative_path, complete content, and operation=append|replace for a profile-owned output artifact.",
             "do_not_use_when": "Do not use old_string/new_string exact replacement arguments or edit product source through this artifact tool.",
-            "failure_next_steps": "Correct the relative path, complete content, or create_if_missing policy from the returned validation error.",
         },
         "InputModel": BunshinScopedExecutionOpBunshinArtifactEditInput,
         "examples": (

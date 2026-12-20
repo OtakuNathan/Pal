@@ -14,6 +14,7 @@ struct LocalResidentChannelReport {
     int system = 0;
     std::uint64_t observation_failed = 0, observation_completed = 0;
     std::uint64_t offered = 0, outbox_accepted = 0, delivered = 0, delivery_failed = 0;
+    std::uint64_t echo_accepted = 0, echo_refused = 0, echo_duplicates = 0;
     std::uint64_t preview_accepted = 0, preview_delivered = 0, preview_failed = 0,
                   preview_refused = 0;
     bool configuration_closed = false, configuration_failure = false;
@@ -55,6 +56,7 @@ using LocalPluginControl =
     std::function<Enqueue(PluginControlInput, std::string, PluginControlDone)>;
 using LocalControlResolver = std::function<HumanControlPlan(std::string)>;
 using LocalPanelResult = std::variant<HumanControlPlan, channel::HumanFrames>;
+using LocalPanelView = std::function<channel::HumanFrames()>;
 using LocalPanelResolver = std::function<LocalPanelResult(HumanMenuChoice, std::uint64_t)>;
 using LocalHumanBoundary = std::function<bool(std::uint64_t)>;
 struct LocalStatusFacts {
@@ -108,6 +110,7 @@ class LocalResidentTextChannel final : public DialogueTextSink {
     std::unique_ptr<Impl> impl_;
 
   public:
+    [[nodiscard]] int bind_tool_observations(std::unique_ptr<TaskEventSource>) noexcept;
     void wake_observations() const noexcept;
     void bind_observations(BackgroundIngress, LocalObservationSource);
     std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;
@@ -119,7 +122,8 @@ class LocalResidentTextChannel final : public DialogueTextSink {
                              LocalReviewPort, LocalControlResolver, LocalHumanBoundary,
                              LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                              LocalTurnSettlementRender, ExternalChannelFactory = {},
-                             LocalCacheReminderPort = {}, LocalPanelResolver = {}) noexcept;
+                             LocalCacheReminderPort = {}, LocalPanelResolver = {},
+                             LocalPanelView = {}) noexcept;
     // A null source requests withdrawal at the route publication boundary.
     void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
     [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id,
@@ -139,6 +143,8 @@ class LocalResidentTextChannel final : public DialogueTextSink {
     OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
     void interject(std::string_view, std::string_view, InterjectionAccess) noexcept override;
     void preview(DialogueTextDelivery) noexcept override;
+    bool tool_activity(std::string_view, std::string_view) const noexcept override;
+    void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept override;
     bool finish_tool_message(DialogueTextDelivery) noexcept override;
     void diagnose(DialogueTextDiagnostic) noexcept override;
     void settled(DialogueTextSettlement) noexcept override;

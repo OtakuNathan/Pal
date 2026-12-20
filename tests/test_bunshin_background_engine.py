@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pal.bunshin.contracts import AggregateType
+from pal.bunshin.contracts import AggregateType, WorkflowRequestRejected
 from pal.bunshin.external_products import submit_external_product
 from pal.bunshin.managed_workspace import capture_managed_head, migrate_proactive_data, promote_managed_candidate
 from pal.bunshin.orchestration import BunshinOutboxProcessor
@@ -106,8 +106,15 @@ def test_external_direct_product_without_worker_delivers_actual_commit(tmp_path)
     payload = {"workflow_id": workflow_id, "node_run_id": node.aggregate_id,
                "generation": node.payload["graph_generation"], "submission_id": "external-1",
                "repository": str(clone), "commit_sha": candidate, "result_text": "Note written"}
+    for invalid, field in (({"repository": None}, "repository"), ({"commit_sha": "abc"}, "commit_sha"),
+                           ({"result_text": ""}, "result_text"), ({"deliverable_paths": ["../private"]}, "deliverable_paths")):
+        with pytest.raises(WorkflowRequestRejected, match=field):
+            submit_external_product(service.repository, service.artifacts, {**payload, **invalid})
     submit_external_product(service.repository, service.artifacts, payload)
+    clone.rename(tmp_path / "removed-source")
     submit_external_product(service.repository, service.artifacts, payload)
+    with pytest.raises(WorkflowRequestRejected, match="reused"):
+        submit_external_product(service.repository, service.artifacts, {**payload, "result_text": "changed"})
     asyncio.run(drain())
     workflow = service.repository.snapshots.read_snapshot(AggregateType.WORKFLOW, workflow_id)
     assert workflow.state == "COMPLETED"
@@ -207,6 +214,8 @@ def test_external_plan_waits_without_worker(tmp_path):
         "requirements_ref": revision.payload["requirements_ref"]}, artifact_type="ContractArtifact")
     payload = {"workflow_id": response["workflow_id"], "node_run_id": revision.aggregate_id,
                "generation": cycle.generation, "submission_id": "plan-1", "artifact_ref": supplied.to_dict()}
+    with pytest.raises(WorkflowRequestRejected, match="generation"):
+        submit_external_plan(service, {**payload, "generation": cycle.generation + 1})
     submit_external_plan(service, payload)
     submit_external_plan(service, payload)
     asyncio.run(drain())

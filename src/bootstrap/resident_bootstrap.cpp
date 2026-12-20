@@ -2436,7 +2436,7 @@ class CommonTextService final : public LoopService {
             return false;
         }
         ticket_ = transferred->ticket;
-        std::unique_ptr<TaskEventSource> events;
+        std::unique_ptr<TaskEventSource> events, observations;
         auto sink = std::make_unique<LocalResidentTextChannel>();
         auto* socket = sink.get(); // synchronous startup-only borrow
         if (!effects_.attach(loop, std::move(transferred->owner), transferred->generation,
@@ -2661,6 +2661,7 @@ class CommonTextService final : public LoopService {
                 }
                 observe_language = true;
                 events = std::move(scope.events);
+                observations = std::move(scope.observations);
                 tool_options.facet = std::move(scope.facet);
                 if (installed) {
                     tool_options.native_tools.push_back(channel_observation::endpoint_declaration(
@@ -3043,6 +3044,12 @@ class CommonTextService final : public LoopService {
                     return control_frames(
                         HumanResidentReply{std::get<HumanFailed>(std::move(selected))}, false,
                         false);
+                },
+                [this] {
+                    auto reply = host_ && ticket_ ? host_->active_text_panel(*ticket_)
+                                                  : HumanReply{HumanFailed{HumanError::not_ready}};
+                    return control_frames(HumanResidentReply{std::move(reply)}, false, false,
+                                          bool(cache_owner_));
                 })) {
             report({{"event", "error"},
                     {"stage", socket->report().configuration_failure
@@ -3050,9 +3057,15 @@ class CommonTextService final : public LoopService {
                                   : "common_socket_start"}});
             return false;
         }
-        if (package_jobs_)
+        if (package_jobs_ || observations)
             socket->bind_observations(std::move(background),
                                       [port = callback_] { return port->peek_package(); });
+        if (observations) {
+            if (int rc = socket->bind_tool_observations(std::move(observations))) {
+                report({{"event", "error"}, {"stage", "tool_observation_source"}, {"system", rc}});
+                return false;
+            }
+        }
         if (events) {
             if (int rc = socket->change_events(std::move(events))) {
                 report(
@@ -3371,6 +3384,9 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
                 {"delivery_failed", service.channel_close.delivery_failed},
                 {"observation_completed", service.channel_close.observation_completed},
                 {"observation_failed", service.channel_close.observation_failed},
+                {"echo_accepted", service.channel_close.echo_accepted},
+                {"echo_refused", service.channel_close.echo_refused},
+                {"echo_duplicates", service.channel_close.echo_duplicates},
                 {"preview_accepted", service.channel_close.preview_accepted},
                 {"preview_delivered", service.channel_close.preview_delivered},
                 {"preview_failed", service.channel_close.preview_failed},

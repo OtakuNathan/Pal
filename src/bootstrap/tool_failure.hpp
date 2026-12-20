@@ -40,6 +40,13 @@ invocation_failure(std::string code, std::string provider, std::string detail) n
         out.receipt = InvocationReceipt{rejected, Effect::not_started, Retry::do_not_retry};
         retry = "do_not_retry";
     }
+    const char* advice =
+        code == "unknown_tool"        ? "Use search_tools to find a currently available alias."
+        : code == "invalid_arguments" ? "Correct the indicated fields using the tool contract."
+        : retry == "reconcile_first"
+            ? "Verify the affected state before retrying. If it cannot be verified, stop and ask the user."
+            : "Stop and report the approval decision. Do not repeat the operation without authorization.";
+    out.model_metadata_json = nlohmann::json{{"code", code}, {"recovery", advice}}.dump();
     // Keep the existing serialized tool text, including escaping and spacing.
     std::string body = R"({"ok": false, "error": {"code": ")" + code + "\"";
     if (message)

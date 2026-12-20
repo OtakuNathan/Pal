@@ -27,6 +27,7 @@ struct GeminiConverter {
             if (!state.lineage->initialize())
                 return cache_digest_refused();
         }
+        std::size_t message_index = 0;
         for (auto const& message : batch) {
             auto first = steps.size();
             bool head = message.role == ir::Role::system ||
@@ -43,24 +44,36 @@ struct GeminiConverter {
                         auto const& replay = value.payload;
                         if (!replay.is_object() || replay.size() != 1 ||
                             !replay.contains("steps") || !replay.at("steps").is_array())
-                            return unsupported_request("interaction replay envelope");
+                            return unsupported_request(
+                                "interaction replay.payload must contain only a steps array: " +
+                                message_site(message_index, message));
                         SemanticDraftCore semantic(std::string(message.message_id));
+                        std::size_t replay_index = 0;
                         for (auto const& step : replay.at("steps")) {
                             auto decoded = read_gemini_step(semantic, step, steps.size(), false);
-                            if (auto* error = std::get_if<ir::Error>(&decoded))
-                                return request_ir_failure(*error);
+                            if (auto* error = std::get_if<ir::Error>(&decoded)) {
+                                auto refused = request_ir_failure(*error);
+                                refused.diagnostic = "interaction replay.payload.steps[" +
+                                                     std::to_string(replay_index) + "] invalid: " +
+                                                     message_site(message_index, message);
+                                return refused;
+                            }
                             steps.push_back(step);
+                            ++replay_index;
                         }
                         auto matched = semantic.matches_result(message.parts);
                         if (auto* error = std::get_if<ir::Error>(&matched))
                             return request_ir_failure(*error);
                         if (!std::get<0>(matched))
-                            return unsupported_request("interaction replay semantics");
+                            return unsupported_request("interaction replay semantics: " +
+                                                       message_site(message_index, message) + " " +
+                                                       message_shape(message));
                         return {};
                     }))
                     return error;
             } else if (message.role == ir::Role::assistant) {
-                for (auto const& part : message.parts) {
+                for (std::size_t part_index = 0; part_index < message.parts.size(); ++part_index) {
+                    auto const& part = message.parts[part_index];
                     if (auto* text = std::get_if<ir::Text>(&part))
                         steps.push_back({{"type", "model_output"},
                                          {"content", ir::Json::array({{{"type", "text"},
@@ -71,7 +84,8 @@ struct GeminiConverter {
                                          {"name", call->name},
                                          {"arguments", call->arguments}});
                     else
-                        return unsupported_request("interaction part without native replay");
+                        return unsupported_request("interaction part without native replay: " +
+                                                   part_site(message_index, message, part_index));
                 }
             } else if (message.role == ir::Role::tool) {
                 for (auto const& part : message.parts) {
@@ -85,7 +99,8 @@ struct GeminiConverter {
                 }
             } else {
                 ir::Json content = ir::Json::array();
-                for (auto const& part : message.parts) {
+                for (std::size_t part_index = 0; part_index < message.parts.size(); ++part_index) {
+                    auto const& part = message.parts[part_index];
                     if (auto* text = std::get_if<ir::Text>(&part))
                         content.push_back({{"type", "text"}, {"text", text->text}});
                     else if (auto* image = std::get_if<ir::Image>(&part)) {
@@ -94,7 +109,8 @@ struct GeminiConverter {
                             return std::move(*error);
                         content.push_back(std::move(std::get<ir::Json>(rendered)));
                     } else
-                        return unsupported_request("interaction user content part");
+                        return unsupported_request("interaction user content part: " +
+                                                   part_site(message_index, message, part_index));
                 }
                 steps.push_back({{"type", "user_input"}, {"content", std::move(content)}});
             }
@@ -110,6 +126,7 @@ struct GeminiConverter {
                     if (auto error = state.lineage->mark(std::string(message.message_id)))
                         return error;
             }
+            ++message_index;
         }
         return {};
     }
@@ -151,7 +168,9 @@ struct GeminiConverter {
                                                     ProjectionState& state) {
         ir::Json generation = {{"max_output_tokens", request.policy.max_output_tokens}};
         if (request.policy.thinking_budget_tokens)
-            return unsupported_request("interaction thinking budget");
+            return unsupported_request(
+                "interaction thinking budget: request.policy.thinking_budget_tokens=" +
+                std::to_string(*request.policy.thinking_budget_tokens));
         bool thinking =
             request.policy.thinking_level && *request.policy.thinking_level != ir::Thinking::off;
         if (thinking) {
@@ -173,7 +192,9 @@ struct GeminiConverter {
                          {"store", model_boolean(config, "store", true)}};
         if (!request.request_instructions.empty()) {
             if (!root_instructions_enabled(config))
-                return unsupported_request("interaction request instructions policy");
+                return unsupported_request(
+                    "interaction request instructions policy: request.request_instructions length=" +
+                    std::to_string(request.request_instructions.size()));
             if (state.lineage)
                 if (auto error = state.lineage->append_system(request.request_instructions))
                     return std::move(*error);
@@ -413,25 +434,48 @@ struct GeminiConverter {
             auto kind = step.at("type").get<std::string>();
             ir::Json parts = ir::Json::array();
             std::string role;
+            auto refuse = [&](std::string reason) {
+                auto label = kind == "model_output" || kind == "user_input" || kind == "thought" ||
+                                     kind == "function_call" || kind == "function_result"
+                                 ? kind
+                                 : "other";
+                return unsupported_request(std::move(reason) + " at input[" +
+                                           std::to_string(contents.size()) + "] type=" + label);
+            };
             auto exact_fields = [&](std::initializer_list<std::string_view> fields) -> ShapeStatus {
                 for (auto it = step.begin(); it != step.end(); ++it)
                     if (it.key() != "type" && it.key() != "signature" &&
                         std::find(fields.begin(), fields.end(), it.key()) == fields.end())
-                        return unsupported_request("interaction count cannot project step field");
+                        return refuse("interaction count cannot project step field");
                 return {};
             };
-            if (kind == "model_output" || kind == "user_input") {
-                if (auto error = exact_fields({"content"}))
+            if (kind == "model_output" || kind == "user_input" || kind == "thought") {
+                bool thought = kind == "thought";
+                auto key = thought ? "summary" : "content";
+                if (auto error = exact_fields({key}))
                     return std::move(*error);
-                role = kind == "model_output" ? "model" : "user";
-                if (!step.contains("content") || !step.at("content").is_array())
-                    return unsupported_request("interaction count content");
-                for (auto const& part : step.at("content")) {
-                    if (!part.is_object() || part.size() != 2 || !part.contains("type") ||
-                        part.at("type") != "text" || !part.contains("text") ||
-                        !part.at("text").is_string())
-                        return unsupported_request("interaction count content");
-                    parts.push_back({{"text", part.at("text")}});
+                role = kind == "user_input" ? "user" : "model";
+                auto blocks = step.find(key);
+                if (blocks != step.end() && !blocks->is_null() && !blocks->is_array())
+                    return refuse("interaction count content");
+                if (!thought && !present(step, key))
+                    return refuse("interaction count content");
+                if (present(step, key))
+                    for (auto const& part : *blocks) {
+                        if (!part.is_object() || part.size() != 2 || !part.contains("type") ||
+                            part.at("type") != "text" || !part.contains("text") ||
+                            !part.at("text").is_string())
+                            return refuse("interaction count content");
+                        parts.push_back({{"text", part.at("text")}});
+                        if (thought)
+                            parts.back()["thought"] = true;
+                    }
+                // A signed thought can have no visible summary. Keep its own Part
+                // rather than moving the signature onto the next function call.
+                if (thought && parts.empty()) {
+                    if (!present(step, "signature") || step.at("signature") == "")
+                        return refuse("interaction count empty thought");
+                    parts.push_back({{"thought", true}});
                 }
             } else if (kind == "function_call") {
                 if (auto error = exact_fields({"id", "name", "arguments"}))
@@ -451,17 +495,17 @@ struct GeminiConverter {
                 auto const& values = step.at("result");
                 if (!values.is_array() || values.size() != 1 || values[0].size() != 2 ||
                     values[0].at("type") != "text")
-                    return unsupported_request("interaction count result");
+                    return refuse("interaction count result");
                 auto key = step.at("is_error").get<bool>() ? "error" : "output";
                 parts.push_back({{"functionResponse",
                                   {{"id", step.at("call_id")},
                                    {"name", step.at("name")},
                                    {"response", {{key, values[0].at("text")}}}}}});
             } else
-                return unsupported_request("interaction count step");
-            if (step.contains("signature")) {
+                return refuse("interaction count step");
+            if (present(step, "signature")) {
                 if (parts.empty())
-                    return unsupported_request("interaction count signature without part");
+                    return refuse("interaction count signature without part");
                 parts[0]["thoughtSignature"] = step.at("signature");
             }
             contents.push_back({{"role", std::move(role)}, {"parts", std::move(parts)}});

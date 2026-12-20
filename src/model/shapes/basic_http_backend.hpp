@@ -363,6 +363,11 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 discard_policy(attempt);
             }
             if constexpr (requires { Converter::join_attempt(generation_policy_owner, attempt); }) {
+                if constexpr (requires {
+                                  Converter::observe_generation(config, generation_policy_owner,
+                                                                attempt, result);
+                              })
+                    Converter::observe_generation(config, generation_policy_owner, attempt, result);
                 auto* completed = std::get_if<Completed>(&result);
                 if (Converter::stateful_generation(config) && completed && completed->response &&
                     completed->response->finish_reason != ir::Finish::error) {
@@ -453,10 +458,15 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                                   attempt, evidence);
                           }) {
                 stateful = Converter::stateful_generation(config);
-                if (stateful)
+                if (stateful) {
+                    if constexpr (requires {
+                                      Converter::configure_generation(attempt, !cmd.expected_wire);
+                                  })
+                        Converter::configure_generation(attempt, !cmd.expected_wire);
                     prepared = Converter::prepare_stateful(
                         config, wire_input, cmd.cache_scope, std::move(cmd.context), cmd.streaming,
                         projection, wire_storage, generation_policy_owner, attempt, evidence);
+                }
             }
             if (!stateful && cmd.cache_scope)
                 return complete<GenerateResult>(
@@ -693,6 +703,13 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                 else if (auto* h = std::get_if<http::Head>(&value)) {
                     s.status = h->status;
                     s.framing = h->framing;
+                    if constexpr (requires {
+                                      Converter::observe_headers(
+                                          s.policy_attempt,
+                                          std::span<const http::Header>(h->headers));
+                                  })
+                        Converter::observe_headers(s.policy_attempt,
+                                                   std::span<const http::Header>(h->headers));
                     result = Activity{h->status, std::move(h->headers), {}, s.wire_send};
                 } else if (auto* c = std::get_if<http::Chunk>(&value))
                     s.body.append(c->bytes);
@@ -811,6 +828,15 @@ struct BasicHttpBackend : portal::backend_base<BasicHttpBackend<Converter>> {
                         s.status && *s.status >= 200 && *s.status < 300 &&
                         s.framing != http::ReceivedFraming::sse)
                         retain_diagnostic_frame(s, std::move(s.body));
+                    if constexpr (requires(Failure const& error) {
+                                      Converter::report_compact_failure(error, s.status, s.framing,
+                                                                        s.body.size());
+                                  }) {
+                        if (auto* error = std::get_if<Failure>(&result);
+                            error && std::holds_alternative<CompactOp>(s.operation))
+                            Converter::report_compact_failure(*error, s.status, s.framing,
+                                                              s.body.size());
+                    }
                     finish_diagnostic(s, result);
                     if (std::holds_alternative<Failure>(policy_join) || !std::get<0>(policy_join))
                         streams.erase(it);

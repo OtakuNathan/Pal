@@ -1,12 +1,14 @@
 ---- MODULE DialogueToolBatchSafety ----
-EXTENDS DialoguePhase, Naturals
+EXTENDS DialoguePhase, Naturals, Sequences
 \* Bounded safety model for DialogueOwner multi-round tool batches.
 \* Models exact batch acceptance, sequential tool recording, rollback,
 \* round sealing, next-round transition, and finalization prohibition.
 VARIABLES round, expected, recorded, batchRound, finalizing, acceptedAnswer, toolsEnabled, last
+VARIABLES decided, pendingEchoes, fenced
 MaxRounds == 2
 MaxCalls == 2
-vars == <<state,event,round,expected,recorded,batchRound,finalizing,acceptedAnswer,toolsEnabled,last>>
+owner == <<state,event,round,expected,recorded,batchRound,finalizing,acceptedAnswer,toolsEnabled,last>>
+vars == <<owner,decided,pendingEchoes,fenced>>
 
 ToolInit ==
   /\ Init /\ round=0 /\ expected=0 /\ recorded=0
@@ -115,7 +117,33 @@ ToolNext ==
   \/ SealBatchSave \/ SealBatchQueue \/ SealBatchRefused \/ SealAnswerSave \/ SealJoined
   \/ AdvanceRound \/ AdvanceQueuedRound \/ AbortBatch \/ SaveTurn \/ FinishTurn \/ CloseOwner
 
-ToolSpec == ToolInit /\ [][ToolNext]_vars
+\* Monitor the existing RecordTool edge. Every settled slot gets one local
+\* decision (skip, refuse, or enqueue). Delivery may lag across rounds.
+\* One turn, two pending frames. Forget unconsumed frames on retirement.
+EchoStep ==
+  /\ decided' = CASE last'="record-tool" -> decided+1
+                  [] last' \in {"begin","finish","next-round"} -> 0
+                  [] OTHER -> decided
+  /\ fenced' = IF last'="next-round" THEN decided=expected ELSE fenced
+  /\ IF last'="finish" THEN pendingEchoes'= <<>>
+     ELSE \/ UNCHANGED pendingEchoes
+          \/ /\ last'="record-tool" /\ Len(pendingEchoes)<2
+             /\ pendingEchoes'=Append(pendingEchoes, <<round, recorded+1>>)
+
+ConsumeEcho ==
+  /\ Len(pendingEchoes)>0 /\ pendingEchoes'=Tail(pendingEchoes)
+  /\ UNCHANGED <<owner,decided,fenced>>
+
+ToolSpec == (ToolInit /\ decided=0 /\ pendingEchoes= <<>> /\ fenced=TRUE)
+            /\ [][(ToolNext /\ EchoStep) \/ ConsumeEcho]_vars
+
+EchoAfterCommit ==
+  \A i \in 1..Len(pendingEchoes):
+    LET item == pendingEchoes[i] IN
+      /\ item[1]<round \/ (item[1]=round /\ item[2]<=recorded)
+      /\ i>1 => LET prev == pendingEchoes[i-1] IN
+                  prev[1]<item[1] \/ (prev[1]=item[1] /\ prev[2]<item[2])
+NextContentAfterDecisions == fenced=TRUE
 
 BatchNeedsTools == (state="ToolBatch" \/ last="accept-batch") => toolsEnabled
 NoBatchInFinalization == last="accept-batch" => ~finalizing

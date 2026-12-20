@@ -350,6 +350,7 @@ class SocketReplyOutbox {
 struct Request {
     std::string id, text;
     std::optional<HumanInteractionSelection> interaction{};
+    bool control_cards = false;
 };
 struct ConfigurationRequest {
     std::string id;
@@ -383,6 +384,10 @@ Parsed parse_human_frame(std::string bytes) {
     if (request.empty() || request.size() > 256 || request.find('\0') != request.npos ||
         request.starts_with("task-notification:"))
         return Malformed{};
+    // Only the interactive client opts into one-shot cards. This hint
+    // changes presentation only. The owner verifies scope, generation and token.
+    auto cards = object.find("control_cards_v1");
+    const bool interactive = cards != object.end() && cards->is_boolean() && cards->get<bool>();
     if (type != object.end() && *type == "interaction_result") {
         auto interaction = object.find("interaction_id"), token = object.find("button_token"),
              inputs = object.find("input_values");
@@ -410,10 +415,26 @@ Parsed parse_human_frame(std::string bytes) {
                 input = v->get<std::string>();
             }
         }
+        auto kind = HumanInteractionKind::memory_review;
+        if (auto tag = object.find("interaction_kind"); tag != object.end()) {
+            if (!interactive || input)
+                return Refusal{std::move(request)};
+            if (*tag == "control_panel")
+                kind = HumanInteractionKind::control_panel;
+            else if (*tag == "model_menu")
+                kind = HumanInteractionKind::model_menu;
+            else if (*tag == "model_switch_confirmation")
+                kind = HumanInteractionKind::model_confirmation;
+            else if (*tag == "reset_confirmation")
+                kind = HumanInteractionKind::reset_confirmation;
+            else
+                return Refusal{std::move(request)};
+        }
         return Request{std::move(request),
                        {},
                        HumanInteractionSelection{interaction->get<std::string>(),
-                                                 token->get<std::string>(), std::move(input)}};
+                                                 token->get<std::string>(), std::move(input), kind},
+                       interactive};
     }
     auto text = object.find("text");
     auto attachments = object.find("attachments");
@@ -428,7 +449,7 @@ Parsed parse_human_frame(std::string bytes) {
     // The resident classifies the normalized trusted human text.
     auto [start, size] = utf8::trim_extent(line);
     line = line.substr(start, size);
-    return Request{std::move(request), std::move(line)};
+    return Request{std::move(request), std::move(line), {}, interactive};
 }
 Parsed parse_configuration_frame(std::string bytes) {
     auto value = persistence::decode_value(persistence::Bytes(bytes.begin(), bytes.end()));
@@ -644,6 +665,7 @@ class LocalFramedSocket {
     std::optional<HumanReplyRoute> outstanding_;
     WireBatch joined_ack_;
     std::string external_id_;
+    bool control_cards_ = false;
     std::optional<HumanReplyRoute> immediate_route_;
     std::string immediate_id_;
     std::optional<HumanReplyRoute> side_route_;
@@ -918,6 +940,9 @@ class LocalFramedSocket {
             return peer.outbox.begin(route, std::move(bytes));
         return peer.outbox.append_terminal(route, std::move(bytes));
     }
+    bool control_cards() const noexcept {
+        return outstanding_ && control_cards_;
+    }
     bool remember_session(HumanReplyRoute route, std::string session) noexcept {
         if (outstanding_ != route && immediate_route_ != route && side_route_ != route)
             return false;
@@ -986,7 +1011,9 @@ class LocalFramedSocket {
                                      {"caption", std::move(file.caption)}});
     }
     LocalDeliveryAdmission present_frame(HumanReplyRoute route, Json frame) {
-        return present_preview(route, {std::move(frame)});
+        std::vector<Json> frames;
+        frames.emplace_back(std::move(frame));
+        return present_preview(route, std::move(frames));
     }
     LocalDeliveryAdmission present_preview(HumanReplyRoute route, std::vector<Json> frames) {
         constexpr auto kind = LocalDeliveryKind::preview;
@@ -1333,6 +1360,7 @@ class LocalFramedSocket {
                 HumanReplyRoute route{peer->scope, request_};
                 outstanding_ = route;
                 external_id_ = request.id;
+                control_cards_ = request.control_cards;
                 cursor_ = (index + 1) % max_peers;
                 return LocalSocketMessage{{route, std::move(request.text)},
                                           std::move(request.id),
@@ -1452,9 +1480,14 @@ std::vector<Json> socket_frames(channel::HumanFrames frames) {
                 using T = std::decay_t<decltype(value)>;
                 if constexpr (std::is_same_v<T, channel::TextDelta>)
                     return {{"type", "text_delta"}, {"text", std::move(value.text)}};
-                else if constexpr (std::is_same_v<T, channel::ControlText>)
-                    return {{"type", "text_delta"}, {"text", std::move(value.diagnostic)}};
-                else if constexpr (std::is_same_v<T, channel::Completed>)
+                else if constexpr (std::is_same_v<T, channel::ControlText>) {
+                    // Preserve the structured Socket transcript for scripts. Only
+                    // owner-authored controls can supply a separate display body.
+                    Json control{{"type", "text_delta"}, {"text", std::move(value.diagnostic)}};
+                    if (!value.human.empty())
+                        control["text_display"] = std::move(value.human);
+                    return control;
+                } else if constexpr (std::is_same_v<T, channel::Completed>)
                     return {{"type", value.kind == channel::CompletionKind::generation ? "llm_done"
                                                                                        : "done"},
                             {"finish_reason", value.reason == channel::FinishReason::interrupted
@@ -1505,6 +1538,18 @@ class SocketHumanTransport final : public HumanPhysicalTransport {
     bool interaction_capable() const noexcept override {
         return true;
     }
+    bool control_panel_capable() const noexcept override {
+        return transport_.control_cards();
+    }
+    bool model_menu_capable() const noexcept override {
+        return transport_.control_cards();
+    }
+    bool model_confirmation_capable() const noexcept override {
+        return transport_.control_cards();
+    }
+    bool reset_confirmation_capable() const noexcept override {
+        return transport_.control_cards();
+    }
     bool ready() const noexcept override {
         return transport_.ready();
     }
@@ -1547,6 +1592,12 @@ class SocketHumanTransport final : public HumanPhysicalTransport {
     LocalDeliveryAdmission present_attachment(HumanReplyRoute route,
                                               TaskAttachment file) noexcept override {
         return transport_.present_attachment(route, std::move(file));
+    }
+    bool accepts_echo() const noexcept override {
+        return true;
+    }
+    LocalDeliveryAdmission post_echo(HumanReplyRoute route, Json frame) noexcept override {
+        return transport_.present_frame(route, std::move(frame));
     }
     LocalDeliveryAdmission present_preview(HumanReplyRoute route,
                                            channel::HumanFrames frames) noexcept override {
@@ -2664,6 +2715,33 @@ LocalDeliveryAdmission LocalHumanSocket::present_delta(HumanReplyRoute route, st
     if (text.empty() || text.size() > max_preview)
         return {LocalDeliveryCode::frame_limit, route, 0, LocalDeliveryKind::preview};
     return present_preview(route, {channel::TextDelta{std::move(text)}});
+}
+bool LocalHumanSocket::tool_activity(HumanReplyRoute route) const noexcept {
+    auto* slot = impl_->select(route);
+    return slot && slot->admitted(impl_->directory_) && slot->transport->tool_activity();
+}
+std::optional<LocalDeliveryAdmission> LocalHumanSocket::post_echo(HumanReplyRoute route,
+                                                                  channel::ToolEcho echo) {
+    auto* slot = impl_->select(route);
+    if (!slot || !slot->admitted(impl_->directory_))
+        return LocalDeliveryAdmission{LocalDeliveryCode::wrong_route, route};
+    if (echo.code != channel::EchoCode::ready)
+        return LocalDeliveryAdmission{LocalDeliveryCode::invalid_frame, route};
+    if (!slot->transport->accepts_echo())
+        return std::nullopt;
+    if (echo.tool_name.empty() || echo.tool_name.size() > 256)
+        return LocalDeliveryAdmission{LocalDeliveryCode::invalid_frame, route};
+    if (!echo.activity.is_null() && !slot->transport->tool_activity())
+        return LocalDeliveryAdmission{LocalDeliveryCode::wrong_route, route};
+    auto receipt = slot->transport->post_echo(route, std::move(echo).frame());
+    if (!receipt.accepted())
+        return receipt;
+    if (receipt.route != route || receipt.kind != LocalDeliveryKind::preview ||
+        (receipt.total && !slot->record(receipt))) {
+        impl_->transport_fault_ = true;
+        return LocalDeliveryAdmission{LocalDeliveryCode::cleanup, route};
+    }
+    return receipt;
 }
 LocalDeliveryAdmission LocalHumanSocket::present_preview(HumanReplyRoute route,
                                                          channel::HumanFrames frames) {

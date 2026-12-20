@@ -1,4 +1,5 @@
 #include "local_resident_text.hpp"
+#include "../execution/observation_receipt.hpp"
 #include "attachment_file.hpp"
 #include "../channel/endpoint_data.hpp"
 #include "dialogue.hpp"
@@ -14,6 +15,7 @@
 #include <sys/stat.h>
 #include <new>
 #include <map>
+#include <set>
 #include <thread>
 #define SM_DEF "local_resident_text_phase.inc"
 #include "jacquard/machine.hpp"
@@ -105,11 +107,14 @@ struct EventJob {
     std::string claim;
     TaskDisposition disposition = TaskDisposition::refused;
     std::optional<TaskSelection> selection;
+    std::string snapshot_root{};
+    std::optional<ir::SnapshotRef> discard{};
 };
 struct EventReply {
     std::unique_ptr<TaskEventSource> source;
     TaskRead result;
     std::optional<TaskDecision> decision{};
+    std::optional<ir::SnapshotRef> capture{};
 };
 EventReply execute(EventJob job) noexcept {
     if (job.selection) {
@@ -125,7 +130,27 @@ EventReply execute(EventJob job) noexcept {
             (!poll && job.disposition != TaskDisposition::accepted))
             result = TaskPoll::failed;
     }
-    return {std::move(job.source), std::move(result)};
+    if (job.discard)
+        execution::discard_observation(std::move(*job.discard), job.snapshot_root);
+    EventReply reply{std::move(job.source), std::move(result)};
+    if (job.snapshot_root.empty())
+        return reply;
+    auto* notice = std::get_if<TaskNotice>(&reply.result);
+    auto* content = notice ? std::get_if<TaskContent>(&notice->content) : nullptr;
+    auto* text = content ? std::get_if<std::string>(content) : nullptr;
+    if (!text)
+        return reply;
+    auto receipt =
+        execution::prepare_observation(std::move(*text), notice->id, std::move(job.snapshot_root));
+    if (!receipt) {
+        // Keep the original with its provider. Never ACK data we failed to save.
+        std::fprintf(stderr, "pal-diag {\"event\":\"observation_snapshot_failed\"}\n");
+        reply.result = reply.source->settle(std::move(notice->claim), TaskDisposition::refused);
+        return reply;
+    }
+    reply.capture = std::move(receipt->capture);
+    *text = std::move(receipt->text);
+    return reply;
 }
 template <class Job, class Result>
 class ChannelWork final : public flux_foundry::fast_awaitable_base<ChannelWork<Job, Result>, Result,
@@ -306,6 +331,7 @@ class LocalResidentTextChannel::Impl {
         // Only unadmitted frames may travel with a later physical batch.
         channel::HumanFrames deferred;
         std::size_t deferred_bytes = 0;
+        std::set<std::pair<std::string, std::string>> echoed{};
         channel::HumanFrames with_deferred(channel::HumanFrames tail) {
             if (deferred.empty())
                 return tail;
@@ -323,6 +349,7 @@ class LocalResidentTextChannel::Impl {
         std::optional<channel::UserRoute> cache_route{};
         bool cache_hot_capable = false;
         OpeningContext opening{};
+        std::optional<channel::UserRoute> observation_origin{};
     };
     std::thread::id owner_ = std::this_thread::get_id();
     std::unique_ptr<LocalHumanSocket> socket_;
@@ -383,6 +410,7 @@ class LocalResidentTextChannel::Impl {
     static constexpr std::size_t review_binding_limit = 64;
     LocalControlResolver classify_;
     LocalPanelResolver panel_;
+    LocalPanelView panel_view_;
     LocalHumanBoundary retire_advice_;
     LocalStatusPort status_;
     LocalTurnSettlementRender terminal_render_;
@@ -556,6 +584,79 @@ class LocalResidentTextChannel::Impl {
     PreferenceReceiver::Mailbox preference_;
     lease::access::shared_access<PreferenceReceiver::Mailbox const> preference_port_ =
         lease::access::make_ro(std::as_const(preference_));
+    // The observation port is independent of task cards and their delivery credits.
+    // One outstanding loan bounds work until a round or background opening accepts it.
+    TaskEventWatch observation_watch_;
+    std::unique_ptr<TaskEventSource> tool_source_;
+    std::optional<TaskNotice> tool_notice_;
+    std::optional<ir::SnapshotRef> tool_capture_;
+    EventReceiver::Mailbox tool_mailbox_;
+    lease::access::shared_access<EventReceiver::Mailbox const> tool_mailbox_port_ =
+        lease::access::make_ro(std::as_const(tool_mailbox_));
+    bool tool_job_ = false;
+    static void readable_observation(uv_poll_t* poll, int status, int) noexcept {
+        auto* owner = static_cast<Impl*>(poll->data);
+        int rc = uv_poll_stop(poll);
+        if (status < 0 || rc)
+            return owner->event_error(status < 0 ? status : rc);
+        if (owner->phase_.state() == S::Serving)
+            owner->tool_work();
+    }
+    void tool_work(std::string claim = {},
+                   TaskDisposition disposition = TaskDisposition::refused) noexcept {
+        if (tool_job_ || !tool_source_)
+            return event_error(UV_EPROTO);
+        tool_job_ = true;
+        static constexpr auto blueprint =
+            flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() |
+            ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
+        auto runner = flux_foundry::make_runner_view(blueprint, EventReceiver{tool_mailbox_port_});
+        if (!runner(EventJob{loop_,
+                             std::move(tool_source_),
+                             std::move(claim),
+                             disposition,
+                             {},
+                             root_ + "/data/result-snapshots",
+                             disposition == TaskDisposition::refused
+                                 ? std::exchange(tool_capture_, {})
+                                 : std::nullopt})) {
+            tool_job_ = false;
+            return event_error(UV_ENOMEM);
+        }
+        if (tool_mailbox_.reply)
+            wake();
+    }
+    void tool_join(EventAwaitable::async_result_type result) noexcept {
+        tool_job_ = false;
+        if (!result.has_value())
+            return event_error(result.error().system);
+        auto reply = std::move(result.value());
+        tool_source_ = std::move(reply.source);
+        if (auto* notice = std::get_if<TaskNotice>(&reply.result)) {
+            auto* body = std::get_if<TaskContent>(&notice->content);
+            if (!body || !std::holds_alternative<std::string>(*body) || tool_notice_)
+                return event_error(UV_EPROTO);
+            tool_capture_ = std::move(reply.capture);
+            tool_notice_.emplace(std::move(*notice));
+        } else {
+            auto code = std::get<TaskPoll>(reply.result);
+            if (code != TaskPoll::empty && code != TaskPoll::advanced)
+                return event_error(UV_EPROTO);
+            if (phase_.state() == S::Serving)
+                if (int rc = observation_watch_.watch())
+                    return event_error(rc);
+        }
+        wake();
+    }
+    void settle_tool(TaskDisposition disposition) noexcept {
+        auto notice = std::exchange(tool_notice_, {});
+        if (disposition != TaskDisposition::refused)
+            tool_capture_.reset();
+        tool_work(std::move(notice->claim), disposition);
+    }
+    std::string tool_text() const {
+        return std::get<std::string>(std::get<TaskContent>(tool_notice_->content));
+    }
     void event_work(std::string claim = {},
                     TaskDisposition disposition = TaskDisposition::refused) noexcept {
         if (event_job_ || !events_ || notice_ || staging_notice_)
@@ -806,6 +907,12 @@ class LocalResidentTextChannel::Impl {
             admission(socket_->deliver_immediate(request.message.envelope.route,
                                                  std::move(request.message.request_id),
                                                  error_reply("Invalid native side question.")));
+            return;
+        }
+        if (request.command == HumanImmediateControl::panel) {
+            admission(socket_->deliver_immediate(request.message.envelope.route,
+                                                 std::move(request.message.request_id),
+                                                 panel_view_()));
             return;
         }
         auto frames = request.command == HumanImmediateControl::interrupt
@@ -1175,6 +1282,7 @@ class LocalResidentTextChannel::Impl {
                                : std::nullopt;
         pending_.emplace(Pending{route, std::move(value.request_id), message, binding});
         pending_->cache_route = std::move(cache_route);
+        pending_->observation_origin = value.opening_route;
         pending_->opening = {std::move(value.opening_route), std::move(value.handoffs)};
         pending_->cache_hot_capable = socket_->cache_hot_result_capable(route);
         auto offered = ingress_->offer(
@@ -1383,11 +1491,14 @@ class LocalResidentTextChannel::Impl {
         cache_authority_.reset();
         classify_ = {};
         panel_ = {};
+        panel_view_ = {};
         retire_advice_ = {};
         status_ = {};
         side_port_ = {};
         configuration_port_ = {};
         terminal_render_ = {};
+        observation_watch_.close();
+        tool_source_.reset();
         event_watch_.close();
         events_.reset();
         if (check_) {
@@ -1459,6 +1570,13 @@ class LocalResidentTextChannel::Impl {
             ++report_.observation_failed;
             offer_ = {};
         }
+        if (tool_notice_ && observation_ &&
+            observation_->binding == "tool-observation:" + tool_notice_->claim) {
+            auto* end = std::get_if<BackgroundEnded>(&*inbox_.terminal);
+            const bool saved = end && end->close && end->close->memory == MemoryStatus::closed &&
+                               end->close->checkpoint == ClosePoint::saved;
+            settle_tool(saved ? TaskDisposition::accepted : TaskDisposition::uncertain);
+        }
         inbox_.admitted.reset();
         inbox_.terminal.reset();
         observation_.reset();
@@ -1476,6 +1594,15 @@ class LocalResidentTextChannel::Impl {
             pal::native_v1::admission(view, TurnKind::background) != Admission::eligible)
             return;
         auto claim = source_();
+        if (!claim && tool_notice_) {
+            claim = [this]() -> std::optional<ObservationOpening> {
+                return ObservationOpening{"tool-observation:" + tool_notice_->claim,
+                                          tool_text(),
+                                          tool_notice_->route,
+                                          {},
+                                          tool_capture_};
+            };
+        }
         if (!claim)
             return;
         if (!++sequence_) {
@@ -1506,6 +1633,10 @@ class LocalResidentTextChannel::Impl {
         join_observation();
         if (!socket_->poll_provider_change())
             return;
+        if (auto reply = std::exchange(tool_mailbox_.reply, {}))
+            tool_join(std::move(*reply));
+        if (tool_notice_ && !offer_ && !observation_)
+            settle_tool(TaskDisposition::refused);
         if (auto reply = std::exchange(event_mailbox_.reply, {}))
             event_join(std::move(*reply));
         constexpr unsigned budget = 16;
@@ -1521,6 +1652,10 @@ class LocalResidentTextChannel::Impl {
         if (!socket_)
             return;
         if (phase_.state() == S::Draining) {
+            if (tool_job_ || (tool_notice_ && observation_))
+                return;
+            if (tool_notice_ && !observation_)
+                return settle_tool(TaskDisposition::refused);
             if (event_job_ || preference_.done || !attachments_.pending.empty() || notice_ ||
                 staging_notice_ || route_write_ || pending_ || control_route_ || side_route_ ||
                 configuration_route_ || socket_->output_pending() ||
@@ -1551,7 +1686,10 @@ class LocalResidentTextChannel::Impl {
             if (auto request = socket_->take_immediate(
                     main || (!pending_ && side_route_), main && !side_route_ && !control_route_,
                     [this](std::string text) {
-                        return immediate_control(classify_(std::move(text)).route);
+                        auto plan = classify_(std::move(text));
+                        if (plan.public_panel && panel_view_)
+                            return std::optional{HumanImmediateControl::panel};
+                        return immediate_control(plan.route);
                     })) {
                 // A control may share the conversation but never an active request.
                 auto route = request->message.envelope.route;
@@ -1763,6 +1901,15 @@ class LocalResidentTextChannel::Impl {
     bool refresh_menu(channel::CommandMenu menu) noexcept {
         return on_owner() && socket_ && socket_->refresh_menu(std::move(menu));
     }
+    int bind_tool_observations(std::unique_ptr<TaskEventSource> source) noexcept {
+        if (!source || !on_owner() || phase_.state() != S::Serving || tool_source_)
+            return UV_EINVAL;
+        if (int rc =
+                observation_watch_.attach(loop_, source->descriptor(), this, readable_observation))
+            return rc;
+        tool_source_ = std::move(source);
+        return 0;
+    }
     int change_events(std::unique_ptr<TaskEventSource> source) noexcept {
         if (!on_owner() || phase_.state() != S::Serving || report_.system)
             return UV_ECANCELED;
@@ -1787,7 +1934,7 @@ class LocalResidentTextChannel::Impl {
                LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
                LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render,
                ExternalChannelFactory factory, LocalCacheReminderPort cache,
-               LocalPanelResolver panel) noexcept {
+               LocalPanelResolver panel, LocalPanelView view) noexcept {
         if (!on_owner() || phase_.state() != S::Fresh || socket_ || !ingress.offer ||
             !ingress.current || !ingress.interrupt || !ingress.view || !ingress.stop ||
             !catalogue || !review || !classify || !retire_advice || !status || !side_port.begin ||
@@ -1808,6 +1955,7 @@ class LocalResidentTextChannel::Impl {
         review_ = std::move(review);
         classify_ = std::move(classify);
         panel_ = std::move(panel);
+        panel_view_ = std::move(view);
         retire_advice_ = std::move(retire_advice);
         status_ = std::move(status);
         side_port_ = std::move(side_port);
@@ -1876,6 +2024,15 @@ class LocalResidentTextChannel::Impl {
             route_write_ || side_route_ || control_route_)
             return;
         collect_deliveries();
+        if (tool_notice_ && pending_->observation_origin) {
+            const auto& route = *pending_->observation_origin;
+            const auto& source = tool_notice_->route;
+            if (route.endpoint == source.endpoint && route.channel == source.channel &&
+                route.scope == source.scope && route.reply_target == source.reply_target) {
+                if (port->observe(tool_text(), tool_capture_))
+                    settle_tool(TaskDisposition::accepted);
+            }
+        }
         for (auto receipt : socket_->interject(pending_->route, std::move(port)))
             admission(receipt);
     }
@@ -1921,6 +2078,56 @@ class LocalResidentTextChannel::Impl {
         turn.preview_paused = false;
         flush_tool_messages(turn);
         return true;
+    }
+    bool tool_activity(std::string_view binding, std::string_view message) const noexcept {
+        return on_owner() && socket_ && pending_ && !pending_->terminal &&
+               pending_->binding == binding && pending_->message == message &&
+               socket_->tool_activity(pending_->route);
+    }
+    void tool_echo(std::string_view binding, std::string_view message,
+                   channel::ToolEcho echo) noexcept {
+        auto refuse = [&](const char* reason, unsigned code) {
+            ++report_.echo_refused;
+            std::fprintf(
+                stderr, "pal-diag {\"event\":\"tool_echo_refused\",\"stage\":\"%s\",\"code\":%u}\n",
+                reason, code);
+        };
+        if (!on_owner() || !socket_ || !pending_ || pending_->terminal ||
+            pending_->binding != binding || pending_->message != message)
+            return refuse("route", 0);
+        if (echo.code != channel::EchoCode::ready)
+            return refuse("projection", static_cast<unsigned>(echo.code));
+        auto& seen = pending_->echoed;
+        std::optional<std::pair<std::string, std::string>> key;
+        if (!echo.dedupe.empty()) {
+            key.emplace(echo.tag, std::move(echo.dedupe));
+            if (seen.contains(*key) || seen.size() >= 256) {
+                if (seen.contains(*key))
+                    ++report_.echo_duplicates;
+                else
+                    refuse("dedupe_capacity", 0);
+                if (echo.activity.is_null())
+                    return;
+                // Suppress the repeated card, but settle this distinct workspace row.
+                key.reset();
+                echo.tag.clear();
+                echo.payload = nullptr;
+            }
+        }
+        // The current batch's submissions precede the next round's first
+        // content on this lane. No render or network join at the round fence.
+        collect_deliveries();
+        auto sent = socket_->post_echo(pending_->route, std::move(echo));
+        if (!sent)
+            return;
+        if (!sent->accepted())
+            return refuse("admission", static_cast<unsigned>(sent->code));
+        // Only a local stream write consumes a physical preview credit.
+        if (sent->total)
+            admission(*sent);
+        if (key)
+            seen.insert(std::move(*key));
+        ++report_.echo_accepted;
     }
     void preview(DialogueTextDelivery value) noexcept {
         if (!on_owner() || !socket_ || value.text.empty())
@@ -2244,6 +2451,10 @@ class LocalResidentTextChannel::Impl {
 void LocalResidentTextChannel::wake_observations() const noexcept {
     impl_->wake_observations();
 }
+int LocalResidentTextChannel::bind_tool_observations(
+    std::unique_ptr<TaskEventSource> source) noexcept {
+    return impl_->bind_tool_observations(std::move(source));
+}
 void LocalResidentTextChannel::bind_observations(BackgroundIngress offer,
                                                  LocalObservationSource source) {
     impl_->bind_observations(std::move(offer), std::move(source));
@@ -2260,12 +2471,13 @@ bool LocalResidentTextChannel::start(
     LocalReviewPort review, LocalControlResolver classify, LocalHumanBoundary retire_advice,
     LocalStatusPort status, LocalSidePort side_port, LocalConfigurationPort configuration_port,
     LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
-    LocalCacheReminderPort cache, LocalPanelResolver panel) noexcept {
-    return impl_->start(
-        loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress),
-        std::move(catalogue), std::move(review), std::move(classify), std::move(retire_advice),
-        std::move(status), std::move(side_port), std::move(configuration_port),
-        std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel));
+    LocalCacheReminderPort cache, LocalPanelResolver panel, LocalPanelView view) noexcept {
+    return impl_->start(loop, std::move(root), std::move(configured), std::move(directory),
+                        std::move(ingress), std::move(catalogue), std::move(review),
+                        std::move(classify), std::move(retire_advice), std::move(status),
+                        std::move(side_port), std::move(configuration_port),
+                        std::move(terminal_render), std::move(factory), std::move(cache),
+                        std::move(panel), std::move(view));
 }
 void LocalResidentTextChannel::prepare_attachment(std::string turn, TaskAttachment file,
                                                   AttachmentReady done) const {
@@ -2326,6 +2538,14 @@ void LocalResidentTextChannel::interject(std::string_view binding, std::string_v
 }
 bool LocalResidentTextChannel::finish_tool_message(DialogueTextDelivery value) noexcept {
     return impl_->finish_tool_message(std::move(value));
+}
+bool LocalResidentTextChannel::tool_activity(std::string_view binding,
+                                             std::string_view message) const noexcept {
+    return impl_->tool_activity(binding, message);
+}
+void LocalResidentTextChannel::tool_echo(std::string_view binding, std::string_view message,
+                                         channel::ToolEcho echo) noexcept {
+    impl_->tool_echo(binding, message, std::move(echo));
 }
 void LocalResidentTextChannel::preview(DialogueTextDelivery value) noexcept {
     impl_->preview(std::move(value));

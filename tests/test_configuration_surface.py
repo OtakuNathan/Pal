@@ -54,7 +54,7 @@ def test_configuration_writes_are_absent_and_live_observations_remain(runtime_ro
             invocation = runtime.invoke_indirect_tool(new_tool_call(name=alias, args={}))
             assert invocation.kind == 'rejected' and invocation.error_code == 'unknown_tool'
         for record in generation.search_records.values():
-            prose = ' '.join(str(record.get(k, '')) for k in ('purpose', 'use_when', 'do_not_use_when', 'failure_next_steps'))
+            prose = ' '.join(str(record.get(k, '')) for k in ('purpose', 'use_when', 'do_not_use_when'))
             assert not any(alias in prose for alias in REMOVED)
         health = runtime.invoke_indirect_tool(new_tool_call(name='inspect_web_search', args={}))
         assert health.kind == 'complete'

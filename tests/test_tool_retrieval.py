@@ -91,7 +91,6 @@ def test_intent_metadata_survives_json_and_visible_generation(runtime):
         mount_test_capability(runtime, alias='fill_browser_field', canonical_path='op_test_fill',
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
             guidance=ToolGuidance(purpose='Replace text in a form field.', use_when='Replace text.',
-                failure_next_steps="Inspect the failure before retrying.",
                 do_not_use_when='Other tasks.', search_objects=('field',), search_intents=intents))
     mount_intent(())
     old = runtime.registry_generation
@@ -151,4 +150,4 @@ def test_backend_caps_hits_when_called_without_public_validation():
 @pytest.mark.parametrize('intents', [('',), ('same', 'same'), ('x' * 161,), tuple(str(i) for i in range(9))])
 def test_intent_metadata_is_bounded_and_nonempty(intents):
     with pytest.raises(ValidationError, match='search_intents'):
-        ToolGuidance(purpose='p', use_when='u', do_not_use_when='d', search_intents=intents, failure_next_steps="Inspect the failure before retrying.")
+        ToolGuidance(purpose='p', use_when='u', do_not_use_when='d', search_intents=intents)

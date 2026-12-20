@@ -301,10 +301,6 @@ SWE_VERIFICATION_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use with a blocking finding, missing required evidence, an untested "
                 "final corpus edit, or a merely green compilation or LSP summary."
             ),
-            "failure_next_steps": (
-                "Run the missing check, correct the "
-                "finding state, and retry only after the current assignment genuinely passes."
-            ),
         },
         "InputModel": VerificationPassInput,
     },
@@ -321,9 +317,6 @@ SWE_VERIFICATION_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use for a verifier-corpus, frozen contract, architecture, requirements, "
                 "or unavailable-environment outcome."
             ),
-            "failure_next_steps": (
-                "Correct missing or misclassified findings before retrying."
-            ),
         },
         "InputModel": BunshinSweVerificationOpBunshinVerificationRequestModuleRepairInput,
     },
@@ -337,7 +330,6 @@ SWE_VERIFICATION_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "or lifecycle/state-model defect with update_finding."
             ),
             "do_not_use_when": "Do not use when the current module can be repaired without changing its accepted contract.",
-            "failure_next_steps": "Correct the finding classification before retrying.",
         },
         "InputModel": BunshinSweVerificationOpBunshinVerificationRequestContractRevisionInput,
     },
@@ -351,7 +343,6 @@ SWE_VERIFICATION_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "bootstrap, or scenario-topology defect that cannot be repaired locally."
             ),
             "do_not_use_when": "Do not use for an implementation defect or a frozen-contract defect with unchanged topology.",
-            "failure_next_steps": "Correct the finding classification before retrying.",
         },
         "InputModel": BunshinSweVerificationOpBunshinVerificationRequestArchitectureRevisionInput,
     },
@@ -365,7 +356,6 @@ SWE_VERIFICATION_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use for an implementation, contract, or architecture defect, and do not "
                 "author replacement requirement records."
             ),
-            "failure_next_steps": "Correct the requirements finding before retrying.",
         },
         "InputModel": BunshinSweVerificationOpBunshinVerificationRequestRequirementsRevisionInput,
     },
@@ -382,7 +372,6 @@ SWE_VERIFICATION_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use for a failing check, an absent but non-required obligation, ordinary "
                 "implementation difficulty, or evidence that can still be collected locally."
             ),
-            "failure_next_steps": "Correct the reason or collect the available evidence before retrying.",
         },
         "InputModel": BunshinSweVerificationOpBunshinVerificationUnknownInput,
     },

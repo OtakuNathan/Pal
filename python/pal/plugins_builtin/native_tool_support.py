@@ -136,8 +136,7 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
 
     The record's result rules choose the route, the effect and the retry from
     what came back; its output contract chooses whether the output may stand.
-    A failure keeps the handler's own text and structured result, with the
-    guidance its declaration gives when the handler offered none.
+    A failure keeps the handler's public cause and occurrence-specific recovery.
     """
     structured = result.structured if isinstance(result.structured, dict) else None
     unvalidated = {"output": structured if structured is not None else {"text": result.text}, "llm_text": str(result.llm_text or "")}
@@ -147,7 +146,6 @@ def _settle(record: CompiledToolRecord, generation: ToolRegistryGeneration, resu
     if result.status != RuntimeStatus.OK:
         hint, affordances = resolve_failure_guidance(
             handler_recovery_hint=str(result.recovery_hint or ""), handler_affordances=tuple(result.affordances or ()),
-            declared_failure_next_steps=record.guidance.failure_next_steps.strip(),
         )
         declared = (structured or {}).get("retry")
         plan = rules.decide(record.execution, record.requires_effect_receipt, ResultFacts(
@@ -245,7 +243,8 @@ def _facet_handler(
                 ok=False, status="error", content=error,
                 structured={"error": {"code": "invalid_arguments", "retry": "correct_input"}},
                 receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
-                model_metadata={"code": "invalid_arguments", "error": error},
+                model_metadata={"code": "invalid_arguments", "error": error,
+                                "recovery": "Correct the reported fields using the accepted arguments before retrying."},
             )
         meta: dict[str, Any] = {"turn_id": str(ctx.get("turn_id") or ""), "call_id": str(ctx.get("call_id") or "")}
         if "source_window" in ctx and record.module_id == "execution" and record.alias == "read_file":
@@ -281,7 +280,6 @@ def _facet_handler(
         hint, affordances = resolve_failure_guidance(
             handler_recovery_hint=exc.recovery_hint,
             handler_affordances=list(exc.affordances),
-            declared_failure_next_steps=record.guidance.failure_next_steps,
         )
         if isinstance(exc, ToolExecutionError):
             owner = exc.effect_receipt
@@ -363,6 +361,7 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
         description=description,
         input_schema=dict(record.input_schema),
         output_schema=dict(record.output_schema),
+        next_tool_hints=tuple((hint.name, hint.use_when) for hint in record.guidance.next_tool_hints),
         provider_schema=dict(provider["function"]["input_schema"]) if provider is not None else None,
         mode=record.execution.invocation_mode.value,
         domain=str(search["domain"]),

@@ -36,8 +36,7 @@ static_assert(contiguous_codes(model_extent_text) && nonempty_text(model_extent_
 namespace {
 // Diagnostic strings can carry model-authored field names. Keep the published
 // diagnostic bounded and valid UTF-8 before it enters a human event or a log.
-std::string bounded_diagnostic(std::string_view raw) {
-    constexpr std::size_t limit = 512;
+std::string bounded_diagnostic(std::string_view raw, std::size_t limit = 512) {
     std::string result;
     result.reserve(std::min(raw.size(), limit));
     for (std::size_t i = 0; i < raw.size() && result.size() < limit;) {
@@ -89,17 +88,22 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
         if (history->diagnostic == "compact requires nonempty closed left")
             result["diagnostic"] =
                 "No closed history is available to compact. Check context capacity, tool definitions and current input.";
+        if (history->diagnostic == "left is already the compact summary")
+            result["history_reason"] = "summary_only";
+        else if (history->diagnostic == "compact requires nonempty closed left")
+            result["history_reason"] = "no_closed_history";
     }
     const auto model_failure = [&](m::Failure const& failure) {
         result["model_kind"] = static_cast<int>(failure.kind);
         result["model_extent"] = static_cast<int>(failure.extent);
         if (failure.http_status)
             result["http_status"] = *failure.http_status;
-        // Only publish a known local semantic refusal, never provider diagnostic frames or payloads.
-        if (failure.kind == m::FailureKind::unsupported &&
-            failure.extent == m::Extent::not_submitted &&
-            failure.diagnostic == "selected endpoint does not support image input")
-            result["diagnostic"] = "selected endpoint does not support image input";
+        // This projection also reaches channels. Only publish bounded local
+        // validation reasons, never provider diagnostics or request values.
+        if (!failure.diagnostic.empty() && failure.extent == m::Extent::not_submitted &&
+            (failure.kind == m::FailureKind::invalid_request ||
+             failure.kind == m::FailureKind::unsupported))
+            result["diagnostic"] = bounded_diagnostic(failure.diagnostic, 2048);
     };
     if (auto* model = std::get_if<m::Failure>(&fault->evidence))
         model_failure(*model);
@@ -1673,6 +1677,10 @@ std::string fault_human(Json const& fault) {
             return text;
     }
     if (fault.contains("history_code") && fault.at("history_code").is_number_integer()) {
+        if (fault.value("history_reason", "") == "summary_only")
+            return "The only closed history is already a summary. There is nothing more to compact.";
+        if (fault.value("history_reason", "") == "no_closed_history")
+            return "No closed conversation history is available to compact.";
         auto text = code_text(table_code_text, fault.at("history_code").get<int>());
         if (!text.empty())
             return std::string(text);
@@ -1752,6 +1760,13 @@ std::string event_failure_human(Json const& event) {
             text =
                 append_sentence(std::move(text), "The request was cancelled before it completed.");
         auto reason = fault_reason(event, "failure");
+        if (auto detail = event.find("failure");
+            detail != event.end() && detail->is_object() &&
+            (detail->value("history_reason", "") == "summary_only" ||
+             detail->value("history_reason", "") == "no_closed_history"))
+            reason = append_sentence(
+                std::move(reason),
+                "The active turn exceeded the context budget. Check completed tool actions before continuing with smaller inputs or output limits.");
         if (!reason.empty())
             text = append_sentence(std::move(text), reason);
         if ((event.contains("cleanup") && event.at("cleanup").is_object()) ||

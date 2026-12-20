@@ -37,12 +37,6 @@ CONTRACT_SUBMIT_TOOL_SPEC: dict[str, Any] = {
             "Do not use with unfinished checklist work, unreconciled declarations, or a "
             "known schema or graph defect."
         ),
-        "failure_next_steps": (
-            "Follow the returned error category. For infrastructure or uncertain-outcome "
-            "failures, preserve content and let the runtime recover/reconcile. For validation errors: "
-            "Correct all reported checklist, schema, graph, and bound-file defects in "
-            "place, then retry once the submitted contract is mechanically valid."
-        ),
     },
     "InputModel": EmptyToolInput,
     "examples": (),

@@ -373,7 +373,6 @@ def _mcp_guidance(purpose: str, *, external_name: str = "", server_id: str = "",
         purpose=purpose,
         use_when="The external tool description and input schema match the task. This is generated guidance; consult any locally reviewed override for service-specific conditions.",
         do_not_use_when="Do not use when a Pal-owned tool matches the task or when the external MCP server is not trusted for the data.",
-        failure_next_steps="Inspect the MCP error and recovery affordances; reconcile external writes before retrying.",
     )
     return ToolGuidance.model_validate({**defaults.model_dump(), **(overrides or {})})
 

@@ -105,7 +105,6 @@ class WebSearchIntrospectionProvider:
             purpose="Inspect the web search hub and every configured provider's public configuration, authentication and last-request health in one call.",
             use_when="Listing search backends or diagnosing selection, missing credentials and search failures. Takes no arguments and always returns all providers. Last-request health is an observation, not a fresh connectivity probe.",
             do_not_use_when="Searching the web (use search_web).",
-            failure_next_steps="An empty provider list means none are configured. Use the official web-search CLI for authorized configuration repairs; detailed request reports remain with the resident owner.",
         ),
         execution=INDIRECT_LOCAL_READ,
         aliases=("inspect_web_search",),
@@ -232,7 +231,6 @@ class WebSearchIntrospectionProvider:
             purpose="Search the web with the configured provider and internal fallback.",
             use_when="Looking up current external facts, documentation, or comparing sources.",
             do_not_use_when="Reading a new webpage at a known URL (use read_browser_page, which also returns content). Rereading the current page (use read_browser_page). Reading local files (use read_file).",
-            failure_next_steps="A failed call has already exhausted configured fallback providers. Use inspect_web_search for provider selection, authorization and recent request errors. For authorized backend configuration repairs, use pal.self.maintenance and the web-search CLI before retrying; do not repeat an unchanged failed search.",
         ),
         InputModel=WebSearchCapabilitiesWebSearchIntrospectionProviderQueryInput,
         execution=DIRECT_EXTERNAL_READ,
@@ -242,7 +240,8 @@ class WebSearchIntrospectionProvider:
     def query(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         query_text = str(call.args.get("query") or "").strip()
         if not query_text:
-            return IntrospectionResult(status=RuntimeStatus.INVALID, text="query is required", llm_text="query is required")
+            return IntrospectionResult(status=RuntimeStatus.INVALID, text="query is required", llm_text="query is required",
+                                       recovery_hint="Supply a non-empty search query.")
         if self.query_delegate is not None:
             return self.query_delegate(dict(call.args))
         limit = max(1, min(10, int(call.args.get("limit") or 5)))
@@ -260,6 +259,7 @@ class WebSearchIntrospectionProvider:
             return CapabilityResult(
                 status=RuntimeStatus.ERROR,
                 text="web search failed",
+                recovery_hint="Check inspect_web_search for provider availability before trying another search.",
                 structured={"query": query_text, "error_code": "web_search_failed", "error": diagnostic},
                 llm_text="web search failed:\n" + diagnostic,
                 effect_receipt=EffectReceipt(outcome=EffectOutcome.NONE),

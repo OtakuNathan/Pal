@@ -45,12 +45,21 @@ struct Rotation {
             });
     }
     void start(Json args) {
-        if (args.size() != 2 || !args.contains("name") || !args["name"].is_string() ||
-            !args.contains("material") || !args["material"].is_object())
-            return op.reject("invalid_arguments");
-        op.name = text::strip(args["name"].get<std::string>());
-        if (op.name.empty() || op.name.find('\0') != std::string::npos)
-            return op.reject("invalid_arguments");
+        if (!args.contains("name"))
+            return op.reject("invalid_arguments", "name is required");
+        if (!args["name"].is_string())
+            return op.reject("invalid_arguments", "name must be a string");
+        if (!args.contains("material"))
+            return op.reject("invalid_arguments", "material is required");
+        if (!args["material"].is_object())
+            return op.reject("invalid_arguments", "material must be an object");
+        if (args.size() != 2)
+            return op.reject("invalid_arguments",
+                             "unexpected argument; accepted fields: name, material");
+        auto endpoint = text::strip(args["name"].get<std::string>());
+        if (endpoint.empty() || endpoint.find('\0') != endpoint.npos)
+            return op.reject("invalid_arguments", "name must be nonblank and contain no NUL");
+        op.name = std::move(endpoint);
         auto view = op.owner->channel_inventory(op.name);
         if (view.code != channel::HubCode::ok)
             return op.failure("channel_unavailable", "Channel observation failed", false);
@@ -83,21 +92,34 @@ struct Rotation {
                                   "Physical endpoint busy or unavailable", false);
             if (fields.empty())
                 return op.reject("channel_auth_unsupported");
-            if (fields.size() != keys.size())
-                return op.reject("invalid_material");
             for (auto const& field : fields) {
                 if (!field.is_string())
                     return op.reject("invalid_auth_contract");
                 auto key = field.get<std::string>();
                 if (key.empty() || key == "paired" || patch.contains(key))
                     return op.reject("invalid_auth_contract");
-                if (!material.contains(key) || !material[key].is_string())
-                    return op.reject("invalid_material");
+                // Only the provider's declared credential keys are eligible for diagnostics; never echo supplied keys or values.
+                auto identifier = [](unsigned char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9') || c == '_' || c == '-';
+                };
+                auto label = key.size() <= 64 && std::ranges::all_of(key, identifier)
+                                 ? "material." + key
+                                 : "a required material field";
+                if (!material.contains(key))
+                    return op.reject("invalid_material", label + " is required");
+                if (!material[key].is_string())
+                    return op.reject("invalid_material", label + " must be a string");
                 auto value = text::strip(material[key].get<std::string>());
                 if (value.empty() || value.find('\0') != value.npos)
-                    return op.reject("invalid_material");
+                    return op.reject("invalid_material",
+                                     label + " must be nonblank and contain no NUL");
                 patch[key] = std::move(value);
             }
+            if (fields.size() != keys.size())
+                return op.reject(
+                    "invalid_material",
+                    "material contains unexpected credential fields; use only the endpoint's declared fields");
         }
         op.owner->save_auth(
             op.name, op.kind, channel::AuthPatch{patch.dump()},

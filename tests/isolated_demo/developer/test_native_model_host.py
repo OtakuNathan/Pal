@@ -1494,6 +1494,9 @@ def test_standalone_bound_opaque_compact_program(mode, paths, tmp_path):
         if memcheck:
             print(result.stderr)
         assert [p for p, _ in seen] == ["/v1/responses/" + path for path in paths]
+        if mode == "output":
+            assert '"event":"compact_proposal_refused","reason":"window"' in result.stderr
+            assert "SYNTHETIC_OPAQUE_" not in result.stderr
         assert all(body["model"] == "offline" and not body.get("tools") for _, body in seen)
         assert "ordinary fixture question" in json.dumps(seen[0][1]) and "ordinary fixture answer" in json.dumps(seen[0][1])
         if mode in ("success", "changed"):

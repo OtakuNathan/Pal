@@ -566,7 +566,8 @@ HumanControlPlan command_plan(control::CommandLexeme command, std::optional<Comm
     }
     if (!command.arguments.empty())
         route = HumanControlRoute::catalogue;
-    return {route, std::move(command.raw)};
+    return {
+        route, std::move(command.raw), {}, kind == Command::control && command.arguments.empty()};
 }
 template <class T> T* receipt(HumanControlEvidence& result) {
     return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr;
@@ -2110,6 +2111,13 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
         }
         return command_plan(std::move(command), panel->command);
     }
+    // Observe mounted declarations without consuming a draft or opening a second control transaction.
+    HumanReply active_panel() {
+        if (!on_owner() || !generation_ || !controls_mounted() ||
+            (phase_.state() != S::Ready && phase_.state() != S::Consuming))
+            return HumanFailed{HumanError::not_ready};
+        return command_catalogue(true);
+    }
     HumanControlPlan classify_control(std::string text) const {
         if (!on_owner() || !generation_ || !controls_mounted() ||
             (phase_.state() != S::Ready && phase_.state() != S::Consuming) ||
@@ -2935,6 +2943,9 @@ HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner,
 }
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) {
     return impl_->auto_profile(std::move(input));
+}
+HumanReply HumanDialogueSession::active_panel() {
+    return impl_->active_panel();
 }
 HumanControlPlan HumanDialogueSession::classify_control(std::string text) const {
     return impl_->classify_control(std::move(text));

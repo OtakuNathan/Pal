@@ -1,4 +1,4 @@
-"""Helpers for result-side guidance: failure pick-best, action identity,
+"""Helpers for result-side guidance: failure instructions, action identity,
 and single-result dedup (task package v2 §6-§8).
 
 These functions neither execute tools, capture snapshots, nor consult any
@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 from pal.shared.tool_protocol import ToolAffordance
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 # §8.4: a small internal constant cap; no new user configuration matrix.
 MAX_RESULT_AFFORDANCES = 3
@@ -83,6 +84,8 @@ def normalize_affordances(
     for candidate in candidates:
         try:
             candidate = ToolAffordance.model_validate(candidate)
+            if not candidate.reason.strip():
+                continue
             key = action_key(candidate)
         except Exception:
             _LOGGER.warning("Dropping malformed tool result affordance", exc_info=True)
@@ -113,24 +116,29 @@ def resolve_failure_guidance(
     *,
     handler_recovery_hint: str,
     handler_affordances: Sequence[ToolAffordance],
-    declared_failure_next_steps: str,
 ) -> tuple[str, list[ToolAffordance]]:
-    """Pick the best failure guidance instead of stacking every source (§6.1).
-
-    Handler-provided guidance wins; the tool's declared fallback fills the
-    recovery hint only when the handler offered nothing more specific. No
-    affordance is ever fabricated here.
-    """
-
+    """Keep only occurrence-specific guidance until the captured scope is known."""
     hint = str(handler_recovery_hint or "").strip()
     # Apply the count limit only after route/schema/scope filtering.
     actions = normalize_affordances(handler_affordances, limit=None)
-    if not hint and not actions:
-        hint = str(declared_failure_next_steps or "").strip()
     return hint, actions
 
 
+def missing_recovery(effect: EffectOutcome, retry: RetryDirective) -> str:
+    """Conservative handling for a provider contract violation, never a replay grant."""
+    if effect is EffectOutcome.APPLIED:
+        return "Do not repeat the change. Inspect the affected state to recover the result."
+    if retry is RetryDirective.DO_NOT_RETRY:
+        return "Stop here and report the blocker. Do not retry this operation."
+    if effect is EffectOutcome.UNKNOWN or retry is RetryDirective.RECONCILE_FIRST:
+        return "Check the operation's actual state before retrying. If it cannot be verified, stop and ask the user."
+    if retry is RetryDirective.CORRECT_INPUT:
+        return "Check the tool contract and correct the reported input before retrying."
+    return "Check the reported condition first. Retry only once it has cleared."
+
+
 __all__ = [
+    "missing_recovery",
     "MAX_RESULT_AFFORDANCES",
     "ActionKey",
     "action_key",

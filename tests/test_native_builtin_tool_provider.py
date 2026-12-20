@@ -179,7 +179,7 @@ def test_invalid_arguments_and_unknown_tools_are_typed_rejections(tmp_path):
 
 
 def _guidance() -> ToolGuidance:
-    return ToolGuidance(purpose="purpose", use_when="use", do_not_use_when="not", failure_next_steps="Inspect the failure before retrying.")
+    return ToolGuidance(purpose="purpose", use_when="use", do_not_use_when="not")
 
 
 @capability_node(namespace=OPERATION_NAMESPACE, scope="module", kind="module", source="test:native", target_kind="module")

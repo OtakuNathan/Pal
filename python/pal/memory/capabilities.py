@@ -102,7 +102,7 @@ class MemoryIntrospectionProvider:
         guidance=ToolGuidance(search_enum_fields=("operation",), search_objects=('consolidation', 'duplicate', 'duplicates'), search_terms=('deduplicate', 'dedup', 'merge',), purpose="Inspect, configure, enable automatic scheduling, start or resume memory duplicate consolidation.",
             use_when="The user requests dreaming, a dry run, its status/report, or changes to automatic scheduling and configuration.",
             do_not_use_when="For immediate memory corrections, use update_memory.",
-            failure_next_steps="Read the run report; failed runs preserve the published generation."))
+            ))
     def dreaming(self, call: IntrospectionCall) -> IntrospectionResult:
         service = self.context.port_registry.get("memory.dreaming:dreaming")
         if service is None:
@@ -139,7 +139,7 @@ class MemoryIntrospectionProvider:
         guidance=ToolGuidance(search_terms=('history', 'archived', 'revision', 'revisions', 'version', 'versions', 'previous', 'old', 'successor', 'superseded'), search_intents=('read previous versions of a memory',), search_objects=('history', 'histories', 'memory', 'memories'), purpose="Explicitly read archived original memories and successor references.",
             use_when="Current recall lacks historical details or a memory reference has been replaced.",
             do_not_use_when="Do not treat historical results as current facts or install them into L2 HOT.",
-            failure_next_steps="Try the current successor reference or a more specific archive query."))
+            ))
     def history(self, call: IntrospectionCall) -> IntrospectionResult:
         provider = self.service._resolve_l3_provider()
         repo = getattr(provider, "repository", None)
@@ -159,7 +159,7 @@ class MemoryIntrospectionProvider:
         guidance=ToolGuidance(search_objects=('candidate', 'candidates'), purpose="Commit a memory batch already authorized by the user's final review action.",
             use_when="Retrying a previously authorized memory candidate batch.",
             do_not_use_when="Candidates have not received the user's final batch approval. Use the review UI.",
-            failure_next_steps="Open /memory_review with the batch ID. An unavailable provider leaves the draft intact."))
+            ))
     def commit_candidates(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         try:
             manager = self.context.port_registry.get("bunshin:bunshin")
@@ -223,7 +223,6 @@ class MemoryIntrospectionProvider:
             purpose="Inspect memory hub state, L1/L2 counts and active provider availability together.",
             use_when='Diagnosing memory system health — provider count, active provider, record counts. Backend maintenance uses the official pal memory CLI; inspect providers there when no active backend is available.',
             do_not_use_when="Recalling specific memories (use recall_memory).",
-            failure_next_steps="Read-only diagnostic. If no active provider, use pal memory providers and inspect through pal.self.maintenance.",
         ), aliases=("inspect_memory_state",))
     def show(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
@@ -306,11 +305,6 @@ class MemoryIntrospectionProvider:
                 "Current runtime state needs live introspection; current external facts need external verification."
                 " For backend record counts or health, use inspect_memory_state; detailed indexes and maintenance use pal memory CLI. "
                 "Semantic recall may refresh indexes and does not enumerate the whole store."
-            ),
-            failure_next_steps=(
-                "Use targeted queries with limit 3-5. "
-                "mem_ref is opaque; copy exactly including prefixes like fact: or case:."
-                " Keep the original provider_id for reconciliation. Unknown providers do not fall back to the active provider."
             ),
             next_tool_hints=(
                 NextToolHint(

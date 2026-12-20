@@ -1039,7 +1039,7 @@ def test_typed_tool_result_wire_matches_legacy_and_rejects_without_publication(n
         assert all(publication is not None and publication.rollback is not None for publication in publications)
         assert stores[0].get("t") == stores[1].get("t")
         actual = stores[1].get("t").messages[-1].parts[0]
-        assert actual == replace(result, content=result.content + "\n\nNext tool hints: " + hint.body)
+        assert actual == replace(result, content=result.content + '\n\nTool result metadata: {"next_tool_hints":' + hint.body + '}')
         for store, publication in zip(stores, publications):
             store.rollback_native_tool_result(publication)
             assert store.get("t") == initial and not store.has_successful_tool("probe")

@@ -40,7 +40,7 @@ class NativeFrozenTools:
 
 def invoked_tool_alias(call: ToolCallIR) -> str:
     """Actual semantic alias, independent of the indirect call wrapper."""
-    value = call.arguments.get("name") if call.name.strip() == "call_tool" else call.name
+    value = call.arguments.get("name", call.arguments.get("alias")) if call.name.strip() == "call_tool" else call.name
     return value.strip(" \t\r\n\v\f") if isinstance(value, str) else ""
 
 

@@ -419,7 +419,14 @@ inline Outcome<Json> restore_snapshot(Json value, std::uint64_t sequence,
 }
 enum class DeltaKind : unsigned { set = 0, erase = 1, append = 2 };
 using Path = std::vector<std::string>;
-inline void changes(Json const& old, Json const& current, Path& path, Json& result) {
+enum class DeltaScope { complete, history_shell };
+inline void changes(Json const& old, Json const& current, Path& path, Json& result,
+                    DeltaScope scope = DeltaScope::complete) {
+    // The revision cursor owns the diff for this one indexed map. A replacement
+    // of any ancestor is still visible to the caller and forces a base record.
+    if (scope == DeltaScope::history_shell && path.size() == 4 && path[0] == "modules" &&
+        path[1] == "memory" && path[2] == "payload" && path[3] == "turn_records")
+        return;
     // Avoid a whole-tree equality scan before recursively discovering changes.
     if (old.is_object() && current.is_object()) {
         bool order_compatible = path.empty();
@@ -462,7 +469,7 @@ inline void changes(Json const& old, Json const& current, Path& path, Json& resu
                 result.push_back(
                     Json::array({static_cast<unsigned>(DeltaKind::set), path, it.value()}));
             else
-                changes(*prior, it.value(), path, result);
+                changes(*prior, it.value(), path, result, scope);
             path.pop_back();
         }
         return;
@@ -480,10 +487,10 @@ inline void changes(Json const& old, Json const& current, Path& path, Json& resu
     }
     result.push_back(Json::array({static_cast<unsigned>(DeltaKind::set), path, current}));
 }
-inline Json delta(Json const& old, Json const& value) {
+inline Json delta(Json const& old, Json const& value, DeltaScope scope = DeltaScope::complete) {
     Json result = Json::array();
     Path path;
-    changes(old, value, path, result);
+    changes(old, value, path, result, scope);
     return result;
 }
 inline bool apply(Json& value, Json operations) {

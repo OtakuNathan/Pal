@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from pal.llm.context_budget import count_payload
-from pal.llm.ir import TextPartIR, WireShape
+from pal.llm.ir import ReasoningPartIR, ReplayEnvelope, TextPartIR, WireShape
 from pal.llm.serde import request_to_payload
 from pal.llm.shapes import codec_for_shape
 from pal.llm.shapes.base import ShapeContext
@@ -39,6 +39,8 @@ def build():
     (WireShape.OPENAI_RESPONSE, "retire"),
     (WireShape.ANTHROPIC_MESSAGES, "capacity"),
     (WireShape.GEMINI_INTERACTIONS, "unprojectable"),
+    (WireShape.GEMINI_INTERACTIONS, "thought_summary"),
+    (WireShape.GEMINI_INTERACTIONS, "thought_signature"),
     (WireShape.OPENAI_COMPLETION, "unsupported"),
 ])
 def test_native_count(build, shape, case):
@@ -86,17 +88,35 @@ def test_native_count(build, shape, case):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        req = tool_request() if case == "tools" else request()
+        thought = case.startswith("thought_")
+        req = tool_request() if case == "tools" or thought else request()
+        baseline = req
+        if thought:
+            # google-genai 3.12.0 ThoughtStep -> Content(role="model", parts=...).
+            # The signature-only variant has no visible ReasoningPartIR.
+            summary = ["one", "two"] if case == "thought_summary" else []
+            step = {"type": "thought", "signature": "c2ln"}
+            if summary:
+                step["summary"] = [{"type": "text", "text": s} for s in summary]
+            call = {"type": "function_call", "name": "lookup", "id": "prev", "arguments": {"x": 0}}
+            prior = req.messages[-2]
+            assistant = replace(prior, parts=(*(ReasoningPartIR(s) for s in summary), *prior.parts),
+                                replay=ReplayEnvelope(shape, "endpoint", "offline", {"steps": [step, call]}))
+            req = replace(req, messages=(*req.messages[:-2], assistant, req.messages[-1]))
         result = subprocess.run([str(build / "native_model_count_driver"), str(build / f"pal_model_{shape.value}.so"),
                                  str(build / "pal_model_openai_completion.so"), shape.value,
-                                 f"http://127.0.0.1:{server.server_port}/v1", "success" if case == "tools" else case],
+                                 f"http://127.0.0.1:{server.server_port}/v1", "success" if case == "tools" or thought else case],
                                 input=json.dumps(request_to_payload(req)), text=True, capture_output=True, timeout=15)
         assert result.returncode == 0, (result.stdout, result.stderr)
         count = json.loads(result.stdout)
         if case in {"disabled", "disabled_explicit", "unsupported", "unprojectable", "bad_option"}:
             assert seen == [] and count is None
             return
-        expected = count_payload(shape, codec_for_shape(shape).encode(req, ShapeContext(shape, "endpoint", "offline")).payload)
+        expected = count_payload(shape, codec_for_shape(shape).encode(baseline, ShapeContext(shape, "endpoint", "offline")).payload)
+        if thought:
+            parts = [{"thought": True, "text": s} for s in summary] or [{"thought": True}]
+            parts[0]["thoughtSignature"] = "c2ln"
+            expected["generateContentRequest"]["contents"].insert(-2, {"role": "model", "parts": parts})
         path = {
             WireShape.OPENAI_RESPONSE: "/v1/responses/input_tokens",
             WireShape.ANTHROPIC_MESSAGES: "/v1/messages/count_tokens",
@@ -110,9 +130,42 @@ def test_native_count(build, shape, case):
             assert seen[-1] == (path, count_payload(shape, codec_for_shape(shape).encode(changed, ShapeContext(shape, "endpoint", "offline")).payload))
         else:
             assert all(item == (path, expected) for item in seen)
-        assert count == (17 if case in {"success", "tools", "retire", "capacity"} else 0 if case == "zero" else None)
+        assert count == (17 if thought or case in {"success", "tools", "retire", "capacity"} else 0 if case == "zero" else None)
     finally:
         release.set()
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+def test_gemini_count_keeps_signed_thoughts_in_frozen_tool_history(build):
+    from tests.isolated_demo.developer.test_native_lr_projection import entry, exchange, response, stamp
+
+    shape = WireShape.GEMINI_INTERACTIONS
+    origin = tool_request()
+    previous = origin.messages[-2]
+    steps = [
+        {"type": "thought", "signature": "c2ln"},
+        {"type": "thought", "summary": [{"type": "text", "text": "plan"}], "signature": "c2lnMg=="},
+        {"type": "function_call", "name": "lookup", "id": "prev", "arguments": {"x": 0}},
+    ]
+    assistant = replace(previous, parts=(ReasoningPartIR("plan"), *previous.parts),
+                        replay=ReplayEnvelope(shape, "endpoint", "offline", {"steps": steps}))
+    left = (*origin.messages[:-2], assistant, origin.messages[-1])
+    follow = replace(origin.messages[-3], message_id="follow-up", parts=(TextPartIR("?"),))
+    right = replace(origin, logical_scope_id="pal:resident", messages=(follow,))
+    _, bodies = exchange(build, shape, [
+        entry("seal", right, segment=left, left_stamp=stamp(1)),
+        entry("count", right),
+        entry("reuse", right),
+    ], reply={**response(shape), "totalTokens": 41})
+    generation, count, reused = bodies
+    assert generation == reused
+    assert json.loads(generation)["input"][-5:-2] == steps
+    contents = json.loads(count)["generateContentRequest"]["contents"]
+    assert contents[-5:-2] == [
+        {"role": "model", "parts": [{"thought": True, "thoughtSignature": "c2ln"}]},
+        {"role": "model", "parts": [{"thought": True, "text": "plan", "thoughtSignature": "c2lnMg=="}]},
+        {"role": "model", "parts": [{"functionCall": {"id": "prev", "name": "lookup", "args": {"x": 0}}}]},
+    ]
+    assert contents[-1] == {"role": "user", "parts": [{"text": "?"}]}

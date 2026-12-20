@@ -2926,8 +2926,21 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
         thread.join(2)
 
 
-@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow", "opaque-profile", "opaque-profile-refusal"])
+@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow", "opaque-profile", "opaque-profile-refusal", "retained-items", "invalid-window"])
 def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
+    malformed = refuse == "invalid-window"
+    if malformed:
+        refuse = "submit"
+    retained = []
+    if refuse == "retained-items":
+        refuse = "successor"
+        retained = [
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "retained instruction"}]},
+            {"type": "function_call", "call_id": "retained", "name": "fixture_noop", "arguments": '{"x": 1}'},
+            {"type": "function_call", "call_id": "parallel", "name": "fixture_noop", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "parallel", "output": "completed first"},
+            {"type": "function_call_output", "call_id": "retained", "output": "historical receipt"},
+        ]
     build = os.environ.get("PAL_NATIVE_MODEL_BUILD")
     if not build:
         pytest.skip("native model build not supplied")
@@ -2944,7 +2957,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
 
     def output(number):
         texts = ["first question"] if number == 1 else ["first question", "second question"]
-        return [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]} for text in texts] + [
+        return [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]} for text in texts] + retained + [
             {"type": "compaction", "id": f"cmp_{number}", "encrypted_content": f"SYNTHETIC_WINDOW_{number}_" * 10}]
 
     class Handler(BaseHTTPRequestHandler):
@@ -2961,7 +2974,9 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                 result = {"object": "response.input_tokens", "input_tokens": 10**9 if failed else 41}
             elif self.path.endswith("/compact"):
                 compacts += 1
-                if compacts == 1 and refuse == "submit":
+                if compacts == 1 and malformed:
+                    result = {"output": [*output(1), {"type": "compaction", "encrypted_content": " "}]}
+                elif compacts == 1 and refuse == "submit":
                     status = 429
                     result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
                 else:
@@ -3060,6 +3075,13 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                                     env={**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
                                          "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key", "PAL_LOG_ROOT": str(tmp_path / "private-debug")})
             assert result.returncode == expected_exit, (result.stdout, result.stderr, seen)
+            if malformed and "first question" in text:
+                diagnostics = [json.loads(line.removeprefix("pal-diag ")) for line in result.stderr.splitlines()
+                               if line.startswith("pal-diag ") and "compact_protocol_failed" in line]
+                diagnostic, = diagnostics
+                assert diagnostic["http_status"] == 200 and diagnostic["reason"] == "output"
+                assert diagnostic["body_bytes"] > 0 and "SYNTHETIC_WINDOW" not in result.stderr
+
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
@@ -3268,6 +3290,9 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         assert sum(item.get("type") == "compaction" and item.get("id") == "cmp_1" for item in ordinary_wire[1]["input"]) == 1
         assert sum(item.get("type") == "compaction" and item.get("id") == "cmp_2" for item in ordinary_wire[2]["input"]) == 1
         assert "private first answer" not in json.dumps(ordinary_wire[1]) and "second question" in json.dumps(ordinary_wire[1])
+        if retained:
+            for body in (ordinary_wire[1], compact_wire[2], ordinary_wire[2]):
+                assert [item for item in body["input"] if item in retained] == retained
         assert "SYNTHETIC_WINDOW_1_" not in json.dumps(ordinary_wire[2]) and "third question" in json.dumps(ordinary_wire[2])
         assert not list((tmp_path / "data/core/history-outbox").glob("*.json"))
         archived = [json.loads(line) for file in (tmp_path / "data/conversation-history").glob("*.jsonl") for line in file.read_text().splitlines()]

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -55,6 +55,10 @@ class _IsolatedWorkerTransport:
         self._lock = threading.Lock()
         self._control_queue: deque[bytes] = deque()
         self._event_queue: deque[bytes] = deque()
+        # A tool worker runs one handler at a time. Keep the backlog here,
+        # where expiry can still prove that an invocation was never sent.
+        self._queued_tools: OrderedDict[int, tuple[int, bytes]] = OrderedDict()
+        self._active_tool: int | None = None
         self._latest_snapshot_wire: bytes | None = None
         self._alive = False
         self._stopping = False
@@ -190,6 +194,14 @@ class _IsolatedWorkerTransport:
         with self._lock:
             if self._control_queue:
                 return self._control_queue.popleft()
+            while self._active_tool is None and self._queued_tools:
+                req_id, (deadline, wire) = self._queued_tools.popitem(last=False)
+                if time.monotonic_ns() < deadline:
+                    self._active_tool = req_id
+                    return wire
+                done, holder = self._pending_rpcs.pop(req_id)
+                holder.append({"ok": False, "error": "Tool deadline expired before dispatch", "not_started": True})
+                done.set()
             if self._event_queue:
                 return self._event_queue.popleft()
             return None
@@ -197,13 +209,14 @@ class _IsolatedWorkerTransport:
     def _fail_all_rpcs(self, reason: str) -> None:
         with self._lock:
             self._alive = False
-            pending = list(self._pending_rpcs.values())
+            for req_id, (done, holder) in self._pending_rpcs.items():
+                holder.append({"ok": False, "error": reason, "not_started": req_id in self._queued_tools})
+                done.set()
             self._pending_rpcs.clear()
+            self._queued_tools.clear()
+            self._active_tool = None
             self._control_queue.clear()
             self._event_queue.clear()
-        for done, holder in pending:
-            holder.append({"ok": False, "error": reason})
-            done.set()
 
     def _io_loop(self) -> None:
         sock = self._sock
@@ -288,30 +301,59 @@ class _IsolatedWorkerTransport:
         if not isinstance(frame, dict) or frame.get("op") != "reply":
             return
         req_id = frame.get("id")
+        if type(req_id) is not int:
+            return
+        # Negative IDs are cleanup receipts for abandoned tool outcomes.
+        if req_id < 0:
+            if not frame.get("ok"):
+                _log.error("Worker %s late delivery abort failed", self._label)
+            return
         with self._lock:
+            if req_id in self._queued_tools:
+                return  # An unsent request cannot have a reply.
+            active = req_id == self._active_tool
+            if active:
+                self._active_tool = None
             waiter = self._pending_rpcs.pop(req_id, None)
-        if waiter is not None:
-            done, holder = waiter
-            holder.append(frame)
-            done.set()
+            if waiter is not None:
+                done, holder = waiter
+                holder.append(frame)
+                done.set()
+                return
+        # The timeout won. No caller can take custody of this delivery.
+        if active and isinstance(frame.get("outcome"), dict):
+            token = frame["outcome"].get("delivery_token")
+            if isinstance(token, str) and token:
+                if not self._enqueue_control({"op": "delivery_settle", "id": -req_id,
+                                              "token": token, "action": "abort"}):
+                    _log.error("Worker %s late delivery abort unavailable", self._label)
 
     def _rpc(self, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         done = threading.Event()
         holder: list[dict[str, Any]] = []
+        tool = payload["op"] == "tool_invoke"
+        deadline = payload["deadline_ns"] if tool else time.monotonic_ns() + int(timeout * 1e9)
         with self._lock:
-            if not self._alive:
-                return {"ok": False, "error": f"worker {self._label} unavailable"}
+            if not self._alive or self._stopping:
+                return {"ok": False, "error": f"worker {self._label} unavailable", "not_started": True}
             req_id = self._next_req_id
             self._next_req_id += 1
-            self._pending_rpcs[req_id] = (done, holder)
             wire = (json.dumps({**payload, "id": req_id}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-            self._control_queue.append(wire)
+            if tool and time.monotonic_ns() >= deadline:
+                return {"ok": False, "error": "Tool deadline expired before dispatch", "not_started": True}
+            self._pending_rpcs[req_id] = (done, holder)
+            if tool:
+                self._queued_tools[req_id] = (deadline, wire)
+            else:
+                self._control_queue.append(wire)
         self._wake()
-        if not done.wait(timeout=timeout):
+        if not done.wait(timeout=max(0, deadline - time.monotonic_ns()) / 1e9):
             with self._lock:
-                self._pending_rpcs.pop(req_id, None)
-            return {"ok": False, "error": f"worker {self._label} RPC timed out"}
-        return holder[0] if holder else {"ok": False, "error": f"worker {self._label} empty reply"}
+                # Reply publication and timeout removal share this lock.
+                if self._pending_rpcs.pop(req_id, None) is not None:
+                    unsent = self._queued_tools.pop(req_id, None) is not None
+                    return {"ok": False, "error": f"worker {self._label} RPC timed out", "not_started": unsent}
+        return holder[0]
 
     def _close_sockets(self) -> None:
         sock, self._sock = self._sock, None
@@ -529,9 +571,11 @@ class IsolatedToolProvider(_IsolatedWorkerTransport):
     async def invoke_tool(
         self, alias: str, parsed_args: dict[str, Any], ctx: dict[str, Any], scope_val: str | None,
     ) -> dict[str, Any]:
+        deadline = time.monotonic_ns() + int(_TOOL_INVOKE_TIMEOUT_SECONDS * 1e9)
         return await asyncio.to_thread(
             self._rpc,
-            {"op": "tool_invoke", "alias": alias, "args": parsed_args, "ctx": ctx, "turn_scope": scope_val},
+            {"op": "tool_invoke", "alias": alias, "args": parsed_args, "ctx": ctx,
+             "turn_scope": scope_val, "deadline_ns": deadline},
             timeout=_TOOL_INVOKE_TIMEOUT_SECONDS,
         )
 

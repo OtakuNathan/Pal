@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <unordered_map>
 #include <vector>
 
 namespace pal::native_v1::bootstrap {
@@ -22,6 +23,8 @@ enum class ToolFacetLifecycleKind : unsigned {
     interrupt_turn = 3,
     end_turn = 4
 };
+
+enum class ContentPurpose { tool_output, prompt_context };
 
 struct ToolFacetManifest {
     std::uint64_t generation = 1;
@@ -51,6 +54,10 @@ struct ToolFacetManifest {
     std::vector<std::string> deadline_writes{};
     bool turn_destinations = false;
     std::vector<prompt::DeveloperGuide> guides{};
+    // Compiled from this generation's visible tools. Never included in the provider signature.
+    std::unordered_map<std::string, std::string> success_hints{};
+    std::unordered_map<std::string, std::string> echo_tags{};
+    std::unordered_map<std::string, ContentPurpose> context_purposes{};
 };
 
 struct ToolFacetInvokeRequest {
@@ -194,7 +201,7 @@ class ToolFacetRetirement {
 struct ToolFacetScope {
     std::unique_ptr<ToolFacet> facet;
     std::unique_ptr<ToolFacetRetirement> retirement;
-    std::unique_ptr<TaskEventSource> events{};
+    std::unique_ptr<TaskEventSource> events{}, observations{};
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).

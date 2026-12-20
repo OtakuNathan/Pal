@@ -1,3 +1,4 @@
+#include "../../../src/model/closed_input.hpp"
 #include "pal_native/model_registry.hpp"
 #include "pal_native/wire_diagnostics.hpp"
 #include "ir_test_support.hpp"
@@ -55,7 +56,13 @@ ir::Json describe(ir::WireDescriptionRef const& value) {
             {"components", std::move(components)},
             {"parameters_hash", diagnostic_hex(exported.summary.parameters)}};
 }
-struct Storage final : m::WireStorage {
+struct Storage final : m::IndexedWireStorage {
+    std::vector<std::pair<http::UploadChunk, std::vector<std::size_t>>> runs;
+    bool record = false;
+    void closed_run(http::UploadChunk pin, std::vector<std::size_t> ends) override {
+        if (record)
+            runs.emplace_back(std::move(pin), std::move(ends));
+    }
     // Test-only tracking of the identities sealed during this prepare.
     std::vector<http::UploadChunk> new_chunks;
     std::size_t sealed = 0;
@@ -78,7 +85,8 @@ struct HostHttp final : m::HttpIo {
     std::unique_ptr<http::Pool> pool;
     std::shared_ptr<Storage> storage;
     std::size_t submitted = 0, reused = 0, chunks = 0, admissions = 0;
-    bool chunked = false;
+    bool chunked = false, capture_prefix = false;
+    ir::Json prefix_chunks = ir::Json::array();
     explicit HostHttp(uv_loop_t& loop, std::shared_ptr<Storage> s) : storage(std::move(s)) {
         auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
         check(bool(created));
@@ -87,6 +95,8 @@ struct HostHttp final : m::HttpIo {
     void reset() {
         submitted = reused = chunks = admissions = 0;
         chunked = false;
+        capture_prefix = false;
+        prefix_chunks = ir::Json::array();
         storage->reset();
     }
     http::Admission submit(http::Request r) noexcept override {
@@ -100,8 +110,15 @@ struct HostHttp final : m::HttpIo {
                 submitted += chunk.bytes().size();
                 if (std::none_of(
                         storage->new_chunks.begin(), storage->new_chunks.end(),
-                        [&](auto const& created) { return chunk.shares_backing(created); }))
+                        [&](auto const& created) { return chunk.shares_backing(created); })) {
                     reused += chunk.bytes().size();
+                    if (capture_prefix) {
+                        for (auto const& [pin, ends] : storage->runs)
+                            if (chunk.shares_backing(pin))
+                                prefix_chunks.push_back(
+                                    {{"wire", std::string(chunk.bytes())}, {"ends", ends}});
+                    }
+                }
             }
         } else if (r.body)
             submitted = r.body->size();
@@ -179,11 +196,12 @@ int main(int argc, char** argv) {
     check(argc == 4 || argc == 5);
     auto option = argc == 5 ? std::string_view(argv[4]) : std::string_view{};
     if (argc == 5)
-        check(option == "deepseek-replay" || option == "instructions" ||
-              option == "marker-explicit" || option == "marker-hybrid" ||
-              option == "marker-gateway-explicit" || option == "marker-gateway-hybrid" ||
-              option == "anthropic-economic" || option == "anthropic-economic-gateway" ||
-              option == "anthropic-economic-scoped" || option == "anthropic-economic-keepalive" ||
+        check((option.starts_with("model=") && option.size() > 6) || option == "deepseek-replay" ||
+              option == "instructions" || option == "marker-explicit" ||
+              option == "marker-hybrid" || option == "marker-gateway-explicit" ||
+              option == "marker-gateway-hybrid" || option == "anthropic-economic" ||
+              option == "anthropic-economic-gateway" || option == "anthropic-economic-scoped" ||
+              option == "anthropic-economic-keepalive" ||
               option == "anthropic-economic-keepalive-gateway");
     std::string input(std::istreambuf_iterator<char>(std::cin), {});
     auto steps = ir_test::take(ir::parse_json(input));
@@ -194,6 +212,8 @@ int main(int argc, char** argv) {
     {
         flux_foundry::uv_executor ff(&loop, 64);
         auto storage = std::make_shared<Storage>();
+        storage->record = std::ranges::any_of(
+            steps, [](auto const& step) { return step.value("capture_prefix", false); });
         auto http = std::make_shared<HostHttp>(loop, storage);
         m::Registry registry;
         auto images = std::filesystem::path(argv[1]).parent_path();
@@ -203,8 +223,13 @@ int main(int argc, char** argv) {
         auto config = m::EndpointConfig{
             "endpoint",        "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}},
             ir::Json::object()};
+        if (option.starts_with("model="))
+            config.model_id = std::string(option.substr(6));
         if (config.shape.value != "openai_completion")
             config.model_options = {{"count_input", true}};
+        const bool exchange_probe = !steps.empty() && steps.front().value("exchange_probe", false);
+        if (exchange_probe)
+            config.model_options["cache_affinity"] = {{"kind", "key"}, {"profile", ""}};
         if (option == "instructions")
             config.model_options["instructions"] = true;
         if (option.starts_with("marker-")) {
@@ -331,6 +356,7 @@ int main(int argc, char** argv) {
         std::optional<m::anthropic_cache::Ticket> last_candidate, offered;
         for (auto& step : steps) {
             http->reset();
+            http->capture_prefix = step.value("capture_prefix", false);
             auto action = step.at("action").get<std::string>();
             if (action == "join_pending") {
                 check(pending.size() == 1 && economic);
@@ -449,6 +475,21 @@ int main(int argc, char** argv) {
                 check(action == "reuse" || action == "count_refused" || action == "count");
             auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
             auto request = *ref;
+            if (exchange_probe)
+                request.logical_scope_id = "pal:resident";
+            if (step.contains("destination")) {
+                auto target = config;
+                target.endpoint_id = "target";
+                target.model_id = "other";
+                if (step.at("destination") != "unbound")
+                    target.model_options["replay_bindings"] = ir::Json::array({ir::Json::array(
+                        {config.shape.value, config.endpoint_id, config.model_id})});
+                if (step.at("destination") == "changed" && storage->latest)
+                    storage->latest->contract = "input-v2";
+                check(bool(registry.publish_composed(assembly, argv[1], strategy, target,
+                                                     {http, nullptr, storage})));
+                service = registry.bind("target");
+            }
             request.left = source;
             if (action == "detached") {
                 if (step.contains("segment")) {
@@ -665,6 +706,8 @@ int main(int argc, char** argv) {
                 }
             }
             auto row = http->metrics();
+            if (http->capture_prefix)
+                row["prefix_chunks"] = std::move(http->prefix_chunks);
             row["prepare_wall_ns"] = prepare_wall_ns;
             row["prepare_cpu_ns"] = prepare_cpu_ns;
             if (step.value("capture_keepalive", false))
@@ -682,6 +725,11 @@ int main(int argc, char** argv) {
                 uv_run(&loop, UV_RUN_ONCE);
             check(std::holds_alternative<m::Activity>(**item.first));
             join(loop, service, item.id, false, economic);
+        }
+        if (exchange_probe) {
+            check(bool(registry.retire("target")));
+            service = {};
+            check(registry.collect_retired().value == 1);
         }
         check(bool(registry.retire("endpoint")));
         service = {};

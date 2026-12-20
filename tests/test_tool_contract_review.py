@@ -96,11 +96,12 @@ def test_builtin_validation_has_reason_and_readable_output_contract(runtime):
     assert '"input_schema"' in full.llm_text and '"output_schema"' in full.llm_text
 
 
-def test_filtered_handler_recovery_uses_declared_fallback_without_widening_permissions(runtime):
+def test_filtered_action_keeps_result_specific_guidance_without_widening_permissions(runtime):
     mount_test_capability(runtime, alias="failed_probe", canonical_path="op_test_failed_probe",
         InputModel=EmptyToolInput, OutputModel=_Output,
-        guidance=ToolGuidance(purpose="Probe", use_when="Test", do_not_use_when="Other work", failure_next_steps="Inspect the existing local report."),
+        guidance=ToolGuidance(purpose="Probe", use_when="Test", do_not_use_when="Other work"),
         handler=lambda _: CapabilityResult(status=RuntimeStatus.ERROR, llm_text="probe unavailable",
+            recovery_hint="Inspect the existing local report.",
             affordances=(ToolAffordance(tool="forbidden_action", reason="Unavailable route"),)))
     result = invoke(runtime, "failed_probe", {})
     assert "Inspect the existing local report." in result.llm_text
@@ -171,7 +172,7 @@ def test_search_word_order_and_new_object_coverage(runtime):
     for alias in ("read_browser", "read_browser_page"):
         mount_test_capability(runtime, alias=alias, canonical_path="op_test_" + alias,
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-            guidance=ToolGuidance(purpose="Read rendered content", use_when="Read content", do_not_use_when="Mutations", failure_next_steps="Inspect the failure before retrying."))
+            guidance=ToolGuidance(purpose="Read rendered content", use_when="Read content", do_not_use_when="Mutations"))
     def search(query):
         return runtime.execute_tool(new_tool_call(name="search_tools", args={"query": query, "top_k": 5})).structured["hits"]
     forward, reverse = search("read browser"), search("browser read")
@@ -262,7 +263,7 @@ def test_search_word_reordering_preserves_score_but_added_action_object_words_im
     for alias in ('browser_read', 'read_browser', 'read_browser_page'):
         mount_test_capability(runtime, alias=alias, canonical_path='op_test_' + alias,
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {},
-            guidance=ToolGuidance(purpose='Read page content', use_when='Read content', do_not_use_when='Other work', failure_next_steps="Inspect the failure before retrying."))
+            guidance=ToolGuidance(purpose='Read page content', use_when='Read content', do_not_use_when='Other work'))
     words = invoke(runtime, 'search_tools', {'query': 'browser read', 'top_k': 5})
     scores = {hit['alias']: hit['score'] for hit in words.structured['hits']}
     assert scores['browser_read'] == scores['read_browser']

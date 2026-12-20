@@ -28,7 +28,6 @@ def build(runtime, *, alias="echo_fixture", domain="fixture", execution=DIRECT_N
         runtime, alias=alias, canonical_path=f"op_test_{alias}",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=execution,
         guidance=ToolGuidance(purpose="Inspect 你好🙂 diagnostic value.", use_when="Read value.",
-                              failure_next_steps="Inspect the failure before retrying.",
                               do_not_use_when="Do not modify.", search_domain=domain),
         handler=lambda _: {},
     )
@@ -334,13 +333,11 @@ def test_native_catalog_compiles_domain_prompt_and_lookup_once(factory, native_m
             one = mount_test_capability(runtime, alias="eye_observe", canonical_path="op_fixture_eye_observe",
                 InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE,
                 guidance=ToolGuidance(purpose="Inspect camera.", use_when="Read.", do_not_use_when="Modify.",
-                    failure_next_steps="Inspect the failure before retrying.",
                     search_domain="eye", search_domain_aliases=("camera lens", "sensor a", "sensor b", "sensor c", "sensor d"),
                     search_domain_description="甲" * 100), handler=lambda _: {})
             two = mount_test_capability(runtime, alias="eye_focus", canonical_path="op_fixture_eye_focus",
                 InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_NONE,
                 guidance=ToolGuidance(purpose="Inspect focus.", use_when="Read.", do_not_use_when="Modify.",
-                    failure_next_steps="Inspect the failure before retrying.",
                     search_domain="eye", search_domain_aliases=("sensor e", "sensor f", "sensor g", "sensor h", "sensor i"),
                     search_domain_description="乙" * 100), handler=lambda _: {})
             handles.append((one, two))

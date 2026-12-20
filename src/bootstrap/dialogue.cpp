@@ -1,3 +1,4 @@
+#include "../execution/tool_activity.hpp"
 #include "dialogue.hpp"
 #include "semantic_compact.hpp"
 #include "opaque_compact.hpp"
@@ -63,6 +64,17 @@ DialogueFault fault(DialogueCode code) {
 }
 template <class T> DialogueFault fault(DialogueCode code, T evidence) {
     return {code, DialogueEvidence(std::move(evidence))};
+}
+ir::Json observation_metadata(std::optional<ir::SnapshotRef> const& ref) {
+    if (!ref)
+        return ir::Json::object();
+    ir::Json item = {{"snapshot_id", ref->snapshot_id},
+                     {"path", ref->path},
+                     {"digest", ref->digest},
+                     {"size_bytes", ref->size_bytes},
+                     {"origin_call_id", ref->origin_call_id},
+                     {"coverage", ref->coverage}};
+    return {{"result_snapshots", ir::Json::array({std::move(item)})}};
 }
 DialogueFault history_fault(h::TableOutcome value) {
     return fault(DialogueCode::history, value);
@@ -620,6 +632,13 @@ class DialogueOwner::Impl {
         };
         std::optional<ReadyGeneration> ready;
         using CountOutcome = std::variant<m::budget::CountSettlement, DialogueFault>;
+        // Only scalar facts survive the move of the prepared request into the model lane.
+        struct BudgetFacts {
+            m::budget::CountAction action;
+            std::uint64_t estimate, growth, target;
+            bool matched, uncertain, native_window;
+        };
+        std::optional<BudgetFacts> budget_facts{};
         struct PendingCount {
             m::HostCataloguePrepared receipt;
             std::optional<CountOutcome> outcome;
@@ -917,6 +936,7 @@ class DialogueOwner::Impl {
         h::ToolRollbackPin rollback;
         std::vector<ir::SnapshotRef> captures;
         bool declared;
+        std::size_t position;
     };
     std::optional<Publication> publication_;
     std::optional<DialogueFault> publish_tool_ready(DialogueTicket ticket, std::string call_id,
@@ -949,6 +969,7 @@ class DialogueOwner::Impl {
         if (!captures.empty() && !commit_delivery)
             return fault(DialogueCode::reference_owner);
         h::ToolRollbackPin proof;
+        std::size_t position = 0;
         auto outcome = memory_->write([&](ColdMemory& state) -> h::TableLookup {
             auto& table = *state.records;
             auto prepared = table.prepare_typed_tool_result(
@@ -963,6 +984,7 @@ class DialogueOwner::Impl {
                     turn.report.cleanup = history_fault(aborted);
                 return {published, {}};
             }
+            position = prepared.position;
             proof = std::move(prepared.rollback);
             return {{}, prepared.token};
         });
@@ -971,7 +993,7 @@ class DialogueOwner::Impl {
         turn.active = outcome.token;
         turn.completion.reset();
         publication_.emplace(Publication{ticket, std::move(call_id), std::move(proof),
-                                         std::move(captures), declared});
+                                         std::move(captures), declared, position});
         return {};
     }
     DialogueStep finish_tool_ready(DialogueTicket ticket, bool committed) {
@@ -1062,7 +1084,8 @@ class DialogueOwner::Impl {
         }
         DialogueTicket next_ticket{session_, next_++, DialogueOperation::record_tool};
         turn.completion = next_ticket;
-        return DialogueToolRecorded{next_ticket, turn.expected_calls.size() - turn.recorded_calls};
+        return DialogueToolRecorded{next_ticket, turn.expected_calls.size() - turn.recorded_calls,
+                                    publication.position};
     }
     DialogueStep abort_batch_ready(DialogueTicket ticket) {
         if (!on_owner())
@@ -1147,12 +1170,67 @@ class DialogueOwner::Impl {
         }
         return std::get<DialogueWait>(std::move(operation));
     }
-    DialogueStep fail_before_stream(DialogueFault error) {
+    void log_model_failure(std::string_view stage, m::Failure const& failed,
+                           m::budget::CountSettlement const* fallback = nullptr) const {
+        ir::Json event = {{"event", fallback ? "count_probe_failed" : "model_operation_failed"},
+                          {"diagnostic_only", true},
+                          {"stage", stage},
+                          {"model_kind", static_cast<int>(failed.kind)},
+                          {"model_extent", static_cast<int>(failed.extent)}};
+        if (failed.http_status)
+            event["http_status"] = *failed.http_status;
+        // Only local converter refusals have a public diagnostic contract. Never
+        // serialize provider detail, transport errors, request data or headers.
+        if (failed.extent == m::Extent::not_submitted &&
+            (failed.kind == m::FailureKind::unsupported ||
+             failed.kind == m::FailureKind::invalid_request) &&
+            !failed.diagnostic.empty() && failed.diagnostic.size() <= 512 &&
+            ir::valid_utf8(failed.diagnostic))
+            event["diagnostic"] = failed.diagnostic;
+        if (turn_) {
+            auto const& turn = *turn_;
+            event["turn_token"] = turn.active.value;
+            event["round_index"] = turn.round;
+            event["catalogue_generation"] = turn.input.policy.generation;
+            auto const& endpoint = turn.input.policy.endpoint;
+            if (endpoint.size() <= 128 && valid_identity(endpoint))
+                event["endpoint"] = endpoint;
+            if (auto const& facts = turn.budget_facts) {
+                using Action = m::budget::CountAction;
+                event["count_action"] = facts->action == Action::required ? "required"
+                                        : facts->action == Action::probe  ? "probe"
+                                                                          : "local";
+                event["estimate"] = facts->estimate;
+                event["growth"] = facts->growth;
+                event["target"] = facts->target;
+                event["baseline_matched"] = facts->matched;
+                event["uncertain"] = facts->uncertain;
+                event["native_window"] = facts->native_window;
+            }
+        }
+        if (stage == "count" || stage == "count_join")
+            event["generation_extent"] = static_cast<int>(m::Extent::not_submitted);
+        else if (stage == "generate_open")
+            event["generation_extent"] = static_cast<int>(failed.extent);
+        if (fallback) {
+            event["conservative_estimate"] = fallback->input_tokens;
+            event["target"] = fallback->target;
+            event["compact_required"] = fallback->admission->compact_required;
+        }
+        std::fprintf(stderr, "pal-diag %s\n", event.dump().c_str());
+    }
+    DialogueStep fail_before_stream(DialogueFault error, std::string_view stage = "prepare") {
+        if (auto* failure = std::get_if<m::Failure>(&error.evidence))
+            log_model_failure(stage, *failure);
+        else if (auto* receipt = std::get_if<m::HostCataloguePrepared>(&error.evidence);
+                 receipt && receipt->failure)
+            log_model_failure(stage, *receipt->failure);
         turn_->report.failure = std::move(error);
         return request_close();
     }
     DialogueStep schedule_measure() {
         auto& turn = *turn_;
+        turn.budget_facts.reset();
         auto projection = memory_->write([&](ColdMemory& state) -> pr::ModelProjection::Result {
             if (settings_bound_ && effort_route_) {
                 auto current = state.cut->read();
@@ -1257,17 +1335,24 @@ class DialogueOwner::Impl {
         if (turn.clarified)
             return schedule_measure();
         if (auto* error = std::get_if<DialogueFault>(&outcome))
-            return fail_before_stream(std::move(*error));
+            return fail_before_stream(std::move(*error), "count");
         auto settled = std::get<m::budget::CountSettlement>(std::move(outcome));
-        if (settled.count_failure)
-            return fail_before_stream(model_fault(std::move(*settled.count_failure)));
         auto& count = receipt.prepared->budget.count;
         auto& policy = count.plan.policy;
+        // Only a settled optional probe can carry a conservative admission.
+        // An unmeasured required count never grants generation authority.
+        if (settled.count_failure &&
+            (policy.count != m::budget::CountAction::probe || !policy.terms ||
+             policy.terms->required || settled.count_failure->kind == m::FailureKind::closed ||
+             !settled.admission || settled.estimate_high))
+            return fail_before_stream(model_fault(std::move(*settled.count_failure)), "count");
         if (!policy.terms || !settled.admission ||
             settled.admission->basis != policy.terms->admission || settled.estimate_high ||
             settled.admission->compact_required !=
                 bool(settled.target && settled.input_tokens > settled.target))
             return fail_before_stream(fault(DialogueCode::invariant));
+        if (auto const& failed = settled.count_failure)
+            log_model_failure("count", *failed, &settled);
         policy.count = m::budget::CountAction::local;
         policy.target = settled.target;
         policy.premium = settled.premium;
@@ -1341,6 +1426,7 @@ class DialogueOwner::Impl {
     DialogueStep count_joined(m::CloseResult value) {
         auto& turn = *turn_;
         if (auto* error = std::get_if<m::Failure>(&value)) {
+            log_model_failure("count_join", *error);
             turn.report.cleanup = model_fault(std::move(*error));
             return report_terminal(false);
         }
@@ -1363,6 +1449,13 @@ class DialogueOwner::Impl {
             // The old read-only result was actually consumed. The new explicit
             // user input has changed R; no provider generation was submitted.
             return schedule_measure();
+        }
+        if (value.prepared && !turn.budget_facts) {
+            auto const& plan = value.prepared->budget.count.plan;
+            auto const& measured = plan.measured;
+            turn.budget_facts = Current::BudgetFacts{
+                plan.policy.count, measured.estimate,  measured.growth,       plan.policy.target,
+                measured.matched,  measured.uncertain, measured.native_window};
         }
         if (turn.input.automatic_compact && value.admission.code == m::HostCatalogCode::ok &&
             value.admission.storage && value.admission.replay_pin &&
@@ -1477,7 +1570,7 @@ class DialogueOwner::Impl {
         auto& turn = *turn_;
         if (auto* error = std::get_if<m::Failure>(&value)) {
             turn.report.extent = error->extent;
-            return fail_before_stream(model_fault(std::move(*error)));
+            return fail_before_stream(model_fault(std::move(*error)), "generate_open");
         }
         if (auto* refusal = std::get_if<m::MountReply>(&value)) {
             turn.report.extent = m::Extent::not_submitted;
@@ -1495,6 +1588,9 @@ class DialogueOwner::Impl {
     }
     DialogueStep observed(m::Observed value) {
         auto& turn = *turn_;
+        if (auto* observed = std::get_if<m::HostObservation>(&value))
+            if (auto* failed = std::get_if<m::Failure>(&observed->value))
+                log_model_failure("generate_observe", *failed);
         auto wave = reduce_text_observation(turn.report, turn.staged, std::move(value),
                                             turn.input.tools_enabled);
         return wave.more ? observe(std::move(wave.delta)) : join_stream();
@@ -1514,6 +1610,7 @@ class DialogueOwner::Impl {
             !m::prompt_debug_failed(turn.report.debug_failure))
             turn.report.debug_failure = value.debug_failure;
         if (auto* failure = std::get_if<m::Failure>(&value.physical)) {
+            log_model_failure("generate_join", *failure);
             turn.report.cleanup = model_fault(std::move(*failure));
             return report_terminal(false);
         }
@@ -2076,6 +2173,8 @@ class DialogueOwner::Impl {
             return stage_compact_candidate();
         }
         if (auto* failure = std::get_if<m::Failure>(&value)) {
+            log_model_failure(current.opaque_carrier_submit ? "compact_submit" : "compact_prepare",
+                              *failure);
             if (current.opaque_carrier_submit && report.extent != m::Extent::submitted)
                 report.extent = failure->extent;
             return opaque_abort(model_fault(std::move(*failure)));
@@ -2122,6 +2221,8 @@ class DialogueOwner::Impl {
                 return opaque_observe();
             }
             if (auto* error = std::get_if<m::Failure>(&observed->value)) {
+                log_model_failure(
+                    current.opaque_carrier_submit ? "compact_observe" : "compact_count", *error);
                 if (current.opaque_carrier_submit)
                     report.extent = error->extent;
                 report.failure = model_fault(std::move(*error));
@@ -3206,6 +3307,8 @@ class DialogueOwner::Impl {
                 phase == S::Saving);
     }
     static bool valid_text_input(DialogueInput const& input) {
+        if (input.observation_capture && input.source != DialogueSource::observation)
+            return false;
         if (input.source == DialogueSource::observation &&
             (input.transient || input.human_body || input.text.empty() || !input.handoffs.empty() ||
              input.turn != input.message))
@@ -3390,7 +3493,10 @@ class DialogueOwner::Impl {
                     ? h::IngressMessage{h::IngressParts{turn.input.message,
                                                         std::move(*turn.input.human_body)}}
                     : h::IngressMessage{h::IngressText{
-                          turn.input.message, std::move(turn.input.text), "{}",
+                          turn.input.message, std::move(turn.input.text),
+                          turn.input.observation_capture
+                              ? observation_metadata(turn.input.observation_capture).dump()
+                              : "{}",
                           observation ? "runtime_context_artifact" : "user_request"}};
             turn.input.human_body.reset();
             // A source timestamp marks a human contribution in the conversation
@@ -3458,6 +3564,8 @@ class DialogueOwner::Impl {
         });
         if (!opening.outcome)
             return fail_before_stream(history_fault(opening.outcome));
+        if (turn.input.observation_capture)
+            turn.captures.push_back(std::move(*turn.input.observation_capture));
         turn.record = true;
         turn.report.history_opened = true;
         turn.active = opening.token;
@@ -3637,6 +3745,26 @@ class DialogueOwner::Impl {
                                        scope, scope + ":answer", turn.input.timeout_ms, false,
                                        false, m::HumanGenerateKind::tool_transform));
     }
+    channel::ToolEcho tool_echo(DialogueToolRecorded receipt, std::string_view call_id,
+                                std::string_view tag, std::uint64_t round,
+                                std::uint64_t activity_id, std::string_view alias) const {
+        if (!on_owner() || !exact_completion(receipt.ticket, S::ToolBatch) ||
+            receipt.ticket.operation != DialogueOperation::record_tool)
+            return {channel::EchoCode::stale};
+        return memory_->read([&](ColdMemory const& memory) {
+            channel::ToolEcho value{channel::EchoCode::stale};
+            memory.records->visit_tool_result(
+                turn_->input.turn, turn_->active, receipt.position, call_id,
+                [&](ir::ToolResult const& result) {
+                    value = channel::capture_echo(result, tag, round);
+                    if (activity_id)
+                        value.activity = execution::activity_finish(
+                            activity_id, alias.empty() ? std::string_view(result.name) : alias,
+                            result);
+                });
+            return value;
+        });
+    }
     DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id,
                                     ir::AuthoredToolResult result, std::string timestamp,
                                     std::function<bool()> commit_delivery,
@@ -3732,18 +3860,41 @@ class DialogueOwner::Impl {
             return fault(DialogueCode::invalid);
         h::InterjectionAppend input{{}, round_settled, std::move(timestamp), turn_->input.turn};
         input.members.reserve(values.size());
+        std::optional<h::ContextAppend> observation;
         for (auto& value : values) {
             if (!valid_identity(value.message) || !ir::valid_utf8(value.text) ||
                 !ir::valid_utf8(value.timestamp))
                 return fault(DialogueCode::invalid);
-            input.members.emplace_back(
-                h::InterjectionMember{h::IngressText{std::move(value.message),
-                                                     std::move(value.text), "{}", "user_request"},
-                                      std::move(value.timestamp)});
+            if (value.observation) {
+                if (!round_settled || values.size() != 1 || value.text.empty())
+                    return fault(DialogueCode::invalid);
+                ir::Json payload = {{"role", "user"},
+                                    {"parts", ir::Json::array({{{"kind", "text"},
+                                                                {"text", std::move(value.text)}}})},
+                                    {"state", "complete"},
+                                    {"message_id", std::move(value.message)},
+                                    {"semantic_kind", "runtime_context_artifact"},
+                                    {"prompt_region", "active_history"},
+                                    {"metadata", observation_metadata(value.capture)},
+                                    {"replay", nullptr}};
+                observation.emplace(h::ContextAppend{h::ContextAppendKind::user,
+                                                     {{payload.dump()}},
+                                                     {},
+                                                     {},
+                                                     "null",
+                                                     std::move(value.timestamp)});
+            } else
+                input.members.emplace_back(h::InterjectionMember{
+                    h::IngressText{std::move(value.message), std::move(value.text), "{}",
+                                   "user_request"},
+                    std::move(value.timestamp)});
         }
         auto result = memory_->write([&](ColdMemory& memory) {
-            auto prepared =
-                memory.records->prepare_interjection(turn_->input.turn, std::move(input), false);
+            auto prepared = observation
+                                ? memory.records->prepare_context(turn_->input.turn,
+                                                                  std::move(*observation), false)
+                                : memory.records->prepare_interjection(turn_->input.turn,
+                                                                       std::move(input), false);
             if (prepared.outcome && prepared.changed) {
                 prepared.outcome = memory.records->publish(prepared.ticket);
                 if (!prepared.outcome) {
@@ -3757,6 +3908,8 @@ class DialogueOwner::Impl {
         if (!result.outcome)
             return history_fault(result.outcome);
         if (result.changed) {
+            if (observation && values.front().capture)
+                turn_->captures.push_back(std::move(*values.front().capture));
             turn_->active = result.token;
             turn_->clarified = true;
         }
@@ -4651,6 +4804,12 @@ std::optional<DialogueFault> DialogueOwner::publish_tool_result(
     bool commit, std::optional<h::ToolSuccessHint> hint, std::vector<h::ToolContextBody> contexts) {
     return impl_->publish_tool_result(ticket, std::move(id), std::move(result), std::move(stamp),
                                       commit, std::move(hint), std::move(contexts));
+}
+channel::ToolEcho DialogueOwner::tool_echo(DialogueToolRecorded receipt, std::string_view call_id,
+                                           std::string_view tag, std::uint64_t round,
+                                           std::uint64_t activity_id,
+                                           std::string_view alias) const {
+    return impl_->tool_echo(receipt, call_id, tag, round, activity_id, alias);
 }
 DialogueStep DialogueOwner::finish_tool_result(DialogueTicket ticket, bool committed) {
     return impl_->finish_tool_result(ticket, committed);

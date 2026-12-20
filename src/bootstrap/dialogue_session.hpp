@@ -58,7 +58,7 @@ struct HumanLogState {
     bool enabled;
 };
 // Only a normalized, trusted human input may enter this control path.
-enum class HumanImmediateControl { interrupt, status, side_question };
+enum class HumanImmediateControl { interrupt, status, side_question, panel };
 // Owning result of the committed human command registry's classification.
 // Only a human ingress may request this; model output has no such port.
 enum class HumanControlRoute {
@@ -78,6 +78,7 @@ struct HumanControlPlan {
     HumanControlRoute route;
     std::string text;
     std::optional<PluginCommandCall> plugin{};
+    bool public_panel = false;
 };
 [[nodiscard]] std::optional<HumanImmediateControl> immediate_control(HumanControlRoute) noexcept;
 [[nodiscard]] std::optional<HumanImmediateControl> human_immediate_candidate(std::string text);
@@ -381,6 +382,7 @@ class HumanDialogueSession final {
                                      ConfigurationPort&);
     [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
     [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
+    [[nodiscard]] HumanReply active_panel();
     [[nodiscard]] HumanControlPlan classify_control(std::string) const;
     [[nodiscard]] std::optional<channel::CommandMenu> command_menu();
     [[nodiscard]] HumanPanelSelection select_panel(HumanMenuChoice, std::uint64_t scope);

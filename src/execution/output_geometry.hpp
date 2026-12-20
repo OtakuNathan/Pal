@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace pal::native_v1::execution {
+inline constexpr std::size_t default_inline_chars = 5000;
 // Positions are Python/IR Unicode code-point counts, not UTF-8 byte offsets.
 // Only geometry crosses Portal; the original text remains with its owner.
 using Position = std::uint64_t;

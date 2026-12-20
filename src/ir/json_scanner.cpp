@@ -18,6 +18,13 @@
 #define PAL_JSON_X86_SIMD 0
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(__AARCH64EB__)
+#include <arm_neon.h>
+#define PAL_JSON_NEON 1
+#else
+#define PAL_JSON_NEON 0
+#endif
+
 namespace pal::native_v1::ir {
 namespace {
 // The grammar consumes a monotonic cursor. The classifiers differ only in
@@ -40,6 +47,65 @@ Masks classify_scalar(std::string_view bytes) noexcept {
     }
     return out;
 }
+#if PAL_JSON_X86_SIMD || PAL_JSON_NEON
+// Continuations are exactly the union of the next 1/2/3 positions after
+// each valid lead. Leave split scalars to Scanner::utf8 on the original
+// view. A suspect block must expose every high byte to that same check.
+constexpr std::uint64_t utf8_boundaries(std::uint64_t high, std::uint64_t lead, std::uint64_t three,
+                                        std::uint64_t four) noexcept {
+    const auto cont = high ^ lead;
+    // Unmatched initial continuations cannot be silently accepted. In a
+    // legal split the preceding scalar check advances past these bytes.
+    const auto initial = cont & ~(cont + 1);
+    const auto expected = (lead << 1) | (three << 2) | (four << 3);
+    if ((cont ^ initial) != expected)
+        return high;
+    return initial | (lead & (UINT64_MAX << 63)) | (three & (UINT64_MAX << 62)) |
+           (four & (UINT64_MAX << 61));
+}
+#endif
+#if PAL_JSON_NEON
+// Each comparison lane contributes its own power of two. Three pairwise
+// reductions pack 4 x 16 lanes into the cursor's existing 64-bit mask.
+template <class Match> inline std::uint64_t neon_bits(uint8x16x4_t data, Match match) noexcept {
+    constexpr uint8x16_t weights = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    auto bits = [&](uint8x16_t v) { return vandq_u8(match(v), weights); };
+    auto lo = vpaddq_u8(bits(data.val[0]), bits(data.val[1]));
+    auto hi = vpaddq_u8(bits(data.val[2]), bits(data.val[3]));
+    auto pairs = vpaddq_u8(lo, hi);
+    return vget_lane_u64(vreinterpret_u64_u8(vpadd_u8(vget_low_u8(pairs), vget_high_u8(pairs))), 0);
+}
+Masks classify_neon(std::string_view bytes) noexcept {
+    if (bytes.size() != 64)
+        return classify_scalar(bytes);
+    auto data = vld1q_u8_x4(reinterpret_cast<std::uint8_t const*>(bytes.data()));
+    auto reserved = neon_bits(data, [](uint8x16_t v) {
+        return vorrq_u8(vcltq_u8(v, vdupq_n_u8(0x20)),
+                        vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))));
+    });
+    auto spaces = neon_bits(data, [](uint8x16_t v) {
+        return vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8(32)), vceqq_u8(v, vdupq_n_u8(9))),
+                        vorrq_u8(vceqq_u8(v, vdupq_n_u8(10)), vceqq_u8(v, vdupq_n_u8(13))));
+    });
+    auto high = neon_bits(data, [](uint8x16_t v) { return vcgeq_u8(v, vdupq_n_u8(0x80)); });
+    if (high) {
+        auto lead = neon_bits(data, [](uint8x16_t v) { return vcgeq_u8(v, vdupq_n_u8(0xc0)); });
+        auto three = neon_bits(data, [](uint8x16_t v) { return vcgeq_u8(v, vdupq_n_u8(0xe0)); });
+        auto four = neon_bits(data, [](uint8x16_t v) { return vcgeq_u8(v, vdupq_n_u8(0xf0)); });
+        reserved |= utf8_boundaries(high, lead, three, four);
+        // Keep illegal leads and the four second-byte restricted leads as
+        // individual stops. The scalar grammar checks their original bytes.
+        reserved |= neon_bits(data, [](uint8x16_t v) {
+            auto illegal = vcltq_u8(vsubq_u8(v, vdupq_n_u8(0xc0)), vdupq_n_u8(2));
+            auto restricted =
+                vorrq_u8(vceqq_u8(v, vdupq_n_u8(0xe0)), vceqq_u8(v, vdupq_n_u8(0xed)));
+            return vorrq_u8(vorrq_u8(illegal, restricted),
+                            vorrq_u8(vceqq_u8(v, vdupq_n_u8(0xf0)), vcgeq_u8(v, vdupq_n_u8(0xf4))));
+        });
+    }
+    return {reserved, ~spaces};
+}
+#endif
 #if PAL_JSON_X86_SIMD
 __attribute__((target("avx2"))) Masks classify_avx2(std::string_view bytes) noexcept {
     // No read past the admitted view, including a frame at a page boundary.
@@ -69,19 +135,41 @@ __attribute__((target("avx2"))) Masks classify_avx2(std::string_view bytes) noex
     }
     return out;
 }
+__attribute__((target("avx512f,avx512bw"))) inline std::uint64_t
+utf8_stops(__m512i v, std::uint64_t high) noexcept {
+    const std::uint64_t lead = _mm512_cmpge_epu8_mask(v, _mm512_set1_epi8(char(0xc0)));
+    const std::uint64_t three = _mm512_cmpge_epu8_mask(v, _mm512_set1_epi8(char(0xe0)));
+    const std::uint64_t four = _mm512_cmpge_epu8_mask(v, _mm512_set1_epi8(char(0xf0)));
+    const auto bad_lead = (lead & _mm512_cmplt_epu8_mask(v, _mm512_set1_epi8(char(0xc2)))) |
+                          _mm512_cmpgt_epu8_mask(v, _mm512_set1_epi8(char(0xf4)));
+    // E0/ED prevent overlong encodings and surrogates. F0/F4 bound
+    // four-byte scalars to U+10000..U+10FFFF.
+    const std::uint64_t e0 = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(char(0xe0)));
+    const std::uint64_t ed = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(char(0xed)));
+    const std::uint64_t f0 = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(char(0xf0)));
+    const std::uint64_t f4 = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(char(0xf4)));
+    const std::uint64_t low_a0 = _mm512_cmplt_epu8_mask(v, _mm512_set1_epi8(char(0xa0)));
+    const std::uint64_t low_90 = _mm512_cmplt_epu8_mask(v, _mm512_set1_epi8(char(0x90)));
+    if (bad_lead | ((e0 << 1) & low_a0) | ((ed << 1) & ~low_a0) | ((f0 << 1) & low_90) |
+        ((f4 << 1) & ~low_90))
+        return high;
+    return utf8_boundaries(high, lead, three, four);
+}
 __attribute__((target("avx512f,avx512bw"))) Masks classify_avx512(std::string_view bytes) noexcept {
     const auto valid =
         bytes.size() == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << bytes.size()) - 1;
     // Masked tail loads need no extra padding or speculative page read.
     auto v = bytes.size() == 64 ? _mm512_loadu_si512(bytes.data())
                                 : _mm512_maskz_loadu_epi8(valid, bytes.data());
-    auto reserved = _mm512_cmplt_epi8_mask(v, _mm512_set1_epi8(0x20)) |
+    auto reserved = _mm512_cmplt_epu8_mask(v, _mm512_set1_epi8(0x20)) |
                     _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"')) |
                     _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
     auto spaces = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) |
                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')) |
                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')) |
                   _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+    if (auto high = _mm512_movepi8_mask(v))
+        reserved |= utf8_stops(v, high);
     return {reserved & valid, ~spaces & valid};
 }
 #endif
@@ -547,6 +635,8 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
 };
 }
 bool json_scan_available(JsonScanMode mode) noexcept {
+    if (mode == JsonScanMode::neon)
+        return PAL_JSON_NEON;
 #if PAL_JSON_X86_SIMD
     if (mode == JsonScanMode::avx2)
         return __builtin_cpu_supports("avx2");
@@ -567,9 +657,10 @@ Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode)
         return Error{ErrorKind::syntax, "raw NUL in JSON input"};
     if (mode == JsonScanMode::automatic) {
         static const auto vector_mode =
-            json_scan_available(JsonScanMode::avx512) ? JsonScanMode::avx512
-            : json_scan_available(JsonScanMode::avx2) ? JsonScanMode::avx2
-                                                      : JsonScanMode::scalar;
+            json_scan_available(JsonScanMode::neon)     ? JsonScanMode::neon
+            : json_scan_available(JsonScanMode::avx512) ? JsonScanMode::avx512
+            : json_scan_available(JsonScanMode::avx2)   ? JsonScanMode::avx2
+                                                        : JsonScanMode::scalar;
         mode = input.size() < 64 ? JsonScanMode::scalar : vector_mode;
     }
     if (!json_scan_available(mode))
@@ -579,6 +670,10 @@ Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode)
         return Scanner<DirectCursor>(input, lease::access::make_rw(sink)).run();
     case JsonScanMode::scalar_batch:
         return Scanner<BatchCursor<classify_scalar>>(input, lease::access::make_rw(sink)).run();
+#if PAL_JSON_NEON
+    case JsonScanMode::neon:
+        return Scanner<BatchCursor<classify_neon>>(input, lease::access::make_rw(sink)).run();
+#endif
 #if PAL_JSON_X86_SIMD
     case JsonScanMode::avx2:
         return Scanner<BatchCursor<classify_avx2>>(input, lease::access::make_rw(sink)).run();

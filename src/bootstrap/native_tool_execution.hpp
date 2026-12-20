@@ -1,4 +1,5 @@
 #pragma once
+#include "../execution/output_geometry.hpp"
 #include "plugin_change.hpp"
 #include "plugin_membership.hpp"
 #include <pal_native/replay_policy_values.hpp>
@@ -85,7 +86,7 @@ struct NativeToolHostOptions {
     std::vector<NativeToolSpec> native_tools;
     std::unique_ptr<ToolFacet> facet{};
     bool expose_discovery_builtins = false;
-    std::size_t max_inline_chars = 65536;
+    std::size_t max_inline_chars = execution::default_inline_chars;
     std::string snapshot_root;
     bool expose_snapshot_reader = false;
     std::vector<std::string> installed_tool_plugins{};

@@ -877,7 +877,6 @@ workspace_policy: {}
                 "op_exec_shell": {
                     "use_when": "Role-local shell use text.",
                     "do_not_use_when": "Role-local shell prohibition.",
-                    "failure_next_steps": "Role-local recovery.",
                 }
             },
         )
@@ -1605,7 +1604,6 @@ workspace_policy: {}
                     purpose="generic web description",
                     use_when="generic web description",
                     do_not_use_when="Do not use for local-only research.",
-                    failure_next_steps="Correct input or inspect the returned failure.",
                 ),
                 execution=DIRECT_EXTERNAL_READ,
                 handler=lambda _value: CapabilityResult(status=RuntimeStatus.OK, text="ok", llm_text="ok"),
@@ -1626,8 +1624,6 @@ workspace_policy: {}
         self.assertIn("Purpose: generic web description", spec["description"])
         self.assertIn(f"Use when: {override['use_when']}", spec["description"])
         self.assertIn(f"Do not use when: {override['do_not_use_when']}", spec["description"])
-        # The declared fallback stays on the guidance contract (result-side
-        # recovery on real failures); it is not standing description text.
         self.assertNotIn("Failure next steps:", spec["description"])
 
     def test_role_workspace_provisioning_never_injects_capabilities(self) -> None:

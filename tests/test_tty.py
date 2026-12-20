@@ -303,6 +303,22 @@ class SocketSessionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TtyReplTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_display_keeps_status_rows_and_never_guesses_from_json(self) -> None:
+        raw = '{"event":"status","active_turns":0}'
+        repl, _, console = _build_repl([
+            {"type": "text_delta", "request_id": "s", "text": raw,
+             "text_display": "**Pal status**\n\n> **State**: idle\n> **Active turns**: 0"},
+            {"type": "done", "request_id": "s", "finish_reason": "stop"},
+            {"type": "text_delta", "request_id": "m", "text": raw},
+            {"type": "llm_done", "request_id": "m", "finish_reason": "stop"},
+        ], ["/status", "show JSON", "/exit"], ids=["s", "m"])
+        await repl.run()
+        text = console.file.getvalue()
+        self.assertEqual(text.count("Pal status"), 1)
+        self.assertNotIn("**", text)
+        self.assertRegex(text, r"State: idle *\n[^\n]*Active turns: 0")
+        self.assertEqual(text.count(raw), 1)
+
     async def test_navigation_interaction_is_erased_after_selection(self) -> None:
         repl, _writer, _console_value = _build_repl([], [], ids=[])
 
@@ -436,6 +452,45 @@ class TtyReplTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("HTTP 400", rendered)
         self.assertNotIn("machine detail", rendered)
         self.assertIn("legacy failure", rendered)
+        self.assertTrue(writer.closed)
+
+    async def test_echo_is_literal_and_does_not_end_the_round(self) -> None:
+        repl, writer, console = _build_repl([
+            {"type": "tool_echo", "request_id": "r1", "round": 1, "tag": "checklist",
+             "payload": {"action": "upsert", "active": True, "done": 0, "total": 1, "first": 0,
+                         "steps": [{"step": "[red]literal[/red]\x1b[2J", "status": "pending"}]}},
+            {"type": "text_delta", "request_id": "r1", "text": "final"},
+            {"type": "done", "request_id": "r1", "finish_reason": "stop"},
+        ], ["hello", "/exit"], ids=["r1"])
+        await repl.run()
+        rendered = console.file.getvalue()
+        self.assertIn("Checklist progress 0/1", rendered)
+        self.assertIn("[red]literal[/red]", rendered)
+        self.assertNotIn("\x1b[2J", rendered)
+        self.assertIn("final", rendered)
+        self.assertTrue(writer.closed)
+
+    async def test_tool_display_uses_tty_override_and_keeps_shell_quiet(self) -> None:
+        frame = {"type": "tool_echo", "request_id": "r1", "round": 1, "tag": "", "payload": {},
+                 "elapsed_ms": 17, "ok": True}
+        repl, writer, console = _build_repl([
+            {"type": "op_tool_call", "request_id": "r1", "op_tool_call": {"name": "run_shell"}},
+            {"type": "op_tool_call", "request_id": "r1",
+             "op_tool_call": {"name": "call_tool", "args": {"alias": "run_shell"}}},
+            dict(frame, tool_name="run_shell", ok=False, payload={"text": "private output"}),
+            dict(frame, tool_name="read_file"),
+            dict(frame, tool_name="man_tool"),
+            {"type": "text_delta", "request_id": "r1", "text": "final"},
+            {"type": "done", "request_id": "r1", "finish_reason": "stop"},
+        ], ["hello", "/exit"], ids=["r1"])
+        await repl.run()
+        text = console.file.getvalue()
+        self.assertIn("[read_file] File read · 17 ms", text)
+        self.assertIn("[tool] man_tool · ok · 17 ms", text)
+        self.assertNotIn("run_shell", text)
+        self.assertNotIn("call_tool", text)
+        self.assertNotIn("private output", text)
+        self.assertIn("final", text)
         self.assertTrue(writer.closed)
 
     async def test_reasoning_tools_and_errors_have_separate_rendering(self) -> None:

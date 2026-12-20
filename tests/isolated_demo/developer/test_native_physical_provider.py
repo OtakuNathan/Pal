@@ -358,6 +358,10 @@ def test_physical_route_token_rejects_stale_duplicate_request():
             envelope.response_handle.reply_target["request"] = "changed after admission"
             _, request, first, _ = queue.take_input()
             assert queue.route_snapshot(request, first) == '{"request":"repeat"}'
+            borrowed = queue.echo_target(first)
+            assert borrowed.reply_target == {"request": "repeat"}
+            borrowed.reply_target.clear()
+            assert queue.echo_target(first).reply_target == {"request": "repeat"}
             frame = (("text", "answer"),)
             assert queue.submit((1, request, first, frame, 7, "terminal")) == 0
             # A physical queue may receive a delayed already-enqueued value. It
@@ -373,6 +377,7 @@ def test_physical_route_token_rejects_stale_duplicate_request():
             assert queue.offer(_envelope("endpoint", "repeat"), "actor", "new text")
             _, _, second, _ = queue.take_input()
             assert second > first
+            assert queue.echo_target(first) is None and queue.echo_target(second) is not None
             assert queue.route_snapshot(request, first) is None
             assert queue.submit((3, request, first, frame, 7, "terminal")) == -1
             assert await queue.render_one(render)

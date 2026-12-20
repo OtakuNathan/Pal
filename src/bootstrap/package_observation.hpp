@@ -15,11 +15,14 @@ inline std::variant<Query, ObservationRejected> parse(ir::Json arguments) {
         return ObservationRejected{"invalid_arguments", "Expected package status arguments."};
     for (auto const& [key, value] : arguments.items())
         if (key != "job_id" && key != "wait_ms")
-            return ObservationRejected{"invalid_arguments", "Unexpected package status argument."};
+            return ObservationRejected{"invalid_arguments",
+                                       "unexpected argument; accepted fields: job_id, wait_ms"};
     pkg::Jobs jobs;
     if (auto id = arguments.find("job_id"); id != arguments.end() && !id->is_null()) {
         if (!id->is_string() || !pkg::job_id(id->get_ref<std::string const&>()))
-            return ObservationRejected{"invalid_arguments", "Invalid job id"};
+            return ObservationRejected{
+                "invalid_arguments",
+                "job_id must be a 32-character lowercase hexadecimal ID from a package job receipt, or null"};
         jobs.id = id->get<std::string>();
     }
     if (auto wait = arguments.find("wait_ms"); wait != arguments.end()) {

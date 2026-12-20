@@ -62,7 +62,6 @@ def _guidance(**overrides) -> ToolGuidance:
         purpose="Echo a value for result-guidance tests.",
         use_when="running result-guidance tests",
         do_not_use_when="outside result-guidance tests",
-        failure_next_steps="inspect the failing test",
         next_tool_hints=(
             NextToolHint(name="search_tools", use_when="the right capability is unknown."),
         ),
@@ -85,23 +84,14 @@ def _echo_semantics() -> ToolExecutionSemantics:
 class TestDescriptorLayering:
     """A-group: static relations stay, failure handbooks leave descriptions."""
 
-    def test_failure_next_steps_is_required_and_non_empty(self):
-        for field_name in ("purpose", "use_when", "do_not_use_when", "failure_next_steps"):
-            fields = {
-                "purpose": "p",
-                "use_when": "u",
-                "do_not_use_when": "n",
-                "failure_next_steps": "inspect the failing test",
-                field_name: " ",
-            }
-            with pytest.raises(ValueError, match=field_name):
-                ToolGuidance(**fields)
+    def test_failure_guidance_is_not_a_registration_field(self):
         fields = {"purpose": "p", "use_when": "u", "do_not_use_when": "n"}
-        with pytest.raises(ValueError, match="failure_next_steps"):
-            ToolGuidance(**fields)
-        with pytest.raises(ValueError, match="failure_next_steps"):
-            ToolGuidance(**fields, failure_next_steps="")
-        assert _guidance().failure_next_steps == "inspect the failing test"
+        ToolGuidance(**fields)
+        for field_name in fields:
+            with pytest.raises(ValueError, match=field_name):
+                ToolGuidance(**{**fields, field_name: " "})
+        with pytest.raises(ValueError, match="extra_forbidden"):
+            ToolGuidance(**fields, failure_next_steps="obsolete")
 
     def test_description_keeps_static_relations_and_drops_failure_handbook(self):
         description = compile_tool_description(
@@ -201,7 +191,7 @@ class TestFailurePickBest:
         finally:
             runtime.shutdown()
 
-    def test_handler_recovery_wins_over_declared_fallback(self, tmp_path):
+    def test_handler_recovery_is_preserved(self, tmp_path):
         def handler(_call):
             raise ToolExecutionError(
                 "handler blew up",
@@ -226,7 +216,7 @@ class TestFailurePickBest:
         finally:
             runtime.shutdown()
 
-    def test_declared_fallback_used_once_when_handler_silent(self, tmp_path):
+    def test_recovery_is_inline_once_when_handler_silent(self, tmp_path):
         def handler(_call):
             raise RuntimeError("plain failure")
 
@@ -234,28 +224,26 @@ class TestFailurePickBest:
         try:
             result = self._invoke(runtime)
             assert result.kind == "failed"
-            assert result.recovery_hint == "inspect the failing test"
-            # The recovery text renders once, through the single metadata
-            # channel — never concatenated into the body.
+            assert result.recovery_hint
             rendered = ExecutionRuntime._render_invocation_for_llm(result)
-            assert rendered.count("inspect the failing test") == 1
+            assert rendered.count(result.recovery_hint) == 1 and '"recovery":' not in rendered
             assert result.affordances == []
             assert "recall_memory" not in rendered
         finally:
             runtime.shutdown()
 
-    def test_no_fallback_yields_facts_only(self, tmp_path):
+    def test_failure_without_action_preserves_effect(self, tmp_path):
         def handler(_call):
             raise RuntimeError("plain failure")
 
         runtime = self._runtime(
             tmp_path, handler,
-            guidance=_guidance().model_copy(update={"failure_next_steps": ""}),
+            guidance=_guidance(),
         )
         try:
             result = self._invoke(runtime)
             assert result.kind == "failed"
-            assert result.recovery_hint == ""
+            assert result.recovery_hint
             assert result.affordances == []
             assert "recall_memory" not in result.llm_text
             assert "plain failure" in result.llm_text
@@ -497,25 +485,22 @@ class TestResolveFailureGuidance:
         hint, affordances = resolve_failure_guidance(
             handler_recovery_hint="handler hint",
             handler_affordances=[ToolAffordance(tool="t", arguments={}, reason="r")],
-            declared_failure_next_steps="declared fallback",
         )
         assert hint == "handler hint"
         assert len(affordances) == 1
 
-    def test_declared_fallback_fills_empty_hint(self):
+    def test_no_static_guidance_for_empty_hint(self):
         hint, affordances = resolve_failure_guidance(
             handler_recovery_hint="",
             handler_affordances=[],
-            declared_failure_next_steps="declared fallback",
         )
-        assert hint == "declared fallback"
+        assert hint == ""
         assert affordances == []
 
-    def test_handler_affordances_suppress_declared_fallback(self):
+    def test_handler_affordances_survive_without_prose(self):
         hint, affordances = resolve_failure_guidance(
             handler_recovery_hint="",
             handler_affordances=[ToolAffordance(tool="t", arguments={}, reason="specific action")],
-            declared_failure_next_steps="declared fallback",
         )
         assert hint == ""
         assert len(affordances) == 1
@@ -524,7 +509,6 @@ class TestResolveFailureGuidance:
         hint, affordances = resolve_failure_guidance(
             handler_recovery_hint="",
             handler_affordances=[],
-            declared_failure_next_steps="",
         )
         assert hint == ""
         assert affordances == []
@@ -567,10 +551,9 @@ class TestGuidanceFailureDegrades:
             assert result.retry == RetryDirective.SAFE
             assert "business boom" in result.llm_text
             assert result.details == {"trace": "kept"}
-            # Omit unvalidated actions, but retain authored recovery and the
-            # reason this additional delivery step failed.
+            # Never offer an unvalidated action after suggestion processing fails.
             assert result.affordances == []
-            assert result.recovery_hint == "inspect the failing test"
+            assert result.recovery_hint
             assert "guidance helper exploded" in result.llm_text
         finally:
             runtime.shutdown()
@@ -634,7 +617,6 @@ class TestScopedRoleFiltering:
                     purpose="probe",
                     use_when="scoped filter tests",
                     do_not_use_when="outside scoped filter tests",
-                    failure_next_steps="Inspect the failure before retrying.",
                     next_tool_hints=(
                         NextToolHint(name="diagnose_lsp_server", use_when="diagnosis is needed."),
                     ),

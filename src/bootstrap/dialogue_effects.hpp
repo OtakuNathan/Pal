@@ -87,6 +87,7 @@ struct ObservationOpening {
     std::string binding, text;
     channel::UserRoute route;
     channel::TaskDestinations destinations{};
+    std::optional<ir::SnapshotRef> capture{};
 };
 class DialogueTextSink {
   public:
@@ -99,6 +100,10 @@ class DialogueTextSink {
     }
     virtual void interject(std::string_view, std::string_view, InterjectionAccess) noexcept {}
     virtual void preview(DialogueTextDelivery) noexcept {}
+    virtual bool tool_activity(std::string_view, std::string_view) const noexcept {
+        return false;
+    }
+    virtual void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept {}
     [[nodiscard]] virtual bool finish_tool_message(DialogueTextDelivery) noexcept {
         return false;
     }

@@ -25,7 +25,10 @@ def test_dreaming_tool_current_grant_and_configuration(plugin_inspector):
         assert record(invoke) == status
         assert record(invoke, operation="report", run_id="missing") == missing
         assert record(invoke, operation="config", dry_run=True, run_id="/reset") == config
-        assert record(invoke, operation="resume", run_id="missing") == {"status": "not_found", "run_id": "missing"}
+        refused = invoke(NAME, operation="resume", run_id="missing")
+        assert "run_not_found" in refused and "not_started" in refused and "correct_input" in refused
+        assert 'manage_memory_dreaming(operation="status")' in refused
+        assert refused.count("Tool result metadata:") == 1
         for args in ({"operation": "scheduled"}, {"dry_run": 1}, {"preview_id": "escape"},
                      {"operation": "configure"}, {"operation": "/reset"}, {"run_id": 123}, {"slot": 1}):
             assert "invalid_arguments" in invoke(NAME, **args)

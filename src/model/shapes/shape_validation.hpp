@@ -1,7 +1,7 @@
 #pragma once
 #include "model_failure.hpp"
-#include <set>
 #include <limits>
+#include <set>
 namespace pal::native_v1::model::shapes {
 inline bool blank(std::string_view s) {
     return s.find_first_not_of(" \t\r\n\v\f") == s.npos;
@@ -86,12 +86,124 @@ struct SemanticFeatures {
     bool tools = false, reasoning = false, effort_updates = false, instructions = false,
          reasoning_context = false, scoped_instructions = false, vision = false;
 };
+// Refusal diagnostics can reach channels as well as the journal. Describe
+// the offending block structurally; never sample authored or replayed text.
+inline std::string_view role_label(ir::Role role) noexcept {
+    switch (role) {
+    case ir::Role::system:
+        return "system";
+    case ir::Role::developer:
+        return "developer";
+    case ir::Role::user:
+        return "user";
+    case ir::Role::assistant:
+        return "assistant";
+    case ir::Role::tool:
+        return "tool";
+    }
+    return "invalid";
+}
+inline std::string_view state_label(ir::State state) noexcept {
+    switch (state) {
+    case ir::State::in_progress:
+        return "in_progress";
+    case ir::State::complete:
+        return "complete";
+    case ir::State::incomplete:
+        return "incomplete";
+    }
+    return "invalid";
+}
+inline std::string_view scope_label(ir::Scope scope) noexcept {
+    switch (scope) {
+    case ir::Scope::persistent:
+        return "persistent";
+    case ir::Scope::next_user_message:
+        return "next_user_message";
+    }
+    return "invalid";
+}
+inline std::string_view region_label(ir::Region region) noexcept {
+    switch (region) {
+    case ir::Region::unspecified:
+        return "unspecified";
+    case ir::Region::stable_system:
+        return "stable_system";
+    case ir::Region::settled_history:
+        return "settled_history";
+    case ir::Region::active_input:
+        return "active_input";
+    case ir::Region::active_history:
+        return "active_history";
+    case ir::Region::active_dynamic:
+        return "active_dynamic";
+    }
+    return "invalid";
+}
+inline std::string_view thinking_label(ir::Thinking value) noexcept {
+    switch (value) {
+    case ir::Thinking::off:
+        return "off";
+    case ir::Thinking::minimal:
+        return "minimal";
+    case ir::Thinking::low:
+        return "low";
+    case ir::Thinking::medium:
+        return "medium";
+    case ir::Thinking::high:
+        return "high";
+    case ir::Thinking::xhigh:
+        return "xhigh";
+    case ir::Thinking::max:
+        return "max";
+    }
+    return "invalid";
+}
+inline std::string_view part_label(ir::Part const& part) noexcept {
+    if (std::holds_alternative<ir::Text>(part))
+        return "text";
+    if (std::holds_alternative<ir::Image>(part))
+        return "image";
+    if (std::holds_alternative<ir::ArtifactRef>(part))
+        return "artifact";
+    if (std::holds_alternative<ir::Reasoning>(part))
+        return "reasoning";
+    if (std::holds_alternative<ir::ToolCall>(part))
+        return "tool_call";
+    if (std::holds_alternative<ir::ToolResult>(part))
+        return "tool_result";
+    return "unknown";
+}
+inline std::string part_shape(ir::Part const& part) {
+    if (auto* text = std::get_if<ir::Text>(&part))
+        return " text_bytes=" + std::to_string(text->text.size());
+    if (auto* image = std::get_if<ir::Image>(&part))
+        return " source_bytes=" + std::to_string(image->source.size());
+    if (auto* call = std::get_if<ir::ToolCall>(&part))
+        return " arguments_type=" + std::string(call->arguments.type_name());
+    if (auto* result = std::get_if<ir::ToolResult>(&part))
+        return " content_bytes=" + std::to_string(result->content.size());
+    return {};
+}
+inline std::string message_site(std::size_t index, ir::MessageView const& message) {
+    return "message[" + std::to_string(index) + "] role=" + std::string(role_label(message.role));
+}
+inline std::string message_shape(ir::MessageView const& message) {
+    return "part_count=" + std::to_string(message.parts.size());
+}
+inline std::string part_site(std::size_t message_index, ir::MessageView const& message,
+                             std::size_t part_index) {
+    auto const& part = message.parts[part_index];
+    return message_site(message_index, message) + " part[" + std::to_string(part_index) +
+           "] kind=" + std::string(part_label(part)) + part_shape(part);
+}
 inline std::optional<Failure> validate_messages(EndpointConfig const& config,
                                                 ir::MessageRange messages,
                                                 SemanticFeatures features) {
     auto vision_option = config.model_options.find("vision");
     bool vision =
         features.vision && vision_option != config.model_options.end() && *vision_option == true;
+    std::size_t message_index = 0;
     for (auto const& m : messages) {
         switch (m.role) {
         case ir::Role::system:
@@ -101,17 +213,31 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config,
         case ir::Role::tool:
             break;
         default:
-            return invalid_shape_request("invalid message role");
+            return invalid_shape_request("invalid message role: " + message_site(message_index, m) +
+                                         " " + message_shape(m));
         }
         bool scoped = m.instruction_scope == ir::Scope::next_user_message &&
                       features.scoped_instructions &&
                       (m.role == ir::Role::system || m.role == ir::Role::developer);
-        if ((m.role == ir::Role::tool && !features.tools) || m.state != ir::State::complete ||
-            (m.instruction_scope != ir::Scope::persistent && !scoped))
+        if (m.role == ir::Role::tool && !features.tools)
+            return failure(
+                FailureKind::unsupported, Extent::not_submitted,
+                "native converter message feature not yet implemented: role=tool unsupported: " +
+                    message_site(message_index, m) + " " + message_shape(m));
+        if (m.state != ir::State::complete)
             return failure(FailureKind::unsupported, Extent::not_submitted,
-                           "native converter message feature not yet implemented");
+                           "native converter message feature not yet implemented: state=" +
+                               std::string(state_label(m.state)) +
+                               " requires complete: " + message_site(message_index, m));
+        if (m.instruction_scope != ir::Scope::persistent && !scoped)
+            return failure(
+                FailureKind::unsupported, Extent::not_submitted,
+                "native converter message feature not yet implemented: instruction_scope=" +
+                    std::string(scope_label(m.instruction_scope)) + ": " +
+                    message_site(message_index, m));
         if (m.has_invalid_context_identity())
-            return invalid_shape_request("invalid authored context identity");
+            return invalid_shape_request("invalid authored context identity: " +
+                                         message_site(message_index, m) + " " + message_shape(m));
         // Only the typed recovery control can change the provider grammar.
         // Owner annotations are not converter admission criteria.
         if (m.recovery_replay() != ir::RecoveryReplay::none) {
@@ -124,44 +250,65 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config,
                 }) ||
                 m.prompt_region == ir::Region::stable_system ||
                 m.prompt_region == ir::Region::settled_history)
-                return invalid_shape_request("invalid private recovery replay");
+                return invalid_shape_request(
+                    "invalid private recovery replay: " + message_site(message_index, m) +
+                    " region=" + std::string(region_label(m.prompt_region)) + " " +
+                    message_shape(m));
         }
         if (m.has_effort_update() &&
             (!features.effort_updates || m.role != ir::Role::user || m.malformed_effort_update()))
             return failure(FailureKind::unsupported, Extent::not_submitted,
-                           "native converter effort update not supported");
+                           "native converter effort update not supported: " +
+                               message_site(message_index, m) + " " + message_shape(m));
         if (m.replay &&
             (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) {
                 return replay_identity(replay, config);
             })))
             return failure(FailureKind::unsupported, Extent::not_submitted,
-                           "native converter replay lineage not supported");
+                           "native converter replay lineage not supported: " +
+                               message_site(message_index, m) + " " + message_shape(m));
         std::set<std::string_view> calls;
-        for (auto const& part : m.parts) {
+        for (std::size_t part_index = 0; part_index < m.parts.size(); ++part_index) {
+            auto const& part = m.parts[part_index];
+            auto site = [&] { return part_site(message_index, m, part_index); };
             if (std::holds_alternative<ir::Text>(part) && m.role != ir::Role::tool)
                 continue;
             if (auto* image = std::get_if<ir::Image>(&part)) {
                 if (m.role != ir::Role::user)
-                    return invalid_shape_request("image input requires a user message");
+                    return invalid_shape_request("image input requires a user message: " + site());
                 if (!vision)
                     return failure(FailureKind::unsupported, Extent::not_submitted,
-                                   "selected endpoint does not support image input");
+                                   "selected endpoint does not support image input: " + site());
                 if (blank(image->source))
-                    return invalid_shape_request("empty image source");
+                    return invalid_shape_request("empty image source: " + site());
                 continue;
             }
             if (features.tools && m.role == ir::Role::assistant)
                 if (auto* call = std::get_if<ir::ToolCall>(&part)) {
-                    if (blank(call->call_id) || blank(call->name) || !call->arguments.is_object() ||
-                        !calls.insert(call->call_id).second)
-                        return invalid_shape_request("invalid tool history");
+                    if (blank(call->call_id))
+                        return invalid_shape_request("invalid tool history: empty call_id: " +
+                                                     site());
+                    if (blank(call->name))
+                        return invalid_shape_request("invalid tool history: empty name: " + site());
+                    if (!call->arguments.is_object())
+                        return invalid_shape_request(
+                            "invalid tool history: arguments is not an object: " + site());
+                    if (!calls.insert(call->call_id).second)
+                        return invalid_shape_request("invalid tool history: duplicate call_id: " +
+                                                     site());
                     continue;
                 }
             if (features.tools && m.role == ir::Role::tool)
                 if (auto* result = std::get_if<ir::ToolResult>(&part)) {
-                    if (blank(result->call_id) || blank(result->name) ||
-                        !calls.insert(result->call_id).second)
-                        return invalid_shape_request("invalid result history");
+                    if (blank(result->call_id))
+                        return invalid_shape_request("invalid result history: empty call_id: " +
+                                                     site());
+                    if (blank(result->name))
+                        return invalid_shape_request("invalid result history: empty name: " +
+                                                     site());
+                    if (!calls.insert(result->call_id).second)
+                        return invalid_shape_request("invalid result history: duplicate call_id: " +
+                                                     site());
                     continue;
                 }
             if (features.reasoning && m.role == ir::Role::assistant &&
@@ -170,8 +317,9 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config,
                 std::holds_alternative<ir::Reasoning>(part))
                 continue;
             return failure(FailureKind::unsupported, Extent::not_submitted,
-                           "native converter part feature not yet implemented");
+                           "native converter part feature not yet implemented: " + site());
         }
+        ++message_index;
     }
     return {};
 }
@@ -182,23 +330,52 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config,
         return invalid_shape_request("missing model request");
     auto const& r = *request;
     auto const& p = r.policy;
-    if (!r.messages || !p.max_output_tokens)
-        return invalid_shape_request("invalid prompt");
-    if ((!features.tools && !ir::tool_definitions(r.tools).empty()) ||
-        (!features.instructions && !r.request_instructions.empty()) ||
-        (!features.reasoning && p.thinking_level && *p.thinking_level != ir::Thinking::off) ||
-        (!features.reasoning && p.thinking_budget_tokens) ||
-        (!features.reasoning_context && p.reasoning_context) ||
-        p.thinking_selection != ir::ThinkingSelection::configured ||
-        (p.tool_choice != "auto" && p.tool_choice != "omit" &&
-         (!features.tools || (p.tool_choice != "required" && p.tool_choice != "none"))))
-        return failure(FailureKind::unsupported, Extent::not_submitted,
-                       "native converter feature not yet implemented");
-    if (ir::tool_definitions(r.tools).empty() && p.tool_choice == "required")
-        return failure(FailureKind::unsupported, Extent::not_submitted,
-                       "required tool choice without definitions");
+    if (!r.messages)
+        return invalid_shape_request("invalid prompt: request.messages missing");
+    if (!p.max_output_tokens)
+        return invalid_shape_request("invalid prompt: request.policy.max_output_tokens is unset");
+    auto const tools = ir::tool_definitions(r.tools);
+    if (!features.tools && !tools.empty())
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.tools unsupported (count=" +
+                std::to_string(tools.size()) + ")");
+    if (!features.instructions && !r.request_instructions.empty())
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.request_instructions unsupported (length=" +
+                std::to_string(r.request_instructions.size()) + ")");
+    if (!features.reasoning && p.thinking_level && *p.thinking_level != ir::Thinking::off)
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.policy.thinking_level=\"" +
+                std::string(thinking_label(*p.thinking_level)) + "\" unsupported");
+    if (!features.reasoning && p.thinking_budget_tokens)
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.policy.thinking_budget_tokens=" +
+                std::to_string(*p.thinking_budget_tokens) + " unsupported");
+    if (!features.reasoning_context && p.reasoning_context)
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.policy.reasoning_context unsupported");
+    if (p.thinking_selection != ir::ThinkingSelection::configured)
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.policy.thinking_selection unsupported");
+    if (p.tool_choice != "auto" && p.tool_choice != "omit" &&
+        (!features.tools || (p.tool_choice != "required" && p.tool_choice != "none")))
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "native converter feature not yet implemented: request.policy.tool_choice unsupported (length=" +
+                std::to_string(p.tool_choice.size()) + ")");
+    if (tools.empty() && p.tool_choice == "required")
+        return failure(
+            FailureKind::unsupported, Extent::not_submitted,
+            "required tool choice without definitions: request.policy.tool_choice=\"required\"");
     if (r.tools && !r.tools->unique_names)
-        return invalid_shape_request("invalid tool definition");
+        return invalid_shape_request(
+            "invalid tool definition: request.tools contains duplicate names");
     return validate_messages(config, r.messages, features);
 }
 using JsonRead = lease::access::shared_access<ir::Json const>;

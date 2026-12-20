@@ -72,7 +72,7 @@ def build_flow_catalog():
             from pal.emotion.runtime import emotion_contract
             model, _ = emotion_contract()
             records[alias].update(input_contract=compact_input_contract(model.model_json_schema()),
-                                  invocation_mode='direct', failure_next_steps=declaration.guidance.failure_next_steps)
+                                  invocation_mode='direct')
             continue
         if declaration.generated_spec_key:
             from pal.bunshin.scoped_execution import _WORKSPACE_TOOL_SPECS
@@ -80,7 +80,6 @@ def build_flow_catalog():
             records[alias].update(
                 input_contract=compact_input_contract(spec['InputModel'].model_json_schema()),
                 invocation_mode='direct',
-                failure_next_steps=declaration.guidance.failure_next_steps,
             )
             continue
         path = ROOT/declaration.source
@@ -111,8 +110,7 @@ def build_flow_catalog():
             mode = 'indirect'  # capability_compiler._default_execution.
         else:
             raise ValueError(f'Missing authored execution semantics: {alias}')
-        records[alias].update(input_contract=schema,invocation_mode=mode,
-            failure_next_steps=declaration.guidance.failure_next_steps)
+        records[alias].update(input_contract=schema, invocation_mode=mode)
     generations = {}
     for group in ('resident_union','role_union'):
         selected = {c['alias']:records[c['alias']] for c in cases if c['group']==group}
@@ -133,7 +131,7 @@ def build_flow_catalog():
 
 def tool_contract(record):
     return {key:value for key,value in record.items() if key in {
-        'alias','domain','purpose','use_when','do_not_use_when','failure_next_steps',
+        'alias','domain','purpose','use_when','do_not_use_when',
         'invocation_mode','input_contract','module_id','namespace','family'}}
 
 

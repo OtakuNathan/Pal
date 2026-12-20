@@ -8,6 +8,14 @@ from uuid import uuid4
 from pal.foundation import utc_now
 
 
+class WorkflowRequestRejected(ValueError):
+    """Public reason for a rejected request before the requested write starts.
+
+    Never include private IDs, paths, credentials or arbitrary exception text.
+    Do not raise after a write, dispatch, or uncertain delivery.
+    """
+
+
 class AggregateType(StrEnum):
     TASK = "task"
     WORKFLOW = "workflow"

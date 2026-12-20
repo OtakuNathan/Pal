@@ -1,4 +1,5 @@
 """Live provider replacement through installed Pal, its socket and a local model."""
+import asyncio
 import json
 from pathlib import Path
 import sqlite3
@@ -13,6 +14,65 @@ from tests.isolated_demo.developer.test_native_active_tools import (
 from tests.isolated_demo.developer.test_native_python_channel import _runtime_provider_manifest
 from tests.native_service_fixture import installed_services
 from tests.test_native_plugin_management import plugin_inspector  # noqa: F401
+
+
+def test_socket_control_cards_keep_machine_transcripts(tmp_path):
+    with installed_services(tmp_path, "http://127.0.0.1:1", "checklist"):
+        for command, event, title in (
+            ("/status", "status", "Pal status"),
+            ("/model", "models", "# Model"),
+            ("/control", "control_panel", "Pal Control Panel"),
+            ("/think", "effort_view", "Thinking level"),
+        ):
+            frames = _send_socket_turn(tmp_path / "pal.sock", command, command[1:])
+            card, = [frame for frame in frames if frame["type"] == "text_delta"]
+            assert json.loads(card["text"])["event"] == event
+            assert title in card["text_display"] and '"event":' not in card["text_display"]
+            assert frames[-1]["type"] == "done"
+
+
+def test_tty_control_panel_returns_and_consumes_choices(tmp_path):
+    from itertools import count
+    from pal.channel.endpoints.socket_protocol import read_socket_message
+    from pal.tty.interactions import TtyInteraction
+    from pal.tty.render import choice_prompt
+    from pal.tty.session import SocketSession
+
+    async def exercise():
+        reader, writer = await asyncio.open_unix_connection(tmp_path / "pal.sock")
+        ids = count(1)
+        session = SocketSession(reader, writer, read_socket_message, lambda: str(next(ids)), control_cards=True)
+
+        async def result(request):
+            frames = [frame async for frame in session.stream_response(request)]
+            return frames[0]
+
+        async def choose(frame, label):
+            card = TtyInteraction.from_payload(frame)
+            assert card is not None
+            button, = [option for option in card.options if option.label == label]
+            return await result(await session.send_interaction_result(
+                interaction_id=card.interaction_id, button_token=button.token, interaction_kind=card.interaction_kind,
+            ))
+
+        try:
+            panel = await result(await session.send("/control"))
+            prompt = choice_prompt(TtyInteraction.from_payload(panel))
+            assert "Pal Control Panel" in prompt and "/btw <question>" in prompt and "**" not in prompt
+            for label in ("Log", "Model", "Think"):
+                submenu = await choose(panel, label)
+                panel = await choose(submenu, "Back")
+                assert panel["interaction"]["interaction_kind"] == "control_panel"
+            status = await choose(panel, "Pal Status")
+            assert "Pal status" in status["text_display"] and json.loads(status["text"])["event"] == "status"
+            assert (await choose(panel, "Pal Status"))["type"] == "error"
+            reset = await choose(await result(await session.send("/control")), "Reset Memory")
+            assert "cancelled" in (await choose(reset, "Cancel"))["text_display"].lower()
+        finally:
+            await session.aclose()
+
+    with installed_services(tmp_path, "http://127.0.0.1:1", "checklist"):
+        asyncio.run(asyncio.wait_for(exercise(), timeout=10))
 
 
 def _providers(root, conn):
@@ -198,6 +258,72 @@ def test_installed_live_channel_management(persistent):
                 assert '"attached":false' in manage("detach")
                 check(("stop", "enabled"))
                 assert preference()[0] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_provider_reload_replaces_echo_rendering_in_place(tmp_path):
+    root = tmp_path
+    folder = root / "channel/providers/fixture-provider"
+    requests = []
+
+    def configure(root, conn):
+        _providers(root, conn)
+        (root / "emit").write_text("Check the plan")
+        source = folder / "native_physical.py"
+        source.write_text(source.read_text().replace("class Provider:", '''
+from pal.channel.tool_echo import BaseToolRenderer
+from pal.shared.agent_io import ChannelMessage
+
+class Display(BaseToolRenderer):
+    def render_tool(self, echo):
+        if echo.tool_name == "read_checklist":
+            return ChannelMessage(text=revision + " plan")
+        return super().render_tool(echo)
+
+class Provider:
+    async def render_tool_echo(self, handle, frame):
+        assert handle.endpoint_id == "first" and handle.reply_target == {"peer":"private-target"}
+        message = Display().render(frame)
+        if message:
+            with (self.root / "display").open("a") as log:
+                print(message.text, file=log)
+'''))
+
+    def respond(req):
+        n = len(requests)
+        requests.append(req)
+        if n in (0, 4):
+            return _tool_calls_reply(f"op{n}", [(f"call{n}", "call_tool", {
+                "alias": "read_checklist", "arguments": {},
+            })])
+        if n == 2:
+            return _tool_calls_reply("reload", [("reload-provider", "call_tool", {
+                "alias": "manage_plugin", "arguments": {"name": "fixture-provider", "operation": "reload"},
+            })])
+        return _text_reply(f"done{n}", "Checked.")
+
+    def verify(revision, expected):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if ((root / "display").exists() and (root / "display").read_text().splitlines() == expected
+                    and f"reply first {revision}" in (root / "trace").read_text()):
+                return
+            time.sleep(.01)
+        pytest.fail((root / "trace").read_text())
+
+    server, url = _start_model_server(respond)
+    try:
+        with installed_services(root, url, "checklist", management=True, channel_fixture=configure) as proc:
+            verify("old", ["old plan"])
+            (folder / "revision.py").write_text('revision = "updated"\n')
+            _send_socket_turn(root / "pal.sock", "Reload the provider", "reload")
+            assert '"logical_unload_committed":true' in _message_texts(requests[3])
+            verify("updated", ["old plan", "updated plan"])
+            assert proc.poll() is None and len(requests) == 6
+            assert all(req["tools"] == requests[0]["tools"] for req in requests)
+            assert "private-target" not in json.dumps(requests)
     finally:
         server.shutdown()
         server.server_close()
@@ -718,7 +844,15 @@ def test_native_auxiliary_socket_control_preserves_recovery(plugin_inspector):
 
     def change(operation, name="aux"):
         result = invoke("manage_channel_endpoint", name=name, operation=operation)
-        return json.loads(result)
+        body, _, metadata = result.partition("\n\nTool result metadata: ")
+        record, end = json.JSONDecoder().raw_decode(body)
+        if "error_code" in record:
+            # Failure guidance follows the JSON body. Inspect the actual effect
+            # separately so a submitted operation cannot look like a refusal.
+            assert body[end:].strip() and json.loads(metadata)["effect"] == "not_started"
+        else:
+            assert not body[end:].strip()
+        return record
 
     def stored():
         with sqlite3.connect(root / "pal.sqlite3") as conn:

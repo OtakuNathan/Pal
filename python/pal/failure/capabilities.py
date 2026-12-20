@@ -47,7 +47,6 @@ class FailureIntrospectionProvider:
             purpose="Inspect failure tracking counts and the last 16 structured failure summaries, with a file containing full report details and evidence.",
             use_when="Investigating recent recorded failures, blockers, attempted repairs and verification outcomes. Takes no arguments; returns one fixed recent window, not a complete error history or a health probe.",
             do_not_use_when="Checking LLM token or cost metrics (use inspect_llm). Checking proactive task execution history (use list_proactive_runs). Unrecorded transport errors still require the affected service logs.",
-            failure_next_steps="An empty list means no retained reports, not that every service is healthy. Use rg/read_file on reports_file.file_path for full evidence or truncated summaries. If output storage is unavailable, the summaries remain available and full reports remain in the resident owner; no file path is invented.",
         ),
         execution=INDIRECT_LOCAL_READ,
         aliases=("inspect_failure",),

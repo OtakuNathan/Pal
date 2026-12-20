@@ -94,6 +94,7 @@ include = ["pal", "pal.*"]
     "profile_templates/*.toml",
     "profile_templates/**/*.toml",
 ]
+"pal.plugins_builtin.android_pairing" = ["plugin.toml"]
 "pal.plugins_builtin.emotion" = ["plugin.toml", "native_direct.json"]
 "pal.plugins_builtin.lsp" = ["plugin.toml", "native_direct.json"]
 "pal.plugins_builtin.mcp" = ["plugin.toml"]

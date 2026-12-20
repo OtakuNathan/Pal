@@ -310,7 +310,7 @@ def test_selected_enum_excludes_values_forbidden_by_full_field_contract(field):
     from pal.execution.tool_facade import ToolGuidance
     schema={'type':'object','properties':{'operation':field},
             '$defs':{'action':{'enum':['open','close']}}}
-    guidance=ToolGuidance(purpose='x',use_when='x',do_not_use_when='x',search_enum_fields=('operation',), failure_next_steps="Inspect the failure before retrying.")
+    guidance=ToolGuidance(purpose='x',use_when='x',do_not_use_when='x',search_enum_fields=('operation',))
     assert discovery_vocabulary(guidance,schema) == ('close',)
 
 

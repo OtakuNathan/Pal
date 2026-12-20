@@ -657,6 +657,11 @@ refusal without implicit resubmission or history mutation. An explicit
 retry after 429 reuses the exact joined source count. The subsequent
 wire retains the installed opaque window exactly once, suppresses
 retired assistant history, and preserves the currently selected effort.
+Standalone Responses windows retain developer messages and matched
+function calls and outputs in provider order across restart and repeated
+compaction. These items are replay data and never enter tool dispatch.
+An empty encrypted block or an unmatched function call fails admission
+before installation. The previous checkpoint remains usable.
 An incompatible cross-shape switch returns compact-required advice
 without contacting the target (direct selection is not confirmable). Actual `/think high` after the first
 opaque compact survives subsequent compaction and restart. Four original
@@ -2327,9 +2332,25 @@ The generated DialoguePhase has explicit count open, observe, join and
 settled transitions. The physical count is joined before using its
 budget verdict (an immediate shape-owned count receipt is already
 settled). A changed R is remeasured and a stopped turn cannot submit.
-An actual count failure is not relabelled as a successful conservative
-bound. The generation submission extent remains not-submitted during
-this read-only operation.
+If an optional probe fails, the budget owner can return a conservative
+admission alongside the failure. The resident validates its basis and
+uses the normal generation or Compact decision. It emits a diagnostic-only
+`count_probe_failed` record with the count failure kind, submission extent,
+HTTP status, conservative estimate, target and Compact decision. No provider
+payload is logged. Required counts, cancellation and failed joins cannot use
+this path. The generation submission extent remains not-submitted during
+the read-only count.
+
+For model failures, inspect the resident's `pal-diag` journal lines. No
+prompt logging is needed. `model_operation_failed` identifies the failing
+operation, while `count_probe_failed` records a failed optional probe with
+a usable conservative admission. `model_extent` belongs to the operation
+named by `stage`. A submitted count does not imply a submitted generation.
+Extent values are 0 (not submitted), 1 (unknown) and 2 (submitted).
+The active turn token and zero-based round index correlate failures within
+the process. When available, the budget fields describe the original
+generation preflight, including whether the previous usage baseline matched.
+Gemini count refusals identify the zero-based input step and its kind.
 
 A successful count can avoid an unnecessary Compact or allow the
 same R to resume after an opaque compact even when the conservative

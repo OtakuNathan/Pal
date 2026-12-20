@@ -26,6 +26,24 @@ def _channels(root, conn):
 import json
 
 class PanelProvider(Provider):
+    async def start(self):
+        await super().start()
+        if self.binding.endpoint == "first" and (self.root / "defer-panel").exists():
+            self.panel_task = asyncio.create_task(self.after_reload())
+
+    async def after_reload(self):
+        # A /control sent during the management turn gets the immediate,
+        # read-only catalogue. Exercise the interactive card after settlement.
+        while not (self.root / "emit").exists():
+            await asyncio.sleep(.01)
+        self.ask((self.root / "emit").read_text())
+
+    async def stop(self):
+        if hasattr(self, "panel_task"):
+            self.panel_task.cancel()
+            await asyncio.gather(self.panel_task, return_exceptions=True)
+        await super().stop()
+
     async def render(self, handle, frames, kind):
         if kind == "terminal":
             for frame in frames:
@@ -229,9 +247,10 @@ def test_installed_human_plugin_controls(custom):
                 assert "Private demo command" not in json.dumps(requests)
                 assert "two words" not in json.dumps(requests)
                 assert "demo.open" not in json.dumps(requests)
-                (root / "emit").write_text("/control")
+                (root / "defer-panel").touch()
                 manage("reload", "fixture-provider")
                 menus(True, minimum=5)
+                (root / "emit").write_text("/control")
                 expect_panel("new")
                 expect("/new live", "new live")
                 assert not (root / "model-triggered-control").exists()

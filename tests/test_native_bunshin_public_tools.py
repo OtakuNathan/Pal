@@ -941,7 +941,7 @@ def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, m
         assert facet.close_tool_facet(root) == 0
 
 
-@pytest.mark.parametrize("case", ["created", "lost", "malformed", "unbound", "invalid", "render_failed"])
+@pytest.mark.parametrize("case", ["created", "lost", "malformed", "unbound", "invalid", "render_failed", "manager_rejected"])
 def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
     from pal.bunshin.capabilities import BunshinManagerProvider
     from pal.bunshin.ipc import BunshinManagerClient
@@ -954,6 +954,10 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         calls.append((method, params))
         if case == "lost":
             raise TimeoutError("private-route-secret")
+        if case == "manager_rejected":
+            from pal.bunshin.ipc import BunshinManagerRpcError
+            raise BunshinManagerRpcError("private-diagnostic", kind="workflow_request_rejected",
+                                         payload={"message": "profile is required", "diagnostic": "private-stack"})
         payload = {"status": "created", "workflow_id": "private-workflow", "task_name": "Quartz",
                    "delivery_binding": params["delivery_binding"]}
         if case != "malformed":
@@ -991,6 +995,9 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
             assert reply[-1] == ("complete", "applied", None) and "Quartz" in reply[3], reply
         elif case == "render_failed":
             assert reply[-1] == ("failed", "applied", "reconcile_first"), reply
+        elif case == "manager_rejected":
+            assert reply[-1] == ("rejected", "not_started", "correct_input"), reply
+            assert "profile is required" in reply[3]
         else:
             assert reply[-1] == ("failed", "unknown", "reconcile_first"), reply
             assert "read_bunshin_task_status" in reply[3]
@@ -1002,7 +1009,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
     "pause", "cancel", "resume", "archive", "restart_execution", "resolve_triage",
     "submit_human_decision", "answer_question", "submit_artifact", "submit_external_product",
     "rebind_task_delivery", "lost", "unbound", "mismatch", "bad_target",
-    "missing_task", "lookup_lost", "malformed_lookup",
+    "missing_task", "lookup_lost", "malformed_lookup", "manager_rejected", "no_workflow", "no_restart", "private_lookup", "manager_error", "replay_failed",
 ])
 def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
     from pal.bunshin.capabilities import BunshinManagerProvider
@@ -1023,6 +1030,10 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
                 raise TimeoutError("private-route")
             if case == "malformed_lookup":
                 return {"status": "resolved", "result": {"workflow_id": workflow}}
+            if case == "private_lookup":
+                raise ValueError("private-selector-error")
+            if case in {"no_workflow", "no_restart"}:
+                return {"status": "resolved", "result": {"task_id": "private-task", "workflow_id": ""}}
             return {"status": "resolved", "result": {"task_id": "private-task", "workflow_id": workflow}}
         if method == "resolve_task_selector":
             assert params == {"actor": "pal", "selector": "Quartz"}
@@ -1030,6 +1041,17 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
         calls.append((method, params))
         if case == "lost":
             raise TimeoutError("private-route")
+        if case == "replay_failed":
+            from pal.bunshin.ipc import BunshinManagerRpcError
+            raise BunshinManagerRpcError("private-diagnostic", kind="task_delivery_replay_failed",
+                                         payload={"message": "private-internal"})
+        if case == "manager_error":
+            from pal.bunshin.ipc import BunshinManagerRpcError
+            raise BunshinManagerRpcError("private-diagnostic", kind="manager", payload={"message": "private-internal"})
+        if case == "manager_rejected":
+            from pal.bunshin.ipc import BunshinManagerRpcError
+            raise BunshinManagerRpcError("private-diagnostic", kind="workflow_request_rejected",
+                                         payload={"message": "workflow is not eligible for this operation"})
         result = {"workflow_id": workflow, "state": "ACTIVE", "route": "private-route"}
         if case == "mismatch":
             return {**result, "status": "accepted", "workflow_id": "other"}
@@ -1055,6 +1077,7 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
         if case != "unbound":
             assert facet.lifecycle_tool_facet(root, 1, "turn", "local", "socket", '{"session_id":"private-route"}', "scope") == 0
         method, args = {
+            "no_restart": ("restart_execution", {"reason": "try again"}),
             "restart_execution": ("restart_execution", {"reason": "new attempt"}),
             "resolve_triage": ("resolve_triage", {"resolution": "resolved"}),
             "submit_human_decision": ("submit_human_decision", {"decision": "edit", "edit_instruction": "fix drift"}),
@@ -1063,6 +1086,7 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             "submit_external_product": ("submit_external_product", {"workflow_id": workflow, "node_run_id": "node",
                                          "generation": 1, "submission_id": "sub", "result_text": "done"}),
             "rebind_task_delivery": ("rebind_task_delivery", {"channel_name": "local"}),
+            "replay_failed": ("rebind_task_delivery", {"channel_name": "local"}),
             "bad_target": ("rebind_task_delivery", {"channel_name": "other"}),
         }.get(case, ("control_workflow", {"operation": case if case in {"resume", "archive", "cancel"} else "pause"}))
         if method not in {"submit_artifact", "submit_external_product"}:
@@ -1073,11 +1097,19 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             "turn", "call", alias, "op_bunshin_" + method, json.dumps(args), "indirect", 0, 0, 1,
         ))
         assert reply[0] and "private-" not in str(reply), reply
-        if case in {"lookup_lost", "malformed_lookup", "missing_task"}:
+        if case in {"lookup_lost", "malformed_lookup", "missing_task", "no_workflow", "no_restart", "private_lookup"}:
             assert len(actor_tasks) == 1 and not calls
             assert reply[-1][1] == "not_started", reply
+            if case == "no_restart":
+                assert "Task has no active workflow to restart" in reply[3], reply
+            if case == "no_workflow":
+                assert "Task has no active workflow to control" in reply[3], reply
+            if case == "missing_task":
+                assert "task or workflow could not be resolved" in reply[3], reply
             return
         if case in {"unbound", "bad_target"}:
+            if case == "bad_target":
+                assert "channel_name has no available Task destination" in reply[3], reply
             assert not calls and reply[-1][:2] == ("rejected", "not_started"), reply
             return
         assert len(calls) == 1
@@ -1088,8 +1120,14 @@ def test_owned_indirect_manager_receipt(tmp_path, monkeypatch, case):
             assert actor_tasks[0]["actor"] == "pal" and actor_tasks[0]["selector"] == "Quartz"
             assert actor_tasks[0]["include_restarting"] == (case == "cancel")
             assert params["workflow_id"] == workflow
-        if case in {"lost", "mismatch"}:
+        if case == "replay_failed":
+            assert reply[-1] == ("failed", "applied", "reconcile_first"), reply
+            assert "binding changed" in reply[3] and "replay" in reply[3]
+        elif case in {"lost", "mismatch", "manager_error"}:
             assert reply[-1] == ("failed", "unknown", "reconcile_first"), reply
+        elif case == "manager_rejected":
+            assert reply[-1] == ("rejected", "not_started", "correct_input"), reply
+            assert "workflow is not eligible for this operation" in reply[3]
         else:
             effect = "none" if case in {"archive", "rebind_task_delivery"} else "applied"
             assert reply[-1] == ("complete", effect, None), reply

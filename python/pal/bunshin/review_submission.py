@@ -37,12 +37,6 @@ REVIEW_SUBMIT_TOOL_SPEC: dict[str, Any] = {
             "Do not submit before breadth and composition review finish, emit a separate "
             "Markdown verdict, or treat a blocking p2 finding as PASS."
         ),
-        "failure_next_steps": (
-            "Follow the returned error category. For infrastructure or uncertain-outcome "
-            "failures, preserve content and let the runtime recover/reconcile. For validation errors: "
-            "Complete or correct the checklist and structured findings reported by the "
-            "rejection, then submit again without inventing a separate verdict."
-        ),
     },
     "InputModel": EmptyToolInput,
     "examples": (),

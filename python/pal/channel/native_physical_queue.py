@@ -356,6 +356,15 @@ class NativePhysicalQueue:
             existing.withdraw_pending = False
         return code
 
+    def echo_target(self, token: int) -> ResponseHandle | None:
+        """Resolve one mount-local, never reused token on the provider loop."""
+        if self._closed or self._failed:
+            return None
+        for handle, current, _ in tuple(self._routes.values()):
+            if current == token:
+                return deepcopy(handle)
+        return None
+
     def submit(self, presentation: NativePresentation) -> int:
         _, request, token, _, _, kind = presentation
         route = self._routes.get(request)

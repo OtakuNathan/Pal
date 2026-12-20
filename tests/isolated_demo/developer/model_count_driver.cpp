@@ -190,6 +190,10 @@ int main(int argc, char** argv) {
                 } else {
                     auto* f = std::get_if<m::Failure>(&value);
                     check(f);
+                    if (mode == "unprojectable")
+                        check(
+                            f->diagnostic ==
+                            "interaction count cannot project step field at input[1] type=model_output");
                     if (mode == "disabled" || mode == "disabled_explicit" ||
                         mode == "unsupported" || mode == "unprojectable")
                         check(f->kind == m::FailureKind::unsupported &&

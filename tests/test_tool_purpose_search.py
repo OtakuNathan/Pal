@@ -41,7 +41,7 @@ def test_purpose_keeps_domains_but_actions_are_not_hard_gates():
 def test_negative_guidance_and_alias_mentions_do_not_supply_evidence():
     record = dict(alias='inspect_widget', domain='core', purpose='Inspect widgets. Do not erase secrets; use delete_file instead.',
                   do_not_use_when='Encrypt archives', use_when='Before deleting data',
-                  failure_next_steps='Restart a server', search_objects=('widget',))
+                  search_objects=('widget',))
     for query in ('erase secrets', 'delete file', 'encrypt archives', 'restart server'):
         assert not aliases(lookup(query, records={'inspect_widget': record}))
 

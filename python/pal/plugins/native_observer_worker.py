@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import time
 import tomllib
 from typing import Any
 import uuid
@@ -186,6 +187,9 @@ def _serialize_descriptor(desc: Any) -> dict[str, Any]:
         "provider_id": desc.provider_id,
         "output_schema": desc.output_schema,
         "provider_schema": desc.provider_schema,
+        "next_tool_hints": list(desc.next_tool_hints),
+        "echo_tag": desc.echo_tag,
+        "context_purpose": desc.context_purpose,
         "consent": desc.consent,
     }
 
@@ -340,6 +344,14 @@ async def _run_tool_worker(args: argparse.Namespace, reader: asyncio.StreamReade
                             stub_session.active_turns[turn_id] = None
                             facet._SESSIONS[canonical_root] = stub_session
                     try:
+                        # Both processes share the host monotonic clock. A frame
+                        # may have waited in a socket or behind delivery work.
+                        deadline = frame.get("deadline_ns")
+                        if type(deadline) is not int or time.monotonic_ns() >= deadline:
+                            _write_frame(writer, {"op": "reply", "id": req_id, "ok": False,
+                                                  "not_started": True, "error": "Tool deadline expired before execution"})
+                            await writer.drain()
+                            continue
                         raw_out = handler(parsed_args, ctx)
                         outcome = await raw_out if inspect.isawaitable(raw_out) else raw_out
                     finally:

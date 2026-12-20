@@ -1347,6 +1347,8 @@ inline constexpr std::string_view installed_channel_adapter =
     "pal.channel.native_installed_provider";
 class PythonPort final : public HumanQueuePort {
     ChannelGeneration generation_;
+    bool activity_ = false;
+    int echo_fd_ = -1;
     channel::CommandMenu menu_;
     std::string module_, ticket_;
     Backend::context_t open_, input_, snapshot_, submit_, notice_, task_, cache_, receipt_, close_;
@@ -1419,6 +1421,27 @@ class PythonPort final : public HumanQueuePort {
                 return false;
             auto receipt = std::move(*opened);
             fd_ = receipt.fd;
+            if (installed && fd_ >= 0) {
+                auto echo = portal::import_from<portal::import_symbols::channel_echo_fd,
+                                                Backend::context_t>(module);
+                if (PyErr_Occurred())
+                    return false;
+                auto descriptor = portal::call_channel_echo_fd(echo, ticket_);
+                if (!descriptor || *descriptor < -1)
+                    return false;
+                if (*descriptor >= 0) {
+                    auto activity =
+                        portal::import_from<portal::import_symbols::channel_tool_activity,
+                                            Backend::context_t>(module);
+                    if (PyErr_Occurred())
+                        return false;
+                    auto enabled = portal::call_channel_tool_activity(activity, ticket_);
+                    if (!enabled || (*enabled != 0 && *enabled != 1))
+                        return false;
+                    activity_ = *enabled == 1;
+                }
+                echo_fd_ = *descriptor;
+            }
             interactive_ = receipt.interactive;
             sleep_notice_ = receipt.sleep_notice;
             model_confirmation_ = receipt.model_confirmation;
@@ -1440,6 +1463,12 @@ class PythonPort final : public HumanQueuePort {
                                               Backend::context_t>(module);
             return fd_ >= 0;
         });
+    }
+    bool tool_activity() const noexcept override {
+        return activity_;
+    }
+    int echo_fd() const noexcept override {
+        return echo_fd_;
     }
     bool interaction_capable() const noexcept override {
         return interactive_;
@@ -2247,6 +2276,36 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
                 return std::string("invalid tool description");
         if (!item.contains("input_schema") || !item["input_schema"].is_object())
             return std::string("invalid tool schema");
+        if (auto purpose = item.find("context_purpose"); purpose != item.end()) {
+            if (*purpose == "prompt_context")
+                manifest.context_purposes.emplace(alias, ContentPurpose::prompt_context);
+            else if (*purpose != "tool_output")
+                return std::string("invalid tool context purpose");
+        }
+        if (auto tag = item.find("echo_tag"); tag != item.end()) {
+            if (!tag->is_string())
+                return std::string("invalid channel echo tag");
+            auto const& name = tag->get_ref<std::string const&>();
+            if (name.empty() || name.size() > 64 ||
+                name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.-") !=
+                    std::string::npos ||
+                !manifest.echo_tags.emplace(alias, name).second)
+                return std::string("invalid channel echo declaration");
+        }
+        if (auto hints = item.find("next_tool_hints"); hints != item.end()) {
+            if (!hints->is_array() || hints->empty())
+                return std::string("invalid next-tool hints");
+            for (auto const& hint : *hints) {
+                if (!hint.is_object() || hint.size() != 3)
+                    return std::string("invalid next-tool hint shape");
+                for (auto key : {"name", "signature", "use_when"})
+                    if (!hint.contains(key) || !hint[key].is_string() ||
+                        hint[key].get_ref<std::string const&>().empty())
+                        return std::string("invalid next-tool hint field");
+            }
+            if (!manifest.success_hints.emplace(alias, hints->dump()).second)
+                return std::string("duplicate next-tool hints");
+        }
         auto desc = item["description"].get<std::string>();
         auto domain = item["domain"].get<std::string>();
         auto summary = item["summary"].get<std::string>();
@@ -2784,7 +2843,22 @@ class PythonLanguagePorts final : public LanguagePortFactory {
             cleanup_ok_ = false;
             return {};
         }
-        std::unique_ptr<TaskEventSource> events;
+        std::unique_ptr<TaskEventSource> events, observations;
+        auto observation = checked(TaskEventBinding{}, [&] {
+            auto port = portal::import_from<portal::import_symbols::tool_observation_binding,
+                                            Backend::context_t>(tool_facet_module);
+            return portal::call_tool_observation_binding(port, root);
+        });
+        if (observation.descriptor != -1) {
+            if (observation.descriptor >= 0)
+                observations.reset(new (std::nothrow)
+                                       PythonTaskEvents(root, std::move(observation)));
+            if (!observations) {
+                if (!retirement->close())
+                    cleanup_ok_ = false;
+                return {};
+            }
+        }
         if (!mount.owned_provider.empty()) {
             auto binding = resolve_task_events(root, 1);
             if (binding.descriptor != -1) {
@@ -2798,7 +2872,8 @@ class PythonLanguagePorts final : public LanguagePortFactory {
                 }
             }
         }
-        return {std::move(facet), std::move(retirement), std::move(events)};
+        return {std::move(facet), std::move(retirement), std::move(events),
+                std::move(observations)};
     }
     std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
         if (!Py_IsInitialized() || token.size() != 32 ||

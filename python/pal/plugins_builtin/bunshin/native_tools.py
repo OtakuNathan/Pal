@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from pal.bunshin.capabilities import BunshinManagerProvider
-from pal.bunshin.ipc import BunshinManagerClient
+from pal.bunshin.ipc import BunshinManagerClient, BunshinManagerRpcError
+from pal.bunshin.workflow_operations import TASK_DELIVERY_REPLAY_FAILED, WORKFLOW_REQUEST_REJECTED
+from pal.shared.diagnostics import diagnostic_reason
 from pal.bunshin.workflow_queries import ManagerWorkflowQueries
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider, _public_result
 from pal.execution.contracts import CapabilityResult
@@ -47,6 +49,22 @@ def register_native_tools(
     return _mount_tools(register, runtime_root, client)
 
 
+def _confirmed_rejection(exc: Exception) -> CapabilityResult | None:
+    if not isinstance(exc, BunshinManagerRpcError) or exc.kind != WORKFLOW_REQUEST_REJECTED:
+        return None
+    # The RPC exception string includes a private remote diagnostic. Only the
+    # explicitly typed, public pre-acceptance reason may cross this boundary.
+    reason = exc.payload.get("message")
+    message = diagnostic_reason(reason, limit=512) if isinstance(reason, str) else ""
+    message = message or "Manager rejected the workflow request before accepting it."
+    return CapabilityResult(
+        status=RuntimeStatus.INVALID, text=message, llm_text=message,
+        recovery_hint="Check the selected task with search_bunshin_tasks and correct the reported request before resubmitting.",
+        structured={"kind": "rejected", "error_code": WORKFLOW_REQUEST_REJECTED, "retry": "correct_input"},
+        effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_STARTED),
+    )
+
+
 def _submit_workflow(client: BunshinManagerClient, request: dict[str, Any]) -> CapabilityResult:
     # Manager.start_workflow sets its own wake event before replying. A second
     # RPC cannot establish creation and must never decide whether to resubmit.
@@ -63,11 +81,16 @@ def _submit_workflow(client: BunshinManagerClient, request: dict[str, Any]) -> C
         ) if key in result}
         return replace(_public_result("bunshin workflow created", public), effect_receipt=EffectReceipt(outcome=effect))
     except Exception as exc:
+        if effect is EffectOutcome.UNKNOWN and (rejection := _confirmed_rejection(exc)) is not None:
+            return rejection
         message = ("Workflow created but result rendering failed." if effect is EffectOutcome.APPLIED else
                    "Workflow submission could not be confirmed.")
-        message += " Check search_bunshin_tasks and read_bunshin_task_status before retrying."
+        advice = ("Check search_bunshin_tasks and read_bunshin_task_status before retrying." if effect is EffectOutcome.UNKNOWN
+                  else "Use read_bunshin_task_status to inspect the created workflow. Do not submit it again.")
+        message += " " + advice
         return CapabilityResult(
             status=RuntimeStatus.ERROR, text=message, llm_text=message,
+            recovery_hint=advice,
             structured={"error_type": type(exc).__name__, "retry": "reconcile_first"},
             effect_receipt=EffectReceipt(outcome=effect),
         )
@@ -136,13 +159,35 @@ def _submit_operation(
         params = {k: v for k, v in request.items() if k != "task"} if method == "rebind_task_delivery" else request
         result = client.request_sync(method, params)
         effect, public = _confirmed_operation(method, request, result)
+        if method == "resume_workflow" and public["status"] != "resumed":
+            # Triage itself may have changed state. Do not erase that receipt.
+            blocked = public["status"] == "triage_requires_resolution"
+            public.pop("next_legal_action", None)
+            public.pop("next_legal_actions", None)
+            public.update(resumed=False, error_code=public["status"], retry="reconcile_first")
+            reason = ("Workflow did not resume because triage requires resolution." if blocked
+                      else "Workflow cannot resume from its current state.")
+            advice = ("Inspect read_bunshin_task_status. Resolve the blocker before using resolve_bunshin_triage."
+                      if blocked else "Check read_bunshin_task_status for the current state. Do not repeat resume unchanged.")
+            return CapabilityResult(status=RuntimeStatus.ERROR, text=reason, llm_text=_public_result(reason, public).llm_text,
+                                    structured=public, recovery_hint=advice, effect_receipt=EffectReceipt(outcome=effect))
         return replace(_public_result(title, public), effect_receipt=EffectReceipt(outcome=effect))
     except Exception as exc:
-        message = ("Manager operation could not be confirmed." if effect is EffectOutcome.UNKNOWN
-                   else "Manager responded but result rendering failed.")
-        message += " Reconcile the current state before retrying."
+        if effect is EffectOutcome.UNKNOWN and (rejection := _confirmed_rejection(exc)) is not None:
+            return rejection
+        if (effect is EffectOutcome.UNKNOWN and method == "rebind_task_delivery"
+                and isinstance(exc, BunshinManagerRpcError) and exc.kind == TASK_DELIVERY_REPLAY_FAILED):
+            effect = EffectOutcome.APPLIED
+            message = "Task delivery binding changed, but replay of pending notifications failed. Do not repeat the binding change."
+        else:
+            message = ("Manager operation could not be confirmed." if effect is EffectOutcome.UNKNOWN
+                       else "Manager responded but result rendering failed.")
+        advice = ("Reconcile the current state before retrying. Use read_bunshin_task_status to check the task."
+                  if effect is EffectOutcome.UNKNOWN else "Inspect the task with read_bunshin_task_status. Do not repeat the change.")
+        message += " " + advice
         return CapabilityResult(
             status=RuntimeStatus.ERROR, text=message, llm_text=message,
+            recovery_hint=advice,
             structured={"error_type": type(exc).__name__, "retry": "reconcile_first"},
             effect_receipt=EffectReceipt(outcome=effect),
         )

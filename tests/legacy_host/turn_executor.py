@@ -2173,7 +2173,7 @@ class TurnExecutor:
             # Explicit compatibility port; existing external implementations
             # retain their original signatures and previous hint semantics.
             if not memory_service.has_successful_tool(alias):
-                content += "\n\nNext tool hints: " + hint.body
+                content += '\n\nTool result metadata: {"next_tool_hints":' + hint.body + '}'
             hint = None
         turn_id = str(continuation.turn_id)
         delivery = result.context_delivery

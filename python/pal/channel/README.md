@@ -204,6 +204,17 @@ Reload and mailbox overflow replay the active-turn snapshot. Runtime
 status callbacks receive separate copies so a failed or mutating callback
 cannot interfere with typing recovery.
 
+### Tool result echoes
+
+Providers can implement `async render_tool_echo(handle, frame)` to
+receive detached tool facts for the originating chat. The optional
+mailbox has its own capacity and never gates a reply. The provider
+decides what to display. Use `BaseToolRenderer` from `pal.channel.tool_echo`
+for a shared default, then override `render_tool` for individual tools.
+Return `None` to ignore a receipt. See the
+[channel contract](../../../docs/pal_channel_contract.md#channel-display-policy)
+for a working example and the public payload limits.
+
 ### Native hub lifecycle authority
 
 Native resident composition supplies a native endpoint lifecycle owner for

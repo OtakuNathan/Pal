@@ -175,7 +175,11 @@ Plugin naming rules:
 
 Tool failures are authored by the plugin's execution boundary. Return concise
 `llm_text` with the root cause and supply the existing effect receipt, retry
-directive, recovery hint or affordances. `ToolExecutionError` and
+directive and either a result-specific `recovery_hint` or a usable action with a reason.
+Raw `FacetToolOutcome` providers put the instruction in `model_metadata["recovery"]`.
+Execution folds it into the error after clipping the output. Suggestions must
+survive scope and schema checks. If none remain and the instruction is absent,
+the host records a contract violation and preserves the operation receipt. `ToolExecutionError` and
 `ToolRejectedError` carry owner-authored public reasons; chained exceptions are
 retained in service logs. Do not embed traceback reports in public messages.
 Use `exception_reason` for local exceptions, `diagnostic_reason` for external
@@ -189,6 +193,16 @@ Plugins can observe resident state through `scope.subscribe_core_events(...)`.
 Subscriptions become active on publication and close with the plugin generation.
 See [Core system observations](../../../docs/pal_core_events.md) for the bounded
 mailbox, snapshot and worker cleanup contract.
+
+Community tool providers in `isolated_modules` run one invocation per worker
+at a time. The timeout includes queueing. The resident keeps later calls
+locally until the previous worker reply arrives. The worker checks the same
+monotonic deadline before calling the handler. An expired call known to have
+never started returns `not_started / safe`. If the request may have reached
+the handler, a timeout or disconnect returns `unknown / reconcile_first`.
+Check the external effect before retrying. The resident aborts any delivery
+handle in a late reply. That cleanup cannot undo effects already applied by
+the handler.
 
 Channel providers are plugin contributions. PluginHost owns their generations,
 cleanup retries and import eviction; resident ChannelRuntime owns endpoint hubs

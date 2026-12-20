@@ -117,6 +117,7 @@ class HumanDialogueHost final : public ConfigurationPort {
     [[nodiscard]] PluginActionResolution resolve_text_action(std::uint64_t ticket,
                                                              PluginActionQuery) const;
     [[nodiscard]] std::optional<channel::CommandMenu> text_command_menu(std::uint64_t ticket);
+    [[nodiscard]] HumanReply active_text_panel(std::uint64_t ticket);
     [[nodiscard]] HumanControlPlan classify_text_control(std::uint64_t ticket, std::string) const;
     [[nodiscard]] HumanPanelSelection select_text_panel(std::uint64_t ticket, HumanMenuChoice,
                                                         std::uint64_t scope);

@@ -29,6 +29,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pal.execution import native_approval
+from pal.execution.tool_observations import ToolObservations
 from pal.execution.discovery_terms import DOMAIN_ALIASES, search_domain_catalog
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.plugins.native_imports import registration_imports
@@ -99,6 +100,12 @@ class FacetToolDescriptor:
     provider_schema: dict[str, Any] | None = field(default=None, kw_only=True)
     # Only man_tool exposes this. Never append it to the model tool surface.
     output_schema: dict[str, Any] | None = field(default=None, kw_only=True)
+    # Target alias and condition only. The captured generation supplies the signature.
+    next_tool_hints: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
+    # Explicitly opt in to a public result subtree. Never part of the model schema.
+    echo_tag: str = field(default="", kw_only=True)
+    # Applies only to attached contexts, never to the receipt or async observations.
+    context_purpose: Literal["tool_output", "prompt_context"] = field(default="tool_output", kw_only=True)
 
 
 @dataclass
@@ -167,7 +174,8 @@ class FacetToolOutcome:
     captures: tuple[ResultSnapshotRef, ...] = ()
     transform: tuple[str, str] | None = None
     refresh_projection: bool = False
-    # Optional model-facing suggestions. Not part of the output schema or receipt.
+    # On failure provide a usable action or model_metadata["recovery"].
+    # Neither changes the business output schema or the operation receipt.
     affordances: tuple[ToolAffordance, ...] = field(default=(), kw_only=True)
     model_metadata: dict[str, Any] = field(default_factory=dict, kw_only=True)
 
@@ -204,6 +212,7 @@ class _RegisteredTool:
     transform: _TransformBinding | None = None
     artifact_consumer: _ArtifactConsumer | None = None
     turn_destinations: bool = False
+    observations: bool = False
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
@@ -275,6 +284,7 @@ class FacetToolSession:
 
     close: FacetCloser | None = None
     search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    observations: bool = field(default=False, kw_only=True)
     events: FacetTaskEvents | None = None
     artifacts: FacetArtifactPort | None = None
     artifact_consumer: tuple[str, Callable[[FacetArtifactPort, FacetToolDescriptor], FacetToolHandler]] | None = None
@@ -329,6 +339,7 @@ class _ToolBindings:
 
 @dataclass
 class _RootToolSession:
+    tool_observations: ToolObservations | None = field(default=None, kw_only=True)
     guides: dict[str, tuple[FacetDeveloperGuide, ...]] = field(default_factory=dict, kw_only=True)
     deadlines: dict[str, FacetDeadline] = field(default_factory=dict, kw_only=True)
     deadline_ports: dict[str, tuple[PortKey[object], object]] = field(default_factory=dict, kw_only=True)
@@ -609,6 +620,9 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                         module_id=str(row.get("module_id") or "python"),
                         provider_schema=row.get("provider_schema"),
                         output_schema=row.get("output_schema"),
+                        next_tool_hints=tuple((name, when) for name, when in row.get("next_tool_hints", ())),
+                        echo_tag=row.get("echo_tag", ""),
+                        context_purpose=row.get("context_purpose", "tool_output"),
                     )
                     alias = descriptor.alias
                     provider_id = descriptor.provider_id
@@ -626,6 +640,9 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                             return FacetToolOutcome(
                                 ok=False,
                                 content=str(reply.get("error") or f"isolated tool {_alias} unavailable"),
+                                receipt=(FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.SAFE)
+                                         if reply.get("not_started") is True else
+                                         FacetReceipt("failed", EffectOutcome.UNKNOWN, RetryDirective.RECONCILE_FIRST)),
                                 status="error",
                                 provider_id=_provider_id,
                             )
@@ -776,6 +793,11 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         check_scope()
         if type(descriptor) is not FacetToolDescriptor or not callable(handler):
             raise ValueError("invalid tool registration")
+        if type(descriptor.context_purpose) is not str or descriptor.context_purpose not in ("tool_output", "prompt_context"):
+            raise ValueError("invalid tool context purpose")
+        tag = descriptor.echo_tag
+        if type(tag) is not str or len(tag) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_.-" for c in tag):
+            raise ValueError("invalid public echo tag")
         if type(descriptor.requires_approval) is not bool or type(descriptor.inspect_registry) is not bool:
             raise ValueError("invalid tool authority flags")
         if type(descriptor.consent) is not str or descriptor.consent not in ("none", "on_request", "required"):
@@ -825,6 +847,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             provider_schema=json.loads(json.dumps(descriptor.provider_schema, allow_nan=False)),
             input_schema=json.loads(json.dumps(descriptor.input_schema, allow_nan=False)),
             tags=tuple(descriptor.tags),
+            next_tool_hints=tuple((name, when) for name, when in descriptor.next_tool_hints),
         )
         pending[descriptor.alias] = (snapshot, handler)
 
@@ -998,6 +1021,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             descriptor, handler, policy, background_reader, service.publish_captures, transform,
             _ArtifactConsumer(handler, consumers[alias]) if alias in consumers else None,
             alias in service.turn_destinations,
+            isinstance(result, FacetToolSession) and result.observations,
         )
 
 
@@ -1154,10 +1178,33 @@ def describe_tool_facet(root: str) -> str:
             initial = owner.bindings.get(1) if owner else None
         if not initial or not owner:
             return _refusal("initial tool facet not open for root")
-        return _describe(initial, turn_destinations=owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
+        return _describe(initial, turn_destinations=owner.tool_observations is not None or owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
     except Exception as error:
         logging.getLogger(__name__).error("Native tool facet describe failed (%s)", type(error).__name__)
         return _refusal("tool facet describe failed")
+
+
+def _success_hints(session: _ToolBindings, source: FacetToolDescriptor) -> list[dict[str, str]]:
+    if not source.next_tool_hints:
+        return []
+    from pal.execution.tool_facade import NextToolHint
+    from pal.execution.tool_registry import compile_tool_hint_signature
+    from pal.shared.diagnostics import diagnostic_text
+
+    hints = []
+    seen = set()
+    for name, when in source.next_tool_hints:
+        hint = NextToolHint(name=name, use_when=when)
+        if name == source.alias or name in seen:
+            raise ValueError(f"invalid next-tool relation for {source.alias}")
+        seen.add(name)
+        target = session.tools.get(name)
+        if target is None:
+            continue  # optional dependency detached or outside this role
+        desc = target.descriptor
+        compiled = compile_tool_hint_signature(name, hint.use_when, desc.input_schema, direct=desc.mode == "direct")
+        hints.append({"name": name, "signature": compiled.signature, "use_when": diagnostic_text(compiled.use_when)})
+    return hints
 
 
 def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str:
@@ -1189,6 +1236,12 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
                     "input_contract", "use_when", "do_not_use_when", "execution", "tags",
                 ) if key in record
             }
+        if desc.context_purpose != "tool_output":
+            tools_list[-1]["context_purpose"] = desc.context_purpose
+        if desc.echo_tag:
+            tools_list[-1]["echo_tag"] = desc.echo_tag
+        if hints := _success_hints(session, desc):
+            tools_list[-1]["next_tool_hints"] = hints
         if desc.output_schema is not None:
             tools_list[-1]["output_schema"] = desc.output_schema
         if desc.mode == "direct" and desc.provider_schema is not None:
@@ -1688,7 +1741,7 @@ def _model_affordances(table: _ToolBindings, candidates: tuple[ToolAffordance, .
     return entries
 
 
-def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome) -> str | tuple[str]:
+def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome, alias: str) -> str | tuple[str]:
     if outcome.ok and not outcome.model_metadata and not outcome.affordances:
         return ""
     from pal.shared.diagnostics import diagnostic_text, diagnostic_value
@@ -1718,6 +1771,17 @@ def _model_metadata(table: _ToolBindings, outcome: FacetToolOutcome) -> str | tu
     actions = _model_affordances(table, outcome.affordances)
     if actions:
         result["affordances"] = actions
+    if not outcome.ok and not actions and not result.get("recovery", "").strip():
+        from pal.execution.result_guidance import missing_recovery
+
+        # A non-empty list from the handler is insufficient: every action
+        # may have been removed by the captured generation or role scope.
+        receipt = outcome.receipt
+        if receipt is None or receipt.retry is None:
+            receipt = FacetReceipt("failed", EffectOutcome.UNKNOWN, RetryDirective.RECONCILE_FIRST)
+        result["contract_error"] = "missing_failure_guidance"
+        result["recovery"] = missing_recovery(receipt.effect, receipt.retry)
+        logging.getLogger(__name__).warning("Tool %s failed without usable recovery guidance", alias)
     return (json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")),) if result else ""
 
 
@@ -1754,6 +1818,11 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
             return (False, False, "error", "", "", "", "invalid tool continuation", False, False, None, None, None, (), None)
         context["transform"] = resumed
 
+    if registered.observations:
+        with _LOCK:
+            origin = session.active_turns.get(turn_id)
+            if origin and session.tool_observations:
+                context["offer_observation"] = session.tool_observations.bind(origin)
     if registered.turn_destinations:
         # Only the exact installed aliases may read a detached snapshot for
         # this invocation. Never pass a lookup by caller-selected turn id.
@@ -1821,7 +1890,10 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
             with scope():
                 outcome = await _resolved(registered.handler(parsed_args, context))
     except Exception as exc:
-        return ("handler_error", registered.descriptor.provider_id, str(exc))
+        from pal.shared.diagnostics import diagnostic_text, exception_report
+
+        logging.getLogger(__name__).warning("%s", exception_report(exc))
+        return ("handler_error", registered.descriptor.provider_id, diagnostic_text(str(exc) or type(exc).__name__, limit=None))
 
     finally:
         if invocation is not None:
@@ -1859,7 +1931,9 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
         contexts = tuple(encoded)
         status = outcome.status or ("ok" if outcome.ok else "error")
         provider_id = outcome.provider_id or registered.descriptor.provider_id
-        model_metadata = _model_metadata(table, outcome)
+        if not outcome.ok and outcome.receipt is None and outcome.transform is None:
+            outcome = replace(outcome, receipt=FacetReceipt("failed", EffectOutcome.UNKNOWN, RetryDirective.RECONCILE_FIRST))
+        model_metadata = _model_metadata(table, outcome, alias) if outcome.transform is None else ""
         for field_value in (status, outcome.content, structured_json, provider_id, *model_metadata):
             field_value.encode("utf-8")
         for optional in (outcome.stagnation_structured_json, outcome.stagnation_text):
@@ -2017,6 +2091,18 @@ def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
         return loop
 
 
+def tool_observation_binding(root: str) -> tuple[int, str]:
+    with _LOCK:
+        session = _SESSIONS[_canonical_root(root)]
+        if not any(tool.observations for tool in session.tools.values()):
+            return (-1, "")
+        if session.tool_observations is None:
+            session.tool_observations = ToolObservations()
+            session.delivery_reader = True
+        port = session.tool_observations
+        return (port.reader.fileno(), port.token)
+
+
 def task_event_binding(root: str, generation: int) -> tuple[int, str]:
     """Resolve once per attachment. Missing bindings fail closed without raising across Portal."""
     try:
@@ -2038,6 +2124,9 @@ def _task_events(root: str, token: str) -> FacetTaskEvents | None:
     with _LOCK:
         owner = _SESSIONS.get(_canonical_root(root))
         if owner is not None and type(token) is str:
+            port = owner.tool_observations
+            if port is not None and token == port.token:
+                return FacetTaskEvents(port.reader.fileno(), port.take, port.settle)
             for table in owner.bindings.values():
                 if table.events and table.events.token == token:
                     return table.events.port
@@ -2192,6 +2281,8 @@ def _join_facet(key: str, session: _RootToolSession) -> int:
                         logging.getLogger(__name__).error("Final delivery abort failed (%s)", type(error).__name__)
                         ok = False
             session.deliveries.clear()
+            if session.tool_observations is not None:
+                session.tool_observations.close()
             for closer in reversed([*session.close_callbacks.values(), *session.pending_cleanup.values()]):
                 try:
                     await _resolved(closer())

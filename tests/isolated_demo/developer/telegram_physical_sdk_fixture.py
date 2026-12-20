@@ -92,7 +92,11 @@ class Bot:
             elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-paid-reasoning":
                 assert "The provider removed replayed reasoning" in kwargs["text"].replace("\\", ""), kwargs["text"]
             buttons = {button.text: button.callback_data for row in markup.keyboard for button in row}
-            if any(token.startswith(("mm1:", "cp1:", "mc1:")) for token in buttons.values()):
+            # The hot-compact probe checks both the candidate text and its
+            # keyboard. Other memory review probes consume the keyboard only.
+            hot_review = (os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "cache-owner-hot-proposal"
+                          and any(token.startswith("mr1:") for token in buttons.values()))
+            if hot_review or any(token.startswith(("mm1:", "cp1:", "mc1:")) for token in buttons.values()):
                 self.app.cards.put_nowait(("text", identity, kwargs["text"]))
             _event("telegram_keyboard", message_id=identity, labels=list(buttons), text=kwargs["text"])
             self.app.cards.put_nowait(("keyboard", identity, buttons))
@@ -115,10 +119,25 @@ class Bot:
             self.app.cards.put_nowait(("text", identity, kwargs["text"]))
         return SimpleNamespace(message_id=identity)
 
-    async def edit_message_text(self, *, chat_id, message_id, text, reply_markup, parse_mode=None):
+    async def pin_chat_message(self, *, chat_id, message_id, disable_notification):
+        assert chat_id == 100 and disable_notification
+        _event("checklist_pin", message_id=message_id)
+
+    async def unpin_chat_message(self, *, chat_id, message_id):
+        assert chat_id == 100
+        _event("checklist_unpin", message_id=message_id)
+
+    async def delete_message(self, *, chat_id, message_id):
+        assert chat_id == 100
+        _event("checklist_delete", message_id=message_id)
+        self.app.cards.put_nowait(("deleted", message_id, ""))
+
+    async def edit_message_text(self, *, chat_id, message_id, text, reply_markup=None, parse_mode=None):
         assert chat_id == 100 and parse_mode in (None, "MarkdownV2")
         if reply_markup is None:
-            if "Memory review complete" in text:
+            if os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") == "checklist-echo":
+                _event("checklist_edit", message_id=message_id, text=text)
+            elif "Memory review complete" in text:
                 _event("telegram_review_resolved", message_id=message_id, text=text)
                 self.app.cards.put_nowait(("resolve", message_id, {}))
             elif os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE") in ("control-panel-card", "cache-panel-card"):
@@ -187,6 +206,13 @@ class App:
                                    chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=user))
         await asyncio.sleep(.03)
         mode = os.environ.get("PAL_NATIVE_TELEGRAM_FIXTURE_MODE")
+        if mode == "checklist-echo":
+            await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Check progress", 11)), None)
+            try:
+                await asyncio.wait_for(self.cards.get(), 5)
+            finally:
+                await self.handler(SimpleNamespace(callback_query=None, effective_message=message("/quit", 13)), None)
+            return
         if mode == "same-actor-controls":
             from pathlib import Path
 
@@ -198,13 +224,14 @@ class App:
             async with asyncio.timeout(8):
                 while not (marker / "main-started").exists():
                     await asyncio.sleep(.01)
-                for i, (command, reply) in enumerate((("/status", "Pal status"), ("/btw SIDE_QUERY", "SIDE_REPLY"),
+                for i, (command, reply) in enumerate((("/control", "Pal Control Panel"), ("/status", "Pal status"),
+                                                      ("/btw SIDE_QUERY", "SIDE_REPLY"),
                                                       ("/interrupt", "Interrupt requested")), 12):
                     await post(command, i)
                     kind, _, text = await self.cards.get()
                     assert kind == "text" and reply in text.replace(chr(92), ""), text
                 (marker / "controls-complete").touch()
-                await post("/quit", 15)
+                await post("/quit", 16)
             return
         if mode.startswith("execution-consent-"):
             await self.handler(SimpleNamespace(callback_query=None, effective_message=message("Check consent.", 11)), None)

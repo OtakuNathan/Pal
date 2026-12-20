@@ -90,9 +90,18 @@ inline NativeToolSpec declaration(Send send) {
             out.receipt = receipt;
             return std::move(out);
         };
-        auto reject = [&](std::string code) {
+        auto reject = [&](std::string code, std::string_view detail = {}) {
+            out.failure_advice = ToolCallResult::FailureAdvice{
+                code,
+                code == "peer_reply_must_use_final"
+                    ? "Reply to the current conversation using the normal final response."
+                : code == "channel_disabled"
+                    ? "Use inspect_channel_endpoint to check the endpoint. Ask the user before enabling it."
+                : code == "channel_not_found" || code == "active_send_unsupported"
+                    ? "Check list_channel_endpoints for an enabled endpoint that supports sending."
+                    : "Correct the endpoint name and message according to the reported constraint."};
             return finish({{"error_code", code},
-                           {"reason", code},
+                           {"reason", detail.empty() ? std::string_view(code) : detail},
                            {"kind", "rejected"},
                            {"retry", "correct_input"}},
                           {InvocationKind::rejected, ir::Effect::not_started,
@@ -104,20 +113,32 @@ inline NativeToolSpec declaration(Send send) {
                 {InvocationKind::failed, ir::Effect::not_started, execution::Retry::safe});
         };
         auto& args = req.arguments;
-        if (args.size() != 2 || !args.contains("name") || !args["name"].is_string() ||
-            !args.contains("message") || !args["message"].is_string())
-            return reject("invalid_arguments");
-        name = text::strip(args["name"].get<std::string>());
-        if (name.empty())
-            return reject("channel_name_required");
+        if (!args.contains("name"))
+            return reject("invalid_arguments", "name is required");
+        if (!args["name"].is_string())
+            return reject("invalid_arguments", "name must be a string");
+        if (!args.contains("message"))
+            return reject("invalid_arguments", "message is required");
+        if (!args["message"].is_string())
+            return reject("invalid_arguments", "message must be a string");
+        if (args.size() != 2)
+            return reject("invalid_arguments",
+                          "unexpected argument; accepted fields: name, message");
+        auto endpoint = text::strip(args["name"].get<std::string>());
+        if (endpoint.empty())
+            return reject("channel_name_required", "name must not be blank");
+        if (endpoint.find('\0') != endpoint.npos)
+            return reject("invalid_arguments", "name must not contain NUL");
         auto body = args["message"].get<std::string>();
-        if (body.find('\0') != body.npos || name.find('\0') != name.npos)
-            return reject("invalid_arguments");
+        if (body.find('\0') != body.npos)
+            return reject("invalid_arguments", "message must not contain NUL");
         auto trimmed = text::strip(body);
         if (trimmed.empty())
-            return reject("message_required");
+            return reject("message_required", "message must not be blank");
         if (trimmed.starts_with('/'))
-            return reject("slash_command_not_allowed");
+            return reject("slash_command_not_allowed",
+                          "message must be ordinary text, not a slash command");
+        name = std::move(endpoint);
         auto id = message_id();
         if (id.empty())
             return failed("message_id_unavailable");
@@ -143,6 +164,9 @@ inline NativeToolSpec declaration(Send send) {
         case A::uncertain:
             break;
         }
+        out.failure_advice = ToolCallResult::FailureAdvice{
+            "delivery_unknown",
+            "Do not resend. Confirm delivery with the recipient first. The message ID alone is not a delivery receipt."};
         return finish(
             {{"message_id", id},
              {"error_code", "delivery_unknown"},

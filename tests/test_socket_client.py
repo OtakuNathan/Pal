@@ -27,6 +27,29 @@ class _FakeWriter:
 
 
 class PalV2SocketClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_control_display_only_changes_terminal_output(self) -> None:
+        raw = '{"event":"status","activity":"idle"}'
+        for interactive in (True, False):
+            stdout = io.StringIO()
+            events = [
+                {"type": "text_delta", "request_id": "s", "text": raw, "text_display": "**Pal status**"},
+                {"type": "done", "request_id": "s", "finish_reason": "stop"},
+            ]
+            with (
+                patch.object(stdout, "isatty", return_value=interactive),
+                patch("pal.socket_client.sys.stdout", stdout),
+                patch("pal.socket_client.uuid4", return_value="s"),
+                patch("pal.socket_client.asyncio.open_unix_connection", return_value=(object(), _FakeWriter())),
+                patch("pal.socket_client.read_socket_message", side_effect=events),
+            ):
+                transcript = await send_message(Path("/tmp/pal.sock"), "/status")
+            self.assertEqual(transcript.text_parts, [raw])
+            if interactive:
+                self.assertIn("Pal status", stdout.getvalue())
+                self.assertNotIn(raw, stdout.getvalue())
+            else:
+                self.assertEqual(stdout.getvalue(), raw + "\n")
+
     async def test_terminal_failure_keeps_piped_diagnostic(self) -> None:
         for interactive, expected in ((True, "Readable failure"), (False, "raw diagnostic")):
             writer = _FakeWriter()
@@ -44,6 +67,33 @@ class PalV2SocketClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stderr.getvalue().strip(), f"[error] {expected}")
             self.assertEqual(transcript.finish_reason, "error")
             self.assertTrue(writer.closed)
+
+    async def test_echo_is_visible_on_stderr_only(self) -> None:
+        writer = _FakeWriter()
+        events = [
+            {"type": "op_tool_call", "request_id": "req-1", "op_tool_call": {"name": "run_shell"}},
+            {"type": "op_tool_call", "request_id": "req-1",
+             "op_tool_call": {"name": "call_tool", "args": {"name": "run_shell"}}},
+            {"type": "tool_echo", "round": 1, "tag": "", "payload": {"text": "private"}, "request_id": "req-1",
+             "tool_name": "run_shell", "ok": True, "elapsed_ms": 10},
+            {"type": "tool_echo", "round": 1, "tag": "other", "payload": {"text": "ignored"}, "request_id": "req-1"},
+            {"type": "tool_echo", "round": 1, "tag": "checklist", "payload": {"action": "clear", "active": False},
+             "request_id": "req-1"},
+            {"type": "text_delta", "text": "pong", "request_id": "req-1"},
+            {"type": "llm_done", "finish_reason": "stop", "request_id": "req-1"},
+        ]
+        with (
+            patch("pal.socket_client.sys.stderr", new_callable=io.StringIO) as err,
+            patch("pal.socket_client.sys.stdout", new_callable=io.StringIO) as out,
+            patch("pal.socket_client.uuid4", return_value="req-1"),
+            patch("pal.socket_client.asyncio.open_unix_connection", return_value=(object(), writer)),
+            patch("pal.socket_client.read_socket_message", side_effect=events),
+        ):
+            transcript = await send_message(Path("/tmp/pal.sock"), "ping")
+        self.assertEqual(err.getvalue().strip(), "Checklist cleared.")
+        self.assertEqual(out.getvalue().strip(), "pong")
+        self.assertEqual(transcript.text_parts, ["pong"])
+        self.assertEqual(transcript.tool_calls, [events[0]["op_tool_call"], events[1]["op_tool_call"]])
 
     async def test_llm_done_stop_finishes_streamed_reply(self) -> None:
         writer = _FakeWriter()

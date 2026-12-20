@@ -121,6 +121,9 @@ def main() -> int:
         check(model, "dialogue_tool_batch", True)
         source = model.read_text()
         for name, before, after, invariant in (
+            ("echo_rolled_back_result", r'''last'="record-tool" /\ Len(pendingEchoes)<2''',
+             r'''last' \in {"record-tool","rollback-tool"} /\ Len(pendingEchoes)<2''', "EchoAfterCommit"),
+            ("skip_echo_decision", '-> decided+1', '-> decided', "NextContentAfterDecisions"),
             ("batch_without_tools_enabled", r'/\ state="Draft" /\ toolsEnabled /\ ~finalizing /\ Next /\ event' + "'=\"AcceptBatch\"",
              r'/\ state="Draft" /\ ~finalizing /\ Next /\ event' + "'=\"AcceptBatch\"", "BatchNeedsTools"),
             ("batch_during_finalization", r'/\ state="Draft" /\ toolsEnabled /\ ~finalizing /\ Next /\ event' + "'=\"AcceptBatch\"",

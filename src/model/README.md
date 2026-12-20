@@ -442,9 +442,12 @@ binding explicitly enables count_input after its capability policy selects
 the provider counter. Configuration is validated and compiled to a typed
 policy once at binding time. Invalid options refuse publication; missing or
 disabled capability refuses Count. Completion has no native Count.
-Interactions refuses unprojectable steps (including thought steps and
-interaction-only text identities) instead of dropping them to produce a
-smaller count. Count has a whole-request timeout and joins the lower HTTP
+Interactions projects thought summaries to model parts with `thought=true`.
+The first part carries the step signature. A signature without a summary
+gets its own thought part. Unrepresentable fields such as interaction-only
+step identities still cause a refusal. This projection does not establish
+exact token parity between Interactions and GenerateContent.
+Count has a whole-request timeout and joins the lower HTTP
 terminal; production turn cancellation/auxiliary binding remains a separate
 gate.
 

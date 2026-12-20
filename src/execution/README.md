@@ -637,6 +637,36 @@ noncanonical legacy reference metadata retain an explicit small reference
 reader. A rejected delivery restores the exact history predecessor and
 its reference ownership before releasing pending delivery references.
 
+### Model-visible output receipts
+
+With the default `context_purpose="tool_output"`, Execution budgets the
+result body followed by each declared context in
+publication order. They share 5,000 Unicode code points by default. A spill stores
+the complete individual body, adds a safe head/tail preview and a
+`read_result_snapshot` hint, and binds the reference to the parent tool
+receipt. Delivery metadata and recovery guidance stay outside this budget.
+Snapshot reads page the original by byte offset without recursive spills.
+
+For instructions that must arrive intact, declare
+`context_purpose="prompt_context"` on the descriptor at registration.
+Execution pins this choice to the invocation. Result metadata, semantic
+kind and message role cannot change it. The receipt body retains its usual
+output budget. Attached instructions have a separate aggregate limit of
+262,144 UTF-8 bytes per call, including any inline wrappers. Overflow aborts
+pending delivery and returns `prompt_context_limit` without publishing a
+partial manual. Successful contexts enter history as user messages after
+the batch and still count toward the model context window. Asynchronous
+observations always use the output budget.
+
+Tool observation producers submit the original text to their origin-bound
+port. The transport accepts up to 16 MiB per packet and 64 MiB queued.
+The execution receipt runs on the event worker before either active-turn
+insertion or a background opening. Both routes record the reference in
+message metadata for checkpoint recovery and retirement. Only the preview
+and lookup hint enter model input. Failed capture refuses delivery so the
+producer retains its output. A refused admission discards the staged file.
+An uncertain outcome cannot authorize deleting a possibly published file.
+
 ### Facet delivery receipts
 
 Each published physical delivery has one reservation in its facet owner's

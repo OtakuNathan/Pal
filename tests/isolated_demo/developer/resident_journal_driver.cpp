@@ -216,7 +216,24 @@ void shell_ancestor_and_root_order_contract() {
     std::filesystem::remove_all(root, error);
     check(!error);
 }
+void shell_delta_contract() {
+    auto indexed = index_snapshot(snapshot(std::string(80000, 'x')));
+    check(indexed.failure.ok());
+    auto& old = indexed.value;
+    old["modules"]["execution"] = {{"payload", {{"turn_records", "independent"}, {"clock", 1}}}};
+    auto expected = old;
+    expected["modules"]["execution"]["payload"]["turn_records"] = "changed";
+    expected["modules"]["execution"]["payload"]["clock"] = 2;
+    auto shell = expected;
+    (*memory_payload(shell))["turn_records"] = Json::object();
+    auto operations = delta(old, shell, DeltaScope::history_shell);
+    check(operations.size() == 2 && operations == delta(old, expected));
+    check(!shell_touches_records_ancestor(operations));
+    check(pal::native_v1::persistence::apply(old, std::move(operations)) && old == expected);
+    check(delta(old, shell).size() == 1);
+}
 int main() {
+    shell_delta_contract();
     typed_shell_contract();
     recovery_view_contract();
     shell_ancestor_and_root_order_contract();

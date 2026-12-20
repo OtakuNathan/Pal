@@ -329,7 +329,7 @@ class McpManager:
                     if patch:
                         guidance = ToolGuidance.model_validate({"purpose": "External tool",
                             "use_when": "Requested", "do_not_use_when": "Unrelated",
-                            "failure_next_steps": "Inspect the MCP error before retrying.", **patch})
+                            **patch})
                         discovery_vocabulary(guidance, tool.input_schema)
                 snapshot = McpDiscoverySnapshot(
                     server_id=state.config.server_id,

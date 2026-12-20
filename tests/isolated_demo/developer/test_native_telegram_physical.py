@@ -60,7 +60,7 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
         env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
-    if mode.startswith("execution-consent-"):
+    if mode.startswith("execution-consent-") or mode == "checklist-echo":
         args.append("--enable-tools")
     if deployment is not None:
         args.extend(("--deployment", str(deployment)))

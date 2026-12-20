@@ -464,3 +464,87 @@ holding a threading lock across an async storage join. The synchronous
 API remains for explicit offline readers and pre-calendar migration,
 and inspection remains a cold diagnostic. The full independent
 MemoryService/Resident composition is not yet complete.
+
+### Revision-scoped shell comparison
+
+A validated partial history update compares the journal's indexed snapshot
+directly with the incoming shell. The comparison omits exactly
+`modules.memory.payload.turn_records` at that path. The revision cursor
+supplies the removed and changed records separately. Any replacement of a
+map above this path still promotes the write to a materialized base.
+Identically named fields in another module and full-snapshot deltas retain
+ordinary comparison. The journal format and the authenticated commit point
+are unchanged.
+
+### Closed Responses wire checkpoint experiment
+
+The isolated `native_closed_wire_checkpoint_driver` exercises a candidate
+history leaf format. Production restore still uses IR. The test uses a
+synthetic key, a private root and a fixture binding. Never point this
+driver at a user runtime.
+
+The model projection driver records reused upload bytes from the real
+Responses shape. For the fixture each closed segment consists of one
+complete run of JSON objects. The first object of a subsequent run carries
+its leading comma. The encoder records UTF-8 byte ends while appending each item.
+It stores each run once alongside its cut, predecessor, ordinal, binding
+and private facts. A single authenticated journal update commits both
+rails. Only the new leaf enters the next history delta.
+
+An independent reader validates the journal and the binding, checks
+the authenticated index against delimiters without reparsing the body,
+and seals the recovered strings into resident upload chunks. The ordinary wire assembler borrows those chunks
+and receives a fresh request shell and R. The Python fixture independently
+checks offsets and compares complete request bytes with the shape's HTTP
+output. The restored prefix keeps the satellite index outside the upload.
+
+The probe still copies bytes into the journal envelope and authenticates
+and decodes the checkpoint before reuse. It does not map encrypted file
+pages directly into a request. Its capture hook is test-only. Production
+adoption requires an explicit shape-issued closed-cut contract, versioned
+policy compatibility, retained replay and archive facts, active R recovery,
+and migration of existing IR roots. Open seams, dynamic markers and socket
+continuation require their own shape evidence. Never infer compatibility
+from a model name, chunk reuse or a successful HTTP submission.
+
+Run from the checkout with a resident-enabled Release build.
+
+```sh
+cmake --build build/native-release -j4 --target native_closed_wire_checkpoint_driver native_model_projection_driver pal_model_openai_response native_resident_journal_driver
+ctest --test-dir build/native-release -R '^native_resident_journal_test$' --output-on-failure
+PAL_NATIVE_MODEL_BUILD=$PWD/build/native-release PYTHONPATH=python .venv/bin/python -m pytest -q tests/isolated_demo/developer/test_native_lr_projection.py::test_closed_responses_checkpoint_restarts_without_left_ir
+```
+
+The switch probe tests two independent conditions. The installed resident
+must first admit replay for the destination. A mirror of the same origin
+can retain opaque reasoning across a round trip. The cross-shape fixture
+performs semantic compaction on the source before submitting to the target.
+Separately, the experimental byte test supplies a compatible wire generation
+and changes the model ID. It compares the resulting bytes with a fresh
+full-IR projection by the destination shape. This fixture declaration
+cannot authorize replay in the resident. A mismatched generation, shape
+or policy returns no wire bytes and leaves the original cut readable.
+
+### Warm handoff and frozen history ownership
+
+The model host has a single lane-local exchange slot. Only the Responses
+HTTP shape publishes plain closed input with normalized cache envelopes.
+The slot carries sealed upload pins, the input contract version, thinking
+level, source binding and ordered immutable slice identities. It carries
+no append authority. An endpoint can use it only when its catalogue admits
+the source, the frozen ranges match exactly in order, and target message
+validation succeeds. A compatible destination rebuilds the request root,
+the active input and any new suffix. The optional PAL_TRACE_CLOSED_INPUT
+diagnostic checks storage identity after packing. It logs counts only.
+Marker projections, suppressible suffixes, effort changes, native compact
+windows and socket continuation stay with their existing projection owners.
+
+The live slot is disposable. Durable recovery still uses IR. Removing IR
+from a closed cut requires replacing slice identity with an authenticated
+cut and range identity. Keep a lossless record of any data that the wire
+projection dropped or normalized, including original archive facts and
+artifact references. A byte offset can recover a verbatim field, but
+cannot recover omitted fields. Semantic compaction also needs a readable
+source when the destination has no decoder for the old wire contract.
+Do not retire an old decoder while checkpoints still depend on it. Keep
+open turns in typed form until both rails can publish the new cut together.

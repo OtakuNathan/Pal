@@ -17,7 +17,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 from pal.execution.tool_facade import (
-    ToolAffordance,
     ToolRejectedError,
     rejection,
 )
@@ -71,10 +70,6 @@ CANDIDATE_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "must have at least one contracted product file before submission. "
                 "Never add submit_candidate itself to the checklist."
             ),
-            "failure_next_steps": (
-                "Follow the returned recovery affordance, correct the checklist or workspace "
-                "state, and do not repeat the same rejected submission unchanged."
-            ),
         },
         "InputModel": BunshinCandidateBuilderOpBunshinCandidateSubmitInput,
     },
@@ -95,10 +90,6 @@ CANDIDATE_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "or fails to link in this isolated worktree: trust its public contract and continue the "
                 "owned implementation. Dependency behavior and real composition belong to verification."
             ),
-            "failure_next_steps": (
-                "Correct the semantic conflict report or location from the returned error; do not "
-                "retry the same rejected report unchanged."
-            ),
         },
         "InputModel": BunshinCandidateBuilderOpBunshinCandidateReportArchitectureDefectInput,
     },
@@ -115,10 +106,6 @@ CANDIDATE_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use for ordinary implementation difficulty, a preferred refactor, or an "
                 "architecture contradiction that should be reported as a contract defect."
             ),
-            "failure_next_steps": (
-                "Correct the split rationale from the returned error; do not retry the same "
-                "rejected request unchanged."
-            ),
         },
         "InputModel": BunshinCandidateBuilderOpBunshinCandidateRequestModuleSplitInput,
     },
@@ -130,7 +117,6 @@ CANDIDATE_BUILDER_TOOL_SPECS["op_bunshin_candidate_report_task_blocker"] = {
         "purpose": "Return a conflicting or underspecified direct task to Pal for clarification.",
         "use_when": "The original task and confirmed decisions cannot be implemented without a decision from Pal. Explain the conflict and the exact question.",
         "do_not_use_when": "Ordinary debugging, test failures, or implementation choices within the task remain the coder's responsibility.",
-        "failure_next_steps": "Correct the blocker explanation and resubmit.",
         "search_objects": ("task", "blocker"),
     },
     "InputModel": BunshinCandidateBuilderOpBunshinCandidateReportArchitectureDefectInput,
@@ -221,30 +207,10 @@ def _submit_candidate(
         try:
             work_items = read_work_items(workspace) if precheck is not None or general_direct else assert_work_items_complete(workspace)
         except ValueError as exc:
-            ledger = read_work_items(workspace)
             raise ToolRejectedError(
                 f"candidate work items are not complete: {exc}",
                 error_code="checklist_invalid",
-                affordances=[
-                    ToolAffordance(
-                        tool="update_checklist",
-                        arguments={
-                            "plan": [
-                                {
-                                    "step": str(item.get("summary") or ""),
-                                    "status": "completed",
-                                }
-                                for item in ledger["items"]
-                                if str(item.get("kind") or "")
-                                in {"phase", "task"}
-                            ]
-                        },
-                        reason=(
-                            "Mark each item complete only after doing the "
-                            "corresponding work, then submit again."
-                        ),
-                    )
-                ],
+                recovery_hint="Finish the outstanding work, then use update_checklist(plan=...) to record actual progress before submitting again.",
             ) from exc
         if work_view.get("execution_mode") == "direct":
             repo = Path(str(workspace["repo_path"])).resolve()
@@ -533,6 +499,7 @@ def _rejected(
         str(exc),
         retry=exc.retry,
         affordances=list(exc.affordances),
+        recovery_hint=exc.recovery_hint,
         details=dict(exc.details),
     )
     return ToolExecutionResult(

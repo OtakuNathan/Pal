@@ -293,3 +293,12 @@ The native physical endpoint presents Execution consent requests on the
 originating chat and topic. Only the original actor's callback on the exact
 card can answer once. Text replies and model output cannot approve a request.
 Oversized details are delivered as a plain text document before the keyboard.
+
+### Tool result echoes
+
+`TelegramToolRenderer` displays only Checklist changes. It sends a single
+progress card in the originating chat and topic, edits the card as steps
+finish and removes it on completion. Ordinary tool receipts, including
+successful and failed `run_shell` calls, produce no Telegram messages.
+Execution approval requests and the assistant's reply use separate paths.
+Change the display policy in `native_physical.py` and reload the provider.

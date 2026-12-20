@@ -63,22 +63,16 @@ def _checklist_echo(action: str, snapshot: Any) -> dict[str, Any]:
     cursor = next((index for index, item in enumerate(plan) if item["status"] != "completed"), 0)
     start = max(0, cursor - 2)
     end = min(len(plan), start + 8)
-    lines = [f"Checklist progress {snapshot.done}/{snapshot.total}"]
-    if start:
-        lines.append(f"… {start} earlier steps")
+    # Only the public progress window crosses the channel boundary.
+    steps = []
     for item in plan[start:end]:
         step = " ".join(item["step"].split())
-        if len(step) > 160:
-            step = step[:159] + "…"
-        mark = "✅" if item["status"] == "completed" else "⬜"
-        lines.append(f"{mark} {step}")
-    if end < len(plan):
-        lines.append(f"… {len(plan) - end} more steps")
+        steps.append({"step": step[:160], "clipped": len(step) > 160, "status": item["status"]})
     return {
-        "markdown": "\n".join(lines),
         "tag": "checklist",
         "payload": {"action": action, "active": snapshot.active,
-                    "done": snapshot.done, "total": snapshot.total},
+                    "done": snapshot.done, "total": snapshot.total,
+                    "first": start, "steps": steps},
     }
 
 
@@ -118,7 +112,6 @@ class ChecklistIntrospectionProvider:
                 "; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist."
             ),
             do_not_use_when="The active checklist already matches the work.",
-            failure_next_steps="Pass a non-empty plan of 1..64 steps, each with a unique non-empty step string and an optional status of pending/in_progress/completed.",
             next_tool_hints=(
                 NextToolHint(
                     name="complete_checklist_step",
@@ -172,7 +165,6 @@ class ChecklistIntrospectionProvider:
             purpose="Mark one exact step as completed; checking the last unfinished step automatically closes the checklist.",
             use_when="The step is already confirmed complete. Prefer calling alongside the next useful tools in the same response, rather than in a separate bookkeeping round.",
             do_not_use_when="Completion depends on results from tools in the same batch; wait for those results first. No checklist is active.",
-            failure_next_steps="If no checklist is active, it may already have closed; open a new one only if work remains. If the step does not match exactly, copy its exact text from the returned current plan.",
             next_tool_hints=(
                 NextToolHint(
                     name="read_checklist",
@@ -244,7 +236,6 @@ class ChecklistIntrospectionProvider:
             purpose="Read Pal's active checklist and exact step text.",
             use_when='Exact step text or current progress is needed. No active checklist is a valid inactive state; it does not prove the user task is complete.',
             do_not_use_when="Visible checklist history already provides enough state.",
-            failure_next_steps="If inactive, no checklist is open.",
             next_tool_hints=(
                 NextToolHint(
                     name="complete_checklist_step",
@@ -293,7 +284,6 @@ class ChecklistIntrospectionProvider:
                 'The task is complete, cancelled, replaced, or made stale. Closing adds no verification requirement; describe actual execution evidence and the verification scope already performed. Closing an inactive checklist is an idempotent no-op.'
             ),
             do_not_use_when="The active task is still expected to continue and checklist work remains in progress.",
-            failure_next_steps="If inactive, this is an idempotent no-op. If uncertain, use read_checklist to inspect the current state.",
         ),
         execution=DIRECT_LOCAL_WRITE,
         metadata={"canonical_path": "op_checklist_clear"},

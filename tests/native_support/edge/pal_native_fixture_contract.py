@@ -53,7 +53,6 @@ def fixture_tool_handle(records: Any, invoke_sync: Any, invoke_async: Any) -> Fi
                 purpose=str(record.get("description") or ""),
                 use_when="the verified offline fixture schedules this call",
                 do_not_use_when="outside the isolated reference replay",
-                failure_next_steps="inspect the reference replay diagnostic",
             ),
             execution=_EXECUTION, mcp_input_schema=dict(record["input_schema"]),
             metadata={"mcp": {"kind": "tool"}}, module_id="reference",

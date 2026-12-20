@@ -14,6 +14,7 @@ from pal.bunshin.role_contracts import (
     validate_family_binding_payload,
     validate_role_bindings,
 )
+from pal.bunshin.contracts import WorkflowRequestRejected
 from pal.llm.repository import LLMEndpointRepository
 
 
@@ -100,7 +101,7 @@ class BunshinWorkflowCatalog:
         profile_registry = BunshinProfileRegistry(runtime_root=Path(self.runtime_root))
         profile = profile_registry.get(str(profile_id or "").strip())
         if profile is None:
-            raise ValueError(f"unknown bunshin profile: {profile_id or '<empty>'}")
+            raise WorkflowRequestRejected("unknown bunshin profile; use read_bunshin_catalog to select an existing profile")
         return profile
 
     def bind_planned(self, base: Mapping[str, Any], overrides: Mapping[str, Any],
@@ -110,13 +111,13 @@ class BunshinWorkflowCatalog:
         roles = dict(payload["role_bindings"])
         for role, selector in overrides.items():
             if role not in roles:
-                raise ValueError(f"unknown role: {role}")
+                raise WorkflowRequestRejected("unknown role in role_overrides; select a role supported by the Task family")
             if selector is None:
                 roles[role] = ResolvedRoleBinding("null", "", reason="external_product" if role == "implementation" else "not_requested").to_dict()
             else:
                 profile = self.profile(str(selector))
                 if profile.profile_group != family or profile.role_protocol is None or profile.role_protocol.kind != role:
-                    raise ValueError("role override must select a compatible family role profile")
+                    raise WorkflowRequestRejected("role override must select a compatible family role profile")
                 roles[role] = ResolvedRoleBinding("profile", str(selector), profile.to_dict()).to_dict()
         payload.update(schema_version="8", role_bindings=roles)
         validate_family_binding_payload(payload)
@@ -130,7 +131,7 @@ class BunshinWorkflowCatalog:
         payload = dict(self.artifacts.read_json(base))
         family = str(payload["family_id"])
         if family not in {"general", "software_engineering"}:
-            raise ValueError("direct mode requires a Git-capable family")
+            raise WorkflowRequestRejected("direct mode requires a Git-capable family")
         bindings = dict(payload["role_bindings"])
         for role in ("architect", "reviewer"):
             bindings[role] = ResolvedRoleBinding(
@@ -144,13 +145,13 @@ class BunshinWorkflowCatalog:
             if role in {"architect", "reviewer"} and selector is None:
                 continue
             if role not in {"implementation", "verifier"}:
-                raise ValueError("direct mode uses an externally supplied plan without a plan reviewer")
+                raise WorkflowRequestRejected("direct mode uses an externally supplied plan without a plan reviewer")
             if selector is None:
                 bindings[role] = ResolvedRoleBinding("null", "", reason="not_requested").to_dict()
                 continue
             profile = self.profile(str(selector))
             if profile.profile_group != family or profile.role_protocol is None or profile.role_protocol.kind != role:
-                raise ValueError("role override must select a compatible family role profile")
+                raise WorkflowRequestRejected("role override must select a compatible family role profile")
             bindings[role] = ResolvedRoleBinding("profile", str(selector), profile.to_dict()).to_dict()
         payload.update(schema_version="8", role_bindings=bindings, execution_adapter="software_git.v2")
         from pal.bunshin.direct_contract import validate_direct_binding
@@ -167,7 +168,7 @@ class BunshinWorkflowCatalog:
         roles = validate_family_binding_payload(payload)
         for role, endpoint_id in overrides.items():
             if role not in roles:
-                raise ValueError(f"unknown role endpoint override: {role}")
+                raise WorkflowRequestRejected("unknown role endpoint override; use only roles supported by the Task family")
             if roles[role]["participant"] != "profile":
                 raise ValueError(f"role {role} has no bound participant for an LLM endpoint")
             if not isinstance(endpoint_id, str) or not endpoint_id.strip():
@@ -176,7 +177,7 @@ class BunshinWorkflowCatalog:
         for role, endpoint_id in overrides.items():
             endpoint_id = endpoint_id.strip()
             if endpoint_id not in enabled:
-                raise ValueError(f"role {role} LLM endpoint is unknown or disabled: {endpoint_id}")
+                raise WorkflowRequestRejected("role_endpoints contains an unknown or disabled LLM endpoint; select an enabled endpoint")
             binding = roles[role]
             roles[role] = {
                 **binding,

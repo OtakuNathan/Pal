@@ -14,6 +14,7 @@ from pathlib import Path
 import threading
 from typing import Protocol
 
+from pal.channel.native_echo import EchoMailbox, EchoTarget
 from pal.channel.native_physical_queue import (
     NativeBody, NativeCacheNotice, NativeFrame, NativeInput, NativePhysicalQueue, NativePresentation, NativeReceipt, NativeTaskNotice,
 )
@@ -122,6 +123,7 @@ class PhysicalProviderRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._output_ready: asyncio.Event | None = None
         self._provider: PhysicalProvider | None = None
+        self.echo: EchoMailbox | None = None
         self._queue_closed = False
         self._queue_clean = False
         self.queue = NativePhysicalQueue(binding.endpoint, self._notify_output, interactive=interactive, sleep_notice=sleep_notice,
@@ -226,12 +228,23 @@ class PhysicalProviderRuntime:
                 )):
                     raise ValueError("invalid task destination")
                 self.destination = pair
+            if isinstance(self._provider, EchoTarget):
+                try:
+                    self.echo = EchoMailbox(self.queue.echo_target, self._provider)
+                except (OSError, NotImplementedError) as error:
+                    logger.warning("Tool echo unavailable (%s)", type(error).__name__)
             self._startup_ok = True
             self._ready.set()
             while not self._stop.is_set():
                 await self._output_ready.wait()
                 self._output_ready.clear()
                 for _ in range(8):
+                    if self.echo is not None:
+                        self.echo.drain()
+                        if self.echo.activity and self.echo.pending:
+                            # Give the workspace a chance to enqueue before a terminal
+                            # frame closes the request. Never wait on a renderer.
+                            await asyncio.sleep(0)
                     if self._stop.is_set() or not await self.queue.render_one(self._provider.render):
                         break
                 if self.queue.has_output and not self._stop.is_set():
@@ -243,6 +256,8 @@ class PhysicalProviderRuntime:
                 self.queue.provider_failed()
         finally:
             self._stop.set()
+            if self.echo is not None:
+                await self.echo.stop()
             if self._menu_task is not None:
                 self._menu_task.cancel()
                 try:
@@ -273,6 +288,9 @@ class PhysicalProviderRuntime:
             if self._worker.is_alive():
                 logger.error("Physical provider cleanup receipt deadline expired")
                 return False
+        if self.echo is not None:
+            self.echo.close()
+            self.echo = None
         if not self._queue_closed:
             self._queue_clean = self.queue.close()
             self._queue_closed = self.queue.closed
@@ -381,6 +399,18 @@ class PhysicalProviderRegistry:
     def auth_fields(self, ticket: str) -> tuple[str, ...] | None:
         owner = self._instances.get(ticket)
         return None if owner is None else owner.auth_fields
+
+    def tool_activity(self, ticket: str) -> int:
+        owner = self._instances.get(ticket)
+        if owner is None or owner.echo is None:
+            return -1
+        return int(owner.echo.activity)
+
+    def echo_fd(self, ticket: str) -> int:
+        owner = self._instances.get(ticket)
+        if owner is None:
+            return -2
+        return -1 if owner.echo is None else owner.echo.fileno()
 
     def take_input(self, ticket: str) -> NativeInput | None:
         return self._instances[ticket].queue.take_input()

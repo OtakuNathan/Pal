@@ -7,6 +7,8 @@
 #include "tool_wire.hpp"
 #include "responses_keepalive.hpp"
 #include "socket_generation_backend.hpp"
+#include <cstdio>
+#include <cstdlib>
 
 namespace pal::native_v1::model::shapes {
 struct ResponsesConverter {
@@ -98,6 +100,12 @@ struct ResponsesConverter {
         auto it = config.model_options.find(key);
         return it == config.model_options.end() ? fallback : it->is_boolean() && it->get<bool>();
     }
+    // Opt-in diagnostic: never enabled unless the resident environment asks
+    // for it, and only ever asks the provider to explain cache reuse.
+    static bool prompt_cache_diagnostics_enabled() noexcept {
+        auto const* value = std::getenv("PAL_PROMPT_CACHE_DIAGNOSTICS");
+        return value && std::string_view(value) == "1";
+    }
     static bool declared(EndpointConfig const& config, ir::Json const& value) {
         auto it = config.model_options.find("thinking_levels");
         return known_effort(value) && (it == config.model_options.end() ||
@@ -166,6 +174,7 @@ struct ResponsesConverter {
         // wire chunks are independently droppable from the *local* manifest.
         std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
         std::optional<MarkerProjection> markers;
+        bool transferable = true;
         bool placeholder = false;
         std::optional<WireDiagnosticProjection> diagnostics;
         ir::WireComponent diagnostic_owner = ir::WireComponent::history;
@@ -188,6 +197,68 @@ struct ResponsesConverter {
             return purpose == ProjectionPurpose::raw_marker_auxiliary;
         }
     };
+    // Bump when ordinary closed input bytes or their semantic validation change.
+    static constexpr auto closed_contract = "openai_response/input-v1";
+    static bool plain_input(EndpointConfig const& config) noexcept {
+        return !config.wire_policy && !config.continuation && owns_cache_affinity(config) &&
+               !config.model_options.contains("cache_marker_policy") &&
+               config.generation_transport == GenerationTransport::http;
+    }
+    static std::size_t adopt_input(EndpointConfig const& config, ir::Request const& request,
+                                   std::optional<ProjectionState>& incoming, WireStorage& storage,
+                                   std::size_t local) {
+        auto* exchange = dynamic_cast<ExchangeStorage*>(&storage);
+        if (!exchange || !exchange->latest || !plain_input(config))
+            return 0;
+        auto const& last = *exchange->latest;
+        if (last.contract != closed_contract || last.endpoint == config.endpoint_id ||
+            last.thinking != request.policy.thinking_level ||
+            !replay_binding(config, shape, last.endpoint, last.model) ||
+            last.ranges.size() <= local)
+            return 0;
+        auto slices = request.frozen_input->slices();
+        if (last.ranges.size() > slices.size() ||
+            !std::ranges::equal(last.ranges, slices | std::views::take(last.ranges.size()),
+                                [](auto const& id, auto slice) { return id.matches(slice); }))
+            return 0;
+        auto& state =
+            incoming.emplace(projection_state(request, false, ProjectionPurpose::ordinary));
+#if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
+        state.prefix_arena.packed = last.chunks.size();
+#endif
+        state.input.frozen = last.chunks;
+        state.input.frozen_items = last.items;
+        return last.ranges.size();
+    }
+    static void publish_input(EndpointConfig const& config, ir::Request const& request,
+                              ProjectionState const& state, WireStorage& storage,
+                              std::size_t adopted) {
+        auto* exchange = dynamic_cast<ExchangeStorage*>(&storage);
+        if (!exchange)
+            return;
+        // Diagnostic contains only counts, and reports actual backing identity
+        // after packing, never just a successful replay admission.
+        if (adopted && exchange->latest && std::getenv("PAL_TRACE_CLOSED_INPUT")) {
+            auto const& previous = exchange->latest->chunks;
+            bool shared =
+                previous.size() <= state.input.frozen.size() &&
+                std::ranges::equal(previous, state.input.frozen | std::views::take(previous.size()),
+                                   [](auto a, auto b) { return a.shares_backing(b); });
+            std::fprintf(stderr, "closed-input adopted=%zu shared=%d\n", adopted, shared);
+        }
+        if (!plain_input(config) || !state.transferable || state.suppressible || state.input.seam ||
+            !state.input.frozen_items || state.markers || state.lineage || state.diagnostics) {
+            exchange->latest.reset();
+            return;
+        }
+        ClosedInput next{
+            closed_contract,    config.endpoint_id,      config.model_id, state.thinking, {},
+            state.input.frozen, state.input.frozen_items};
+        next.ranges.reserve(request.frozen_input->slices().size());
+        for (auto slice : request.frozen_input->slices())
+            next.ranges.push_back(slice.identity());
+        exchange->latest.emplace(std::move(next));
+    }
     static bool can_inspect_projection(ProjectionState const& state,
                                        ProjectionPurpose purpose) noexcept {
         return purpose == ProjectionPurpose::raw_marker_auxiliary &&
@@ -469,6 +540,7 @@ struct ResponsesConverter {
                                                          -> ShapeStatus {
                         auto const& payload = wire_replay.payload;
                         if (payload.is_object() && payload.contains("_pal_compaction")) {
+                            state.transferable = false;
                             if (state.lineage)
                                 return unsupported_request(
                                     "socket continuation requires semantic checkpoint history");
@@ -565,8 +637,13 @@ struct ResponsesConverter {
                                   {"output", ir::Json::array({{{"type", "input_text"},
                                                                {"text", result.content}}})}}))
                         return error;
-                    last = MarkerPath{state.input.frozen_items + input.size() - 1,
-                                      MarkerLane::output, 0};
+                    // An explicit breakpoint on empty input_text can disable both reads and writes.
+                    // Keep the output and close the call, but never anchor inside an unfinished batch.
+                    if (result.content.empty())
+                        last.reset();
+                    else
+                        last = MarkerPath{state.input.frozen_items + input.size() - 1,
+                                          MarkerLane::output, 0};
                 }
             } else if (message.role == ir::Role::system || message.role == ir::Role::developer) {
                 auto text = message_text(message);
@@ -593,6 +670,7 @@ struct ResponsesConverter {
                 }
                 if (auto error =
                         message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) {
+                            state.transferable = false;
                             return append_user_effort(config, state, marker, !content.empty());
                         }))
                     return error;
@@ -611,7 +689,7 @@ struct ResponsesConverter {
     }
 #if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
     static bool supports_contiguous_http(EndpointConfig const& config) noexcept {
-        return stateful_generation(config);
+        return stateful_generation(config) || plain_input(config);
     }
     static bool contiguous_main_prefix(ir::Request const& request) noexcept {
         return request.logical_scope_id == "pal:resident";
@@ -840,11 +918,22 @@ struct ResponsesConverter {
     struct GenerationState {
         std::optional<responses_keepalive::Carrier> carrier;
         std::uint64_t sequence = 0;
+        // Diagnostic baseline: the most recent completed provider response id.
+        std::string last_response_id;
+        ir::WireDescriptionRef last_wire{};
+        std::string last_key_hash;
     };
     struct GenerationAttempt {
         std::optional<responses_keepalive::Carrier> carrier;
         std::uint64_t capture = 0;
+        bool diagnostics_enabled = false;
+        std::optional<ir::Json> cache_report;
+        ir::WireDescriptionRef wire{};
+        std::string key_hash;
     };
+    static void configure_generation(GenerationAttempt& attempt, bool native_owned) noexcept {
+        attempt.diagnostics_enabled = native_owned && prompt_cache_diagnostics_enabled();
+    }
     static bool stateful_generation(EndpointConfig const& config) noexcept {
         return enabled(config, "response_keepalive");
     }
@@ -870,6 +959,143 @@ struct ResponsesConverter {
     static ShapeStatus join_attempt(GenerationState&, GenerationAttempt&) noexcept {
         return {};
     }
+    static bool diagnostic_identifier(std::string_view value) noexcept {
+        return !value.empty() && value.size() <= 256 &&
+               value.find_first_not_of(
+                   "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/") ==
+                   value.npos;
+    }
+    static void observe_headers(GenerationAttempt& attempt, std::span<const http::Header> headers) {
+        if (!attempt.cache_report)
+            return;
+        for (auto const& field : headers) {
+            if (field.name.size() != 12)
+                continue;
+            auto name = field.name;
+            for (auto& c : name)
+                if (c >= 'A' && c <= 'Z')
+                    c += 'a' - 'A';
+            if (name == "x-request-id" && diagnostic_identifier(field.value))
+                (*attempt.cache_report)["request_id"] = field.value;
+        }
+    }
+    static std::string diagnostic_hex(ir::WireHash hash) {
+        constexpr char digits[] = "0123456789abcdef";
+        std::string out;
+        out.reserve(64);
+        for (auto byte : hash) {
+            out += digits[byte >> 4];
+            out += digits[byte & 15];
+        }
+        return out;
+    }
+    static void describe_cache_input(GenerationState const& owner, GenerationAttempt& attempt,
+                                     GenerationEvidence const& evidence, std::size_t frozen) {
+        auto& report = *attempt.cache_report;
+        report["request_id"] = nullptr;
+        report["frozen_items"] = frozen;
+        report["cache_key_hash"] = nullptr;
+        report["cache_key_changed"] = nullptr;
+        auto key = diagnostic_digest(evidence.markers->cache_key);
+        if (auto* digest = std::get_if<ir::WireDigest>(&key)) {
+            attempt.key_hash = diagnostic_hex(digest->hash);
+            report["cache_key_hash"] = attempt.key_hash;
+            if (!owner.last_key_hash.empty())
+                report["cache_key_changed"] = owner.last_key_hash != attempt.key_hash;
+        }
+        attempt.wire = evidence.wire_description;
+        if (!attempt.wire)
+            return;
+        // Share frozen digest slices. Never retain input text or request headers.
+        auto summary = attempt.wire->read([](auto const& data) {
+            return ir::WireDescriptionSummary{data.components, data.parameters, data.count,
+                                              data.non_dynamic};
+        });
+        constexpr std::array components{"stable", "history", "dynamic", "unknown", "tools"};
+        static_assert(components.size() == static_cast<size_t>(ir::WireComponent::count));
+        for (std::size_t i = 0; i < components.size(); ++i)
+            report["component_hashes"][components[i]] = diagnostic_hex(summary.components[i].hash);
+        report["component_hashes"]["parameters"] = diagnostic_hex(summary.parameters);
+        auto cmp = ir::compare_wire_descriptions(owner.last_wire, attempt.wire);
+        constexpr std::array changes{"first_request",  "tools_changed",   "parameters_changed",
+                                     "prefix_changed", "dynamic_changed", "history_appended",
+                                     "unchanged"};
+        report["wire_change"] = changes[static_cast<size_t>(cmp.reason)];
+        report["input_items"] = summary.count;
+        report["common_input_items"] = nullptr;
+        if (owner.last_wire) {
+            report["common_input_items"] = cmp.first_different_item.value_or(summary.count);
+            report["prefix_preserved"] = cmp.prefix_preserved;
+            if (cmp.first_different_component)
+                report["first_changed_component"] =
+                    components[static_cast<size_t>(*cmp.first_different_component)];
+        }
+    }
+    static void observe_generation(EndpointConfig const& config, GenerationState& owner,
+                                   GenerationAttempt& attempt, Observation const& result) {
+        if (!attempt.cache_report)
+            return;
+        auto* completed = std::get_if<Completed>(&result);
+        auto* failed = std::get_if<Failure>(&result);
+        if (!completed && !failed)
+            return;
+        auto event = std::move(*attempt.cache_report);
+        attempt.cache_report.reset();
+        auto const& facts = completed ? completed->evidence : failed->evidence;
+        event["event"] = "prompt_cache_diagnostics";
+        event["endpoint"] = config.endpoint_id;
+        event["model"] = config.model_id;
+        event["status"] = completed ? "completed" : "failed";
+        if (failed) {
+            event["failure_kind"] = static_cast<int>(failed->kind);
+            if (failed->http_status)
+                event["http_status"] = *failed->http_status;
+        }
+        if (completed && completed->response)
+            event["finish_reason"] = static_cast<int>(completed->response->finish_reason);
+        if (facts.generation_id && diagnostic_identifier(*facts.generation_id))
+            event["response_id"] = *facts.generation_id;
+        if (completed && completed->response && facts.generation_id &&
+            diagnostic_identifier(*facts.generation_id) &&
+            (completed->response->finish_reason == ir::Finish::stop ||
+             completed->response->finish_reason == ir::Finish::tool_calls)) {
+            owner.last_response_id = *facts.generation_id;
+            owner.last_wire = std::move(attempt.wire);
+            owner.last_key_hash = std::move(attempt.key_hash);
+        }
+        auto const* usage = facts.usage                        ? &*facts.usage
+                            : completed && completed->response ? &completed->response->usage
+                                                               : nullptr;
+        auto count = [&](char const* key, std::int64_t ir::Usage::* member) {
+            event[key] = nullptr;
+            if (usage &&
+                std::ranges::find(usage->reported_fields, key) != usage->reported_fields.end())
+                event[key] = usage->*member;
+        };
+        count("input_tokens", &ir::Usage::input_tokens);
+        count("cached_input_tokens", &ir::Usage::cached_input_tokens);
+        count("cache_write_input_tokens", &ir::Usage::cache_write_input_tokens);
+        count("output_tokens", &ir::Usage::output_tokens);
+        event["raw_usage"] = ir::Json::object();
+        if (usage)
+            for (auto const& raw : usage->raw_counters)
+                std::visit([&](auto n) { event["raw_usage"][raw.name] = n; }, raw.value);
+        event["prompt_cache_diagnostics"] = nullptr;
+        if (facts.cache_diagnostics) {
+            ir::Json safe = ir::Json::object();
+            for (auto key : {"type", "reason", "comparison_response_id"})
+                if (auto it = facts.cache_diagnostics->find(key);
+                    it != facts.cache_diagnostics->end() && it->is_string() &&
+                    diagnostic_identifier(it->get_ref<std::string const&>()))
+                    safe[key] = *it;
+            for (auto key : {"comparison_reusable_tokens", "cache_missed_tokens"})
+                if (auto it = facts.cache_diagnostics->find(key);
+                    it != facts.cache_diagnostics->end())
+                    safe[key] = *it;
+            event["prompt_cache_diagnostics"] = std::move(safe);
+        }
+        std::fprintf(stderr, "pal-diag %s\n", event.dump().c_str());
+    }
     static std::optional<KeepaliveTicket>
     accept_carrier(GenerationState& state, GenerationAttempt& attempt, bool authorized) noexcept {
         if (!authorized || !attempt.carrier || !attempt.capture ||
@@ -885,6 +1111,9 @@ struct ResponsesConverter {
                      std::shared_ptr<WireStorage> const& storage, GenerationState& owner,
                      GenerationAttempt& attempt, GenerationEvidence& evidence) {
         std::optional<responses_keepalive::Carrier> claim;
+        attempt.diagnostics_enabled =
+            attempt.diagnostics_enabled && context.purpose == GenerationPurpose::conversation &&
+            request.logical_scope_id == "pal:resident" && !(scope && scope->compact_claim);
         if (scope && scope->compact_claim) {
             if (!scope->keepalive_requested || request.logical_scope_id != "pal:resident" ||
                 !keepalive_current(owner, *scope->compact_claim))
@@ -903,6 +1132,26 @@ struct ResponsesConverter {
             if (auto error =
                     finalize_projection_generation(config, request, state, body, &evidence))
                 return std::move(*error);
+            if (attempt.diagnostics_enabled && evidence.markers && !evidence.markers->gateway) {
+                auto points = ir::Json::array();
+                for (auto const& point : evidence.markers->points)
+                    points.push_back({{"item", point.item},
+                                      {"lane", static_cast<int>(point.lane)},
+                                      {"block", point.block},
+                                      {"estimated_prefix_tokens", point.prefix_tokens},
+                                      {"fingerprint", point.fingerprint},
+                                      {"continuity_only", point.continuity_only}});
+                attempt.cache_report =
+                    ir::Json{{"comparison_response_id", nullptr},
+                             {"marker_scan_stopped", state.markers->index().stopped()},
+                             {"markers", std::move(points)}};
+                describe_cache_input(owner, attempt, evidence, state.input.frozen_items);
+                if (!owner.last_response_id.empty()) {
+                    body.at("prompt_cache_options")["comparison_response_id"] =
+                        owner.last_response_id;
+                    (*attempt.cache_report)["comparison_response_id"] = owner.last_response_id;
+                }
+            }
             if (claim) {
                 if (!evidence.markers)
                     return unsupported_request("Responses compact marker proof missing");
@@ -1384,6 +1633,23 @@ struct ResponsesConverter {
     static DescribeCompactResult describe_projection(ir::Request const& request,
                                                      ProjectionState const& state) {
         return compact_evidence(request, state.effort);
+    }
+    static void report_compact_failure(Failure const& error, std::optional<unsigned> status,
+                                       http::ReceivedFraming framing, std::size_t bytes) noexcept {
+        // Only locally defined categories are loggable. Never copy the body or a provider diagnostic.
+        if (error.kind != FailureKind::protocol)
+            return;
+        auto reason = framing == http::ReceivedFraming::sse                   ? "unexpected_sse"
+                      : error.diagnostic == "invalid compact response object" ? "envelope"
+                      : error.diagnostic == "invalid opaque compact output"   ? "output"
+                      : error.diagnostic == "invalid compact usage"           ? "usage"
+                      : error.ir_error                                        ? "json"
+                                                                              : "protocol";
+        std::fprintf(
+            stderr,
+            "pal-diag {\"event\":\"compact_protocol_failed\",\"http_status\":%u,\"reason\":\"%s\",\"body_bytes\":%zu,\"ir_error\":%d}\n",
+            status.value_or(0), reason, bytes,
+            error.ir_error ? static_cast<int>(*error.ir_error) : -1);
     }
     static CompactResult decode_compact(ir::Json value) noexcept {
         if (!value.is_object())

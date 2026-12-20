@@ -195,7 +195,6 @@ class ChannelIntrospectionProvider:
             purpose="Inspect the channel hub's inventory, publication and routing state without expanding endpoint diagnostics.",
             use_when="Checking channel-wide availability or why endpoints are missing from discovery.",
             do_not_use_when="If endpoints exist, use inspect_channel_endpoint for one endpoint's complete diagnostics. Finding endpoint names; use list_channel_endpoints.",
-            failure_next_steps="Inspect the affected provider plugin with inspect_plugin; inspect a known endpoint for its connection, authentication and backlog.",
         ), aliases=("inspect_channel_state",),
     )
     def show(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -223,7 +222,6 @@ class ChannelIntrospectionProvider:
             purpose="List configured channel endpoints and their usable names.",
             use_when='Need to discover available endpoint names, their channel kind, enabled/attached/paired status. An empty list means no endpoints are configured or discovered; inspect the channel provider configuration.',
             do_not_use_when="You already know the endpoint name. If endpoints exist, use inspect_channel_endpoint for an in-depth diagnosis; endpoint-specific tools are available only while endpoints exist.",
-            failure_next_steps="Read-only. If empty, inspect the channel hub and provider plugin discovery; an empty live directory does not prove persisted configuration is absent.",
         ),
         aliases=("list_channel_endpoints",),
     )
@@ -273,7 +271,6 @@ class ChannelIntrospectionProvider:
             purpose="Send a local file attachment back to the channel that started the current turn.",
             use_when="The user asked for a generated file (image, document, code) to be sent back through the channel.",
             do_not_use_when="For an ordinary text reply to the current turn, respond normally without a sending tool. Use send_channel_message only for a separate initiated text delivery. Writing a local file (use write_file).",
-            failure_next_steps="If the local path is invalid, use run_shell with a bounded existence/type check; read_file is only for UTF-8 text. If the endpoint is unavailable, inspect list_channel_endpoints. If delivery may have been accepted, reconcile with the recipient before retrying so the attachment is not sent twice.",
         ),
         aliases=("send_channel_attachment",),
         InputModel=ChannelCapabilitiesChannelIntrospectionProviderSendAttachmentInput,
@@ -313,10 +310,6 @@ class ChannelIntrospectionProvider:
                 "reply with the normal final response, or exactly [[peer_end]] when no peer reply is needed. "
                 "Do not use for attachments, slash commands, channel management, or provider-specific "
                 "target addressing."
-            ),
-            failure_next_steps=(
-                "For not-found, detached, or disabled endpoints inspect list_channel_endpoints and repair endpoint state. "
-                "For an uncertain delivery failure, reconcile with the recipient before retrying."
             ),
         ),
         execution=INDIRECT_EXTERNAL_WRITE,
@@ -448,7 +441,6 @@ class ChannelIntrospectionProvider:
                 "Every operation takes the same exact endpoint name from list_channel_endpoints."
             ),
             do_not_use_when="Provider implementation or provider-wide resources changed (use manage_plugin operation=reload). Sending messages or editing credentials. The recovery socket cannot be detached or disabled.",
-            failure_next_steps="Inspect the named endpoint's state and result-specific affordances before retrying. Attach is not a connection-health check. If a durable enabled-state update fails, the previous runtime value is restored; reconcile durable state. Provider discovery uses rescan_plugins.",
         ),
         aliases=("manage_channel_endpoint",),
         InputModel=ChannelCapabilitiesChannelIntrospectionProviderManageEndpointInput,
@@ -519,7 +511,6 @@ class ChannelIntrospectionProvider:
             purpose="Inspect one channel endpoint's lifecycle, authentication, connection health and message backlog together.",
             use_when="Diagnosing a specific endpoint, including delivery, authentication or queued-message failures. Successful inspection does not imply a healthy connection.",
             do_not_use_when="Finding endpoint names (use list_channel_endpoints). Channel-wide inventory state (use inspect_channel_state).",
-            failure_next_steps="If endpoint not found, verify its name with list_channel_endpoints.",
         ),
         aliases=("inspect_channel_endpoint",),
     )
@@ -577,7 +568,6 @@ class ChannelIntrospectionProvider:
             purpose="Apply endpoint authorization material (tokens, credentials) without exposing secrets in output.",
             use_when="An endpoint needs credentials to authenticate (e.g. Telegram bot token, API key).",
             do_not_use_when="Reading current auth state (use inspect_channel_endpoint).",
-            failure_next_steps="If endpoint not found, verify its name with list_channel_endpoints. If material format invalid, check provider documentation for required fields.",
         ),
         InputModel=ChannelCapabilitiesChannelIntrospectionProviderSetAuthMaterialInput,
         aliases=("set_channel_endpoint_auth_material",),

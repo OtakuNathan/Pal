@@ -1,5 +1,6 @@
 #include "frozen_compact_input.hpp"
 #include "warm_suffix.hpp"
+#include "../../../src/channel/tool_echo.hpp"
 #include "../../../src/model/replay_guard.hpp"
 #include "compact_checkpoint.hpp"
 #include "checkpoint_recovery.hpp"
@@ -429,7 +430,7 @@ void tool_result_publication() {
               .outcome.code == TableCode::schema);
     ToolSuccessHint hint{"inspect",
                          R"json([{"name":"next","signature":"next()","use_when":"继续"}])json"};
-    auto separator = std::string("\n\nNext tool hints: ");
+    auto separator = std::string("\n\nTool result metadata: {\"next_tool_hints\":");
     check(table
               .prepare_tool_result("t", "result", part.dump(), "time", true, true,
                                    ToolSuccessHint{"other", hint.body})
@@ -442,15 +443,58 @@ void tool_result_publication() {
         table.prepare_typed_tool_result("t", "result", {result, {}, {}}, "time", true, true, hint);
     check(bool(prepared.outcome) && prepared.rollback.value &&
           !table.has_successful_tool("inspect").seen);
+    int visits = 0;
+    auto observe = [&](ir::ToolResult const& entry) {
+        check(entry.name == result.name && entry.content.starts_with(result.content));
+        ++visits;
+    };
+    check(!table.visit_tool_result("t", prepared.token, prepared.position, "c", observe));
     check(table.lookup("t").token.value == draft.token.value);
     check(ir::Json::parse(read_tool_reference_facts(prepared.references).payload, nullptr, false) ==
           part["snapshot_refs"]);
     check(bool(table.publish(prepared.ticket)));
     check(table.has_successful_tool("inspect").seen && !table.open_round("t").token.value);
+    check(!table.visit_tool_result("t", draft.token, prepared.position, "c", observe));
+    check(!table.visit_tool_result("t", prepared.token, prepared.position, "d", observe));
+    check(!table.visit_tool_result("t", prepared.token, 0, "c", observe));
+    check(!table.visit_tool_result("t", prepared.token, prepared.position + 1, "c", observe));
+    check(table.visit_tool_result("t", prepared.token, prepared.position, "c", observe) &&
+          visits == 1);
+    {
+        using namespace pal::native_v1::channel;
+        auto entry = result;
+        entry.ok = true;
+        entry.structured = ir::Json{
+            {"secret", "private"},
+            {"echo",
+             {{"tag", "note"}, {"dedupe_key", "once"}, {"payload", {{"value", "public"}}}}}};
+        auto plain = capture_echo(entry, "", 1);
+        check(plain.code == EchoCode::ready && plain.ok && plain.tool_name == "call_tool" &&
+              std::move(plain).frame()["payload"].empty());
+        check(capture_echo(entry, "other", 1).code == EchoCode::malformed);
+        auto copy = capture_echo(entry, "note", 1);
+        check(copy.code == EchoCode::ready && copy.dedupe == "once");
+        (*entry.structured)["echo"]["payload"]["value"] = std::string(24576, 'x');
+        check(capture_echo(entry, "note", 1).code == EchoCode::oversized);
+        check(std::move(copy).frame() == ir::Json{{"type", "tool_echo"},
+                                                  {"round", 1},
+                                                  {"tool_name", "call_tool"},
+                                                  {"ok", true},
+                                                  {"elapsed_ms", 0},
+                                                  {"tag", "note"},
+                                                  {"payload", {{"value", "public"}}}});
+        (*entry.structured)["channel_event"] =
+            ir::Json{{"tag", "note"}, {"payload", {{"action", "clear"}}}};
+        check(capture_echo(entry, "note", 2).payload.at("action") == "clear");
+        entry.ok = false;
+        auto failed = capture_echo(entry, "note", 2);
+        check(failed.code == EchoCode::ready && !failed.ok &&
+              std::move(failed).frame()["payload"].empty());
+    }
     auto visible = ir::Json::parse(original, nullptr, false);
     visible["revision"] = 2;
     auto hinted_json = tool_json;
-    hinted_json["parts"][0]["content"] = result.content + separator + hint.body;
+    hinted_json["parts"][0]["content"] = result.content + separator + hint.body + "}";
     visible["messages"].push_back(hinted_json);
     check(ir::Json::parse(table.read("t", prepared.token).payload, nullptr, false) == visible);
     check(original_pin->size() == 2);
@@ -472,6 +516,8 @@ void tool_result_publication() {
     check(table.has_successful_tool("inspect").seen);
     check(bool(table.publish(undo.ticket)) && !table.has_successful_tool("inspect").seen);
     check(table.read("t", undo.token).payload == original && undo.token.value != draft.token.value);
+    check(!table.visit_tool_result("t", prepared.token, prepared.position, "c", observe) &&
+          visits == 1);
     check(std::get<MessageSeries>(table.read_messages("t", undo.token)) == original_pin);
     check(published_pin->size() == 3 && published_pin->back().message_id == "result");
     check(table.prepare_tool_rollback("t", "c", prepared.rollback, false).outcome.code ==
@@ -485,7 +531,7 @@ void tool_result_publication() {
     check(bool(table.abort(wait.ticket)));
     auto active = std::get<MessageSeries>(table.read_messages("t", again.token));
     check(std::get<ir::ToolResult>(active->back().parts.front()).content ==
-          result.content + separator + hint.body);
+          result.content + separator + hint.body + "}");
     auto d = part;
     d["call_id"] = "d";
     d["name"] = "other";
@@ -504,7 +550,7 @@ void tool_result_publication() {
                                             "\xc2\xa0"
                                             "call_tool"
                                             "\xc2\xa0",
-                                            {{"name", " inspect "}}});
+                                            {{"alias", " inspect "}}});
     auto inserted =
         table.stream_assistant("t", std::get<ir::Json>(ir::encode_message(another)).dump());
     check(bool(inserted.outcome));
@@ -533,6 +579,21 @@ void tool_result_publication() {
     check(final.shared_prefix(before_close, final->size()) == before_close->size());
     check(final->size() == before_close->size() + 1 &&
           final->back().semantic_kind == "runtime_generated_closure");
+    check(table.has_successful_tool("inspect").seen);
+    auto proof = table.capture_frozen_span({1, 0}, "stamp");
+    check(bool(proof.outcome));
+    auto compact = table.prepare_compact_install(proof.pin, {1, 0}, "stamp",
+                                                 turn("summary", "settled", 0, "summary"), false);
+    check(bool(compact.outcome) && table.has_successful_tool("inspect").seen);
+    check(bool(table.publish(compact.ticket)) && !table.has_successful_tool("inspect").seen);
+    auto fresh = table.prepare(TableChange::append, {{payload.dump()}});
+    check(bool(fresh.outcome) && bool(table.publish(fresh.ticket)));
+    check(bool(table.stream_assistant("t", accepted).outcome));
+    auto renewed = table.prepare_tool_result("t", "result", part.dump(), "time", true, false, hint);
+    check(bool(renewed.outcome) && bool(table.publish(renewed.ticket)));
+    auto refreshed = std::get<MessageSeries>(table.read_messages("t", renewed.token));
+    check(std::get<ir::ToolResult>(refreshed->back().parts.front()).content ==
+          result.content + separator + hint.body + "}");
 }
 void diagnostic_right_contract() {
     TurnTable table;

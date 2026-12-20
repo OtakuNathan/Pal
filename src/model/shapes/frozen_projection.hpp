@@ -3,6 +3,7 @@
 #include "pal_native/utf8_whitespace.hpp"
 #include "shape_validation.hpp"
 #include "wire_json.hpp"
+#include "../closed_input.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -179,6 +180,8 @@ struct RootWireEdits {
     std::string_view number_field, array_field, omit_field;
     std::optional<std::size_t> number_chunk, array_end_chunk, omitted_chunk;
     bool array_nonempty = false;
+    std::string_view replace_field{};
+    std::optional<std::size_t> replaced_chunk{};
 };
 
 // A synchronous, request-local builder. The first refusal is retained and
@@ -369,6 +372,15 @@ class WireWriter {
                 edit->number_chunk = chunks_.size();
                 json(*it);
                 flush();
+            } else if (edit && !edit->replace_field.empty() && it.key() == edit->replace_field) {
+                if (found != splices.end()) {
+                    reject(invalid_shape_request("wire replacement cannot edit a spliced field"));
+                    return;
+                }
+                flush();
+                edit->replaced_chunk = chunks_.size();
+                json(*it);
+                flush();
             } else if (edit && it.key() == edit->array_field) {
                 if (found == splices.end())
                     array_value(*it, {}, nullptr, nullptr, edit);
@@ -412,6 +424,10 @@ inline ShapeStatus freeze_array_values(std::vector<http::UploadChunk>& out,
     if (!values.is_array() || count > values.size() ||
         count > std::numeric_limits<std::size_t>::max() - frozen_count)
         return invalid_shape_request("wire item count overflow");
+    auto* observer = dynamic_cast<IndexedWireStorage*>(&storage);
+    std::vector<std::size_t> ends;
+    if (observer)
+        ends.reserve(count);
     std::string bytes;
     for (std::size_t i = 0; i < count; ++i) {
         if (frozen_count || i)
@@ -420,11 +436,15 @@ inline ShapeStatus freeze_array_values(std::vector<http::UploadChunk>& out,
         if (auto* error = std::get_if<Failure>(&encoded))
             return std::move(*error);
         bytes += std::get<0>(encoded);
+        if (observer)
+            ends.push_back(bytes.size());
     }
     auto sealed = seal_bytes(storage, std::move(bytes));
     if (auto* error = std::get_if<Failure>(&sealed))
         return std::move(*error);
     out.push_back(std::move(std::get<0>(sealed)));
+    if (observer)
+        observer->closed_run(out.back(), std::move(ends));
     frozen_count += count;
     return {};
 }
@@ -824,6 +844,11 @@ template <class Converter> class ProjectionCache {
             !borrowing && cached_->input && request.frozen_input &&
             cached_->input->ranges.size() < request.frozen_input->slices().size() &&
             cached_->input->prefix_of(request.frozen_input);
+        [[maybe_unused]] const bool exchange =
+            permit_contiguous && use == ProjectionUse::encode &&
+            purpose == ProjectionPurpose::ordinary && !omit_updates && !request.left &&
+            request.frozen_input && request.logical_scope_id == "pal:resident";
+        [[maybe_unused]] std::size_t adopted = 0;
         bool reusable =
             borrowing ||
             (same_policy && (cached_->input ? cached_->input->matches(request.frozen_input)
@@ -835,7 +860,23 @@ template <class Converter> class ProjectionCache {
                 additions.push_back(cursor);
                 cursor = cursor->read([](ir::FrozenLeftData const& data) { return data.parent; });
             }
-            State candidate = (cursor && reusable) || detached_append
+            std::optional<State> incoming;
+            auto skip = detached_append ? cached_->input->ranges.size() : 0;
+            if constexpr (requires {
+                              Converter::adopt_input(config, request, incoming, storage, skip);
+                          }) {
+                if (exchange)
+                    adopted = Converter::adopt_input(config, request, incoming, storage, skip);
+                // Source approval never grants target replay or feature permission.
+                if (adopted) {
+                    for (auto slice : request.frozen_input->slices() | std::views::take(adopted))
+                        if (auto error = validate(slice.messages()))
+                            return std::move(*error);
+                    skip = adopted;
+                }
+            }
+            State candidate = incoming ? std::move(*incoming)
+                              : (cursor && reusable) || detached_append
                                   ? cached_->state
                                   : projection_state<Converter>(request, omit_updates, purpose);
             for (auto it = additions.rbegin(); it != additions.rend(); ++it) {
@@ -852,7 +893,6 @@ template <class Converter> class ProjectionCache {
                     return std::move(*error);
             }
             if (request.frozen_input) {
-                auto skip = detached_append ? cached_->input->ranges.size() : 0;
                 for (auto const& slice : request.frozen_input->slices() | std::views::drop(skip)) {
                     if (auto error = validate(slice.messages()))
                         return std::move(*error);
@@ -918,6 +958,13 @@ template <class Converter> class ProjectionCache {
         if (use == ProjectionUse::encode && !preserve_resident &&
             std::holds_alternative<Output>(result)) {
             if (replacement) {
+                if constexpr (requires {
+                                  Converter::publish_input(config, request, replacement->state,
+                                                           storage, adopted);
+                              })
+                    if (exchange)
+                        Converter::publish_input(config, request, replacement->state, storage,
+                                                 adopted);
                 cached_.emplace(std::move(*replacement));
                 active_.reset();
             } else if (cached_->input && !cached_->input->receipt.matches(request.frozen_input))

@@ -106,6 +106,13 @@ class HumanQueuePort {
     virtual LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice) noexcept {
         return LocalDeliveryCode::wrong_route;
     }
+    // Optional mount-owned nonblocking datagram sender. Valid until close.
+    virtual bool tool_activity() const noexcept {
+        return false;
+    }
+    virtual int echo_fd() const noexcept {
+        return -1;
+    }
     virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
     virtual QueuedHumanIngress take_input() noexcept = 0;
     // Only the owner of an exact live reply exports private persistence facts.

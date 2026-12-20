@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, TypedDict, cast
 
+from pal.bunshin.contracts import WorkflowRequestRejected
 from pal.bunshin.storage.connection_contracts import DatabasePort
 
 
@@ -95,15 +96,15 @@ class InteractionWaits:
             if row is None:
                 raise KeyError("unknown role interaction")
             if row[0] == "cancelled":
-                raise ValueError("role interaction has been superseded")
+                raise WorkflowRequestRejected("role interaction has been superseded")
             if row[0] != "open":
                 if row[1] != raw:
-                    raise ValueError("role interaction already has a different answer")
+                    raise WorkflowRequestRejected("role interaction already has a different answer")
                 return
             if (row[2] not in {"running", "retry_queued", "claimed", "queued"}
                     or row[3] in {"STALE", "SUPERSEDED", "CANCELLED", "CANCEL_REQUESTED"}
                     or row[4] not in {"ACTIVE", "PAUSE_REQUESTED", "PAUSED"}):
-                raise ValueError("role interaction has been superseded")
+                raise WorkflowRequestRejected("role interaction has been superseded")
             connection.execute("UPDATE bunshin_interaction_waits SET state='answered',answer_json=? WHERE wait_id=?",
                                (raw, wait_id))
 

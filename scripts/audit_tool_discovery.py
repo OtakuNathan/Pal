@@ -146,14 +146,14 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(("alias", "source", "line", "role_scoped", "generated_spec_key", "search_domain", "search_domain_aliases", "search_domain_description", "purpose", "use_when", "do_not_use_when", "failure_next_steps",
+        writer.writerow(("alias", "source", "line", "role_scoped", "generated_spec_key", "search_domain", "search_domain_aliases", "search_domain_description", "purpose", "use_when", "do_not_use_when",
                          "search_objects", "search_terms", "search_intents",
                          "search_enum_fields", "effective_vocabulary", "search_term_rules", "search_scope_terms", "next_tool_hints"))
         for row in rows:
             writer.writerow((row.alias, row.source, row.line, row.role_scoped, row.generated_spec_key,
                              row.guidance.search_domain, " | ".join(row.guidance.search_domain_aliases),
                              row.guidance.search_domain_description, row.guidance.purpose,
-                             row.guidance.use_when, row.guidance.do_not_use_when, row.guidance.failure_next_steps,
+                             row.guidance.use_when, row.guidance.do_not_use_when,
                              " ".join(row.guidance.search_objects), " ".join(row.guidance.search_terms),
                              json.dumps(row.guidance.search_intents, ensure_ascii=False),
                              " ".join(row.guidance.search_enum_fields), " ".join(row.vocabulary),

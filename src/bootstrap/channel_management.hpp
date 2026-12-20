@@ -35,9 +35,9 @@ struct EndpointCall {
         out.receipt = receipt;
         done(std::move(out));
     }
-    void reject(std::string code) const {
+    void reject(std::string code, std::string_view detail = {}) const {
         finish(
-            {{"reason", code}, {"error_code", code}},
+            {{"reason", detail.empty() ? std::string_view(code) : detail}, {"error_code", code}},
             {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
     }
     void failure(std::string code, std::string reason, bool uncertain, int system = 0) const {
@@ -114,12 +114,20 @@ struct Operation : EndpointCall {
         auto& args = request.arguments;
         if (!request.position.valid() || request.position.count != 1)
             return reject("exclusive_call_required");
-        if (args.size() != 2 || !args.contains("name") || !args["name"].is_string() ||
-            !args.contains("operation") || !args["operation"].is_string())
-            return reject("invalid_arguments");
-        name = text::strip(args["name"].get<std::string>());
-        if (name.empty() || name.find('\0') != name.npos)
-            return reject("invalid_arguments");
+        if (!args.contains("name"))
+            return reject("invalid_arguments", "name is required");
+        if (!args["name"].is_string())
+            return reject("invalid_arguments", "name must be a string");
+        if (!args.contains("operation"))
+            return reject("invalid_arguments", "operation is required");
+        if (!args["operation"].is_string())
+            return reject("invalid_arguments", "operation must be a string");
+        if (args.size() != 2)
+            return reject("invalid_arguments",
+                          "unexpected argument; accepted fields: name, operation");
+        auto endpoint = text::strip(args["name"].get<std::string>());
+        if (endpoint.empty() || endpoint.find('\0') != endpoint.npos)
+            return reject("invalid_arguments", "name must be nonblank and contain no NUL");
         auto verb = args["operation"].get<std::string>();
         if (verb == "attach")
             action = A::attach;
@@ -132,7 +140,9 @@ struct Operation : EndpointCall {
         else if (verb == "disable")
             action = A::disable;
         else
-            return reject("invalid_arguments");
+            return reject("invalid_arguments",
+                          "operation must be attach, detach, restart, enable or disable");
+        name = std::move(endpoint);
         auto view = owner->channel_inventory();
         if (view.code != channel::HubCode::ok)
             return failure("channel_unavailable", "Channel observation failed", false);

@@ -238,10 +238,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use for product source or durable module corpora, and do not revise the "
                 "probe through ordinary file tools."
             ),
-            "failure_next_steps": (
-                "Follow the returned effect and retry directive. Correct rejected path/content inputs; "
-                "preserve an already-written probe and report storage or binding failures to Manager."
-            ),
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationScratchWriteInput,
     },
@@ -264,10 +260,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                     "Do not use for a different evidence kind, repeat an unchanged case without "
                     "a new assignment or repair, or construct a separate report object."
                 ),
-                "failure_next_steps": (
-                    "Inspect the complete command result, correct the probe, command, or "
-                    "environment, and rerun the same semantic case name only when justified."
-                ),
             },
             "InputModel": BunshinVerificationBuilderVERIFICATIONBUILDERTOOLSPECSInput,
         }
@@ -286,10 +278,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not invoke a language-server executable, create compile_commands.json or "
                 "compile_flags.txt, repair LSP setup, or treat diagnostics as acceptance proof."
             ),
-            "failure_next_steps": (
-                "If the prepared operation is unavailable, record the required LSP obligation "
-                "UNKNOWN once with record_unavailable_verification."
-            ),
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationRunLspCheckInput,
     },
@@ -303,7 +291,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "Do not use for a failed check, a non-applicable obligation, or to manufacture "
                 "PASS evidence. For the final UNKNOWN verifier outcome, use submit_verification_unknown."
             ),
-            "failure_next_steps": "Correct the obligation kind or concrete environmental reason before retrying.",
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationCheckUnavailableInput,
     },
@@ -314,7 +301,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Replace the concise verifier summary for the current verification draft.",
             "use_when": "Use after the material verification cases and findings are known.",
             "do_not_use_when": "Do not use the summary as evidence or a substitute for structured findings.",
-            "failure_next_steps": "Correct the summary shape from the returned validation error.",
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationSetSummaryInput,
     },
@@ -325,7 +311,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Read compact current verification cases, findings, obligations, and next actions.",
             "use_when": "Use to resume an assignment or select the next unfinished risk-directed action.",
             "do_not_use_when": "Do not poll it repeatedly when no case, finding, or assignment state has changed.",
-            "failure_next_steps": "Follow the returned retry directive or report the storage failure to Manager. Unavailable status is not evidence of submission readiness.",
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationDraftStatusInput,
     },
@@ -336,7 +321,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Remove one current recorded verification case by semantic name; findings are edited separately.",
             "use_when": "Use only when a recorded case itself is invalid, duplicate, or no longer applicable.",
             "do_not_use_when": "Do not hide a legitimate failure; rerun that case after a real fix instead.",
-            "failure_next_steps": "Correct the case name or audit reason only for a validation rejection; reconcile uncertain changes before retrying.",
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationRemoveCaseInput,
     },
@@ -347,7 +331,6 @@ VERIFICATION_BUILDER_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "purpose": "Submit and freeze the current verification evidence and findings for Manager-derived routing.",
             "use_when": "Use with no arguments after every required obligation and checklist item is closed.",
             "do_not_use_when": "Do not use with missing evidence, incomplete findings, or unfinished checklist work.",
-            "failure_next_steps": "Correct rejected draft content; reconcile unknown acceptance with Manager, and never repeat a submission already accepted.",
         },
         "InputModel": BunshinVerificationBuilderOpBunshinVerificationSubmitInput,
     },

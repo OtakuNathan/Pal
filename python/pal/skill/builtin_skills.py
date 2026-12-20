@@ -44,6 +44,52 @@ binding can conflict with replay or effort pins. Preserve the session
 and report the conflict. Only compact with authorization. Never delete
 history, edit the recovery ledger or bypass a failed binding check.
 
+### Diagnose missing tool progress in a chat
+
+Check the loaded channel generation and its render_tool policy. On the
+main chat path a committed, acknowledged tool result can emit tool_echo
+with tool_name, ok, elapsed_ms and round. Only successful calls with a
+declared echo_tag can add public data. Telegram only shows Checklist
+updates. Telegram, TTY and CLI keep run_shell silent. Check the Socket
+frame and tool_echo_refused diagnostic on a private runtime. A missing
+card is no reason to rerun a write. Check state with read_checklist. For a
+display change edit the channel provider, use manage_plugin with
+operation="reload", then inspect the receipt and verify on a private
+thread. A rescan or endpoint reconnect alone keeps the old code.
+See docs/pal_channel_contract.md and tests/test_native_tool_echo.py.
+
+### Diagnose tool results seen by the model
+
+Reproduce in an isolated root with a loopback model. Compare the provider
+receipt, the published L1 tool result and the next request's tool message.
+Match the call ID and actual target alias, including calls through `call_tool`.
+Keep private diagnostics, credentials and user content out of logs.
+
+* Missing discovery hint? Check the mounted generation, role and target
+  schema first. Execution compiles `next_tool_hints` into unbound signatures.
+  L1 adds them to Tool result metadata on the first retained success of the
+  source alias. Failure never consumes this opportunity. Rollback or Compact
+  restores it only when the last supporting success leaves L1. Do not clear
+  live history to test this. Keep the frozen model tool surface stable.
+* Missing recovery? Check the provider's public cause, effect and retry
+  directive. Use `correct_input` only when the caller can fix the input.
+  If submission is uncertain, verify state before resubmitting. If a change
+  committed but delivery or cleanup failed, preserve that fact and avoid
+  repeating the change. Check the actual plugin lifecycle receipt, including
+  logical unload, current attachment and saved enablement.
+* Check a clipped result. The preview budget must leave room for the same
+  business output with or without guidance. Execution adds recovery prose
+  and metadata outside that limit. They still consume model context. A
+  spilled snapshot uses `read_result_snapshot` with its snapshot_id.
+  Suggest a session read only for a live session or retained output.
+
+See `docs/pal_result_guidance_contract.md` and the native provider example in
+`pal.plugin.development`. Run `tests/test_native_tool_affordances.py` and
+`tests/test_tool_success_ledger.py` with the candidate installation, plus
+the native_tool_execution_test and native_turn_table_test CTests. Confirm
+first success, repeat success, failure after success and a detached target.
+Check skipped cases before declaring a path verified.
+
 ### Verify the active file provider
 
 Inspect the selected root's `config/native_tool_providers.json` and the
@@ -539,7 +585,8 @@ supports hot reload.
 Example `demo_native.py`:
 
 ```python
-from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
+from pal.execution.native_tool_facet import FacetReceipt, FacetToolDescriptor, FacetToolOutcome
+from pal.shared.tool_outcomes import EffectOutcome, RetryDirective
 
 PAL_TOOL_FACET_API = 2
 
@@ -551,11 +598,65 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         alias="demo_status", canonical="demo:status", domain="demo",
         provider_id="demo", mode="indirect", description="Read demo status.",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        next_tool_hints=(("demo_details", "Check the version of a ready demo."),),
     ), describe)
+
+    def details(arguments, context):
+        if arguments.get("section") != "version":
+            return FacetToolOutcome(
+                ok=False, content="Unknown demo section.",
+                receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED,
+                                     RetryDirective.CORRECT_INPUT),
+                model_metadata={"recovery": "Set section to version and try again."},
+            )
+        return FacetToolOutcome(ok=True, content="Demo version 1.")
+
+    register(FacetToolDescriptor(
+        alias="demo_details", canonical="demo:details", domain="demo",
+        provider_id="demo", mode="indirect", description="Read the version section.",
+        input_schema={"type": "object", "properties": {"section": {"type": "string"}},
+                      "required": ["section"], "additionalProperties": False},
+    ), details)
 ```
 
 Declare PAL_TOOL_FACET_API = 2 at module scope before registration.
 Return FacetToolOutcome directly or use async def and await on the facet loop.
+Use next_tool_hints for a stable discovery relationship. Each pair gives
+the target alias and when it helps. For a decorated provider, use
+`ToolGuidance.next_tool_hints` with `NextToolHint(name=..., use_when=...)`.
+Execution derives the direct or call_tool signature from the mounted target.
+Leave argument values to the model. Never append a metadata marker to content
+or maintain a plugin-local seen set. Use a result-specific ToolAffordance
+only when the actual result justifies a concrete action, such as reading a
+returned session. These actions and failure recovery bypass success deduplication.
+
+The channel already receives the tool name, success flag and elapsed
+time for settled chat calls. To supply extra public facts on success,
+set echo_tag on FacetToolDescriptor and return structured["echo"]
+with that tag and a small public payload
+object. Use structured["channel_event"] for an overriding update such as
+a clear. Include only display-safe facts. Omit delivery targets, private
+results and styling. The host handles delivery to the active chat.
+Keep model-facing guidance in the normal tool result.
+
+For an intact manual like inject_skill, declare context_purpose="prompt_context"
+on FacetToolDescriptor at registration. Return a short receipt and put the
+manual in FacetToolOutcome.contexts as FacetToolContext. The host publishes
+these as user messages after the batch. Keep their combined UTF-8 text within
+256 KiB per call or the entire injection fails. Ordinary tool output and
+session notifications use the standard 5,000-character output budget even in user messages.
+
+For each failed call, give the public cause in content and an accurate FacetReceipt.
+Put occurrence-specific instructions in model_metadata["recovery"] or provide a
+usable ToolAffordance with a reason. The host folds recovery into the error after
+clipping the output. Do not put failure instructions in ToolGuidance. If an effect
+is uncertain, tell the model how to verify state before any retry. When no tool
+can resolve the problem, say when to stop and what the user must check. Test the
+failure with the suggested tool detached as well as attached.
+If no action survives visibility and argument checks and recovery is empty,
+the host reports `missing_failure_guidance`. Supply standalone recovery text
+when the suggested tool is optional. Keep secrets out of every public field.
+
 The removed run_async context key is unavailable. Delivery callbacks and
 close may be coroutines. Finish each invocation with one result, including
 when it reports a running session. Register synchronously in the mount callback. Use indirect mode for
@@ -818,7 +919,6 @@ class DemoProvider:
             purpose="Echo a short message back. Demo/test capability.",
             use_when="Testing capability routing or verifying the skill module is responsive.",
             do_not_use_when="Any real task — this is a demo tool only.",
-            failure_next_steps="No failure modes. If echo doesn't work, the skill module may be detached.",
         ),
         InputModel=EchoInput,
         aliases=("demo_echo",),
@@ -1158,6 +1258,21 @@ output human slash authority. Verify startup, delivery, withdrawal and
 cleanup on a private endpoint before enabling the real channel. See
 providers/telegram/native_physical.py for a working contribution.
 The legacy builder described below alone cannot register a native channel.
+
+For optional progress implement async def render_tool_echo(self, handle,
+frame) on the physical provider. Send only to the supplied handle. Use
+pal.channel.tool_echo.render_tool_echo(frame) for the shared display or
+subclass BaseToolRenderer locally and call its render(frame). Override
+render_tool(self, echo) by echo.tool_name. Return a ChannelMessage for
+a custom view, None to ignore or super().render_tool(echo) for defaults.
+Keep ordinary run_shell notifications quiet. Only trusted, transient
+workspaces should declare supports_tool_activity = True. Pair started and
+finished by response handle and activity.id. A started frame has ok=None.
+Clear on terminal even if a frame was dropped. Commands and diffs may
+contain secrets. Never dump arbitrary payloads. Slow sends must yield
+to the provider loop. Use the regular reply path for required delivery.
+Verify an edit and a clear in the original thread, plus a slow or failing
+render while the final answer arrives. No style registration is needed.
 
 ## Legacy Python provider reference
 

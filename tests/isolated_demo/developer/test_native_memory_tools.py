@@ -52,6 +52,13 @@ def test_resident_memory_tools(tmp_path, writes, window, search):
                 refs.append(match[1])
                 if len(requests) == 2:
                     return _tool_calls_reply("mem2", [
+                        ("fact_star", "update_memory", {
+                            "mem_ref": refs[0], "content": "do not write this",
+                            "star": dict.fromkeys(("situation", "task", "action", "result"), "private fixture value"),
+                        }),
+                        ("bad_topics", "update_memory", {
+                            "mem_ref": refs[0], "content": "do not write this", "topics": ["fixture", 42],
+                        }),
                         ("replace", "update_memory", {"mem_ref": refs[0], "content": "corrected private fact"}),
                     ])
                 return _tool_calls_reply("mem3", [
@@ -60,7 +67,10 @@ def test_resident_memory_tools(tmp_path, writes, window, search):
                     ("history", "call_tool", {"name": "read_memory_history", "args": {"mem_ref": refs[1]}}),
                 ])
             if len(requests) == 4:
-                return _tool_calls_reply("mem4", [("erase", "forget_memory", {"mem_ref": refs[1]})])
+                return _tool_calls_reply("mem4", [
+                    ("bad_ref", "forget_memory", {"mem_ref": False}),
+                    ("erase", "forget_memory", {"mem_ref": refs[1]}),
+                ])
             if len(requests) == 5:
                 return _tool_calls_reply("mem5", [
                     ("after", "recall_memory", {"mem_ref": refs[1]}),
@@ -178,7 +188,16 @@ provider.close()
         results = {m["tool_call_id"]: _message_texts({"messages": [m]}) for m in requests[-1]["messages"] if m.get("role") == "tool"}
         if writes:
             assert {"remember_memory", "update_memory", "forget_memory"} <= tools.keys()
-            assert "invalid_arguments" in results["invalid"]
+            for call_id, message in {
+                "invalid": "remember_memory: star is required when kind is case",
+                "fact_star": "update_memory: star is not allowed for a fact: mem_ref; omit star",
+                "bad_topics": "update_memory: topics[1] must be a string",
+                "bad_ref": "forget_memory: mem_ref must be a string",
+            }.items():
+                assert json.loads(results[call_id]) == {
+                    "ok": False, "error": {"code": "invalid_arguments", "message": message,
+                                            "retry": "correct_input", "effect": "not_started"},
+                }
             assert refs[0] != refs[1]
             assert "corrected private fact" in results["read"]
             assert "superseded" in results["old"] and refs[1] in results["old"]

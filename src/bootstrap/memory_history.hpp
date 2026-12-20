@@ -22,21 +22,25 @@ struct Query {
     std::string ref, query;
     int limit = 8;
 };
-inline std::optional<Query> parse(Json args) {
+inline std::variant<Query, std::string_view> parse(Json args) {
     if (!args.is_object())
-        return {};
+        return "arguments must be an object";
     Query result;
     for (auto it = args.begin(); it != args.end(); ++it) {
         if (it.key() == "limit") {
             if (!it->is_number_integer() || *it < 1 || *it > 50)
-                return {};
+                return "limit must be an integer from 1 to 50";
             result.limit = it->get<int>();
-        } else if (it.key() == "query" && it->is_string())
+        } else if (it.key() == "query") {
+            if (!it->is_string())
+                return "query must be a string";
             result.query = it->get<std::string>();
-        else if (it.key() == "mem_ref" && it->is_string())
+        } else if (it.key() == "mem_ref") {
+            if (!it->is_string())
+                return "mem_ref must be a string";
             result.ref = it->get<std::string>();
-        else
-            return {};
+        } else
+            return "unexpected argument; accepted fields: query, mem_ref, limit";
     }
     return result;
 }
@@ -86,15 +90,23 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
     auto& result = out.result.value;
     result.name = "read_memory_history";
     result.call_id = std::move(request.call_id);
-    auto fail = [&](std::string code, bool invalid = false,
-                    archive::Receipt receipt = {}) -> ToolCallOutcome {
+    auto fail = [&](std::string code, bool invalid = false, archive::Receipt receipt = {},
+                    std::string_view detail = {}) -> ToolCallOutcome {
         result.ok = false;
         result.status = "error";
         result.effect = invalid ? ir::Effect::not_started : ir::Effect::none;
         out.receipt = InvocationReceipt{
             invalid ? InvocationKind::rejected : InvocationKind::failed, *result.effect,
             invalid ? execution::Retry::correct_input : execution::Retry::safe};
+        out.failure_advice = ToolCallResult::FailureAdvice{
+            code,
+            invalid ? "Correct the indicated history arguments before retrying."
+            : code == "archive_tokenization_failed"
+                ? "If you already know the mem_ref, use it without a text query. Otherwise report the tokenizer failure."
+                : "Ask the user to check the memory archive before retrying this read."};
         Json error{{"error_code", code}, {"retry", invalid ? "correct_input" : "safe"}};
+        if (!detail.empty())
+            error["message"] = detail;
         if (receipt.stage != archive::Stage::complete) {
             error["stage"] = static_cast<int>(receipt.stage);
             error["system"] = receipt.system;
@@ -106,9 +118,10 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
                                                        : *out.result.structured_json;
         return std::move(out);
     };
-    auto query = parse(std::move(request.arguments));
-    if (!query)
-        return fail("invalid_arguments", true);
+    auto parsed = parse(std::move(request.arguments));
+    if (auto detail = std::get_if<std::string_view>(&parsed))
+        return fail("invalid_arguments", true, {}, *detail);
+    auto* query = &std::get<Query>(parsed);
     if (!binding)
         return fail("archive_unavailable");
     Json payload = {{"deleted", Json::array()}};

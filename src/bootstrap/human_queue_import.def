@@ -5,6 +5,13 @@ END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(open_channel_generation)
     DECL_CALLABLE(::pal::native_v1::bootstrap::QueueOpenReceipt, std::string, std::string, std::string, std::string, std::string, std::string, ::pal::native_v1::channel::CommandMenu, std::string)
 END_CALLABLE_GROUP
+// Optional one-way, mount-local echo mailbox. No GIL on the hot path.
+BEGIN_CALLABLE_GROUP(channel_echo_fd)
+    DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(channel_tool_activity)
+    DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(channel_auth_fields)
     DECL_CALLABLE(std::string, std::string)
 END_CALLABLE_GROUP
@@ -126,6 +133,9 @@ BEGIN_CALLABLE_GROUP(start_tool_delivery)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(close_tool_facet)
     DECL_CALLABLE(int, std::string)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(tool_observation_binding)
+    DECL_CALLABLE(::pal::native_v1::bootstrap::TaskEventBinding, std::string)
 END_CALLABLE_GROUP
 BEGIN_CALLABLE_GROUP(task_event_binding)
     DECL_CALLABLE(::pal::native_v1::bootstrap::TaskEventBinding, std::string, ::pal::native_v1::bootstrap::ToolGeneration)
