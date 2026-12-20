@@ -445,10 +445,25 @@ def test_native_history_delta_direct_owner_portable_parity(native_module, tmp_pa
     removed = tuple(turn for turn in history.turns if turn.turn_id not in {"t0", "t1"})
     history.replace_all(reversed(removed))
     assert save(len(removed)).references == ()
-    # Full portable checkpoint invalidates the revision cursor.
+    # The internal lookup order may have changed after reversal. An identical
+    # full portable checkpoint must invalidate the cursor without rewriting.
+    previous_sequence = store.sequence
     assert store.save(expected()) is False
+    assert store.sequence == previous_sequence
     assert store.history_cursor == (0, ())
     save(len(removed), changed=False)
+    # Payload order still belongs to the model. Reordering real keys must
+    # persist, even for a user object named like an internal lookup.
+    new = expected()
+    item = new["modules"]["memory"]["payload"]["l1_turns"][0]["metadata"]
+    item["turn_records"] = {"b": 2, "a": 1}
+    assert store.save(new)
+    item["turn_records"] = {"a": 1, "b": 2}
+    assert store.save(new)
+    assert not store.save(new)
+    restored = MappedJournalStore(tmp_path, read_only=True).read()
+    record = restored["modules"]["memory"]["payload"]["l1_turns"][0]
+    assert list(record["metadata"]["turn_records"]) == ["a", "b"]
 
 
 def test_native_history_delta_rejects_stale_or_incomplete_capture(native_module, tmp_path):

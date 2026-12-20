@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.foundation.manager_process import ManagerProcess, confirm_manager, launch_manager
 from pal.shared.diagnostics import exception_report, public_diagnostics
 
 from pal.execution.tool_semantics import (
@@ -77,7 +78,7 @@ class LspManagerPluginProvider:
     # Bunshin roles may query the resident's manager but never own its lifecycle.
     client_only: bool = field(default=False, kw_only=True)
     client: LspManagerClient = field(init=False)
-    process: subprocess.Popen | None = field(default=None, init=False, repr=False)
+    process: ManagerProcess | subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     _lifecycle_lock: threading.RLock = field(
         default_factory=threading.RLock, init=False, repr=False
     )
@@ -313,7 +314,7 @@ class LspManagerPluginProvider:
         if existing_health is not None:
             self._retire_existing_manager(existing_health)
         self._cleanup_stale_endpoint()
-        process = subprocess.Popen(
+        process = launch_manager(
             [sys.executable, "-m", "pal.lsp.manager_main", "--runtime-root", str(self.runtime_root)],
             env=python_subprocess_env(),
             start_new_session=os.name != "nt",
@@ -330,6 +331,7 @@ class LspManagerPluginProvider:
                     raise RuntimeError("lsp manager endpoint is not owned by this plugin attachment")
                 if bool(health.get("shutdown_requested")):
                     raise RuntimeError("lsp manager is shutting down")
+                confirm_manager(process, current[0])
                 self.last_health = health
                 self.last_error = ""
                 return

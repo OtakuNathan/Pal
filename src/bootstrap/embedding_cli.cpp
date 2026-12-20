@@ -1,5 +1,5 @@
 #include "offline_embedding.hpp"
-#include "physical_language_loader.hpp"
+#include "sidecar_host.hpp"
 #include "runtime_root_lease.hpp"
 #include "../history/embedding_start.hpp"
 #include <cstdio>
@@ -16,7 +16,7 @@ namespace m = memory::embedding_resume;
 namespace p = persistence;
 using Json = ir::Json;
 
-// The physical interpreter is only opened if the actual migration owner
+// The lexical service opens only if the actual migration owner
 // requests a provider effect. A published-candidate recovery has no need
 // to load it. This scope outlives the synchronous coordinator's Lease.
 class EmbeddingPhysicalOwner {
@@ -34,12 +34,10 @@ class EmbeddingPhysicalOwner {
         if (!provider_) {
             if (!options_)
                 return {false, "Embedding provider facet unavailable"};
-            auto loaded = load_physical_language_ports(std::move(*options_));
-            options_.reset(); // no retry/fallback to another interpreter
-            if (auto* fault = std::get_if<LanguageLoadCode>(&loaded))
-                return {false, "Native physical embedding image unavailable (code=" +
-                                   std::to_string(static_cast<unsigned>(*fault)) + ")"};
-            ports_ = std::get<std::unique_ptr<LanguagePortFactory>>(std::move(loaded));
+            ports_ = make_sidecar_ports(std::move(*options_), root_);
+            options_.reset();
+            if (!ports_)
+                return {false, "Native embedding ports unavailable"};
             auto tokenizer = ports_->archive_tokenizer();
             if (!tokenizer)
                 return {false, "Native embedding tokenizer unavailable"};

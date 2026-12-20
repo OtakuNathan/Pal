@@ -462,3 +462,12 @@ loader. A host that already runs an event loop can use the same path.
 This join applies only to unpublished rollback and final host teardown.
 Mounted invocation, delivery and generation retirement keep their
 asynchronous Portal replies.
+
+### Direct provider replacement
+
+The native Plugin Hub controls eligibility and lifecycle. Execution keeps
+the four direct declarations stable, checks the actual registration and
+settles calls against their owning generation. Explicit retirement can
+restore the base group. Worker failure must never silently select a
+different handler. See [installed switch checks](../../../docs/native_plugin_switch.md)
+for the grant, busy probe, failure states and isolated test setup.

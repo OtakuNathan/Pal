@@ -474,7 +474,7 @@ def test_native_coder_role_with_exact_file_scope_edits_through_mounted_editor():
             # Prove the repo itself is mounted read-only inside the sandbox (raw shell write fails with EROFS/PermissionError).
             _tool_calls_reply(
                 "r1",
-                [("c1", "run_shell", {"cmd": f"{sys.executable} -c \"import pathlib\ntry:\n pathlib.Path('{router_file}').write_text('raw')\n raise SystemExit(1)\nexcept OSError:\n print('repo-is-ro')\""})],
+                [("c1", "run_shell", {"cmd": f"{sys.executable} -c \"import pathlib, stat\nfor fd in pathlib.Path('/proc/self/fd').iterdir():\n if int(fd.name) > 2 and fd.exists():\n  assert not stat.S_ISSOCK(fd.stat().st_mode), fd\nprint('no-control-fds')\ntry:\n pathlib.Path('{router_file}').write_text('raw')\n raise SystemExit(1)\nexcept OSError:\n print('repo-is-ro')\""})],
             ),
             _tool_calls_reply("r2", [("c2", "read_file", {"file_path": str(router_file)})]),
             _tool_calls_reply(
@@ -568,7 +568,73 @@ def test_native_coder_role_with_exact_file_scope_edits_through_mounted_editor():
         for msg in requests[1].get("messages", [])
         if msg.get("role") == "tool"
     ]
+    assert any("no-control-fds" in text for text in tool_texts), tool_texts
     assert any("repo-is-ro" in text for text in tool_texts), tool_texts
     assert validated.assignment_after_process["state"] == RoleAssignmentState.RESULT_RECORDED.value
     assert terminal["payload"]["status"] == "completed"
     assert terminal_ref.sha256
+
+
+def test_installed_shell_module_selection_requires_roster_grant(tmp_path, monkeypatch, caplog):
+    import sys
+    from pal.execution import native_tool_facet
+
+    _write_provider_manifest(tmp_path, ["pal_shell_native.native_tools"])
+    monkeypatch.setattr(sys, "_pal_language_image", str(tmp_path / "image.so"), raising=False)
+    monkeypatch.setattr(native_tool_facet, "_load_provider", lambda entry: pytest.fail(f"unexpected import {entry}"))
+    assert open_tool_facet(str(tmp_path)) != 0
+    assert "requires an installed extension grant" in caplog.text
+
+
+@pytest.mark.parametrize("change", ["description", "canonical", "provider_schema", "output_schema", "missing"])
+def test_registration_freezes_execution_input_only(tmp_path, logical_image, monkeypatch, caplog, change):
+    from dataclasses import replace
+    from pal.execution import native_tools
+
+    original = native_tools.register_native_tools
+
+    def provider(register, root, policy):
+        def publish(desc, handler):
+            if desc.alias == "run_shell":
+                if change == "missing":
+                    return
+                value = "changed" if change in ("description", "canonical") else {"type": "object"}
+                desc = replace(desc, **{change: value})
+            register(desc, handler)
+        return original(publish, root, policy)
+
+    _write_provider_manifest(tmp_path, ["pal.execution.native_tools"])
+    monkeypatch.setattr(native_tools, "register_native_tools", provider)
+    key = str(tmp_path)
+    status = open_tool_facet(key)
+    try:
+        if change == "output_schema":
+            assert status == 0
+            assert "run_shell" in _aliases(tmp_path)
+        else:
+            assert status != 0
+            reason = "missing frozen execution tool" if change == "missing" else "frozen execution tool contract changed"
+            assert f"{reason}: run_shell" in caplog.text
+    finally:
+        if status == 0:
+            assert close_tool_facet(key) == 0
+
+
+def test_validation_schema_cache_does_not_pin_retired_tool_classes():
+    import gc
+    import weakref
+
+    from pal.execution.tool_facade import StrictToolModel, model_validation_schema
+
+    def mount():
+        class EphemeralContract(StrictToolModel):
+            argument: str
+
+        schema = model_validation_schema(EphemeralContract)
+        assert model_validation_schema(EphemeralContract) is schema
+        return weakref.ref(EphemeralContract), schema
+
+    contract, schema = mount()
+    gc.collect()
+    assert contract() is None
+    assert "argument" in schema["properties"]

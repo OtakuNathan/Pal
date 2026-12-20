@@ -73,7 +73,8 @@ _BROWSER_SKILL_MANUAL = """# Stateful Browser Use
 Use the browser capabilities for JavaScript-rendered pages and interactive UI work.
 
 1. Use `read_browser_page` to open a URL and read its rendered text and links in one call.
-   Read beyond the preview using rg/read_file on text_file.file_path. Reuse the captured
+   Read beyond the preview with read_result_snapshot using text_file.snapshot_id.
+   If the CLI returned a file_path instead, read that file. Reuse the captured
    content; do not follow it with read_browser_page unless content is missing
    or has changed. Use read_browser_page without url to reread the current page after interaction.
 2. Use `capture_browser_snapshot` or `find_browser_text` to obtain current element refs.
@@ -456,16 +457,17 @@ class WebFetchIntrospectionProvider:
             try:
                 ref = self._capture(call, label, text)
                 refs.append(ref)
-                document[label] = {"file_path": ref.path, "size_bytes": ref.size_bytes,
-                                  "sha256": ref.digest, "read_only": True}
+                location = {"snapshot_id": ref.snapshot_id} if self.published_snapshot_ids else {"file_path": ref.path}
+                document[label] = {**location, "size_bytes": ref.size_bytes, "sha256": ref.digest, "read_only": True}
             except (OSError, RuntimeError) as exc:
                 document[label + "_error"] = exception_reason(exc)
                 # The browser already returned the full capture. Keep it for
                 # ordinary result budgeting when dedicated storage fails.
                 document[label + "_content"] = text
         document["next_step"] = (
-            "Use rg/read_file on the returned content files for captured output beyond the preview. "
-            "These are snapshots; element refs may be stale after page changes; "
+            ("Use read_result_snapshot with the returned snapshot_id for captured output beyond the preview. "
+             if self.published_snapshot_ids else "Use rg/read_file on the returned content files for captured output beyond the preview. ")
+            + "These are snapshots; element refs may be stale after page changes; "
             "do not repeat actions or scripts just to recover output."
         )
         if len(refs) != len(files):
@@ -474,6 +476,9 @@ class WebFetchIntrospectionProvider:
             payload[document_key] = document
         return CapabilityResult(status=result.status, text=result.text, structured=payload,
                        llm_text=render_titled_structured_for_llm(result.text, public_browser_payload(payload)), snapshot_refs=tuple(refs))
+
+    # The CLI owns paths. An isolated provider hands off snapshot identities.
+    published_snapshot_ids = False
 
     def _capture(self, call: IntrospectionCall, label: str, text: str) -> ResultSnapshotRef:
         runtime = call.meta.get("execution_runtime")

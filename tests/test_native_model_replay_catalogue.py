@@ -73,15 +73,16 @@ def test_strict_runtime_reuses_published_actual_model_replay_view(native_module,
     from pal.llm.runtime import EndpointResolver, LLMRuntime
     from pal.llm.transport import DirectEndpointTransport
 
-    first = LLMEndpointSpec.from_value(endpoint("a", "gpt-5.6-sol"))
+    caps = {"prompt_cache": {"enabled": False}, "strategy_options": {"replay_family": "openai-responses-5.6"}}
+    first = LLMEndpointSpec.from_value(endpoint("a", "gpt-5.6-sol", capabilities_blob=caps))
     origin = native_origin(first)
     first = LLMEndpointSpec.from_value({**first.to_payload(), "capabilities_blob": {
         **first.to_payload()["capabilities_blob"], "replay_endpoint_aliases": {"old": origin, "current": origin},
         "catalog_extension": {"n": 1, "zero": -0.0},
     }})
-    peer = LLMEndpointSpec.from_value(endpoint("b", "gpt-5.6-luna"))
+    peer = LLMEndpointSpec.from_value(endpoint("b", "gpt-5.6-luna", capabilities_blob=caps))
     unrelated = LLMEndpointSpec.from_value(endpoint("current", "gpt-6.2-sol"))
-    other_key = LLMEndpointSpec.from_value(endpoint("different", "gpt-5.6-luna", credential_ref="other"))
+    other_key = LLMEndpointSpec.from_value(endpoint("different", "gpt-5.6-luna", credential_ref="other", capabilities_blob=caps))
     sources = (first, peer, unrelated, other_key)
 
     def forbidden(*_, **__):

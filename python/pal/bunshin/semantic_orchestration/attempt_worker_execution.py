@@ -18,6 +18,7 @@ from pal.bunshin.workspace_resources import WorkspaceLockRegistry, process_group
 from pal.bunshin.worker_processes import WorkerProcesses
 from pal.bunshin.process_lifecycle import WorkerProcessOwner, WorkerProcessReapError
 from pal.memory.storage import MemoryStorage
+from pal.bunshin.paths import workflow_memory_base
 from pal.bunshin.semantic_orchestration.role_leases import RoleLeases
 from pal.bunshin.native_role_attempt import NativeRoleAttempt, invocation_text
 from pal.bunshin.semantic_orchestration.attempt_models import ClaimedRoleAttempt, ExitedRoleProcess, PreparedRoleWorkspace, PublishedRoleAttempt, RoleAttemptRequest
@@ -102,7 +103,7 @@ class WorkerExecution:
                 )
 
         workspace_path = str(pack.workspace.get("repo_path") or "").strip()
-        memory_storage = MemoryStorage(self.repository.runtime_root)
+        memory_storage = MemoryStorage(workflow_memory_base(self.repository.runtime_root))
         owner = WorkerProcessOwner(
             argv=tuple(argv),
             env=env,

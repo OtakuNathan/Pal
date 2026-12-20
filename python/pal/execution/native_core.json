@@ -1,0 +1,4759 @@
+{
+  "domain_aliases": {
+    "artifact": "artifact",
+    "artifacts": "artifact",
+    "browser": "browser",
+    "bunshin": "bunshin",
+    "channel": "channel",
+    "channels": "channel",
+    "checklist": "checklist",
+    "core": "core",
+    "execution": "execution",
+    "failure": "failure",
+    "file": "file",
+    "files": "file",
+    "identity": "identity",
+    "language server protocol": "lsp",
+    "large language model": "llm",
+    "large language models": "llm",
+    "llm": "llm",
+    "lsp": "lsp",
+    "mcp": "mcp",
+    "memory": "memory",
+    "model context protocol": "mcp",
+    "plugin": "plugin",
+    "plugins": "plugin",
+    "proactive": "proactive",
+    "shell": "shell",
+    "skill": "skill",
+    "skills": "skill",
+    "web": "web",
+    "web search": "web"
+  },
+  "management": {
+    "tools": [
+      {
+        "alias": "manage_plugin",
+        "canonical": "op_plugin_mgmt_manage",
+        "mode": "indirect",
+        "description": "Purpose: Attach, detach, reload, enable or disable one plugin through its lifecycle owner.\nUse when: Choose attach to load an enabled detached plugin while preserving an existing instance; detach to temporarily unload; reload to replace changed code and owned resources, restoring affected dependents; enable to persistently enable and load; disable to unload and persistently disable. All operations take the same exact plugin name.\nDo not use when: Reconnecting one channel endpoint (use manage_channel_endpoint(operation=restart)). Installing or uninstalling files (use package tools). Metadata scanning (use rescan_plugins). Resident core changes require host activation.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Attach, detach, reload, enable or disable one plugin through its lifecycle owner.",
+        "domain": "plugin",
+        "namespace": "operation",
+        "family": "management",
+        "module_id": "plugins",
+        "tags": [
+          "management",
+          "plugins",
+          "plugin",
+          "provider",
+          "activate",
+          "attach",
+          "channel",
+          "code",
+          "deactivate",
+          "detach",
+          "disable",
+          "enable",
+          "load",
+          "reload",
+          "restart",
+          "unload"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "title": "Name",
+              "type": "string"
+            },
+            "operation": {
+              "enum": [
+                "attach",
+                "detach",
+                "reload",
+                "enable",
+                "disable"
+              ],
+              "title": "Operation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "operation"
+          ],
+          "title": "PluginManagementInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Choose attach to load an enabled detached plugin while preserving an existing instance; detach to temporarily unload; reload to replace changed code and owned resources, restoring affected dependents; enable to persistently enable and load; disable to unload and persistently disable. All operations take the same exact plugin name.",
+          "do_not_use_when": "Reconnecting one channel endpoint (use manage_channel_endpoint(operation=restart)). Installing or uninstalling files (use package tools). Metadata scanning (use rescan_plugins). Resident core changes require host activation.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "operation": {
+                "enum": [
+                  "attach",
+                  "detach",
+                  "reload",
+                  "enable",
+                  "disable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "control",
+            "idempotency": "non_idempotent",
+            "retry_policy": "reconcile_first",
+            "paging": "supported",
+            "lifecycle_access": "exclusive"
+          },
+          "tags": []
+        },
+        "resident_management": true,
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        }
+      }
+    ],
+    "developer_guides": [],
+    "search_rank": [
+      1,
+      [
+        [
+          "a",
+          "an",
+          "and",
+          "as",
+          "at",
+          "by",
+          "for",
+          "from",
+          "in",
+          "into",
+          "its",
+          "of",
+          "on",
+          "one",
+          "or",
+          "that",
+          "the",
+          "this",
+          "to",
+          "with"
+        ],
+        [
+          "archive",
+          "attach",
+          "check",
+          "clear",
+          "click",
+          "connect",
+          "create",
+          "delete",
+          "detach",
+          "disable",
+          "disconnect",
+          "edit",
+          "enable",
+          "execute",
+          "fetch",
+          "find",
+          "forget",
+          "inspect",
+          "install",
+          "list",
+          "pause",
+          "read",
+          "reload",
+          "remove",
+          "rescan",
+          "reset",
+          "restart",
+          "resume",
+          "run",
+          "search",
+          "send",
+          "set",
+          "show",
+          "submit",
+          "switch",
+          "uninstall",
+          "update",
+          "upsert",
+          "write"
+        ],
+        [
+          "current",
+          "exact",
+          "local",
+          "requested",
+          "specific",
+          "valid"
+        ],
+        [
+          "check",
+          "get",
+          "inspect",
+          "observe",
+          "read",
+          "show",
+          "view"
+        ],
+        [
+          "backend",
+          "config",
+          "configuration",
+          "connection",
+          "details",
+          "diagnostic",
+          "diagnostics",
+          "health",
+          "host",
+          "hub",
+          "info",
+          "information",
+          "manager",
+          "module",
+          "runtime",
+          "service",
+          "state",
+          "status",
+          "system",
+          "tool",
+          "tools"
+        ],
+        [
+          "artifact",
+          "browser",
+          "bunshin",
+          "channel",
+          "checklist",
+          "core",
+          "execution",
+          "failure",
+          "file",
+          "identity",
+          "llm",
+          "lsp",
+          "mcp",
+          "memory",
+          "plugin",
+          "proactive",
+          "shell",
+          "skill",
+          "web"
+        ],
+        [
+          "never",
+          "not",
+          "without"
+        ],
+        [
+          [
+            "enumerate",
+            "list"
+          ],
+          [
+            "read",
+            "view"
+          ],
+          [
+            "details",
+            "info",
+            "information",
+            "inspect",
+            "status"
+          ],
+          [
+            "delete",
+            "erase",
+            "forget",
+            "remove"
+          ],
+          [
+            "edit",
+            "modify",
+            "update"
+          ],
+          [
+            "disable",
+            "pause",
+            "suspend"
+          ],
+          [
+            "enable",
+            "resume"
+          ],
+          [
+            "reattach",
+            "reload"
+          ],
+          [
+            "attach",
+            "connect"
+          ],
+          [
+            "detach",
+            "disconnect"
+          ],
+          [
+            "spending",
+            "usage"
+          ],
+          [
+            "content",
+            "contents"
+          ]
+        ]
+      ],
+      [
+        [
+          "manage_plugin",
+          "manage_plugin",
+          "plugin",
+          [
+            "manage",
+            "plugin"
+          ],
+          [
+            "manage"
+          ],
+          [
+            "plugin",
+            "plugins",
+            "provider"
+          ],
+          [
+            "activate",
+            "attach",
+            "channel",
+            "code",
+            "deactivate",
+            "detach",
+            "disable",
+            "enable",
+            "load",
+            "plugin",
+            "plugins",
+            "provider",
+            "reload",
+            "restart",
+            "unload"
+          ],
+          [],
+          [
+            "attach",
+            "detach",
+            "disable",
+            "enable",
+            "lifecycle",
+            "owner",
+            "plugin",
+            "reload",
+            "through"
+          ],
+          [
+            "attach"
+          ],
+          [
+            "activate",
+            "attach",
+            "channel",
+            "code",
+            "deactivate",
+            "detach",
+            "disable",
+            "enable",
+            "lifecycle",
+            "load",
+            "owner",
+            "plugin",
+            "reload",
+            "restart",
+            "through",
+            "unload"
+          ],
+          [],
+          [],
+          []
+        ]
+      ]
+    ]
+  },
+  "checklist": {
+    "tools": [
+      {
+        "alias": "close_checklist",
+        "canonical": "op_checklist_clear",
+        "mode": "direct",
+        "description": "Purpose: Close or cancel Pal's active checklist without marking unfinished steps completed.\nUse when: The task is complete, cancelled, replaced, or made stale. Closing adds no verification requirement; describe actual execution evidence and the verification scope already performed. Closing an inactive checklist is an idempotent no-op.\nDo not use when: The active task is still expected to continue and checklist work remains in progress.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
+        "summary": "Close or cancel Pal's active checklist without marking unfinished steps completed.",
+        "domain": "checklist",
+        "namespace": "operation",
+        "family": "checklist",
+        "module_id": "checklist",
+        "tags": [
+          "checklist",
+          "checklists",
+          "cancel",
+          "clear",
+          "discard",
+          "end",
+          "finish",
+          "plan",
+          "retire"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "title": "EmptyToolInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "The task is complete, cancelled, replaced, or made stale. Closing adds no verification requirement; describe actual execution evidence and the verification scope already performed. Closing an inactive checklist is an idempotent no-op.",
+          "do_not_use_when": "The active task is still expected to continue and checklist work remains in progress.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_write",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "echo_tag": "checklist",
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        }
+      },
+      {
+        "alias": "complete_checklist_step",
+        "canonical": "op_checklist_check",
+        "mode": "direct",
+        "description": "Purpose: Mark one exact step as completed; checking the last unfinished step automatically closes the checklist.\nUse when: The step is already confirmed complete. Prefer calling alongside the next useful tools in the same response, rather than in a separate bookkeeping round.\nDo not use when: Completion depends on results from tools in the same batch; wait for those results first. No checklist is active.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `read_checklist` (indirect) — The exact remaining step text or overall progress is needed and not already present in the returned plan or current context.\n- `close_checklist` (direct) — Cancel or retire remaining work. Both the last check and a fully completed upsert close automatically.",
+        "summary": "Mark one exact step as completed; checking the last unfinished step automatically closes the checklist.",
+        "domain": "checklist",
+        "namespace": "operation",
+        "family": "checklist",
+        "module_id": "checklist",
+        "tags": [
+          "checklist",
+          "step",
+          "steps",
+          "done",
+          "finish",
+          "mark",
+          "plan"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "step": {
+              "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+              "maxLength": 1000,
+              "minLength": 1,
+              "title": "Step",
+              "type": "string"
+            }
+          },
+          "required": [
+            "step"
+          ],
+          "title": "ChecklistCheckInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "The step is already confirmed complete. Prefer calling alongside the next useful tools in the same response, rather than in a separate bookkeeping round.",
+          "do_not_use_when": "Completion depends on results from tools in the same batch; wait for those results first. No checklist is active.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {
+              "step": {
+                "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "step"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_write",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "echo_tag": "checklist",
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "step": {
+              "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "step"
+          ],
+          "type": "object"
+        },
+        "next_tool_hints": [
+          {
+            "name": "read_checklist",
+            "signature": "call_tool(name=\"read_checklist\", args={})",
+            "use_when": "The exact remaining step text or overall progress is needed and not already present in the returned plan or current context."
+          },
+          {
+            "name": "close_checklist",
+            "signature": "close_checklist()",
+            "use_when": "Cancel or retire remaining work. Both the last check and a fully completed upsert close automatically."
+          }
+        ]
+      },
+      {
+        "alias": "read_checklist",
+        "canonical": "op_checklist_show",
+        "mode": "indirect",
+        "description": "Purpose: Read Pal's active checklist and exact step text.\nUse when: Exact step text or current progress is needed. No active checklist is a valid inactive state; it does not prove the user task is complete.\nDo not use when: Visible checklist history already provides enough state.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — The snapshot identifies a step that has now been completed.\n- `close_checklist` (direct) — The task is complete, cancelled, replaced, or made stale; close the progress cursor without additional work.",
+        "summary": "Read Pal's active checklist and exact step text.",
+        "domain": "checklist",
+        "namespace": "operation",
+        "family": "checklist",
+        "module_id": "checklist",
+        "tags": [
+          "checklist",
+          "checklists",
+          "check",
+          "get",
+          "inspect",
+          "plan",
+          "progress",
+          "show",
+          "step",
+          "steps"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "title": "EmptyToolInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Exact step text or current progress is needed. No active checklist is a valid inactive state; it does not prove the user task is complete.",
+          "do_not_use_when": "Visible checklist history already provides enough state.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_read",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "next_tool_hints": [
+          {
+            "name": "complete_checklist_step",
+            "signature": "complete_checklist_step(step: string)",
+            "use_when": "The snapshot identifies a step that has now been completed."
+          },
+          {
+            "name": "close_checklist",
+            "signature": "close_checklist()",
+            "use_when": "The task is complete, cancelled, replaced, or made stale; close the progress cursor without additional work."
+          }
+        ]
+      },
+      {
+        "alias": "upsert_checklist",
+        "canonical": "op_checklist_upsert",
+        "mode": "direct",
+        "description": "Purpose: Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.\nUse when: Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.\nDo not use when: The active checklist already matches the work.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — One concrete checklist step has actually been completed.\n- `read_checklist` (indirect) — Exact step text or remaining progress must be recovered.",
+        "summary": "Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.",
+        "domain": "checklist",
+        "namespace": "operation",
+        "family": "checklist",
+        "module_id": "checklist",
+        "tags": [
+          "checklist",
+          "checklists",
+          "create",
+          "edit",
+          "mark",
+          "plan",
+          "steps",
+          "update",
+          "update checklist step statuses including pending and in progress",
+          "replace a plan or update several completed phases together"
+        ],
+        "input_schema": {
+          "$defs": {
+            "ChecklistStepModel": {
+              "additionalProperties": false,
+              "properties": {
+                "step": {
+                  "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "title": "Step",
+                  "type": "string"
+                },
+                "status": {
+                  "default": "pending",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed"
+                  ],
+                  "title": "Status",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step"
+              ],
+              "title": "ChecklistStepModel",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "plan": {
+              "items": {
+                "$ref": "#/$defs/ChecklistStepModel"
+              },
+              "maxItems": 64,
+              "minItems": 1,
+              "title": "Plan",
+              "type": "array"
+            }
+          },
+          "required": [
+            "plan"
+          ],
+          "title": "ChecklistUpsertInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.",
+          "do_not_use_when": "The active checklist already matches the work.",
+          "input_contract": {
+            "$defs": {
+              "ChecklistStepModel": {
+                "additionalProperties": false,
+                "properties": {
+                  "step": {
+                    "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+                    "maxLength": 1000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "status": {
+                    "default": "pending",
+                    "enum": [
+                      "pending",
+                      "in_progress",
+                      "completed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "step"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "plan": {
+                "items": {
+                  "$ref": "#/$defs/ChecklistStepModel"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "plan"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_write",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "echo_tag": "checklist",
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "$defs": {
+            "ChecklistStepModel": {
+              "additionalProperties": false,
+              "properties": {
+                "step": {
+                  "description": "Exact step text, unique within the plan after trimming surrounding whitespace.",
+                  "maxLength": 1000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "status": {
+                  "default": "pending",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "step"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "plan": {
+              "items": {
+                "$ref": "#/$defs/ChecklistStepModel"
+              },
+              "maxItems": 64,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "plan"
+          ],
+          "type": "object"
+        },
+        "next_tool_hints": [
+          {
+            "name": "complete_checklist_step",
+            "signature": "complete_checklist_step(step: string)",
+            "use_when": "One concrete checklist step has actually been completed."
+          },
+          {
+            "name": "read_checklist",
+            "signature": "call_tool(name=\"read_checklist\", args={})",
+            "use_when": "Exact step text or remaining progress must be recovered."
+          }
+        ]
+      }
+    ],
+    "developer_guides": [
+      {
+        "section": "operating_guidance",
+        "title": "Checklist Work Cursor",
+        "text": "Unless the user specifies otherwise, use a checklist for tasks with multiple independent delivery phases, long-running work, or a need for resumption. A routine edit plus tests does not require one. Inspect enough to identify meaningful phases, then create it before the first mutation in a task that needs a checklist.",
+        "priority": 90
+      },
+      {
+        "section": "task_flow",
+        "title": "Task Flow",
+        "text": "Keep the active checklist small, concrete, and user-readable (it serves as a progress summary for the user); batch updates (`complete_checklist_step` / `upsert_checklist`) with independent tool calls instead of spending a separate round on bookkeeping. Completing the last step will automatically close the checklist; use `close_checklist` to cancel or replace work.\nBefore finishing, review the user's requirements against actual results without repeating completed checks. Do not perform remaining work just to clear the checklist. Summarize from actual execution evidence (the checklist is a work cursor, not truth, evidence, or permission). Simple answers, routine edits, and Bunshin workflows need no extra checklist.",
+        "priority": 91
+      }
+    ],
+    "search_rank": [
+      1,
+      [
+        [
+          "a",
+          "an",
+          "and",
+          "as",
+          "at",
+          "by",
+          "for",
+          "from",
+          "in",
+          "into",
+          "its",
+          "of",
+          "on",
+          "one",
+          "or",
+          "that",
+          "the",
+          "this",
+          "to",
+          "with"
+        ],
+        [
+          "archive",
+          "attach",
+          "check",
+          "clear",
+          "click",
+          "connect",
+          "create",
+          "delete",
+          "detach",
+          "disable",
+          "disconnect",
+          "edit",
+          "enable",
+          "execute",
+          "fetch",
+          "find",
+          "forget",
+          "inspect",
+          "install",
+          "list",
+          "pause",
+          "read",
+          "reload",
+          "remove",
+          "rescan",
+          "reset",
+          "restart",
+          "resume",
+          "run",
+          "search",
+          "send",
+          "set",
+          "show",
+          "submit",
+          "switch",
+          "uninstall",
+          "update",
+          "upsert",
+          "write"
+        ],
+        [
+          "current",
+          "exact",
+          "local",
+          "requested",
+          "specific",
+          "valid"
+        ],
+        [
+          "check",
+          "get",
+          "inspect",
+          "observe",
+          "read",
+          "show",
+          "view"
+        ],
+        [
+          "backend",
+          "config",
+          "configuration",
+          "connection",
+          "details",
+          "diagnostic",
+          "diagnostics",
+          "health",
+          "host",
+          "hub",
+          "info",
+          "information",
+          "manager",
+          "module",
+          "runtime",
+          "service",
+          "state",
+          "status",
+          "system",
+          "tool",
+          "tools"
+        ],
+        [
+          "artifact",
+          "browser",
+          "bunshin",
+          "channel",
+          "checklist",
+          "core",
+          "execution",
+          "failure",
+          "file",
+          "identity",
+          "llm",
+          "lsp",
+          "mcp",
+          "memory",
+          "plugin",
+          "proactive",
+          "shell",
+          "skill",
+          "web"
+        ],
+        [
+          "never",
+          "not",
+          "without"
+        ],
+        [
+          [
+            "enumerate",
+            "list"
+          ],
+          [
+            "read",
+            "view"
+          ],
+          [
+            "details",
+            "info",
+            "information",
+            "inspect",
+            "status"
+          ],
+          [
+            "delete",
+            "erase",
+            "forget",
+            "remove"
+          ],
+          [
+            "edit",
+            "modify",
+            "update"
+          ],
+          [
+            "disable",
+            "pause",
+            "suspend"
+          ],
+          [
+            "enable",
+            "resume"
+          ],
+          [
+            "reattach",
+            "reload"
+          ],
+          [
+            "attach",
+            "connect"
+          ],
+          [
+            "detach",
+            "disconnect"
+          ],
+          [
+            "spending",
+            "usage"
+          ],
+          [
+            "content",
+            "contents"
+          ]
+        ]
+      ],
+      [
+        [
+          "close_checklist",
+          "close_checklist",
+          "checklist",
+          [
+            "checklist",
+            "close"
+          ],
+          [
+            "close"
+          ],
+          [
+            "checklist",
+            "checklists"
+          ],
+          [
+            "cancel",
+            "checklist",
+            "checklists",
+            "clear",
+            "discard",
+            "end",
+            "finish",
+            "plan",
+            "retire"
+          ],
+          [],
+          [
+            "active",
+            "cancel",
+            "checklist",
+            "close",
+            "pal",
+            "s"
+          ],
+          [
+            "close"
+          ],
+          [
+            "active",
+            "cancel",
+            "checklist",
+            "clear",
+            "close",
+            "discard",
+            "end",
+            "finish",
+            "pal",
+            "plan",
+            "retire",
+            "s"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "complete_checklist_step",
+          "complete_checklist_step",
+          "checklist",
+          [
+            "checklist",
+            "complete",
+            "step"
+          ],
+          [
+            "complete"
+          ],
+          [
+            "step",
+            "steps"
+          ],
+          [
+            "done",
+            "finish",
+            "mark",
+            "plan",
+            "step",
+            "steps"
+          ],
+          [],
+          [
+            "automatically",
+            "checking",
+            "checklist",
+            "closes",
+            "completed",
+            "exact",
+            "last",
+            "mark",
+            "step",
+            "unfinished"
+          ],
+          [
+            "mark"
+          ],
+          [
+            "automatically",
+            "checking",
+            "checklist",
+            "close",
+            "completed",
+            "done",
+            "exact",
+            "finish",
+            "last",
+            "mark",
+            "plan",
+            "step",
+            "unfinished"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "read_checklist",
+          "read_checklist",
+          "checklist",
+          [
+            "checklist",
+            "read"
+          ],
+          [
+            "read"
+          ],
+          [
+            "checklist",
+            "checklists"
+          ],
+          [
+            "check",
+            "checklist",
+            "checklists",
+            "get",
+            "inspect",
+            "plan",
+            "progress",
+            "show",
+            "step",
+            "steps"
+          ],
+          [],
+          [
+            "active",
+            "checklist",
+            "exact",
+            "pal",
+            "read",
+            "s",
+            "step",
+            "text"
+          ],
+          [
+            "read"
+          ],
+          [
+            "active",
+            "check",
+            "checklist",
+            "exact",
+            "get",
+            "inspect",
+            "pal",
+            "plan",
+            "progress",
+            "read",
+            "s",
+            "show",
+            "step",
+            "text"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "upsert_checklist",
+          "upsert_checklist",
+          "checklist",
+          [
+            "checklist",
+            "upsert"
+          ],
+          [
+            "upsert"
+          ],
+          [
+            "checklist",
+            "checklists"
+          ],
+          [
+            "checklist",
+            "checklists",
+            "create",
+            "edit",
+            "mark",
+            "plan",
+            "steps",
+            "update"
+          ],
+          [],
+          [
+            "automatically",
+            "checklist",
+            "close",
+            "completed",
+            "create",
+            "full",
+            "fully",
+            "marking",
+            "pal",
+            "pending",
+            "plans",
+            "progress",
+            "replace",
+            "s",
+            "steps"
+          ],
+          [
+            "create"
+          ],
+          [
+            "automatically",
+            "checklist",
+            "close",
+            "completed",
+            "create",
+            "edit",
+            "full",
+            "fully",
+            "including",
+            "mark",
+            "marking",
+            "pal",
+            "pending",
+            "phase",
+            "plan",
+            "progress",
+            "replace",
+            "s",
+            "several",
+            "statuse",
+            "step",
+            "together",
+            "update"
+          ],
+          [
+            "checklist",
+            "completed",
+            "including",
+            "pending",
+            "phases",
+            "plan",
+            "progress",
+            "replace",
+            "several",
+            "statuses",
+            "step",
+            "together",
+            "update"
+          ],
+          [],
+          [
+            [
+              [
+                "checklist",
+                "including",
+                "pending",
+                "progress",
+                "statuse",
+                "statuses",
+                "step",
+                "update"
+              ],
+              [
+                "update"
+              ]
+            ],
+            [
+              [
+                "completed",
+                "phase",
+                "phases",
+                "plan",
+                "replace",
+                "several",
+                "together",
+                "update"
+              ],
+              [
+                "replace"
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
+  },
+  "memory": {
+    "tools": [
+      {
+        "alias": "recall_memory",
+        "canonical": "op_memory_recall",
+        "mode": "direct",
+        "description": "Purpose: Read durable memory by query or exact mem_ref from the active provider.\nUse when: A durable fact, prior decision or repair experience is missing from the current context.\nDo not use when: Current context already answers the question or you need live system state.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+        "summary": "Read durable memory by query or exact mem_ref from the active provider.",
+        "domain": "memory",
+        "namespace": "operation",
+        "family": "recall",
+        "module_id": "memory",
+        "tags": [
+          "recall",
+          "memory",
+          "memories",
+          "record",
+          "records",
+          "find",
+          "lookup",
+          "read",
+          "retrieve",
+          "search"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "provider_id": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional exact provider ID from a prior memory result or the official pal memory providers CLI. Omit for normal recall from the active provider. Supply the original provider when reconciling a mutation after a provider switch; this does not switch the active provider. Unknown providers fail without fallback.",
+              "title": "Provider Id"
+            },
+            "mem_ref": {
+              "anyOf": [
+                {
+                  "pattern": "^(fact|case):.+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Exact durable reference. When supplied, reads the record directly without semantic search or index refresh; queries/topic_scope/limit are not used. kind/task_id still constrain visibility.",
+              "title": "Mem Ref"
+            },
+            "queries": {
+              "description": "One to three focused natural-language search strings for the remembered fact, preference, project context, prior decision, repair lesson, failure case, or candidate memory. Include concrete names, modules, error text, symptoms, failed fixes, or user terms when known. Do not paste large raw context; summarize the lookup target.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Queries",
+              "type": "array"
+            },
+            "topic_scope": {
+              "description": "Optional short topic keywords that narrow retrieval, such as a project, subsystem, user preference area, or failure domain. This is semantic narrowing, not the storage scope; do not use system/task here.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Topic Scope",
+              "type": "array"
+            },
+            "task_id": {
+              "description": "Optional exact task, work order, run, or bunshin task identifier from current context. When provided, recall is narrowed to task-scoped memories for that task. Do not invent or guess task ids.",
+              "title": "Task Id",
+              "type": "string"
+            },
+            "limit": {
+              "default": 5,
+              "description": "Maximum memories to return. Use 3-5 by default; use a larger value only when comparing several possible matches.",
+              "maximum": 10,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "kind": {
+              "description": "Optional memory type filter. Use fact for stable facts, preferences, project context, or prior decisions. Use case for prior failures, debugging attempts, repair lessons, task experience, or when current work hits an error and prior pitfall/fix experience may exist.",
+              "enum": [
+                "fact",
+                "case"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "view": {
+              "default": "summary",
+              "description": "Use summary by default for normal work. Use origin only when provenance, source text, or extra detail is needed to resolve a conflict, update/delete a memory safely, or audit where the memory came from.",
+              "enum": [
+                "summary",
+                "origin"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          },
+          "title": "MemoryCapabilitiesMemoryIntrospectionProviderRecallInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "A durable fact, prior decision or repair experience is missing from the current context.",
+          "do_not_use_when": "Current context already answers the question or you need live system state.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {
+              "provider_id": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional exact provider ID from a prior memory result or the official pal memory providers CLI. Omit for normal recall from the active provider. Supply the original provider when reconciling a mutation after a provider switch; this does not switch the active provider. Unknown providers fail without fallback."
+              },
+              "mem_ref": {
+                "anyOf": [
+                  {
+                    "pattern": "^(fact|case):.+$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Exact durable reference. When supplied, reads the record directly without semantic search or index refresh; queries/topic_scope/limit are not used. kind/task_id still constrain visibility."
+              },
+              "queries": {
+                "description": "One to three focused natural-language search strings for the remembered fact, preference, project context, prior decision, repair lesson, failure case, or candidate memory. Include concrete names, modules, error text, symptoms, failed fixes, or user terms when known. Do not paste large raw context; summarize the lookup target.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "topic_scope": {
+                "description": "Optional short topic keywords that narrow retrieval, such as a project, subsystem, user preference area, or failure domain. This is semantic narrowing, not the storage scope; do not use system/task here.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "task_id": {
+                "description": "Optional exact task, work order, run, or bunshin task identifier from current context. When provided, recall is narrowed to task-scoped memories for that task. Do not invent or guess task ids.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 5,
+                "description": "Maximum memories to return. Use 3-5 by default; use a larger value only when comparing several possible matches.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "kind": {
+                "description": "Optional memory type filter. Use fact for stable facts, preferences, project context, or prior decisions. Use case for prior failures, debugging attempts, repair lessons, task experience, or when current work hits an error and prior pitfall/fix experience may exist.",
+                "enum": [
+                  "fact",
+                  "case"
+                ],
+                "type": "string"
+              },
+              "view": {
+                "default": "summary",
+                "description": "Use summary by default for normal work. Use origin only when provenance, source text, or extra detail is needed to resolve a conflict, update/delete a memory safely, or audit where the memory came from.",
+                "enum": [
+                  "summary",
+                  "origin"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_read",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "resident_recall": true,
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "provider_id": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional exact provider ID from a prior memory result or the official pal memory providers CLI. Omit for normal recall from the active provider. Supply the original provider when reconciling a mutation after a provider switch; this does not switch the active provider. Unknown providers fail without fallback."
+            },
+            "mem_ref": {
+              "anyOf": [
+                {
+                  "pattern": "^(fact|case):.+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Exact durable reference. When supplied, reads the record directly without semantic search or index refresh; queries/topic_scope/limit are not used. kind/task_id still constrain visibility."
+            },
+            "queries": {
+              "description": "One to three focused natural-language search strings for the remembered fact, preference, project context, prior decision, repair lesson, failure case, or candidate memory. Include concrete names, modules, error text, symptoms, failed fixes, or user terms when known. Do not paste large raw context; summarize the lookup target.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "topic_scope": {
+              "description": "Optional short topic keywords that narrow retrieval, such as a project, subsystem, user preference area, or failure domain. This is semantic narrowing, not the storage scope; do not use system/task here.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "task_id": {
+              "description": "Optional exact task, work order, run, or bunshin task identifier from current context. When provided, recall is narrowed to task-scoped memories for that task. Do not invent or guess task ids.",
+              "type": "string"
+            },
+            "limit": {
+              "default": 5,
+              "description": "Maximum memories to return. Use 3-5 by default; use a larger value only when comparing several possible matches.",
+              "maximum": 10,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "description": "Optional memory type filter. Use fact for stable facts, preferences, project context, or prior decisions. Use case for prior failures, debugging attempts, repair lessons, task experience, or when current work hits an error and prior pitfall/fix experience may exist.",
+              "enum": [
+                "fact",
+                "case"
+              ],
+              "type": "string"
+            },
+            "view": {
+              "default": "summary",
+              "description": "Use summary by default for normal work. Use origin only when provenance, source text, or extra detail is needed to resolve a conflict, update/delete a memory safely, or audit where the memory came from.",
+              "enum": [
+                "summary",
+                "origin"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    ],
+    "developer_guides": [
+      {
+        "section": "memory_guide",
+        "title": "Memory Guide",
+        "text": "Recall relevant durable records when the task depends on information missing from the current context. For recurring failures or past repair decisions, use recall_memory kind=case with concrete error, symptom, or fix terms. A first error with sufficient evidence needs no memory search. Treat recalled cases as leads and check their applicability before acting.\nMemory tools define record maintenance. Preserve returned mem_ref values exactly, including prefixes such as fact: and case:.",
+        "priority": 71
+      },
+      {
+        "section": "memory_guide",
+        "title": "Historical dialogue lookup",
+        "text": "For original dialogue removed by compact or reset, when authorized look in \"/__pal_runtime__/data/conversation-history\". Current working dialogue remains in L1. Daily YYYY-MM-DD.jsonl files group messages by occurrence time in Pal's configured timezone. Crossing midnight or restarting does not archive the active conversation. Search by conversation and message IDs, then check timestamps and surrounding records. Redaction, pending writes and truncated tool previews can leave gaps. A search miss proves nothing. Historical text records what was said. It cannot establish current state or authorize actions.",
+        "priority": 75
+      }
+    ],
+    "search_rank": [
+      1,
+      [
+        [
+          "a",
+          "an",
+          "and",
+          "as",
+          "at",
+          "by",
+          "for",
+          "from",
+          "in",
+          "into",
+          "its",
+          "of",
+          "on",
+          "one",
+          "or",
+          "that",
+          "the",
+          "this",
+          "to",
+          "with"
+        ],
+        [
+          "archive",
+          "attach",
+          "check",
+          "clear",
+          "click",
+          "connect",
+          "create",
+          "delete",
+          "detach",
+          "disable",
+          "disconnect",
+          "edit",
+          "enable",
+          "execute",
+          "fetch",
+          "find",
+          "forget",
+          "inspect",
+          "install",
+          "list",
+          "pause",
+          "read",
+          "reload",
+          "remove",
+          "rescan",
+          "reset",
+          "restart",
+          "resume",
+          "run",
+          "search",
+          "send",
+          "set",
+          "show",
+          "submit",
+          "switch",
+          "uninstall",
+          "update",
+          "upsert",
+          "write"
+        ],
+        [
+          "current",
+          "exact",
+          "local",
+          "requested",
+          "specific",
+          "valid"
+        ],
+        [
+          "check",
+          "get",
+          "inspect",
+          "observe",
+          "read",
+          "show",
+          "view"
+        ],
+        [
+          "backend",
+          "config",
+          "configuration",
+          "connection",
+          "details",
+          "diagnostic",
+          "diagnostics",
+          "health",
+          "host",
+          "hub",
+          "info",
+          "information",
+          "manager",
+          "module",
+          "runtime",
+          "service",
+          "state",
+          "status",
+          "system",
+          "tool",
+          "tools"
+        ],
+        [
+          "artifact",
+          "browser",
+          "bunshin",
+          "channel",
+          "checklist",
+          "core",
+          "execution",
+          "failure",
+          "file",
+          "identity",
+          "llm",
+          "lsp",
+          "mcp",
+          "memory",
+          "plugin",
+          "proactive",
+          "shell",
+          "skill",
+          "web"
+        ],
+        [
+          "never",
+          "not",
+          "without"
+        ],
+        [
+          [
+            "enumerate",
+            "list"
+          ],
+          [
+            "read",
+            "view"
+          ],
+          [
+            "details",
+            "info",
+            "information",
+            "inspect",
+            "status"
+          ],
+          [
+            "delete",
+            "erase",
+            "forget",
+            "remove"
+          ],
+          [
+            "edit",
+            "modify",
+            "update"
+          ],
+          [
+            "disable",
+            "pause",
+            "suspend"
+          ],
+          [
+            "enable",
+            "resume"
+          ],
+          [
+            "reattach",
+            "reload"
+          ],
+          [
+            "attach",
+            "connect"
+          ],
+          [
+            "detach",
+            "disconnect"
+          ],
+          [
+            "spending",
+            "usage"
+          ],
+          [
+            "content",
+            "contents"
+          ]
+        ]
+      ],
+      [
+        [
+          "recall_memory",
+          "recall_memory",
+          "memory",
+          [
+            "memory",
+            "recall"
+          ],
+          [
+            "recall"
+          ],
+          [
+            "memories",
+            "memory",
+            "record",
+            "records"
+          ],
+          [
+            "find",
+            "lookup",
+            "memories",
+            "memory",
+            "read",
+            "record",
+            "records",
+            "retrieve",
+            "search"
+          ],
+          [],
+          [
+            "active",
+            "durable",
+            "exact",
+            "memory",
+            "provider",
+            "query",
+            "read"
+          ],
+          [
+            "read"
+          ],
+          [
+            "active",
+            "durable",
+            "exact",
+            "find",
+            "lookup",
+            "memory",
+            "provider",
+            "query",
+            "read",
+            "retrieve",
+            "search"
+          ],
+          [],
+          [],
+          []
+        ]
+      ]
+    ]
+  },
+  "memory_writes": {
+    "tools": [
+      {
+        "alias": "forget_memory",
+        "canonical": "op_memory_delete",
+        "mode": "direct",
+        "description": "Purpose: Forget an existing durable memory record.\nUse when: Only when the user explicitly asks to forget/delete a specific memory, or approves deleting a clearly invalid record. Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:.\nDo not use when: Do not invent or shorten mem_ref values.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Forget an existing durable memory record.",
+        "domain": "memory",
+        "namespace": "operation",
+        "family": "delete",
+        "module_id": "memory",
+        "tags": [
+          "delete",
+          "memory",
+          "memories",
+          "record",
+          "records",
+          "erase",
+          "remove"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "mem_ref": {
+              "description": "Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.",
+              "title": "Mem Ref",
+              "type": "string"
+            },
+            "reason": {
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mem_ref"
+          ],
+          "title": "MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Only when the user explicitly asks to forget/delete a specific memory, or approves deleting a clearly invalid record. Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:.",
+          "do_not_use_when": "Do not invent or shorten mem_ref values.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {
+              "mem_ref": {
+                "description": "Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mem_ref"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "external_write",
+            "idempotency": "non_idempotent",
+            "retry_policy": "reconcile_first",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "resident_mutation": true,
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "mem_ref": {
+              "description": "Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mem_ref"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "alias": "remember_memory",
+        "canonical": "op_memory_write",
+        "mode": "direct",
+        "description": "Purpose: Remember a new durable memory record.\nUse when: Only when the user explicitly asks to remember/save, or states a clear durable fact/preference. For facts, preferences, project context, prior decisions. After fixing a bug or completing a debugging session with reusable lessons — write kind='case'. Remember creates a new record; semantic duplicates are handled by dreaming. If a corresponding record is already recalled, use update_memory to add, correct or supersede its information. Do not recall solely as a prerequisite for every new memory, or consolidate unrelated records speculatively.\nDo not use when: Not for current runtime state or external facts. Do not invent mem_ref values. Canonical conflicts require explicit update.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Remember a new durable memory record.",
+        "domain": "memory",
+        "namespace": "operation",
+        "family": "commit",
+        "module_id": "memory",
+        "tags": [
+          "commit",
+          "memory",
+          "memories",
+          "record",
+          "records",
+          "add",
+          "save",
+          "store",
+          "write"
+        ],
+        "input_schema": {
+          "$defs": {
+            "MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar": {
+              "additionalProperties": false,
+              "properties": {
+                "situation": {
+                  "description": "The situation or failure context that future Pal should recognize.",
+                  "title": "Situation",
+                  "type": "string"
+                },
+                "task": {
+                  "description": "The task or objective Pal was trying to complete in that situation.",
+                  "title": "Task",
+                  "type": "string"
+                },
+                "action": {
+                  "description": "The action, repair, or decision that mattered.",
+                  "title": "Action",
+                  "type": "string"
+                },
+                "result": {
+                  "description": "The outcome, lesson, or observed result that makes the case reusable.",
+                  "title": "Result",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "situation",
+                "task",
+                "action",
+                "result"
+              ],
+              "title": "MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "description": "Use fact for stable facts, preferences, project context, or decisions. Use case for reusable task/failure/repair lessons; case requires star.",
+              "enum": [
+                "fact",
+                "case"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "source_event_id": {
+              "description": "Used only for case memories, ignored for facts. For a case, optional exact incident/event identifier from current context, copied from observed source evidence. Do not invent one or use a shared task, endpoint, symptom or repair name as event identity. Omit when unknown; such cases remain separate during dreaming.",
+              "title": "Source Event Id",
+              "type": "string"
+            },
+            "summary": {
+              "description": "Concise prompt-ready memory text future Pal can read directly.",
+              "title": "Summary",
+              "type": "string"
+            },
+            "search_text": {
+              "description": "Retrieval/source text with concrete names, symptoms, decisions, or wording. This can be longer than summary but should not be raw unrelated context.",
+              "title": "Search Text",
+              "type": "string"
+            },
+            "topics": {
+              "description": "Optional short semantic topic tags such as project, subsystem, preference area, or failure domain.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Topics",
+              "type": "array"
+            },
+            "task_id": {
+              "description": "Optional exact task, work order, run, or bunshin task id from current context. Providing it binds this memory to that task scope. Do not invent task ids.",
+              "title": "Task Id",
+              "type": "string"
+            },
+            "star": {
+              "$ref": "#/$defs/MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar",
+              "description": "Required when kind='case'; omit for fact memories. Pass a JSON object with situation, task, action and result, never a JSON string. STAR case detail for reusable failures, repairs, or task lessons."
+            }
+          },
+          "required": [
+            "kind",
+            "summary",
+            "search_text"
+          ],
+          "title": "MemoryCapabilitiesMemoryIntrospectionProviderWriteInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Only when the user explicitly asks to remember/save, or states a clear durable fact/preference. For facts, preferences, project context, prior decisions. After fixing a bug or completing a debugging session with reusable lessons — write kind='case'. Remember creates a new record; semantic duplicates are handled by dreaming. If a corresponding record is already recalled, use update_memory to add, correct or supersede its information. Do not recall solely as a prerequisite for every new memory, or consolidate unrelated records speculatively.",
+          "do_not_use_when": "Not for current runtime state or external facts. Do not invent mem_ref values. Canonical conflicts require explicit update.",
+          "input_contract": {
+            "$defs": {
+              "MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar": {
+                "additionalProperties": false,
+                "properties": {
+                  "situation": {
+                    "description": "The situation or failure context that future Pal should recognize.",
+                    "type": "string"
+                  },
+                  "task": {
+                    "description": "The task or objective Pal was trying to complete in that situation.",
+                    "type": "string"
+                  },
+                  "action": {
+                    "description": "The action, repair, or decision that mattered.",
+                    "type": "string"
+                  },
+                  "result": {
+                    "description": "The outcome, lesson, or observed result that makes the case reusable.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "situation",
+                  "task",
+                  "action",
+                  "result"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "Use fact for stable facts, preferences, project context, or decisions. Use case for reusable task/failure/repair lessons; case requires star.",
+                "enum": [
+                  "fact",
+                  "case"
+                ],
+                "type": "string"
+              },
+              "source_event_id": {
+                "description": "Used only for case memories, ignored for facts. For a case, optional exact incident/event identifier from current context, copied from observed source evidence. Do not invent one or use a shared task, endpoint, symptom or repair name as event identity. Omit when unknown; such cases remain separate during dreaming.",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Concise prompt-ready memory text future Pal can read directly.",
+                "type": "string"
+              },
+              "search_text": {
+                "description": "Retrieval/source text with concrete names, symptoms, decisions, or wording. This can be longer than summary but should not be raw unrelated context.",
+                "type": "string"
+              },
+              "topics": {
+                "description": "Optional short semantic topic tags such as project, subsystem, preference area, or failure domain.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "task_id": {
+                "description": "Optional exact task, work order, run, or bunshin task id from current context. Providing it binds this memory to that task scope. Do not invent task ids.",
+                "type": "string"
+              },
+              "star": {
+                "$ref": "#/$defs/MemoryCapabilitiesMemoryIntrospectionProviderWriteInputStar",
+                "description": "Required when kind='case'; omit for fact memories. Pass a JSON object with situation, task, action and result, never a JSON string. STAR case detail for reusable failures, repairs, or task lessons."
+              }
+            },
+            "required": [
+              "kind",
+              "summary",
+              "search_text"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "external_write",
+            "idempotency": "non_idempotent",
+            "retry_policy": "reconcile_first",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "resident_mutation": true,
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "description": "Use fact for stable facts, preferences, project context, or decisions. Use case for reusable task/failure/repair lessons; case requires star.",
+              "enum": [
+                "fact",
+                "case"
+              ],
+              "type": "string"
+            },
+            "source_event_id": {
+              "description": "Used only for case memories, ignored for facts. For a case, optional exact incident/event identifier from current context, copied from observed source evidence. Do not invent one or use a shared task, endpoint, symptom or repair name as event identity. Omit when unknown; such cases remain separate during dreaming.",
+              "type": "string"
+            },
+            "summary": {
+              "description": "Concise prompt-ready memory text future Pal can read directly.",
+              "type": "string"
+            },
+            "search_text": {
+              "description": "Retrieval/source text with concrete names, symptoms, decisions, or wording. This can be longer than summary but should not be raw unrelated context.",
+              "type": "string"
+            },
+            "topics": {
+              "description": "Optional short semantic topic tags such as project, subsystem, preference area, or failure domain.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "task_id": {
+              "description": "Optional exact task, work order, run, or bunshin task id from current context. Providing it binds this memory to that task scope. Do not invent task ids.",
+              "type": "string"
+            },
+            "star": {
+              "additionalProperties": false,
+              "properties": {
+                "situation": {
+                  "description": "The situation or failure context that future Pal should recognize.",
+                  "type": "string"
+                },
+                "task": {
+                  "description": "The task or objective Pal was trying to complete in that situation.",
+                  "type": "string"
+                },
+                "action": {
+                  "description": "The action, repair, or decision that mattered.",
+                  "type": "string"
+                },
+                "result": {
+                  "description": "The outcome, lesson, or observed result that makes the case reusable.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "situation",
+                "task",
+                "action",
+                "result"
+              ],
+              "type": "object",
+              "description": "Required when kind='case'; omit for fact memories. Pass a JSON object with situation, task, action and result, never a JSON string. STAR case detail for reusable failures, repairs, or task lessons."
+            }
+          },
+          "required": [
+            "kind",
+            "summary",
+            "search_text"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "alias": "update_memory",
+        "canonical": "op_memory_update",
+        "mode": "direct",
+        "description": "Purpose: Replace an existing durable memory record's current content while retaining prior revisions.\nUse when: Instead of remember_memory when a corresponding recalled record needs additional, corrected or superseding information. If it already contains all the candidate information, no write is needed; recalling alone does not require an update. Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:. Supply content with the complete replacement memory; the backend updates both its current summary and retrieval/origin text together.\nDo not use when: Not for new memories (use remember_memory). Do not invent or shorten mem_ref values.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Replace an existing durable memory record's current content while retaining prior revisions.",
+        "domain": "memory",
+        "namespace": "operation",
+        "family": "correct",
+        "module_id": "memory",
+        "tags": [
+          "correct",
+          "memory",
+          "memories",
+          "record",
+          "records",
+          "edit",
+          "modify",
+          "replace",
+          "revise"
+        ],
+        "input_schema": {
+          "$defs": {
+            "MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar": {
+              "additionalProperties": false,
+              "properties": {
+                "situation": {
+                  "description": "The situation or failure context that future Pal should recognize.",
+                  "title": "Situation",
+                  "type": "string"
+                },
+                "task": {
+                  "description": "The task or objective Pal was trying to complete in that situation.",
+                  "title": "Task",
+                  "type": "string"
+                },
+                "action": {
+                  "description": "The action, repair, or decision that mattered.",
+                  "title": "Action",
+                  "type": "string"
+                },
+                "result": {
+                  "description": "The outcome, lesson, or observed result that makes the case reusable.",
+                  "title": "Result",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "situation",
+                "task",
+                "action",
+                "result"
+              ],
+              "title": "MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "mem_ref": {
+              "description": "Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.",
+              "title": "Mem Ref",
+              "type": "string"
+            },
+            "content": {
+              "description": "Complete replacement memory content, including still-valid details. Updates the current summary and retrieval/origin text together; prior revisions remain archived.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "title": "Content",
+              "type": "string"
+            },
+            "topics": {
+              "description": "Optional replacement topic tags for retrieval narrowing.",
+              "items": {
+                "type": "string"
+              },
+              "title": "Topics",
+              "type": "array"
+            },
+            "star": {
+              "$ref": "#/$defs/MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar",
+              "description": "Optional full STAR replacement for a case memory. If provided, all four fields are required. Do not use star for fact memories."
+            }
+          },
+          "required": [
+            "mem_ref",
+            "content"
+          ],
+          "title": "MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Instead of remember_memory when a corresponding recalled record needs additional, corrected or superseding information. If it already contains all the candidate information, no write is needed; recalling alone does not require an update. Copy mem_ref exactly from recall_memory results, including prefixes like fact: or case:. Supply content with the complete replacement memory; the backend updates both its current summary and retrieval/origin text together.",
+          "do_not_use_when": "Not for new memories (use remember_memory). Do not invent or shorten mem_ref values.",
+          "input_contract": {
+            "$defs": {
+              "MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar": {
+                "additionalProperties": false,
+                "properties": {
+                  "situation": {
+                    "description": "The situation or failure context that future Pal should recognize.",
+                    "type": "string"
+                  },
+                  "task": {
+                    "description": "The task or objective Pal was trying to complete in that situation.",
+                    "type": "string"
+                  },
+                  "action": {
+                    "description": "The action, repair, or decision that mattered.",
+                    "type": "string"
+                  },
+                  "result": {
+                    "description": "The outcome, lesson, or observed result that makes the case reusable.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "situation",
+                  "task",
+                  "action",
+                  "result"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "mem_ref": {
+                "description": "Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.",
+                "type": "string"
+              },
+              "content": {
+                "description": "Complete replacement memory content, including still-valid details. Updates the current summary and retrieval/origin text together; prior revisions remain archived.",
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "topics": {
+                "description": "Optional replacement topic tags for retrieval narrowing.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "star": {
+                "$ref": "#/$defs/MemoryCapabilitiesMemoryIntrospectionProviderUpdateInputStar",
+                "description": "Optional full STAR replacement for a case memory. If provided, all four fields are required. Do not use star for fact memories."
+              }
+            },
+            "required": [
+              "mem_ref",
+              "content"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "external_write",
+            "idempotency": "non_idempotent",
+            "retry_policy": "reconcile_first",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "resident_mutation": true,
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "mem_ref": {
+              "description": "Opaque memory ref returned by recall_memory. Copy the complete value, including prefixes such as fact: or case:.",
+              "type": "string"
+            },
+            "content": {
+              "description": "Complete replacement memory content, including still-valid details. Updates the current summary and retrieval/origin text together; prior revisions remain archived.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "topics": {
+              "description": "Optional replacement topic tags for retrieval narrowing.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "star": {
+              "additionalProperties": false,
+              "properties": {
+                "situation": {
+                  "description": "The situation or failure context that future Pal should recognize.",
+                  "type": "string"
+                },
+                "task": {
+                  "description": "The task or objective Pal was trying to complete in that situation.",
+                  "type": "string"
+                },
+                "action": {
+                  "description": "The action, repair, or decision that mattered.",
+                  "type": "string"
+                },
+                "result": {
+                  "description": "The outcome, lesson, or observed result that makes the case reusable.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "situation",
+                "task",
+                "action",
+                "result"
+              ],
+              "type": "object",
+              "description": "Optional full STAR replacement for a case memory. If provided, all four fields are required. Do not use star for fact memories."
+            }
+          },
+          "required": [
+            "mem_ref",
+            "content"
+          ],
+          "type": "object"
+        }
+      }
+    ],
+    "developer_guides": [],
+    "search_rank": [
+      1,
+      [
+        [
+          "a",
+          "an",
+          "and",
+          "as",
+          "at",
+          "by",
+          "for",
+          "from",
+          "in",
+          "into",
+          "its",
+          "of",
+          "on",
+          "one",
+          "or",
+          "that",
+          "the",
+          "this",
+          "to",
+          "with"
+        ],
+        [
+          "archive",
+          "attach",
+          "check",
+          "clear",
+          "click",
+          "connect",
+          "create",
+          "delete",
+          "detach",
+          "disable",
+          "disconnect",
+          "edit",
+          "enable",
+          "execute",
+          "fetch",
+          "find",
+          "forget",
+          "inspect",
+          "install",
+          "list",
+          "pause",
+          "read",
+          "reload",
+          "remove",
+          "rescan",
+          "reset",
+          "restart",
+          "resume",
+          "run",
+          "search",
+          "send",
+          "set",
+          "show",
+          "submit",
+          "switch",
+          "uninstall",
+          "update",
+          "upsert",
+          "write"
+        ],
+        [
+          "current",
+          "exact",
+          "local",
+          "requested",
+          "specific",
+          "valid"
+        ],
+        [
+          "check",
+          "get",
+          "inspect",
+          "observe",
+          "read",
+          "show",
+          "view"
+        ],
+        [
+          "backend",
+          "config",
+          "configuration",
+          "connection",
+          "details",
+          "diagnostic",
+          "diagnostics",
+          "health",
+          "host",
+          "hub",
+          "info",
+          "information",
+          "manager",
+          "module",
+          "runtime",
+          "service",
+          "state",
+          "status",
+          "system",
+          "tool",
+          "tools"
+        ],
+        [
+          "artifact",
+          "browser",
+          "bunshin",
+          "channel",
+          "checklist",
+          "core",
+          "execution",
+          "failure",
+          "file",
+          "identity",
+          "llm",
+          "lsp",
+          "mcp",
+          "memory",
+          "plugin",
+          "proactive",
+          "shell",
+          "skill",
+          "web"
+        ],
+        [
+          "never",
+          "not",
+          "without"
+        ],
+        [
+          [
+            "enumerate",
+            "list"
+          ],
+          [
+            "read",
+            "view"
+          ],
+          [
+            "details",
+            "info",
+            "information",
+            "inspect",
+            "status"
+          ],
+          [
+            "delete",
+            "erase",
+            "forget",
+            "remove"
+          ],
+          [
+            "edit",
+            "modify",
+            "update"
+          ],
+          [
+            "disable",
+            "pause",
+            "suspend"
+          ],
+          [
+            "enable",
+            "resume"
+          ],
+          [
+            "reattach",
+            "reload"
+          ],
+          [
+            "attach",
+            "connect"
+          ],
+          [
+            "detach",
+            "disconnect"
+          ],
+          [
+            "spending",
+            "usage"
+          ],
+          [
+            "content",
+            "contents"
+          ]
+        ]
+      ],
+      [
+        [
+          "forget_memory",
+          "forget_memory",
+          "memory",
+          [
+            "forget",
+            "memory"
+          ],
+          [
+            "forget"
+          ],
+          [
+            "memories",
+            "memory",
+            "record",
+            "records"
+          ],
+          [
+            "delete",
+            "erase",
+            "memories",
+            "memory",
+            "record",
+            "records",
+            "remove"
+          ],
+          [],
+          [
+            "durable",
+            "existing",
+            "forget",
+            "memory",
+            "record"
+          ],
+          [
+            "forget"
+          ],
+          [
+            "delete",
+            "durable",
+            "erase",
+            "existing",
+            "forget",
+            "memory",
+            "record",
+            "remove"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "remember_memory",
+          "remember_memory",
+          "memory",
+          [
+            "memory",
+            "remember"
+          ],
+          [
+            "remember"
+          ],
+          [
+            "memories",
+            "memory",
+            "record",
+            "records"
+          ],
+          [
+            "add",
+            "memories",
+            "memory",
+            "record",
+            "records",
+            "save",
+            "store",
+            "write"
+          ],
+          [],
+          [
+            "durable",
+            "memory",
+            "new",
+            "record",
+            "remember"
+          ],
+          [
+            "remember"
+          ],
+          [
+            "add",
+            "durable",
+            "memory",
+            "new",
+            "record",
+            "remember",
+            "save",
+            "store",
+            "write"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "update_memory",
+          "update_memory",
+          "memory",
+          [
+            "memory",
+            "update"
+          ],
+          [
+            "update"
+          ],
+          [
+            "memories",
+            "memory",
+            "record",
+            "records"
+          ],
+          [
+            "correct",
+            "edit",
+            "memories",
+            "memory",
+            "modify",
+            "record",
+            "records",
+            "replace",
+            "revise"
+          ],
+          [],
+          [
+            "content",
+            "current",
+            "durable",
+            "existing",
+            "memory",
+            "record",
+            "replace",
+            "s",
+            "while"
+          ],
+          [
+            "replace"
+          ],
+          [
+            "content",
+            "correct",
+            "current",
+            "durable",
+            "edit",
+            "existing",
+            "memory",
+            "modify",
+            "record",
+            "replace",
+            "revise",
+            "s",
+            "while"
+          ],
+          [],
+          [],
+          []
+        ]
+      ]
+    ]
+  },
+  "execution": {
+    "tools": [
+      {
+        "alias": "edit_file",
+        "canonical": "op_file_edit",
+        "mode": "direct",
+        "description": "Purpose: Apply valid exact replacements to one target UTF-8 file and report any failed items.\nUse when: Making a focused change to an existing text file whose affected lines were delivered by read_file and remain in the current logical context. Supply edits=[{old_string, new_string, replace_all?}]. All items match the original read snapshot; Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Every affected range must have been delivered and remain valid; reading the entire file is not required. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.\nDo not use when: Creating a file or replacing its complete contents (use write_file).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Apply valid exact replacements to one target UTF-8 file and report any failed items.",
+        "domain": "file",
+        "namespace": "operation",
+        "family": "file",
+        "module_id": "execution",
+        "tags": [
+          "file",
+          "execution",
+          "files",
+          "code",
+          "local",
+          "modify",
+          "patch",
+          "replace",
+          "source",
+          "text",
+          "update"
+        ],
+        "input_schema": {
+          "$defs": {
+            "FileEditItem": {
+              "additionalProperties": false,
+              "properties": {
+                "old_string": {
+                  "description": "Exact text in the original read snapshot.",
+                  "title": "Old String",
+                  "type": "string"
+                },
+                "new_string": {
+                  "description": "Replacement text; must differ from old_string. Empty deletes the match.",
+                  "title": "New String",
+                  "type": "string"
+                },
+                "replace_all": {
+                  "default": false,
+                  "description": "Replace every occurrence of this item's old_string.",
+                  "title": "Replace All",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "old_string",
+                "new_string"
+              ],
+              "title": "FileEditItem",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target.",
+              "title": "Target"
+            },
+            "file_path": {
+              "description": "UTF-8 file to edit on the selected target.",
+              "title": "File Path",
+              "type": "string"
+            },
+            "edits": {
+              "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+              "items": {
+                "$ref": "#/$defs/FileEditItem"
+              },
+              "minItems": 1,
+              "title": "Edits",
+              "type": "array"
+            }
+          },
+          "required": [
+            "file_path",
+            "edits"
+          ],
+          "title": "ExecutionFileCapabilitiesFileCapabilityMixinEditInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Making a focused change to an existing text file whose affected lines were delivered by read_file and remain in the current logical context. Supply edits=[{old_string, new_string, replace_all?}]. All items match the original read snapshot; Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Every affected range must have been delivered and remain valid; reading the entire file is not required. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.",
+          "do_not_use_when": "Creating a file or replacing its complete contents (use write_file).",
+          "input_contract": {
+            "$defs": {
+              "FileEditItem": {
+                "additionalProperties": false,
+                "properties": {
+                  "old_string": {
+                    "description": "Exact text in the original read snapshot.",
+                    "type": "string"
+                  },
+                  "new_string": {
+                    "description": "Replacement text; must differ from old_string. Empty deletes the match.",
+                    "type": "string"
+                  },
+                  "replace_all": {
+                    "default": false,
+                    "description": "Replace every occurrence of this item's old_string.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "old_string",
+                  "new_string"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "target": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                ],
+                "default": 0,
+                "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+              },
+              "file_path": {
+                "description": "UTF-8 file to edit on the selected target.",
+                "type": "string"
+              },
+              "edits": {
+                "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+                "items": {
+                  "$ref": "#/$defs/FileEditItem"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "file_path",
+              "edits"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_write",
+            "idempotency": "non_idempotent",
+            "retry_policy": "reconcile_first",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "output_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "title": "Target",
+              "type": "integer"
+            },
+            "target_name": {
+              "title": "Target Name",
+              "type": "string"
+            },
+            "operation_id": {
+              "title": "Operation Id",
+              "type": "string"
+            },
+            "file_path": {
+              "title": "File Path",
+              "type": "string"
+            },
+            "error_code": {
+              "title": "Error Code",
+              "type": "string"
+            },
+            "patch": {
+              "title": "Patch",
+              "type": "string"
+            },
+            "match_count": {
+              "title": "Match Count",
+              "type": "integer"
+            },
+            "edit_count": {
+              "title": "Edit Count",
+              "type": "integer"
+            },
+            "edit_index": {
+              "title": "Edit Index",
+              "type": "integer"
+            },
+            "conflicting_edit_index": {
+              "title": "Conflicting Edit Index",
+              "type": "integer"
+            },
+            "applied_edit_indices": {
+              "items": {
+                "type": "integer"
+              },
+              "title": "Applied Edit Indices",
+              "type": "array"
+            },
+            "failed_edits": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Failed Edits",
+              "type": "array"
+            }
+          },
+          "title": "ExecutionFileCapabilitiesFileCapabilityMixinEditOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "$defs": {
+            "FileEditItem": {
+              "additionalProperties": false,
+              "properties": {
+                "old_string": {
+                  "description": "Exact text in the original read snapshot.",
+                  "type": "string"
+                },
+                "new_string": {
+                  "description": "Replacement text; must differ from old_string. Empty deletes the match.",
+                  "type": "string"
+                },
+                "replace_all": {
+                  "default": false,
+                  "description": "Replace every occurrence of this item's old_string.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "old_string",
+                "new_string"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+            },
+            "file_path": {
+              "description": "UTF-8 file to edit on the selected target.",
+              "type": "string"
+            },
+            "edits": {
+              "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+              "items": {
+                "$ref": "#/$defs/FileEditItem"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "file_path",
+            "edits"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "alias": "inspect_execution_state",
+        "canonical": "intro_module_exec_show",
+        "mode": "indirect",
+        "description": "Purpose: Show execution runtime state — capability count and tool count.\nUse when: Diagnosing whether all expected capabilities are mounted. Checking if a capability generation swap occurred. If counts differ from expectations, inspect observe_core for module lifecycle state and search_tools for the current registry; counts alone do not identify a missing capability.\nDo not use when: Browsing or searching capabilities (use search_tools; supply domain alone for its directory).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+        "summary": "Show execution runtime state — capability count and tool count.",
+        "domain": "execution",
+        "namespace": "introspection",
+        "family": "",
+        "module_id": "execution",
+        "tags": [
+          "execution",
+          "state",
+          "states",
+          "capabilities",
+          "capability",
+          "count",
+          "counts",
+          "get",
+          "show",
+          "status",
+          "tool",
+          "tools"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {},
+          "title": "EmptyToolInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Diagnosing whether all expected capabilities are mounted. Checking if a capability generation swap occurred. If counts differ from expectations, inspect observe_core for module lifecycle state and search_tools for the current registry; counts alone do not identify a missing capability.",
+          "do_not_use_when": "Browsing or searching capabilities (use search_tools; supply domain alone for its directory).",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_read",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "inspect_registry": true,
+        "output_schema": {
+          "additionalProperties": true,
+          "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+          "title": "StructuredToolOutput",
+          "type": "object"
+        }
+      },
+      {
+        "alias": "read_file",
+        "canonical": "op_file_read",
+        "mode": "direct",
+        "description": "Purpose: Read selected lines or multiple ranges from one UTF-8 file on target (default 0, local). Remote IDs and names use the run_shell resolver and require a compatible worker. When an unchanged marker is returned, reuse the earlier result.\nUse when: Reading local source, configuration, immutable output snapshots, or an artifact's supplied text_file.file_path. Use ranges for multiple blocks of the same file (for example scattered definitions found by rg) instead of several single-range calls; each block renders with its own header and truncation note. Search locates relevant code; before using edit_file, use read_file to deliver the affected ranges. Reuse valid delivered reads. Shell output and reads of output snapshots do not authorize edits to the original file.\nDo not use when: Binary files, images, or raw PDFs/audio. Use their extracted text_file path when supplied. Reading several different files at once (read_file reads one file per call; batch ranges apply within one file). offset and limit here count lines, not characters. Do not re-read an unchanged covered block after read_file returns an unchanged marker; use the earlier result unless the file changed or another range is needed.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `edit_file` (direct) — The affected source-file lines were delivered by read_file and a focused exact replacement is required; an output snapshot is not the source file.\n- `write_file` (direct) — A new text file is needed, or a fully-read existing file must be replaced completely.",
+        "summary": "Read selected lines or multiple ranges from one UTF-8 file on target (default 0, local). Remote IDs and names use the run_shell resolver and require a compatible worker. When an unchanged marker is returned, reuse the earlier result.",
+        "domain": "file",
+        "namespace": "operation",
+        "family": "file",
+        "module_id": "execution",
+        "tags": [
+          "file",
+          "execution",
+          "files",
+          "code",
+          "config",
+          "configuration",
+          "local",
+          "show",
+          "source",
+          "text"
+        ],
+        "input_schema": {
+          "$defs": {
+            "FileReadRangeItem": {
+              "additionalProperties": false,
+              "properties": {
+                "offset": {
+                  "default": 1,
+                  "description": "1-based line number to start this block from. Defaults to 1.",
+                  "minimum": 1,
+                  "title": "Offset",
+                  "type": "integer"
+                },
+                "limit": {
+                  "default": 2000,
+                  "description": "Maximum number of lines to return for this block. Defaults to 2000.",
+                  "minimum": 1,
+                  "title": "Limit",
+                  "type": "integer"
+                }
+              },
+              "title": "FileReadRangeItem",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target.",
+              "title": "Target"
+            },
+            "file_path": {
+              "description": "Path to the file to read.",
+              "title": "File Path",
+              "type": "string"
+            },
+            "offset": {
+              "description": "1-based line number to start reading from. Defaults to 1. Ignored when ranges is set.",
+              "minimum": 1,
+              "title": "Offset",
+              "type": "integer"
+            },
+            "limit": {
+              "description": "Maximum number of lines to return. Defaults to 2000. Ignored when ranges is set.",
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "ranges": {
+              "description": "Multiple line blocks of the same file to deliver in one call, like sed -n a,bp;c,dp. Each block renders independently with its own header and truncation marker. Prefer this over repeated single-range calls; covered blocks are marked unchanged instead of being re-delivered.",
+              "items": {
+                "$ref": "#/$defs/FileReadRangeItem"
+              },
+              "minItems": 1,
+              "title": "Ranges",
+              "type": "array"
+            }
+          },
+          "required": [
+            "file_path"
+          ],
+          "title": "ExecutionFileCapabilitiesFileCapabilityMixinReadInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Reading local source, configuration, immutable output snapshots, or an artifact's supplied text_file.file_path. Use ranges for multiple blocks of the same file (for example scattered definitions found by rg) instead of several single-range calls; each block renders with its own header and truncation note. Search locates relevant code; before using edit_file, use read_file to deliver the affected ranges. Reuse valid delivered reads. Shell output and reads of output snapshots do not authorize edits to the original file.",
+          "do_not_use_when": "Binary files, images, or raw PDFs/audio. Use their extracted text_file path when supplied. Reading several different files at once (read_file reads one file per call; batch ranges apply within one file). offset and limit here count lines, not characters. Do not re-read an unchanged covered block after read_file returns an unchanged marker; use the earlier result unless the file changed or another range is needed.",
+          "input_contract": {
+            "$defs": {
+              "FileReadRangeItem": {
+                "additionalProperties": false,
+                "properties": {
+                  "offset": {
+                    "default": 1,
+                    "description": "1-based line number to start this block from. Defaults to 1.",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "limit": {
+                    "default": 2000,
+                    "description": "Maximum number of lines to return for this block. Defaults to 2000.",
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "target": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                ],
+                "default": 0,
+                "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+              },
+              "file_path": {
+                "description": "Path to the file to read.",
+                "type": "string"
+              },
+              "offset": {
+                "description": "1-based line number to start reading from. Defaults to 1. Ignored when ranges is set.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "Maximum number of lines to return. Defaults to 2000. Ignored when ranges is set.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "ranges": {
+                "description": "Multiple line blocks of the same file to deliver in one call, like sed -n a,bp;c,dp. Each block renders independently with its own header and truncation marker. Prefer this over repeated single-range calls; covered blocks are marked unchanged instead of being re-delivered.",
+                "items": {
+                  "$ref": "#/$defs/FileReadRangeItem"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "file_path"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_read",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "output_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "title": "Target",
+              "type": "integer"
+            },
+            "target_name": {
+              "title": "Target Name",
+              "type": "string"
+            },
+            "operation_id": {
+              "title": "Operation Id",
+              "type": "string"
+            },
+            "file_path": {
+              "title": "File Path",
+              "type": "string"
+            },
+            "content": {
+              "title": "Content",
+              "type": "string"
+            },
+            "start_line": {
+              "title": "Start Line",
+              "type": "integer"
+            },
+            "end_line": {
+              "title": "End Line",
+              "type": "integer"
+            },
+            "total_lines": {
+              "title": "Total Lines",
+              "type": "integer"
+            },
+            "truncated": {
+              "title": "Truncated",
+              "type": "boolean"
+            },
+            "full_view": {
+              "title": "Full View",
+              "type": "boolean"
+            },
+            "unchanged": {
+              "title": "Unchanged",
+              "type": "boolean"
+            },
+            "blocks": {
+              "description": "Per-block delivery summary when ranges was used: start_line, end_line, truncated, unchanged.",
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "title": "Blocks",
+              "type": "array"
+            },
+            "encoding": {
+              "title": "Encoding",
+              "type": "string"
+            },
+            "utf8_bom": {
+              "description": "True when the source begins with a UTF-8 byte-order mark. The marker is preserved but omitted from displayed line text.",
+              "title": "Utf8 Bom",
+              "type": "boolean"
+            },
+            "error_code": {
+              "title": "Error Code",
+              "type": "string"
+            }
+          },
+          "title": "ExecutionFileCapabilitiesFileCapabilityMixinReadOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "$defs": {
+            "FileReadRangeItem": {
+              "additionalProperties": false,
+              "properties": {
+                "offset": {
+                  "default": 1,
+                  "description": "1-based line number to start this block from. Defaults to 1.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "limit": {
+                  "default": 2000,
+                  "description": "Maximum number of lines to return for this block. Defaults to 2000.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+            },
+            "file_path": {
+              "description": "Path to the file to read.",
+              "type": "string"
+            },
+            "offset": {
+              "description": "1-based line number to start reading from. Defaults to 1. Ignored when ranges is set.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "limit": {
+              "description": "Maximum number of lines to return. Defaults to 2000. Ignored when ranges is set.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ranges": {
+              "description": "Multiple line blocks of the same file to deliver in one call, like sed -n a,bp;c,dp. Each block renders independently with its own header and truncation marker. Prefer this over repeated single-range calls; covered blocks are marked unchanged instead of being re-delivered.",
+              "items": {
+                "$ref": "#/$defs/FileReadRangeItem"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "file_path"
+          ],
+          "type": "object"
+        },
+        "next_tool_hints": [
+          {
+            "name": "edit_file",
+            "signature": "edit_file(edits: array, file_path: string, target?: integer | string)",
+            "use_when": "The affected source-file lines were delivered by read_file and a focused exact replacement is required; an output snapshot is not the source file."
+          },
+          {
+            "name": "write_file",
+            "signature": "write_file(content: string, file_path: string, target?: integer | string)",
+            "use_when": "A new text file is needed, or a fully-read existing file must be replaced completely."
+          }
+        ]
+      },
+      {
+        "alias": "run_shell",
+        "canonical": "op_exec_shell",
+        "mode": "direct",
+        "description": "Purpose: Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.\nUse when: When the task already requires remote execution and the user has not specified a connection method, prefer run_shell(target=...) for configured targets. Use list_targets, when available, if the target mapping is unknown. The task determines the execution location; configured remotes do not change the local default. Honor an explicit request for SSH. If a newly reachable SSH host is not a configured remote target, offer to enroll it after obtaining the user's consent; use search_skills/inject_skill for pal.remote.setup. SSH success alone is neither remote enrollment nor permission to install a worker or edit target configuration. Execute commands, builds or tests. Prefer rg for repository text search and rg --files for file enumeration; use alternatives only when rg is unavailable or unsuitable. Search saved output snapshots with rg. Output snapshot paths are local to the Pal host, including copies of remote output; inspect them locally (target=0 where available). Read the saved file rather than rerunning its producer. Run tests and builds directly to preserve full output. wait_ms controls response waiting (default five minutes, one second for a PTY), not process lifetime; timeout_ms sets an optional hard deadline. Use tty=true for interactive terminal input. A session_id identifies retained execution; use status to distinguish running from terminal output. For finite literal input use stdin with tty=false, for example cmd='python -', stdin=\"print('hello')\\n\". stdin is UTF-8 text followed by EOF, without adding a newline; omit it or use null for no supplied input.  Returning control while waiting does not complete the task. Continue independent work or yield until a relevant event. Completion is delivered separately while the session is watched. This shell is still running in the background. You may continue calling tools. Avoid changing its input files or writing to the same output locations with other operations: results may become inconsistent. If relevant inputs change, the result may need to be verified again. Command success requires status=exited and returncode=0. POSIX commands run through a shell with the command text in its arguments. pkill -f and similar full-command-line matches may also terminate that outer shell. For tracked tasks prefer terminate_shell_session with the returned session_id. kind=complete means a shell result was returned, not that the command succeeded. effect=applied means execution or control took effect; it does not confirm task success. Check status, returncode, signal and error before deciding what happened. Read stdout and stderr before changing or repeating the command: a non-zero exit is the command's reported result, not necessarily a mistake. rg/grep exit 1 means no matches, diff exit 1 means differences, and test runners can report failing tests. Earlier command steps may already have changed state; do not repeat them automatically. Use sudo=true and tty=false for one privileged command, with cmd containing the command itself without a sudo prefix. Each privileged request requires approval from the originating authenticated user and must be allowed by the target. Approval does not guarantee execution success. Ordinary execution never automatically retries with privilege. Inspect the returned status and list_targets for availability.\nDo not use when: A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task. For Pal self-maintenance follow pal.self.maintenance and the active runtime policy. Do not pipe long-running tests/builds through head, tail or grep to shorten output; result budgeting handles it. Do not rerun a command that returned a live session or repeatedly poll it just to wait for completion. read_file, edit_file and write_file accept the same target IDs and exact aliases. Use the target shell only when the worker lacks the corresponding file capability.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.",
+        "domain": "shell",
+        "namespace": "operation",
+        "family": "exec",
+        "module_id": "execution",
+        "tags": [
+          "exec",
+          "execution",
+          "command",
+          "commands",
+          "bash",
+          "build",
+          "builds",
+          "code",
+          "delete",
+          "directories",
+          "directory",
+          "execute",
+          "file",
+          "files",
+          "filesystem",
+          "find",
+          "folder",
+          "folders",
+          "grep",
+          "list",
+          "listing",
+          "local",
+          "remove",
+          "repo",
+          "repository",
+          "rg",
+          "script",
+          "scripts",
+          "search",
+          "terminal",
+          "test",
+          "tests",
+          "tree",
+          "unlink"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "stdin": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "stdin"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "tty": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ],
+          "properties": {
+            "cmd": {
+              "minLength": 1,
+              "title": "Cmd",
+              "type": "string"
+            },
+            "stdin": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc.",
+              "title": "Stdin"
+            },
+            "cwd": {
+              "default": "",
+              "description": "Working directory on the execution target; ~ expands to that account’s home.",
+              "title": "Cwd",
+              "type": "string"
+            },
+            "tty": {
+              "default": false,
+              "title": "Tty",
+              "type": "boolean"
+            },
+            "wait_ms": {
+              "anyOf": [
+                {
+                  "maximum": 300000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Wait Ms"
+            },
+            "timeout_ms": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Timeout Ms"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target.",
+              "title": "Target"
+            },
+            "sudo": {
+              "default": false,
+              "description": "Request one privileged command with human approval; requires tty=false. Put the command itself in cmd, without a sudo prefix. Approval does not guarantee execution success.",
+              "title": "Sudo",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "title": "ExecutionShellExecShellExecCapabilityMixinShellInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "When the task already requires remote execution and the user has not specified a connection method, prefer run_shell(target=...) for configured targets. Use list_targets, when available, if the target mapping is unknown. The task determines the execution location; configured remotes do not change the local default. Honor an explicit request for SSH. If a newly reachable SSH host is not a configured remote target, offer to enroll it after obtaining the user's consent; use search_skills/inject_skill for pal.remote.setup. SSH success alone is neither remote enrollment nor permission to install a worker or edit target configuration. Execute commands, builds or tests. Prefer rg for repository text search and rg --files for file enumeration; use alternatives only when rg is unavailable or unsuitable. Search saved output snapshots with rg. Output snapshot paths are local to the Pal host, including copies of remote output; inspect them locally (target=0 where available). Read the saved file rather than rerunning its producer. Run tests and builds directly to preserve full output. wait_ms controls response waiting (default five minutes, one second for a PTY), not process lifetime; timeout_ms sets an optional hard deadline. Use tty=true for interactive terminal input. A session_id identifies retained execution; use status to distinguish running from terminal output. For finite literal input use stdin with tty=false, for example cmd='python -', stdin=\"print('hello')\\n\". stdin is UTF-8 text followed by EOF, without adding a newline; omit it or use null for no supplied input.  Returning control while waiting does not complete the task. Continue independent work or yield until a relevant event. Completion is delivered separately while the session is watched. This shell is still running in the background. You may continue calling tools. Avoid changing its input files or writing to the same output locations with other operations: results may become inconsistent. If relevant inputs change, the result may need to be verified again. Command success requires status=exited and returncode=0. POSIX commands run through a shell with the command text in its arguments. pkill -f and similar full-command-line matches may also terminate that outer shell. For tracked tasks prefer terminate_shell_session with the returned session_id. kind=complete means a shell result was returned, not that the command succeeded. effect=applied means execution or control took effect; it does not confirm task success. Check status, returncode, signal and error before deciding what happened. Read stdout and stderr before changing or repeating the command: a non-zero exit is the command's reported result, not necessarily a mistake. rg/grep exit 1 means no matches, diff exit 1 means differences, and test runners can report failing tests. Earlier command steps may already have changed state; do not repeat them automatically. Use sudo=true and tty=false for one privileged command, with cmd containing the command itself without a sudo prefix. Each privileged request requires approval from the originating authenticated user and must be allowed by the target. Approval does not guarantee execution success. Ordinary execution never automatically retries with privilege. Inspect the returned status and list_targets for availability.",
+          "do_not_use_when": "A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task. For Pal self-maintenance follow pal.self.maintenance and the active runtime policy. Do not pipe long-running tests/builds through head, tail or grep to shorten output; result budgeting handles it. Do not rerun a command that returned a live session or repeatedly poll it just to wait for completion. read_file, edit_file and write_file accept the same target IDs and exact aliases. Use the target shell only when the worker lacks the corresponding file capability.",
+          "input_contract": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "stdin": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "stdin"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "tty": {
+                      "const": false
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "cmd": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "stdin": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc."
+              },
+              "cwd": {
+                "default": "",
+                "description": "Working directory on the execution target; ~ expands to that account’s home.",
+                "type": "string"
+              },
+              "tty": {
+                "default": false,
+                "type": "boolean"
+              },
+              "wait_ms": {
+                "anyOf": [
+                  {
+                    "maximum": 300000,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "timeout_ms": {
+                "anyOf": [
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                ],
+                "default": 0,
+                "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+              },
+              "sudo": {
+                "default": false,
+                "description": "Request one privileged command with human approval; requires tty=false. Put the command itself in cmd, without a sudo prefix. Approval does not guarantee execution success.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "cmd"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "control",
+            "idempotency": "non_idempotent",
+            "retry_policy": "reconcile_first",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "output_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "title": "Target",
+              "type": "integer"
+            },
+            "cmd": {
+              "title": "Cmd",
+              "type": "string"
+            },
+            "cwd": {
+              "title": "Cwd",
+              "type": "string"
+            },
+            "returncode": {
+              "title": "Returncode",
+              "type": "integer"
+            },
+            "stdout": {
+              "title": "Stdout",
+              "type": "string"
+            },
+            "stderr": {
+              "title": "Stderr",
+              "type": "string"
+            },
+            "stdout_truncated": {
+              "title": "Stdout Truncated",
+              "type": "boolean"
+            },
+            "stderr_truncated": {
+              "title": "Stderr Truncated",
+              "type": "boolean"
+            },
+            "stdout_sha256": {
+              "title": "Stdout Sha256",
+              "type": "string"
+            },
+            "stderr_sha256": {
+              "title": "Stderr Sha256",
+              "type": "string"
+            },
+            "timeout_ms": {
+              "title": "Timeout Ms",
+              "type": "integer"
+            },
+            "display_text": {
+              "title": "Display Text",
+              "type": "string"
+            },
+            "timed_out": {
+              "title": "Timed Out",
+              "type": "boolean"
+            },
+            "cancelled": {
+              "title": "Cancelled",
+              "type": "boolean"
+            },
+            "termination_signal": {
+              "title": "Termination Signal",
+              "type": "string"
+            },
+            "descendants_terminated": {
+              "title": "Descendants Terminated",
+              "type": "boolean"
+            }
+          },
+          "title": "ExecutionShellExecShellExecCapabilityMixinShellOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "stdin": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "stdin"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "tty": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          ],
+          "properties": {
+            "cmd": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "stdin": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc."
+            },
+            "cwd": {
+              "default": "",
+              "description": "Working directory on the execution target; ~ expands to that account’s home.",
+              "type": "string"
+            },
+            "tty": {
+              "default": false,
+              "type": "boolean"
+            },
+            "wait_ms": {
+              "anyOf": [
+                {
+                  "maximum": 300000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "timeout_ms": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+            },
+            "sudo": {
+              "default": false,
+              "description": "Request one privileged command with human approval; requires tty=false. Put the command itself in cmd, without a sudo prefix. Approval does not guarantee execution success.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "alias": "write_file",
+        "canonical": "op_file_write",
+        "mode": "direct",
+        "description": "Purpose: Write complete UTF-8 text content to a file on the selected target, creating it or replacing all of its contents.\nUse when: Creating a text file, or intentionally replacing an existing file's complete contents after its complete current version has been read. Missing parent directories are created. target=0 is local; remote names and IDs use the same resolver as run_shell. Paths belong to that target.\nDo not use when: Focused changes to an existing file (use edit_file). Do not overwrite an existing file from a partial, retired, or stale read snapshot.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
+        "summary": "Write complete UTF-8 text content to a file on the selected target, creating it or replacing all of its contents.",
+        "domain": "file",
+        "namespace": "operation",
+        "family": "file",
+        "module_id": "execution",
+        "tags": [
+          "file",
+          "execution",
+          "files",
+          "code",
+          "create",
+          "local",
+          "save",
+          "source",
+          "text"
+        ],
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target.",
+              "title": "Target"
+            },
+            "file_path": {
+              "description": "Path to create or overwrite.",
+              "title": "File Path",
+              "type": "string"
+            },
+            "content": {
+              "description": "Complete UTF-8 text content for the file.",
+              "title": "Content",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file_path",
+            "content"
+          ],
+          "title": "ExecutionFileCapabilitiesFileCapabilityMixinWriteInput",
+          "type": "object"
+        },
+        "context_purpose": "tool_output",
+        "requires_approval": false,
+        "consent": "none",
+        "search_contract": {
+          "use_when": "Creating a text file, or intentionally replacing an existing file's complete contents after its complete current version has been read. Missing parent directories are created. target=0 is local; remote names and IDs use the same resolver as run_shell. Paths belong to that target.",
+          "do_not_use_when": "Focused changes to an existing file (use edit_file). Do not overwrite an existing file from a partial, retired, or stale read snapshot.",
+          "input_contract": {
+            "additionalProperties": false,
+            "properties": {
+              "target": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                ],
+                "default": 0,
+                "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+              },
+              "file_path": {
+                "description": "Path to create or overwrite.",
+                "type": "string"
+              },
+              "content": {
+                "description": "Complete UTF-8 text content for the file.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "file_path",
+              "content"
+            ],
+            "type": "object"
+          },
+          "execution": {
+            "effect_kind": "local_write",
+            "idempotency": "idempotent",
+            "retry_policy": "automatic",
+            "paging": "supported",
+            "lifecycle_access": "shared"
+          },
+          "tags": []
+        },
+        "output_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "title": "Target",
+              "type": "integer"
+            },
+            "target_name": {
+              "title": "Target Name",
+              "type": "string"
+            },
+            "operation_id": {
+              "title": "Operation Id",
+              "type": "string"
+            },
+            "file_path": {
+              "title": "File Path",
+              "type": "string"
+            },
+            "bytes_written": {
+              "title": "Bytes Written",
+              "type": "integer"
+            },
+            "created": {
+              "title": "Created",
+              "type": "boolean"
+            },
+            "operation": {
+              "enum": [
+                "create",
+                "update"
+              ],
+              "title": "Operation",
+              "type": "string"
+            },
+            "patch": {
+              "title": "Patch",
+              "type": "string"
+            },
+            "encoding": {
+              "title": "Encoding",
+              "type": "string"
+            },
+            "error_code": {
+              "title": "Error Code",
+              "type": "string"
+            }
+          },
+          "title": "ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput",
+          "type": "object"
+        },
+        "provider_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "default": 0,
+              "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+            },
+            "file_path": {
+              "description": "Path to create or overwrite.",
+              "type": "string"
+            },
+            "content": {
+              "description": "Complete UTF-8 text content for the file.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file_path",
+            "content"
+          ],
+          "type": "object"
+        }
+      }
+    ],
+    "developer_guides": [],
+    "search_rank": [
+      1,
+      [
+        [
+          "a",
+          "an",
+          "and",
+          "as",
+          "at",
+          "by",
+          "for",
+          "from",
+          "in",
+          "into",
+          "its",
+          "of",
+          "on",
+          "one",
+          "or",
+          "that",
+          "the",
+          "this",
+          "to",
+          "with"
+        ],
+        [
+          "archive",
+          "attach",
+          "check",
+          "clear",
+          "click",
+          "connect",
+          "create",
+          "delete",
+          "detach",
+          "disable",
+          "disconnect",
+          "edit",
+          "enable",
+          "execute",
+          "fetch",
+          "find",
+          "forget",
+          "inspect",
+          "install",
+          "list",
+          "pause",
+          "read",
+          "reload",
+          "remove",
+          "rescan",
+          "reset",
+          "restart",
+          "resume",
+          "run",
+          "search",
+          "send",
+          "set",
+          "show",
+          "submit",
+          "switch",
+          "uninstall",
+          "update",
+          "upsert",
+          "write"
+        ],
+        [
+          "current",
+          "exact",
+          "local",
+          "requested",
+          "specific",
+          "valid"
+        ],
+        [
+          "check",
+          "get",
+          "inspect",
+          "observe",
+          "read",
+          "show",
+          "view"
+        ],
+        [
+          "backend",
+          "config",
+          "configuration",
+          "connection",
+          "details",
+          "diagnostic",
+          "diagnostics",
+          "health",
+          "host",
+          "hub",
+          "info",
+          "information",
+          "manager",
+          "module",
+          "runtime",
+          "service",
+          "state",
+          "status",
+          "system",
+          "tool",
+          "tools"
+        ],
+        [
+          "artifact",
+          "browser",
+          "bunshin",
+          "channel",
+          "checklist",
+          "core",
+          "execution",
+          "failure",
+          "file",
+          "identity",
+          "llm",
+          "lsp",
+          "mcp",
+          "memory",
+          "plugin",
+          "proactive",
+          "shell",
+          "skill",
+          "web"
+        ],
+        [
+          "never",
+          "not",
+          "without"
+        ],
+        [
+          [
+            "enumerate",
+            "list"
+          ],
+          [
+            "read",
+            "view"
+          ],
+          [
+            "details",
+            "info",
+            "information",
+            "inspect",
+            "status"
+          ],
+          [
+            "delete",
+            "erase",
+            "forget",
+            "remove"
+          ],
+          [
+            "edit",
+            "modify",
+            "update"
+          ],
+          [
+            "disable",
+            "pause",
+            "suspend"
+          ],
+          [
+            "enable",
+            "resume"
+          ],
+          [
+            "reattach",
+            "reload"
+          ],
+          [
+            "attach",
+            "connect"
+          ],
+          [
+            "detach",
+            "disconnect"
+          ],
+          [
+            "spending",
+            "usage"
+          ],
+          [
+            "content",
+            "contents"
+          ]
+        ]
+      ],
+      [
+        [
+          "edit_file",
+          "edit_file",
+          "file",
+          [
+            "edit",
+            "file"
+          ],
+          [
+            "edit"
+          ],
+          [
+            "file",
+            "files"
+          ],
+          [
+            "code",
+            "file",
+            "files",
+            "local",
+            "modify",
+            "patch",
+            "replace",
+            "source",
+            "text",
+            "update"
+          ],
+          [],
+          [
+            "8",
+            "any",
+            "apply",
+            "exact",
+            "failed",
+            "file",
+            "items",
+            "replacements",
+            "report",
+            "target",
+            "utf",
+            "valid"
+          ],
+          [
+            "apply"
+          ],
+          [
+            "8",
+            "any",
+            "apply",
+            "code",
+            "exact",
+            "failed",
+            "file",
+            "item",
+            "local",
+            "modify",
+            "patch",
+            "replace",
+            "replacement",
+            "report",
+            "source",
+            "target",
+            "text",
+            "update",
+            "utf",
+            "valid"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "inspect_execution_state",
+          "inspect_execution_state",
+          "execution",
+          [
+            "execution",
+            "inspect",
+            "state"
+          ],
+          [
+            "inspect"
+          ],
+          [
+            "state",
+            "states"
+          ],
+          [
+            "capabilities",
+            "capability",
+            "count",
+            "counts",
+            "get",
+            "show",
+            "state",
+            "states",
+            "status",
+            "tool",
+            "tools"
+          ],
+          [],
+          [
+            "capability",
+            "count",
+            "execution",
+            "runtime",
+            "show",
+            "state",
+            "tool"
+          ],
+          [
+            "show"
+          ],
+          [
+            "capability",
+            "count",
+            "execution",
+            "get",
+            "runtime",
+            "show",
+            "state",
+            "status",
+            "tool"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "read_file",
+          "read_file",
+          "file",
+          [
+            "file",
+            "read"
+          ],
+          [
+            "read"
+          ],
+          [
+            "file",
+            "files"
+          ],
+          [
+            "code",
+            "config",
+            "configuration",
+            "file",
+            "files",
+            "local",
+            "show",
+            "source",
+            "text"
+          ],
+          [],
+          [
+            "0",
+            "8",
+            "compatible",
+            "default",
+            "earlier",
+            "file",
+            "ids",
+            "is",
+            "lines",
+            "local",
+            "marker",
+            "multiple",
+            "names",
+            "ranges",
+            "read",
+            "remote",
+            "require",
+            "resolver",
+            "result",
+            "returned",
+            "reuse",
+            "selected",
+            "target",
+            "unchanged",
+            "use",
+            "utf",
+            "when",
+            "worker"
+          ],
+          [
+            "read"
+          ],
+          [
+            "0",
+            "8",
+            "code",
+            "compatible",
+            "config",
+            "configuration",
+            "default",
+            "earlier",
+            "file",
+            "ids",
+            "is",
+            "line",
+            "local",
+            "marker",
+            "multiple",
+            "name",
+            "range",
+            "read",
+            "remote",
+            "require",
+            "resolver",
+            "result",
+            "returned",
+            "reuse",
+            "selected",
+            "show",
+            "source",
+            "target",
+            "text",
+            "unchanged",
+            "use",
+            "utf",
+            "when",
+            "worker"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "run_shell",
+          "run_shell",
+          "shell",
+          [
+            "run",
+            "shell"
+          ],
+          [
+            "run"
+          ],
+          [
+            "command",
+            "commands"
+          ],
+          [
+            "bash",
+            "build",
+            "builds",
+            "code",
+            "command",
+            "commands",
+            "delete",
+            "directories",
+            "directory",
+            "exec",
+            "execute",
+            "file",
+            "files",
+            "filesystem",
+            "find",
+            "folder",
+            "folders",
+            "grep",
+            "list",
+            "listing",
+            "local",
+            "remove",
+            "repo",
+            "repository",
+            "rg",
+            "script",
+            "scripts",
+            "search",
+            "terminal",
+            "test",
+            "tests",
+            "tree",
+            "unlink"
+          ],
+          [],
+          [
+            "command",
+            "configured",
+            "locally",
+            "remote",
+            "result",
+            "retained",
+            "return",
+            "run",
+            "session",
+            "shell",
+            "snapshot",
+            "target"
+          ],
+          [
+            "run"
+          ],
+          [
+            "bash",
+            "build",
+            "code",
+            "command",
+            "configured",
+            "delete",
+            "directory",
+            "exec",
+            "execute",
+            "file",
+            "filesystem",
+            "find",
+            "folder",
+            "grep",
+            "list",
+            "listing",
+            "local",
+            "locally",
+            "remote",
+            "remove",
+            "repo",
+            "repository",
+            "result",
+            "retained",
+            "return",
+            "rg",
+            "run",
+            "script",
+            "search",
+            "session",
+            "shell",
+            "snapshot",
+            "target",
+            "terminal",
+            "test",
+            "tree",
+            "unlink"
+          ],
+          [],
+          [],
+          []
+        ],
+        [
+          "write_file",
+          "write_file",
+          "file",
+          [
+            "file",
+            "write"
+          ],
+          [
+            "write"
+          ],
+          [
+            "file",
+            "files"
+          ],
+          [
+            "code",
+            "create",
+            "file",
+            "files",
+            "local",
+            "save",
+            "source",
+            "text"
+          ],
+          [],
+          [
+            "8",
+            "all",
+            "complete",
+            "content",
+            "contents",
+            "creating",
+            "file",
+            "it",
+            "replacing",
+            "selected",
+            "target",
+            "text",
+            "utf",
+            "write"
+          ],
+          [
+            "write"
+          ],
+          [
+            "8",
+            "all",
+            "code",
+            "complete",
+            "content",
+            "create",
+            "creating",
+            "file",
+            "it",
+            "local",
+            "replacing",
+            "save",
+            "selected",
+            "source",
+            "target",
+            "text",
+            "utf",
+            "write"
+          ],
+          [],
+          [],
+          []
+        ]
+      ]
+    ]
+  }
+}

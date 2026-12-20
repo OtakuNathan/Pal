@@ -27,6 +27,7 @@ WORKFLOW_QUERY_PROTOCOL = "pal.bunshin.queries.v1"
 # reads the second, model/host_lane.hpp).
 ROLE_MODEL_TOKEN_ENV = "PAL_ROLE_MODEL_TOKEN"
 MODEL_ENTRY_SOCKET_ENV = "PAL_NATIVE_MODEL_ENTRY_SOCKET"
+MODEL_POLICY_ORIGIN_ENV = "PAL_NATIVE_MODEL_POLICY_ORIGIN"
 # An older Manager silently treated every request as generation. A new method
 # name makes a mixed worker/Manager generation fail before provider submission.
 LLM_TRANSPORT_STREAM_METHOD = "llm_transport_stream_v2"

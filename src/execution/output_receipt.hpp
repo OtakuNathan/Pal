@@ -28,7 +28,7 @@ inline std::size_t prefix_bytes(std::string_view text, std::size_t chars) noexce
 inline std::string clamp_inline_text(std::string text, std::size_t max_chars) {
     if (prefix_bytes(text, max_chars) == text.size())
         return text;
-    static constexpr std::string_view marker = "\n...[truncated by native execution]...\n";
+    constexpr auto marker = inline_truncation_marker;
     // Only edge lengths matter. Avoid counting the entire omitted middle.
     auto plan = execution::head_tail({max_chars + 1, max_chars, marker.size()});
     if (plan.code != execution::OutputCode::ok || plan.kind != execution::PreviewKind::edges ||

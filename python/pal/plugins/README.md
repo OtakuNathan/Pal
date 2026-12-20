@@ -1,5 +1,30 @@
 # plugins
 
+## Installed Portal plugins
+
+For `pal-native run`, start with the [configuration and migration guide](../../../docs/native_sidecar_migration.md).
+`layout.py` builds the host plan. `migration.py` prepares an offline copy.
+The native Hub reads `sidecar.json` before launching a child. In a Python
+child, `sidecar.py` supplies the protocol, `tool_sidecar.py` adapts decorated
+tools, and `peers.py` handles explicitly granted service streams. The plugin
+owns all of its imports and teardown. Reload creates a new process. Importing
+an implementation into the resident bypasses this boundary.
+
+`observer_sidecar.run` starts a detachable observer with a private scope.
+Optionally supply an explicit tuple of `inspections` and a hardware-free
+`prototype` callable for `--describe`. Only read-only indirect introspection
+actions are eligible. The live handlers bind to the published ModuleHandle's
+provider. Its event mailbox, renderer and tool bindings retire together.
+See `plugins/st7789_face/portal_host.py` and the [events guide](../../../docs/pal_core_events.md).
+For channel packages use `pal.channel.sidecar.run` and a separate
+`channel_host.py` entrypoint.
+
+## Python host and comparison fixtures
+
+The remaining notes cover the Python registry, shared decorators and
+physical language compatibility fixtures. Production host grants and
+activation follow the Portal guide above.
+
 Owns:
 - plugin package namespace
 - plugin host and bundle discovery

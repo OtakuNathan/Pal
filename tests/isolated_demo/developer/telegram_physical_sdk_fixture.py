@@ -257,7 +257,7 @@ class App:
                                         message=origin, answer=selected, data=buttons[label])
                 await self.handler(SimpleNamespace(callback_query=query, effective_message=None), None)
             return
-        if mode in ("task-memory-invalid", "task-rebind"):
+        if mode in ("task-memory-invalid", "task-rebind", "daily-passive"):
             return
         if mode == "task-memory":
             for serial, label in enumerate(("Accept", "Submit accepted items")):
@@ -408,10 +408,10 @@ class App:
                 return
             card_id, buttons = await notice("answer 1")
             if mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
-                # Signal only this isolated fixture subprocess; a real
-                # SDK effect may still be awaiting its physical receipt.
-                import signal
-                signal.raise_signal(signal.SIGTERM)
+                # Ask the test harness to stop its own resident while the
+                # provider is alive to process withdrawal and quiesce.
+                from pathlib import Path
+                Path(os.environ["PAL_FIXTURE_STOP_REQUEST"]).touch()
                 return
             await click(card_id + 99, buttons["Dismiss this reminder"])
             await click(card_id, buttons["Dismiss this reminder"], thread=99)

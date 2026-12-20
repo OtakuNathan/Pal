@@ -188,7 +188,8 @@ def test_actual_native_memory_review_control(tmp_path, provider, mode):
         assert _rows(root) == before
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="observe private child archive descriptor through procfs")
-def test_native_review_shutdown_retains_root_until_work_receipt(tmp_path, provider):
+@pytest.mark.parametrize("installed", [False, True])
+def test_native_review_shutdown_retains_root_until_work_receipt(tmp_path, provider, installed):
     url, seen = provider
     root = tmp_path / "r"
     db = _seed(root, url)
@@ -197,13 +198,24 @@ def test_native_review_shutdown_retains_root_until_work_receipt(tmp_path, provid
         connection.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0,
                             0, '{}', '{}', "created", "original", None))
-    _legacy(root, SEED, "normal")
+    if installed:
+        from tests.isolated_demo.developer.test_native_python_channel import _installed_language_args, _edge_environment
+        _legacy(root, SEED.replace("storage.initialize()", "storage.create_initial()").replace("'fixture-memory'", "'sqlite_vec_l3'"), "normal")
+        target = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        target.parent.mkdir(parents=True)
+        target.write_bytes((Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_bytes())
+        command = _installed_language_args(_build(), root)
+        env = _edge_environment()
+    else:
+        _legacy(root, SEED, "normal")
+        command = _command(_build() / "pal-native", root, entry="dialogue-configured-socket")
+        env = _environment()
     catalog = root / "memory/archive.sqlite3"
 
     async def run():
         proc = await asyncio.create_subprocess_exec(
-            *_command(_build() / "pal-native", root, entry="dialogue-configured-socket"),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_environment(),
+            *command,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
         )
         stderr_task = asyncio.create_task(proc.stderr.read())
         writer = None
@@ -760,17 +772,18 @@ def test_actual_external_and_l3_provider_share_one_language_image(tmp_path, prov
 
 
 @pytest.mark.parametrize("mode", ["valid", "stale", "unbound", "disabled", "wrong-kind"])
-def test_installed_native_human_review_observes_only_admitted_producer(tmp_path, provider, mode, request, monkeypatch):
-    from pal.bunshin.ipc import start_manager_server, cleanup_manager_endpoint
-    from pal.bunshin.manager import BunshinManager
+def test_installed_native_human_review_observes_only_admitted_producer(provider, mode, request):
+    from tempfile import TemporaryDirectory
+    from pal.bunshin.repository import BunshinRepository
+    from tests.isolated_demo.developer.portal_candidate import declare, stage_sdk
     from tests.test_native_role_memory_source import seed as seed_producer, source, update
     from tests.isolated_demo.developer.test_native_python_channel import _installed_language_args, _edge_environment
 
-    # The isolated fixture does not start the Manager's scheduler or any
-    # role. Only its existing local IPC handler and selected read owner.
-    native = request.getfixturevalue("native_module")
-    monkeypatch.setattr("pal.bunshin.native_guards.load_role_guards", lambda: native)
-    root = tmp_path / "r"
+    # Use real Portal and Manager processes with private stores. Keep Unix
+    # socket paths below the platform limit on deep checkouts.
+    tmp = TemporaryDirectory(dir="/tmp")
+    request.addfinalizer(tmp.cleanup)
+    root = Path(tmp.name) / "r"
     url, seen = provider
     db = _seed(root, url)
     with sqlite3.connect(db) as connection:
@@ -792,30 +805,38 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
         path = root / "plugins/_builtin" / plugin / "plugin.toml"
         path.parent.mkdir(parents=True)
         path.write_text((checkout / "python/pal/plugins_builtin" / plugin / "plugin.toml").read_text())
-    manager = BunshinManager(root, native_model_service=True)
-    repo = manager.workflow_service.repository
+    site = stage_sdk(root)
+    declare(root, *([] if mode == "unbound" else ["bunshin"]), site=site)
+    private = root / "sidecars/bunshin"
+    private.parent.mkdir(mode=0o700)
+    private.mkdir(mode=0o700)
+    repo = BunshinRepository(private)
     seed_producer(repo)
     if mode == "stale":
         update(repo, "dag_node_run", state="SUPERSEDED")
-    monkeypatch.setattr(repo.snapshots, "read_snapshot", lambda *a: pytest.fail("portable reader used"))
-    original = manager._call_method
-    calls = []
 
-    async def observe(method, params):
-        assert method == "validate_memory_proposal_source_v1"
-        assert set(params) == {"source_json"}
-        assert json.loads(params["source_json"]) == state["source"]
-        calls.append(method)
-        return await original(method, params)
-
-    monkeypatch.setattr(manager, "_call_method", observe)
+    # Observe the exact request at the Manager client without substituting
+    # the source validator or its reply.
+    proof = site / "pal/bunshin/native_memory_source_facade.py"
+    proof.write_text(proof.read_text() + """
+_original = BunshinManagerClient.request_sync
+def _record(self, method, params=None, *args, **kwargs):
+    if method == "validate_memory_proposal_source_v1":
+        import os, json
+        with (Path(os.environ["PAL_PLUGIN_STATE"]) / "proof.jsonl").open("a") as log:
+            print(json.dumps(params), file=log)
+    return _original(self, method, params, *args, **kwargs)
+BunshinManagerClient.request_sync = _record
+""")
+    def calls():
+        log = private / "proof.jsonl"
+        return [json.loads(row) for row in log.read_text().splitlines()] if log.exists() else []
 
     async def run():
-        server, _ = await start_manager_server(root, manager._handle_client)
         proc = None
         writer = None
         try:
-            proc = await asyncio.create_subprocess_exec(*_installed_language_args(_build(), root),
+            proc = await asyncio.create_subprocess_exec(*_installed_language_args(_build(), root, [site]), "--enable-tools",
                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                        env=_edge_environment())
             ready = json.loads(await asyncio.wait_for(proc.stdout.readline(), 60))
@@ -844,7 +865,7 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
 
             opened = await send({"type": "slash_command", "text": "/memory_review " + batch})
             marked = await choose(opened[0]["interaction"], "Accept")
-            assert not calls and not _provider_rows(root)["receipts"]
+            assert not calls() and not _provider_rows(root)["receipts"]
             submitted = await choose(marked[0]["interaction"], "Submit accepted items")
             if mode == "valid":
                 assert submitted[0]["type"] == "interactive_resolve", submitted
@@ -854,7 +875,11 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
                 assert "source is invalid" in json.dumps(submitted), submitted
                 assert _rows(root)[batch]["status"] == "authorized"
                 assert not _provider_rows(root)["receipts"]
-            assert len(calls) == (1 if mode in ("valid", "stale") else 0)
+            observed = calls()
+            assert len(observed) == (1 if mode in ("valid", "stale") else 0)
+            for params in observed:
+                assert set(params) == {"source_json"}
+                assert json.loads(params["source_json"]) == state["source"]
             assert (await send({"type": "slash_command", "text": "/quit"}))[-1]["type"] == "done"
             assert json.loads(await asyncio.wait_for(proc.stdout.readline(), 40))["event"] == "closed"
             assert await asyncio.wait_for(proc.wait(), 40) == 0
@@ -868,9 +893,6 @@ def test_installed_native_human_review_observes_only_admitted_producer(tmp_path,
                     await proc.wait()
                 if proc.returncode:
                     print((await proc.stderr.read()).decode(errors="replace"))
-            server.close()
-            await server.wait_closed()
-            await cleanup_manager_endpoint(root)
 
     asyncio.run(run())
     assert not seen

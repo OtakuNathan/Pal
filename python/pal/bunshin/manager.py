@@ -40,6 +40,7 @@ from pal.bunshin.ipc import (
 )
 from pal.bunshin.harnesses import builtin_harness_generation
 from pal.bunshin.web_broker import web_result_to_payload
+from pal.bunshin.role_reads import RoleReads
 from pal.bunshin.contracts import AggregateType, WorkflowRequestRejected
 from pal.bunshin.memory_source import (
     MemoryProposalSourceGuard, NativeMemoryProposalSourceGuard, PortableMemoryProposalSourceGuard,
@@ -118,6 +119,7 @@ class BunshinManager:
     _skill_database: Any | None = field(default=None, init=False, repr=False)
     _skill_inject_tool: Any | None = field(default=None, init=False, repr=False)
     prompt_log_enabled: bool = field(default=False, init=False)
+    role_reads: RoleReads | None = field(default=None, repr=False)
 
     @staticmethod
     def _load_role_guards() -> Any:
@@ -174,6 +176,7 @@ class BunshinManager:
             register_broker_run=self._register_broker_run,
             unregister_broker_run=self._unregister_broker_run,
             inject_skill=self._inject_skill_for_role,
+            skill_view=self.role_reads.skill_view if self.role_reads is not None else None,
         )
         handlers = WorkflowEffects(
             self.workflow_service,
@@ -265,6 +268,12 @@ class BunshinManager:
                 await cleanup_role_gateway_endpoint(self.runtime_root)
 
     def _inject_skill_for_role(self, skill_id: str) -> dict[str, str]:
+        if self.role_reads is not None:
+            result = self.role_reads.request("inject_skill", {"name": skill_id})
+            if (result.get("skill_id") != skill_id or not isinstance(result.get("user_context"), str)
+                    or not result["user_context"].strip()):
+                raise ValueError("Invalid Skill injection receipt")
+            return {"skill_id": skill_id, "user_context": result["user_context"]}
         if self._skill_inject_tool is None:
             from pal.foundation import PalV2Database
             from pal.skill.repository import SkillRepository
@@ -1328,10 +1337,13 @@ class BunshinManager:
             raise PermissionError(
                 f"role assignment does not allow {canonical_path}"
             )
-        bundle = await self._admitted_host_tool_runtime_bundle()
         arguments = params.get("args", {})
         if not isinstance(arguments, dict):
             raise ValueError("web broker arguments must be an object")
+        if alias == "search_web" and self.role_reads is not None:
+            result = await asyncio.to_thread(self.role_reads.request, alias, arguments)
+            return {"ok": True, "result": result}
+        bundle = await self._admitted_host_tool_runtime_bundle()
         result = await bundle.invoke(alias, CapabilityCall(
             name=canonical_path, args=arguments, meta={"broker_run_id": state.run_id},
         ))
@@ -1350,6 +1362,7 @@ class BunshinManager:
             "started_at": self.started_at,
             "run_count": len(self.runs),
             "active_count": len(active),
+            "background_count": self.semantic_orchestrator.active_background_count + self.workflow_outbox.active_background_count,
             "active_runs": [item.summary() for item in active],
             "shutdown_requested": self._drain_requested.is_set() or self._shutdown_event.is_set(),
             "draining": self._drain_requested.is_set() and not self._shutdown_event.is_set(),

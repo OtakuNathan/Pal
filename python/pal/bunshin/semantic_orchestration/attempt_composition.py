@@ -84,7 +84,7 @@ def build_attempt_execution(
         attempt_admission=AttemptAdmission(repository=repository, supervisor=supervisor),
         attempt_pack=AttemptPack(settings=settings, role_checkpoints=role_checkpoints, runtime_root=runtime_root),
         attempt_publication=AttemptPublication(
-            artifacts=artifacts, repository=repository, runtime_db_path=runtime_db_path, runtime_root=runtime_root,
+            skill_view=settings.skill_view, artifacts=artifacts, repository=repository, runtime_db_path=runtime_db_path, runtime_root=runtime_root,
             runtime_mounts=(ReadOnlyBind(lsp_directory, lsp_directory, required=False),),
         ),
         worker_execution=WorkerExecution(

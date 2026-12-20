@@ -18,7 +18,9 @@ def admission(monkeypatch):
     import tests.legacy_host.role.llm_admission as subject
 
     configured = endpoint("bound", "gpt-6.2-sol", provider="openai", wire_shape="openai_response",
-                          base_url="https://api.openai.com/v1", max_output_tokens=1024)
+                          base_url="https://api.openai.com/v1", max_output_tokens=1024,
+                          capabilities_blob={"prompt_cache": {"enabled": False}, "strategy_options": {"count_input": True},
+                                             "compaction_strategy": "openai_responses"})
     monkeypatch.setattr(subject, "LLMEndpointRepository", lambda: SimpleNamespace(
         get=lambda name: configured if name == "bound" else None, list_all=lambda: (configured,)))
     monkeypatch.setattr(subject, "RuntimeSettingRepository", lambda: SimpleNamespace(

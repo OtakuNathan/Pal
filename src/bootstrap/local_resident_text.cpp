@@ -109,21 +109,25 @@ struct EventJob {
     std::optional<TaskSelection> selection;
     std::string snapshot_root{};
     std::optional<ir::SnapshotRef> discard{};
+    std::optional<TaskResponse> received{};
 };
 struct EventReply {
     std::unique_ptr<TaskEventSource> source;
     TaskRead result;
     std::optional<TaskDecision> decision{};
     std::optional<ir::SnapshotRef> capture{};
+    std::string refuse{};
 };
 EventReply execute(EventJob job) noexcept {
     if (job.selection) {
-        auto decision = job.source->select(std::move(*job.selection));
+        auto decision = job.received ? job.received->decision.value_or(TaskDecision::uncertain)
+                                     : job.source->select(std::move(*job.selection));
         return {std::move(job.source), TaskPoll::advanced, decision};
     }
     const bool settling = !job.claim.empty();
-    TaskRead result =
-        settling ? job.source->settle(std::move(job.claim), job.disposition) : job.source->take();
+    TaskRead result = job.received ? std::move(job.received->read)
+                      : settling   ? job.source->settle(std::move(job.claim), job.disposition)
+                                   : job.source->take();
     if (settling) {
         auto* poll = std::get_if<TaskPoll>(&result);
         if ((poll && (*poll == TaskPoll::empty || *poll == TaskPoll::retained)) ||
@@ -145,7 +149,10 @@ EventReply execute(EventJob job) noexcept {
     if (!receipt) {
         // Keep the original with its provider. Never ACK data we failed to save.
         std::fprintf(stderr, "pal-diag {\"event\":\"observation_snapshot_failed\"}\n");
-        reply.result = reply.source->settle(std::move(notice->claim), TaskDisposition::refused);
+        if (reply.source->asynchronous())
+            reply.refuse = std::move(notice->claim);
+        else
+            reply.result = reply.source->settle(std::move(notice->claim), TaskDisposition::refused);
         return reply;
     }
     reply.capture = std::move(receipt->capture);
@@ -182,7 +189,66 @@ class ChannelWork final : public flux_foundry::fast_awaitable_base<ChannelWork<J
     bool available() const noexcept {
         return bool(job_);
     }
+    // The plugin owner completes the RPC on its own loop. Return to the
+    // channel loop before scheduling any snapshot work in the worker pool.
     int submit() noexcept {
+        if constexpr (std::is_same_v<Job, EventJob>) {
+            if (job_->source->asynchronous()) {
+                struct Completion {
+                    uv_async_t ready{};
+                    ChannelWork* owner;
+                    TaskResponse result;
+                    void complete(TaskResponse reply) noexcept {
+                        result = std::move(reply);
+                        if (uv_async_send(&ready))
+                            std::terminate();
+                    }
+                };
+                auto ticket =
+                    std::unique_ptr<Completion>(new (std::nothrow) Completion{{}, this, {}});
+                int error =
+                    ticket && job_->loop
+                        ? uv_async_init(
+                              job_->loop, &ticket->ready,
+                              [](uv_async_t* handle) {
+                                  auto* done = static_cast<Completion*>(handle->data);
+                                  auto* owner = done->owner;
+                                  owner->job_->received.emplace(std::move(done->result));
+                                  uv_close(reinterpret_cast<uv_handle_t*>(handle),
+                                           [](uv_handle_t* h) {
+                                               delete static_cast<Completion*>(h->data);
+                                           });
+                                  // Complete before the channel check callback. A close callback runs
+                                  // afterwards and might be the final event before the loop parks.
+                                  if (owner->job_->snapshot_root.empty() ||
+                                      (!owner->job_->discard && std::holds_alternative<TaskPoll>(
+                                                                    owner->job_->received->read))) {
+                                      auto result = execute(std::move(*owner->job_));
+                                      owner->job_.reset();
+                                      owner->resume(async_result_type(flux_foundry::value_tag,
+                                                                      std::move(result)));
+                                  } else
+                                      owner->submit_work();
+                              })
+                        : UV_ENOMEM;
+                if (error) {
+                    job_.reset();
+                    this->resume(
+                        async_result_type(flux_foundry::error_tag, UserRouteWriteError{error}));
+                    return 0;
+                }
+                auto* slot = ticket.release();
+                slot->ready.data = slot;
+                if (!job_->source->begin(
+                        TaskQuery{job_->claim, job_->disposition, job_->selection},
+                        [slot](TaskResponse response) { slot->complete(std::move(response)); }))
+                    slot->complete({});
+                return 0;
+            }
+        }
+        return submit_work();
+    }
+    int submit_work() noexcept {
         work_.data = this;
         auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
         if (status) {
@@ -632,6 +698,8 @@ class LocalResidentTextChannel::Impl {
             return event_error(result.error().system);
         auto reply = std::move(result.value());
         tool_source_ = std::move(reply.source);
+        if (!reply.refuse.empty())
+            return tool_work(std::move(reply.refuse), TaskDisposition::refused);
         if (auto* notice = std::get_if<TaskNotice>(&reply.result)) {
             auto* body = std::get_if<TaskContent>(&notice->content);
             if (!body || !std::holds_alternative<std::string>(*body) || tool_notice_)

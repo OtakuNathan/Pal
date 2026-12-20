@@ -1,0 +1,381 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "emotion",
+  "tools": [
+    {
+      "mode": "direct",
+      "domain": "emotion",
+      "module_id": "emotion",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "emotion",
+        "emotions",
+        "expression",
+        "expressions",
+        "avatar",
+        "face",
+        "animation",
+        "desktop",
+        "display",
+        "emote",
+        "express",
+        "panel",
+        "reaction",
+        "smile"
+      ],
+      "summary": "Broadcast one emotion to every enabled mounted renderer; each unsupported renderer skips it unchanged.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "show_emotion",
+      "canonical": "op_emotion_show",
+      "description": "Purpose: Broadcast one emotion to every enabled mounted renderer; each unsupported renderer skips it unchanged.\nUse when: A visual reaction fits the conversation. Choose from the union of renderer-supported emotions. Inspect accepted, skipped and failures; acceptance does not prove pixels rendered. Runtime owns duration and activity-state restoration.\nDo not use when: Repetitive or unrelated reactions, or proof of internal feelings. Routine thinking/working is automatic. Error is for an actual failure; shock expresses surprise.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nValid example: {\"emotion\": \"happy\"}",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "emotion": {
+            "description": "Emotion to broadcast. Each renderer handles its own aliases and animation timing.",
+            "minLength": 1,
+            "title": "Emotion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "emotion"
+        ],
+        "title": "EmotionInput",
+        "type": "object"
+      },
+      "use_when": "A visual reaction fits the conversation. Choose from the union of renderer-supported emotions. Inspect accepted, skipped and failures; acceptance does not prove pixels rendered. Runtime owns duration and activity-state restoration.",
+      "do_not_use_when": "Repetitive or unrelated reactions, or proof of internal feelings. Routine thinking/working is automatic. Error is for an actual failure; shock expresses surprise.",
+      "search_contract": {
+        "use_when": "A visual reaction fits the conversation. Choose from the union of renderer-supported emotions. Inspect accepted, skipped and failures; acceptance does not prove pixels rendered. Runtime owns duration and activity-state restoration.",
+        "do_not_use_when": "Repetitive or unrelated reactions, or proof of internal feelings. Routine thinking/working is automatic. Error is for an actual failure; shock expresses surprise.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "emotion": {
+              "description": "Emotion to broadcast. Each renderer handles its own aliases and animation timing.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "emotion"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "domain_aliases": [
+        "avatar",
+        "expression"
+      ],
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      },
+      "provider_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "emotion": {
+            "description": "Emotion to broadcast. Each renderer handles its own aliases and animation timing.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "emotion"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "consumes": [
+    "emotion.renderers.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "show_emotion",
+        "show_emotion",
+        "emotion",
+        [
+          "emotion",
+          "show"
+        ],
+        [
+          "show"
+        ],
+        [
+          "avatar",
+          "emotion",
+          "emotions",
+          "expression",
+          "expressions",
+          "face"
+        ],
+        [
+          "animation",
+          "avatar",
+          "desktop",
+          "display",
+          "emote",
+          "emotion",
+          "emotions",
+          "express",
+          "expression",
+          "expressions",
+          "face",
+          "panel",
+          "reaction",
+          "smile"
+        ],
+        [],
+        [
+          "broadcast",
+          "each",
+          "emotion",
+          "enabled",
+          "every",
+          "it",
+          "mounted",
+          "renderer",
+          "skips",
+          "unchanged",
+          "unsupported"
+        ],
+        [
+          "broadcast"
+        ],
+        [
+          "animation",
+          "broadcast",
+          "desktop",
+          "display",
+          "each",
+          "emote",
+          "emotion",
+          "enabled",
+          "every",
+          "express",
+          "it",
+          "mounted",
+          "panel",
+          "reaction",
+          "renderer",
+          "skip",
+          "smile",
+          "unchanged",
+          "unsupported"
+        ],
+        [],
+        [],
+        []
+      ]
+    ]
+  ]
+}

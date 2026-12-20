@@ -70,7 +70,12 @@ root = Path(sys.argv[1])
 owner = BunshinManagerProvider(root, native_model_service=True)
 try:
     health = owner.attach_manager()
-    service = BunshinWorkflowService(root)
+    # The old manager remains an independent foreign owner on the original root.
+    # The new attachment is the only owner allowed to start on its private store.
+    state = root / "sidecars/bunshin"
+    state.parent.mkdir(mode=0o700)
+    state.mkdir(mode=0o700)
+    service = BunshinWorkflowService(state)
     for actor, title in (("pal", "Quartz"), ("other", "PrivateTask")):
         service.create_task(dict(title=title, objective="Observe weather", profile="software_engineering.v2_coder",
                                  workspace={"kind":"new_project","project_name":title}, actor=actor, source_channel="local"))
@@ -82,7 +87,7 @@ finally:
 """
 
 
-def test_installed_resident_borrows_bunshin_queries_without_replacing_manager():
+def test_installed_resident_scopes_bunshin_queries_without_replacing_foreign_manager():
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -113,11 +118,18 @@ def test_installed_resident_borrows_bunshin_queries_without_replacing_manager():
             root = Path(directory)
             db = _seed(root, url)
             with sqlite3.connect(db) as conn:
+                conn.execute("UPDATE llm_endpoints SET context_window=65536")
                 conn.execute("DELETE FROM channel_endpoints")
                 conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                               "{}", "{}", "created", "original", None))
             _declare(root)
+            (root / "config/native_tool_providers.json").write_text(json.dumps({
+                "protocol": "pal.sidecar.v1", "providers": {"bunshin": {}},
+            }))
+            target = root / "plugins/_builtin/bunshin"
+            target.mkdir(parents=True)
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "python/pal/plugins_builtin/bunshin/plugin.toml", target / "plugin.toml")
             owner = subprocess.Popen([python, "-I", "-c", _OWNER, root], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, env=env, text=True, cwd=root)
             try:
@@ -128,7 +140,8 @@ def test_installed_resident_borrows_bunshin_queries_without_replacing_manager():
                        "--installed-language-python", python, "--installed-language-path", site, "--enable-tools"]
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
                 try:
-                    _read_ready_event(proc)
+                    _read_ready_event(proc, timeout=20)
+                    assert (root / "sidecars/bunshin/data/bunshin/manager.sock").is_socket()
                     frames = _send_socket_turn(root / "pal.sock", "Check my background task.")
                     assert "Queries complete." in "".join(f.get("text") or "" for f in frames), frames
                 finally:
@@ -145,7 +158,7 @@ def test_installed_resident_borrows_bunshin_queries_without_replacing_manager():
     assert len(requests) == 5
     for req in requests:
         assert [tool["function"]["name"] for tool in req["tools"]] == [
-            "call_tool", "man_tool", "read_result_snapshot", "search_tools"]
+            "call_tool", "man_tool", "read_result_snapshot", "search_tools", "start_bunshin_workflow"]
         assert "PrivateTask" not in _message_texts(req)
     for req, title in zip(requests[1:], ("Bunshin catalog:", "Bunshin task search:", "bunshin task status:",
                                         "background task is not terminal:"), strict=True):
@@ -281,6 +294,20 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
         {"question_id": "scope", "answer": "Public"}]
     peer.sendall(pack_sidecar_message(dict(click, request_id="duplicate")))
     assert read_sidecar_message_sync(stream)["type"] == "error"
+    if before_click:
+        # The client acknowledgement may overtake the Manager's durable
+        # delivery receipt. Switching during that interval must stay busy.
+        deadline = time.monotonic() + 10
+        while True:
+            resolved = repo.deliveries.latest_task_delivery(task_id=task_id, workflow_id="workflow-router",
+                                                             event_kind="clarification_resolved")
+            health = client.health_sync()
+            if resolved and resolved["status"] == "delivered" and all(
+                health[key] == 0 for key in ("active_count", "background_count", "materialized_role_count", "inherited_role_count")
+            ):
+                break
+            assert time.monotonic() < deadline, (resolved, health)
+            time.sleep(.02)
 
 
 def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
@@ -311,7 +338,8 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
             with installed_services(root, url, "bunshin", management=True), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-                client = BunshinManagerClient(root, request_timeout_seconds=5)
+                private = root / "sidecars/bunshin"
+                client = BunshinManagerClient(private, request_timeout_seconds=5)
                 first = client.health_sync()["manager_pid"]
                 peer.settimeout(25)
                 peer.connect(str(root / "pal.sock"))
@@ -338,7 +366,7 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
                         assert '"status":"error"' in receipt and '"generation":3' in receipt, receipt
                         assert client.health_sync()["manager_pid"] == second
 
-                    _replay_task_question(root, client, peer, stream, before_click=busy)
+                    _replay_task_question(private, client, peer, stream, before_click=busy)
                     receipt = turn()
                     assert '"status":"ok"' in receipt, receipt
                     assert client.health_sync()["manager_pid"] != second
@@ -359,9 +387,9 @@ def _deliver_external_note(root, client, *, file=False, card=False):
                 frames.append(read_sidecar_message_sync(stream))
             assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
             if card:
-                _replay_task_question(root, client, peer, stream)
+                _replay_task_question(root / "sidecars/bunshin", client, peer, stream)
                 return frames
-            service, workflow_id = _submit_product(root, client, file=file)
+            service, workflow_id = _submit_product(root / "sidecars/bunshin", client, file=file)
             if file:
                 attachment = read_sidecar_message_sync(stream)
                 assert attachment["type"] == "attachment" and attachment["file_name"] == "note.md", attachment
@@ -409,7 +437,7 @@ def _pending_task_memory(root, site, *, stale, invalid):
     manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
     manifest.parent.mkdir(parents=True)
     manifest.write_bytes((site / "pal/plugins_builtin/sqlite_vec_l3/plugin.toml").read_bytes())
-    service = BunshinWorkflowService(root)
+    service = BunshinWorkflowService(root / "sidecars/bunshin")
     service.create_task({
         "task_id": "task", "title": "Review", "objective": "Check proposals", "profile": "general.generic",
         "workspace": {"kind": "managed_git"}, "actor": "pal", "source_channel": "telegram",
@@ -514,7 +542,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                     "arguments": {"task": "research", "channel_name": "telegram-fixture"},
                 })])
             if scenario == "product" and len(requests) == 2:
-                service, workflow_id, product = _prepare_product(root)
+                service, workflow_id, product = _prepare_product(private)
                 assert product.pop("workflow_id") == workflow_id
                 with pytest.raises(ValueError, match="Unknown external product target"):
                     service.external_product_workflow(target="node", node_run_id=product["node_run_id"], actor="other")
@@ -544,7 +572,12 @@ def test_installed_resident_owns_declared_manager(scenario):
                 conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                              ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                               "{}", "{}", "created", "original", None))
-            _declare(root)
+            private = root / "sidecars/bunshin"
+            private.parent.mkdir(mode=0o700)
+            private.mkdir(mode=0o700)
+            config = {"protocol":"pal.sidecar.v1", "providers":{"bunshin":{}}}
+            (root / "config").mkdir(exist_ok=True)
+            (root / "config/native_tool_providers.json").write_text(json.dumps(config))
             manifest = root / "plugins/_builtin/bunshin/plugin.toml"
             manifest.parent.mkdir(parents=True)
             manifest.write_bytes((site / "pal/plugins_builtin/bunshin/plugin.toml").read_bytes())
@@ -562,7 +595,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                 (sdk / "ext.py").write_text("from . import ApplicationBuilder, TypeHandler")
                 (sdk / "request.py").write_text("from . import HTTPXRequest")
                 (sdk / "error.py").write_text("from . import BadRequest")
-                cmd[-1:] = [sdk.parent, "--installed-language-path", site]
+
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = ("task-card" if scenario == "telegram_card" else
                                                            "task-notice-lost" if lost else "task-notice")
             if rebind or scheduled:
@@ -570,35 +603,51 @@ def test_installed_resident_owns_declared_manager(scenario):
             if scheduled:
                 from tests.test_bunshin_background_engine import _seed_scheduled_packet
 
-                manager, wid, old_row, _ = _seed_scheduled_packet(root, {
+                manager, wid, old_row, _ = _seed_scheduled_packet(private, {
                     "channel_id": "telegram-fixture", "channel_kind": "telegram",
                     "control_scope_key": "telegram-fixture:100:7:200",
                     "reply_target": {"chat_id": "100", "user_id": "200", "thread_id": "7", "message_id": "11",
                                      "control_scope_key": "telegram:telegram-fixture:100:7"},
                 }, primary_sent=primary_sent)
                 store = manager.workflow_service.repository.deliveries
+                inbox = private / "data/background-inbox.sqlite3"
+                exchange = private.parent / ".inbox"
+                exchange.mkdir(mode=0o700)
+                with sqlite3.connect(inbox) as source, sqlite3.connect(exchange / inbox.name) as dest:
+                    source.backup(dest)
             if memory:
                 env["PAL_NATIVE_TELEGRAM_FIXTURE_MODE"] = "task-memory-invalid" if invalid else "task-memory"
                 store = _pending_task_memory(root, site, stale=stale, invalid=invalid)
+            if telegram:
+                events = root / "telegram.jsonl"
+                script = root / "channel/providers/telegram/channel_host.py"
+                script.write_text("import sys, os\n"
+                                  f"sys.path.insert(0, {str(sdk.parent)!r})\n"
+                                  f"os.environ['PAL_NATIVE_TELEGRAM_FIXTURE_MODE'] = {env['PAL_NATIVE_TELEGRAM_FIXTURE_MODE']!r}\n"
+                                  f"sys.stdout = open({str(events)!r}, 'a', buffering=1)\n" + script.read_text())
             if scenario == "rollback":
                 (root / "config/native_tool_providers.json").write_text(json.dumps({
-                    "modules": ["pal.plugins_builtin.bunshin.native_tools", "missing_after_bunshin"],
+                    **config, "providers": {"bunshin": {}, "missing_after_bunshin": {}},
                 }))
                 failed = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=root, timeout=30)
                 assert failed.returncode == 1, (failed.stdout, failed.stderr)
                 assert "native_tool_facet_open" in failed.stdout, (failed.stdout, failed.stderr)
-                assert (root / "data/bunshin/bunshin.sqlite3").is_file()
-                assert not (root / "data/bunshin/manager.sock").exists()
-                assert not (root / "data/bunshin-role/role.sock").exists()
+                assert not (private / "data/bunshin/bunshin.sqlite3").exists()
+                assert not (private / "data/bunshin/manager.sock").exists()
+                assert not (private / "data/bunshin-role/role.sock").exists()
                 assert "Native tool rollback failed" not in failed.stderr
                 assert not requests
                 return
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
             try:
                 _read_ready_event(proc)
-                client = BunshinManagerClient(root, request_timeout_seconds=5)
+                client = BunshinManagerClient(private, request_timeout_seconds=5)
                 health = client.health_sync()
                 assert health["native_memory_checks"] is True and health["manager_pid"] != proc.pid
+                maps = Path(f"/proc/{proc.pid}/maps")
+                if maps.is_file():
+                    assert "libpython" not in maps.read_text() and "_pal_plugin_manager.so" not in maps.read_text()
+                    assert os.getpgid(health["manager_pid"]) == health["manager_pid"]
                 if scheduled:
                     from pal.foundation.background_inbox import BackgroundInbox
 
@@ -628,7 +677,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                     assert "Submission checked." in "".join(f.get("text") or "" for f in frames), frames
                     assert len(requests) == 3 and requests[2]["tools"] == requests[0]["tools"]
                     assert all(key not in json.dumps(requests) for key in ("100:root:200", "chat_id", "req-1", "fixture-socket"))
-                    service, workflow_id = _submit_product(root, client)
+                    service, workflow_id = _submit_product(private, client)
                     _verify_primary(service, workflow_id)
                 elif telegram:
                     deadline = time.monotonic() + 15
@@ -636,9 +685,9 @@ def test_installed_resident_owns_declared_manager(scenario):
                         assert time.monotonic() < deadline, len(requests)
                         time.sleep(.05)
                     if scenario == "telegram_card":
-                        _replay_task_question(root, client, None, None)
+                        _replay_task_question(private, client, None, None)
                     else:
-                        service, workflow_id = _submit_product(root, client, file=file)
+                        service, workflow_id = _submit_product(private, client, file=file)
                         _verify_primary(service, workflow_id, lost=lost, file=file)
                     assert len(requests) == 2
                     assert all("telegram-fixture" not in json.dumps(req) and "100:7:200" not in json.dumps(req) for req in requests)
@@ -666,7 +715,7 @@ def test_installed_resident_owns_declared_manager(scenario):
                 if submission and not memory:
                     from pal.bunshin.service import BunshinWorkflowService
 
-                    service = BunshinWorkflowService(root)
+                    service = BunshinWorkflowService(private)
                     task_id = service.resolve_task_selector(selector="research", actor="pal")
                     assert len(service.repository.queries.workflow_ids()) == (2 if scenario.endswith("_card") else 1)
                     if scenario == "product":
@@ -689,8 +738,11 @@ def test_installed_resident_owns_declared_manager(scenario):
             finally:
                 proc.send_signal(signal.SIGINT)
                 out, err = proc.communicate(timeout=25)
+                if proc.returncode:
+                    print(err)
             assert proc.returncode == 0, (out, err)
             if telegram:
+                out += events.read_text()
                 messages = [json.loads(line) for line in out.splitlines()]
                 sent = [m for m in messages if m["event"] == "telegram_send" and m["text"] == "Observation complete"]
                 if scheduled:
@@ -718,8 +770,8 @@ def test_installed_resident_owns_declared_manager(scenario):
                 if file:
                     assert messages.index(documents[0]) < messages.index(sent[0])
                     assert documents[0]["filename"] == "note.md" and documents[0]["message_thread_id"] == 7
-            assert not (root / "data/bunshin/manager.sock").exists()
-            assert not (root / "data/bunshin-role/role.sock").exists()
+            assert not (private / "data/bunshin/manager.sock").exists()
+            assert not (private / "data/bunshin-role/role.sock").exists()
     finally:
         server.shutdown()
         server.server_close()

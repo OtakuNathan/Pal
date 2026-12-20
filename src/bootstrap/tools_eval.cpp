@@ -2,7 +2,9 @@
 #include "runtime_root_lease.hpp"
 #include "dialogue.hpp"
 #include "native_tool_execution.hpp"
-#include "physical_language_loader.hpp"
+#include "sidecar_host.hpp"
+#include "installed_plugin_registry.hpp"
+#include "plugin_hub.hpp"
 #include "receipt_watch.hpp"
 #include "../prompt/model_projection.hpp"
 #include "pal_native/model_host_port.hpp"
@@ -197,11 +199,17 @@ struct Evaluation {
         if (!std::filesystem::is_regular_file(root + "/config/native_tool_providers.json", ec) ||
             ec)
             return false;
-        auto scope = ports.create_tool_facet(root);
+        auto observed = observe_installed_plugin_registry(root);
+        auto* roster = std::get_if<config::plugins::Roster>(&observed);
+        if (!roster || !roster->missing.empty())
+            return false;
+        PluginHub plugins;
+        plugins.discover(*roster);
+        NativeToolHostOptions options;
+        auto scope = ports.create_tool_facet(root, plugins.prepare(options));
         retirement = std::move(scope.retirement);
         if (!scope.facet || !retirement)
             return false;
-        NativeToolHostOptions options;
         options.facet = std::move(scope.facet);
         options.snapshot_root = root + "/data/result-snapshots";
         auto created = NativeToolExecutionHost::create(&loop, std::move(options));
@@ -566,20 +574,19 @@ int run_tools_eval(std::string root, std::string python, std::vector<std::string
         std::fputs("tools evaluation failed at runtime_lease\n", stderr);
         return 1;
     }
-    auto loaded = load_physical_language_ports({std::move(python), std::move(paths)});
-    auto* ports = std::get_if<std::unique_ptr<LanguagePortFactory>>(&loaded);
-    if (!ports || !*ports)
+    auto ports = make_sidecar_ports({std::move(python), std::move(paths)}, root);
+    if (!ports)
         return 1;
     Evaluation eval;
     if (uv_loop_init(&eval.loop))
         return 1;
-    bool ok = eval.configure(std::move(root), *scenario, **ports);
+    bool ok = eval.configure(std::move(root), *scenario, *ports);
     if (ok) {
         ok = eval.run(*scenario);
     }
     bool joined = eval.close();
-    bool retired = (*ports)->retire(joined);
-    ports->reset();
+    bool retired = ports->retire(joined);
+    ports.reset();
     if (!guard->close().ok() || !joined || !retired) {
         std::fputs("tools evaluation cleanup failed\n", stderr);
         return 1;

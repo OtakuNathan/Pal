@@ -1,4 +1,5 @@
 #include "pal_native/archive_outbox.hpp"
+#include "archive_layout.hpp"
 #include "pal_native/archive_calendar.hpp"
 #include "io.hpp"
 #include "runtime_key.hpp"
@@ -772,8 +773,19 @@ struct InventoryGuard {
             OPENSSL_cleanse(record.plaintext.data(), record.plaintext.size());
     }
 };
+// The original v1 writer sorted object keys. The ordered-JSON writer
+// emitted declaration order for both plan and header. Rejoin those exact
+// bytes only for that persisted layout. The entire plan and every digest
+// must still match before publication.
+enum class DailyEncoding { canonical, native_order };
+std::string daily_json(Json value, DailyEncoding encoding) noexcept {
+    if (encoding == DailyEncoding::native_order)
+        return value.dump();
+    return nlohmann::json(value).dump();
+}
 std::optional<std::string> plan_json(std::string recorded_at,
-                                     std::vector<archive_range::Proof> const& proofs) noexcept {
+                                     std::vector<archive_range::Proof> const& proofs,
+                                     DailyEncoding encoding) noexcept {
     if (recorded_at.empty() || !valid_utf8(recorded_at))
         return {};
     auto ranges = Json::array();
@@ -792,7 +804,8 @@ std::optional<std::string> plan_json(std::string recorded_at,
              {"size", part.size},
              {"digest", part.digest}});
     }
-    return Json{{"recorded_at", std::move(recorded_at)}, {"ranges", std::move(ranges)}}.dump();
+    return daily_json(Json{{"recorded_at", std::move(recorded_at)}, {"ranges", std::move(ranges)}},
+                      encoding);
 }
 struct DailySource {
     std::string timezone;
@@ -883,7 +896,8 @@ bool group_rows(DailySource& source, std::string_view raw, std::vector<RowSpan> 
 }
 // Rebuild range bytes from the original canonical rows. A retry consumes
 // the persisted plan, never a new date boundary or wall-clock value.
-bool resolve_daily(Task& task, DailySource source, std::optional<std::string_view> prior) noexcept {
+bool resolve_daily(Task& task, DailySource source, std::optional<std::string_view> prior,
+                   DailyEncoding encoding) noexcept {
     if (source.timezone.empty() || !valid_utf8(source.timezone))
         return false;
     Json saved;
@@ -915,14 +929,14 @@ bool resolve_daily(Task& task, DailySource source, std::optional<std::string_vie
             return false;
         auto base = std::move(*part.fresh_base);
         if (!base.stamp || !base.stamp->size) {
-            auto header = Json{{"type", "header"},
-                               {"schema_version", 2},
-                               {"kind", "daily_dialogue"},
-                               {"date", part.day},
-                               {"timezone", source.timezone},
-                               {"recorded_at", task.recorded_at},
-                               {"redaction", "recognizable_credentials"}}
-                              .dump();
+            auto header = daily_json(Json{{"type", "header"},
+                                          {"schema_version", 2},
+                                          {"kind", "daily_dialogue"},
+                                          {"date", part.day},
+                                          {"timezone", source.timezone},
+                                          {"recorded_at", task.recorded_at},
+                                          {"redaction", "recognizable_credentials"}},
+                                     encoding);
             header += '\n';
             part.rows.insert(0, header);
         }
@@ -1003,6 +1017,10 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
         field(*fields->version) != "1" || field(*fields->range_version) != "1" ||
         state != "\"committed\"")
         return refuse(TaskStage::admission, {Code::invalid});
+    const auto prior = fields->plan ? std::optional(field(*fields->plan)) : std::nullopt;
+    const auto encoding = prior && prior->starts_with("{\"recorded_at\":")
+                              ? DailyEncoding::native_order
+                              : DailyEncoding::canonical;
     if (value.daily) {
         if (!fields->timezone)
             return refuse(TaskStage::admission, {Code::invalid});
@@ -1057,8 +1075,7 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
                 }
             }
         }
-        if (!resolve_daily(value.task, std::move(*value.daily),
-                           fields->plan ? std::optional(field(*fields->plan)) : std::nullopt))
+        if (!resolve_daily(value.task, std::move(*value.daily), prior, encoding))
             return refuse(TaskStage::admission, {Code::invalid});
     }
     auto batch =
@@ -1068,7 +1085,7 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
     if (auto* error = std::get_if<archive_range::BatchReceipt>(&validated))
         return TaskReceipt{TaskStage::validation, {Code::invalid}, std::move(*error)};
     auto proofs = std::get<archive_range::ValidatedBatch>(validated).proofs();
-    auto plan = plan_json(std::move(value.task.recorded_at), proofs);
+    auto plan = plan_json(std::move(value.task.recorded_at), proofs, encoding);
     if (!plan)
         return refuse(TaskStage::admission, {Code::invalid});
     std::optional<std::string> token;
@@ -1431,6 +1448,24 @@ Receipt Owner::retire_expected(ExpectedRecord value) const noexcept {
     if (*digest != value.digest)
         return {Code::stale};
     return retire_opened(opened.value, std::move(value.name));
+}
+
+Receipt prepare_daily_reader(std::string root) noexcept {
+    auto layout = ensure_current_layout(root);
+    if (layout.code != Code::ok)
+        return layout;
+    Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    if (!parent.valid())
+        return io();
+    auto data = open_child(parent.get(), "data", false);
+    if (!data.failure.ok())
+        return failure(data.failure);
+    if (!data.value.valid())
+        return {Code::stale};
+    auto archive = open_child(data.value.get(), "conversation-history", true);
+    if (!archive.failure.ok())
+        return failure(archive.failure);
+    return archive.value.valid() ? Receipt{} : Receipt{Code::stale};
 }
 
 Receipt Owner::stage(Stage value) const noexcept {

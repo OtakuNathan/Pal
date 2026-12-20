@@ -252,7 +252,8 @@ def test_context_purpose_is_pinned_at_registration(tmp_path, extra):
     text = ("界😀" * size)[:size]
 
     def fixture(directory):
-        with (directory / "checklist/native_tools.py").open("a") as stream:
+        from tests.native_service_fixture import checklist_probe
+        with checklist_probe(directory).open("a") as stream:
             stream.write('''
 from pal.execution.native_tool_facet import FacetToolContext, FacetToolOutcome, FacetDeliveryHandle
 
@@ -290,7 +291,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 
     server, url = _start_model_server(model)
     try:
-        with installed_services(tmp_path, url, "checklist", package_fixture=fixture):
+        with installed_services(tmp_path, url, "probe_checklist", package_fixture=fixture):
             frames = _send_socket_turn(tmp_path / "pal.sock", "exercise")
         assert len(seen) == 3, str(frames)[-900:]
         preview = str(seen[1][-1]["content"])
@@ -304,7 +305,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             assert text in preview
         assert "prompt_context_limit" in str(seen[2][-1]["content"])
         assert "fixture-complete_checklist_step" not in str(seen[2])
-        assert (tmp_path / "aborted").exists()
+        assert (tmp_path / "sidecars/probe_checklist/aborted").exists()
         snapshots = list((tmp_path / "data/result-snapshots").glob("*.txt"))
         assert [p.read_text() for p in snapshots] == ([text] if extra else [])
     finally:

@@ -7,7 +7,8 @@ from the repository root with `-S src`. The production build enables
 `PAL_NATIVE_BUILD_BOOTSTRAP` and disables `PAL_NATIVE_BUILD_APP`.
 
 The [Python package](../python/pal/) launches the installed resident and
-supplies plugin and service integrations. Old Python host fixtures and
+supplies plugin and service integrations. The [native Plugin Hub](../docs/native_sidecar_migration.md)
+uses independent Portal processes even in the full installed composition. Old Python host fixtures and
 the optional differential driver are isolated from the production launch.
 See the [cutover plan](../docs/native_resident_cutover_plan.md) for the
 release gates and [MIGRATION.md](MIGRATION.md) for the early prototype.
@@ -167,11 +168,19 @@ The first command returns 1 when the projection differs. Keep that result.
 The second command reads a complete 13-case matrix and checks the reference
 revision for every process, including both restart processes. It reconstructs
 the expected request and prefix using the reviewed repository guidance and
-the read_tool to man_tool rename. It accounts for the private archive path,
+the read_tool to man_tool rename. The revoked-tool continuation also requires
+the exact do-not-retry guidance. It accounts for the private archive path,
 generated request IDs and the native-only routing handle. It fails on other
 decoded request changes. It does not compare raw traces, streaming, terminal
 delivery or tool execution. A successful diagnosis cannot clear either
 original verdict.
+
+For the independent behavior verdict use a fresh output directory and
+`python -m tests.isolated_demo.developer.accept_legacy_matrix --demo "$demo" --output "$fresh"`.
+This reruns the raw comparisons and checks the complete receipt set. The
+revocation and transport-loss fixtures require exact recovery text and
+unchanged call identities, effect and retry facts. `behavior.json` records
+the acceptance result alongside both original verdicts.
 
 ## Python ownership in the isolated fixtures
 

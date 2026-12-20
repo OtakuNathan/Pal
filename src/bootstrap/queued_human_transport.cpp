@@ -354,6 +354,12 @@ class QueuedTransport final : public HumanPhysicalTransport {
                 }
                 // A byte announces that at least one queue can be observed. Do not
                 // assume a one-to-one relationship between notices and values.
+                if (self->port_->framed_ingress()) {
+                    if (!self->port_->receive_ready())
+                        return self->fault();
+                    self->pump();
+                    return;
+                }
                 char bytes[256];
                 auto n = ::read(self->fd_, bytes, sizeof(bytes));
                 if (n == 0 ||

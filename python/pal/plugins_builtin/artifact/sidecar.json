@@ -1,0 +1,942 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "artifact",
+  "tools": [
+    {
+      "mode": "indirect",
+      "domain": "artifact",
+      "module_id": "artifact",
+      "namespace": "operation",
+      "family": "artifact",
+      "tags": [
+        "artifact",
+        "artifacts",
+        "image",
+        "images",
+        "attach",
+        "audio",
+        "document",
+        "documents",
+        "file",
+        "files",
+        "load",
+        "pdf",
+        "screenshot",
+        "screenshots",
+        "register a local file as a conversation attachment",
+        "show a local image to the model",
+        "normalize a pdf into page files"
+      ],
+      "summary": "Import a local file or screenshot into the current conversation and attach its artifact reference for model input.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "import_artifact",
+      "canonical": "op_artifact_import",
+      "description": "Purpose: Import a local file or screenshot into the current conversation and attach its artifact reference for model input.\nUse when: Registering a local image, screenshot, PDF, audio or document for this conversation. Unsupported formats are retained as files with metadata; only images may attach pixels automatically. Extracted OCR or transcript text is not proof of visual inspection; pixels are inspected only when actually attached to a vision-capable model.\nDo not use when: The same image is already inline. A PDF artifact_id does not mean its page images are inline; import an image_file_path from its page index when pixels are needed. Reading ordinary source text (use read_file).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Local file path to copy into the current conversation's managed artifacts.",
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ArtifactImportInput",
+        "type": "object"
+      },
+      "use_when": "Registering a local image, screenshot, PDF, audio or document for this conversation. Unsupported formats are retained as files with metadata; only images may attach pixels automatically. Extracted OCR or transcript text is not proof of visual inspection; pixels are inspected only when actually attached to a vision-capable model.",
+      "do_not_use_when": "The same image is already inline. A PDF artifact_id does not mean its page images are inline; import an image_file_path from its page index when pixels are needed. Reading ordinary source text (use read_file).",
+      "search_contract": {
+        "use_when": "Registering a local image, screenshot, PDF, audio or document for this conversation. Unsupported formats are retained as files with metadata; only images may attach pixels automatically. Extracted OCR or transcript text is not proof of visual inspection; pixels are inspected only when actually attached to a vision-capable model.",
+        "do_not_use_when": "The same image is already inline. A PDF artifact_id does not mean its page images are inline; import an image_file_path from its page index when pixels are needed. Reading ordinary source text (use read_file).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "description": "Local file path to copy into the current conversation's managed artifacts.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "artifact",
+      "module_id": "artifact",
+      "namespace": "operation",
+      "family": "artifact",
+      "tags": [
+        "artifact",
+        "artifacts",
+        "attachment",
+        "attachments",
+        "file",
+        "files",
+        "metadata",
+        "path",
+        "paths",
+        "index",
+        "details",
+        "extension",
+        "filename",
+        "get",
+        "mime",
+        "normalization",
+        "page",
+        "pdf",
+        "processing",
+        "show",
+        "inspect attachment file type and original paths",
+        "find pdf page text and image index"
+      ],
+      "summary": "Inspect one attachment's file type, normalization status, original/processed file paths and PDF page index.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "automatic",
+      "alias": "inspect_artifact_info",
+      "canonical": "op_artifact_info",
+      "description": "Purpose: Inspect one attachment's file type, normalization status, original/processed file paths and PDF page index.\nUse when: Recovering file paths or diagnosing attachment processing when its automatic file description is missing or insufficient. This returns file information, not document contents or image pixels.\nDo not use when: File paths are already available: use read_file/rg or a tool suited to the file type. Importing a new local file (use import_artifact).\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "description": "Artifact ID from an attachment description in the current context or search_artifacts.",
+            "title": "Artifact Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id"
+        ],
+        "title": "ArtifactCapabilitiesArtifactIntrospectionProviderInfoInput",
+        "type": "object"
+      },
+      "use_when": "Recovering file paths or diagnosing attachment processing when its automatic file description is missing or insufficient. This returns file information, not document contents or image pixels.",
+      "do_not_use_when": "File paths are already available: use read_file/rg or a tool suited to the file type. Importing a new local file (use import_artifact).",
+      "search_contract": {
+        "use_when": "Recovering file paths or diagnosing attachment processing when its automatic file description is missing or insufficient. This returns file information, not document contents or image pixels.",
+        "do_not_use_when": "File paths are already available: use read_file/rg or a tool suited to the file type. Importing a new local file (use import_artifact).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact_id": {
+              "description": "Artifact ID from an attachment description in the current context or search_artifacts.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "artifact_id"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "artifact",
+      "module_id": "artifact",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "artifact",
+        "state",
+        "states",
+        "attachment",
+        "attachments",
+        "count",
+        "get",
+        "health",
+        "lifecycle",
+        "limits",
+        "show",
+        "status"
+      ],
+      "summary": "Inspect artifact manager policy and conversation-scoped resource and lifecycle counts.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "inspect_artifact_state",
+      "canonical": "intro_module_artifact_show",
+      "description": "Purpose: Inspect artifact manager policy and conversation-scoped resource and lifecycle counts.\nUse when: Diagnosing artifact lifecycle issues — checking hot TTL, hard cap, or max size limits.\nDo not use when: Looking for specific attachments (use search_artifacts). Reading their contents (use the provided file paths with read_file/rg or a suitable processor).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyToolInput",
+        "type": "object"
+      },
+      "use_when": "Diagnosing artifact lifecycle issues — checking hot TTL, hard cap, or max size limits.",
+      "do_not_use_when": "Looking for specific attachments (use search_artifacts). Reading their contents (use the provided file paths with read_file/rg or a suitable processor).",
+      "search_contract": {
+        "use_when": "Diagnosing artifact lifecycle issues — checking hot TTL, hard cap, or max size limits.",
+        "do_not_use_when": "Looking for specific attachments (use search_artifacts). Reading their contents (use the provided file paths with read_file/rg or a suitable processor).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "artifact",
+      "module_id": "artifact",
+      "namespace": "operation",
+      "family": "artifact",
+      "tags": [
+        "artifact",
+        "artifacts",
+        "caption",
+        "filename",
+        "find",
+        "list",
+        "lookup",
+        "recent"
+      ],
+      "summary": "Find or list available attachments in the current conversation, returning file metadata and paths without body contents.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "search_artifacts",
+      "canonical": "op_artifact_search",
+      "description": "Purpose: Find or list available attachments in the current conversation, returning file metadata and paths without body contents.\nUse when: Find attachments by filename, kind, caption or summary; omit query to list recent attachments. Results are paginated: use next_offset while has_more=true. An empty filtered result does not establish expiry; broaden or omit query before asking for a resend.\nDo not use when: Searching inside document contents or a local codebase: use rg on the supplied paths. You already have the needed file description.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "default": "",
+            "description": "Filename, type, caption or summary keywords. Omit or empty to list available attachments.",
+            "title": "Query",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Optional attachment kind filter.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "limit": {
+            "default": 5,
+            "description": "Maximum descriptions per page.",
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Use next_offset from the previous result while has_more=true.",
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "title": "ArtifactCapabilitiesArtifactIntrospectionProviderSearchInput",
+        "type": "object"
+      },
+      "use_when": "Find attachments by filename, kind, caption or summary; omit query to list recent attachments. Results are paginated: use next_offset while has_more=true. An empty filtered result does not establish expiry; broaden or omit query before asking for a resend.",
+      "do_not_use_when": "Searching inside document contents or a local codebase: use rg on the supplied paths. You already have the needed file description.",
+      "search_contract": {
+        "use_when": "Find attachments by filename, kind, caption or summary; omit query to list recent attachments. Results are paginated: use next_offset while has_more=true. An empty filtered result does not establish expiry; broaden or omit query before asking for a resend.",
+        "do_not_use_when": "Searching inside document contents or a local codebase: use rg on the supplied paths. You already have the needed file description.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "default": "",
+              "description": "Filename, type, caption or summary keywords. Omit or empty to list available attachments.",
+              "type": "string"
+            },
+            "kind": {
+              "description": "Optional attachment kind filter.",
+              "type": "string"
+            },
+            "limit": {
+              "default": 5,
+              "description": "Maximum descriptions per page.",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "default": 0,
+              "description": "Use next_offset from the previous result while has_more=true.",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    }
+  ],
+  "provides": [
+    "artifact.image.v1",
+    "artifact.ingest.v1",
+    "artifact.read.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "import_artifact",
+        "import_artifact",
+        "artifact",
+        [
+          "artifact",
+          "import"
+        ],
+        [
+          "import"
+        ],
+        [
+          "artifact",
+          "artifacts",
+          "image",
+          "images"
+        ],
+        [
+          "artifact",
+          "artifacts",
+          "attach",
+          "audio",
+          "document",
+          "documents",
+          "file",
+          "files",
+          "image",
+          "images",
+          "load",
+          "pdf",
+          "screenshot",
+          "screenshots"
+        ],
+        [],
+        [
+          "artifact",
+          "attach",
+          "conversation",
+          "current",
+          "file",
+          "import",
+          "input",
+          "local",
+          "model",
+          "reference",
+          "screenshot"
+        ],
+        [
+          "import"
+        ],
+        [
+          "artifact",
+          "attach",
+          "attachment",
+          "audio",
+          "conversation",
+          "current",
+          "document",
+          "file",
+          "image",
+          "import",
+          "input",
+          "load",
+          "local",
+          "model",
+          "normalize",
+          "page",
+          "pdf",
+          "reference",
+          "register",
+          "screenshot",
+          "show"
+        ],
+        [
+          "attachment",
+          "conversation",
+          "file",
+          "files",
+          "image",
+          "local",
+          "model",
+          "normalize",
+          "page",
+          "pdf",
+          "register",
+          "show"
+        ],
+        [],
+        [
+          [
+            [
+              "attachment",
+              "conversation",
+              "file",
+              "local",
+              "register"
+            ],
+            [
+              "register"
+            ]
+          ],
+          [
+            [
+              "image",
+              "local",
+              "model",
+              "show"
+            ],
+            [
+              "show"
+            ]
+          ],
+          [
+            [
+              "file",
+              "files",
+              "normalize",
+              "page",
+              "pdf"
+            ],
+            [
+              "normalize"
+            ]
+          ]
+        ]
+      ],
+      [
+        "inspect_artifact_info",
+        "inspect_artifact_info",
+        "artifact",
+        [
+          "artifact",
+          "info",
+          "inspect"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "artifact",
+          "artifacts",
+          "attachment",
+          "attachments",
+          "file",
+          "files",
+          "index",
+          "metadata",
+          "path",
+          "paths"
+        ],
+        [
+          "artifact",
+          "artifacts",
+          "attachment",
+          "attachments",
+          "details",
+          "extension",
+          "file",
+          "filename",
+          "files",
+          "get",
+          "index",
+          "metadata",
+          "mime",
+          "normalization",
+          "page",
+          "path",
+          "paths",
+          "pdf",
+          "processing",
+          "show"
+        ],
+        [],
+        [
+          "attachment",
+          "file",
+          "index",
+          "inspect",
+          "normalization",
+          "original",
+          "page",
+          "paths",
+          "pdf",
+          "processed",
+          "s",
+          "status",
+          "type"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "attachment",
+          "detail",
+          "extension",
+          "file",
+          "filename",
+          "find",
+          "get",
+          "image",
+          "index",
+          "inspect",
+          "mime",
+          "normalization",
+          "original",
+          "page",
+          "path",
+          "pdf",
+          "processed",
+          "processing",
+          "s",
+          "show",
+          "status",
+          "text",
+          "type"
+        ],
+        [
+          "attachment",
+          "file",
+          "find",
+          "image",
+          "index",
+          "inspect",
+          "original",
+          "page",
+          "paths",
+          "pdf",
+          "text",
+          "type"
+        ],
+        [],
+        [
+          [
+            [
+              "attachment",
+              "file",
+              "inspect",
+              "original",
+              "path",
+              "paths",
+              "type"
+            ],
+            [
+              "inspect"
+            ]
+          ],
+          [
+            [
+              "find",
+              "image",
+              "index",
+              "page",
+              "pdf",
+              "text"
+            ],
+            [
+              "find"
+            ]
+          ]
+        ]
+      ],
+      [
+        "inspect_artifact_state",
+        "inspect_artifact_state",
+        "artifact",
+        [
+          "artifact",
+          "inspect",
+          "state"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "attachment",
+          "attachments",
+          "state",
+          "states"
+        ],
+        [
+          "attachment",
+          "attachments",
+          "count",
+          "get",
+          "health",
+          "lifecycle",
+          "limits",
+          "show",
+          "state",
+          "states",
+          "status"
+        ],
+        [],
+        [
+          "artifact",
+          "conversation",
+          "counts",
+          "inspect",
+          "lifecycle",
+          "manager",
+          "policy",
+          "resource",
+          "scoped"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "artifact",
+          "conversation",
+          "count",
+          "get",
+          "health",
+          "inspect",
+          "lifecycle",
+          "limit",
+          "manager",
+          "policy",
+          "resource",
+          "scoped",
+          "show",
+          "status"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "search_artifacts",
+        "search_artifacts",
+        "artifact",
+        [
+          "artifacts",
+          "search"
+        ],
+        [
+          "search"
+        ],
+        [
+          "artifact",
+          "artifacts"
+        ],
+        [
+          "artifact",
+          "artifacts",
+          "caption",
+          "filename",
+          "find",
+          "list",
+          "lookup",
+          "recent"
+        ],
+        [],
+        [
+          "attachments",
+          "available",
+          "conversation",
+          "current",
+          "file",
+          "find",
+          "list",
+          "metadata",
+          "paths",
+          "returning"
+        ],
+        [
+          "find"
+        ],
+        [
+          "attachment",
+          "available",
+          "caption",
+          "conversation",
+          "current",
+          "file",
+          "filename",
+          "find",
+          "list",
+          "lookup",
+          "metadata",
+          "path",
+          "recent",
+          "returning"
+        ],
+        [],
+        [],
+        []
+      ]
+    ]
+  ],
+  "artifacts": true
+}

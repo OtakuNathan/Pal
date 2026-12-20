@@ -106,13 +106,14 @@ assert Path(pal.__file__).is_relative_to(prefix)
 assert Path(native_role_harness_spec().worker_argv[0]) == prefix / "bin/pal-native"
 # Only the test fixtures come from the checkout. The Manager and the
 # sandboxed resident must agree on the installed package location.
-sys.path.append(sys.argv[1])
+sys.path.extend(sys.argv[1:])
 from tests import test_native_bunshin_role_protocol as cases
 assert cases._role_launch()["language_paths"] == (Path(pal.__file__).parents[1],)
 cases.test_native_role_submits_through_role_gateway_and_completes_pipeline()
 cases.test_native_role_without_submission_receipt_is_rejected_by_terminal_validation()
 """
-    subprocess.run([prefix / "bin/python", "-I", "-c", script, str(Path(__file__).resolve().parents[1])],
+    subprocess.run([prefix / "bin/python", "-I", "-c", script, str(Path(__file__).resolve().parents[1]),
+                    str(Path(pytest.__file__).resolve().parents[1])],
                    cwd=tmp_path, env=env, timeout=90, check=True)
 
 

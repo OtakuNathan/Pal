@@ -19,6 +19,7 @@ from pal.foundation.sidecar import python_subprocess_env
 from pal.bunshin.ipc import (
     BUNSHIN_RUNTIME_DB_PATH_ENV,
     MODEL_ENTRY_SOCKET_ENV,
+    MODEL_POLICY_ORIGIN_ENV,
     ROLE_GATEWAY_TOKEN_ENV,
     ROLE_MODEL_TOKEN_ENV,
 )
@@ -505,7 +506,7 @@ def _python_sandbox(bwrap: str, tmp_mount: list[str]) -> list[str]:
 
 def _carry_native_role_env(target: dict[str, str], source: Mapping[str, str], *, role_root: Path) -> None:
     """What a native role's process needs and the scrub puts aside: the entry's token, the entry's socket, its own root."""
-    for name in (ROLE_MODEL_TOKEN_ENV, MODEL_ENTRY_SOCKET_ENV):
+    for name in (ROLE_MODEL_TOKEN_ENV, MODEL_ENTRY_SOCKET_ENV, MODEL_POLICY_ORIGIN_ENV):
         if str(source.get(name) or ""):
             target[name] = str(source[name])
     # When the attempt is bound to the Manager's role gateway, PAL_BUNSHIN_RUNTIME_ROOT

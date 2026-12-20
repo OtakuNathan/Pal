@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from pal.cli_config import add_config_options, emit_error, emit_result, open_config_database, read_object
+from pal.plugins.layout import installed_root
 from pal.llm.models import PalRuntimeSettingModel
 from pal.llm.repository import RuntimeSettingRepository
 from pal.web_search.models import WebSearchProviderModel
@@ -39,7 +40,7 @@ def run_web_search_cli(args: argparse.Namespace) -> int:
         action = args.web_search_command
         patch = read_object(path=args.patch_file) if action == "configure" else (
             read_object(stdin=True) if action == "auth" else None)
-        with open_config_database(args.runtime_root, (WebSearchProviderModel, PalRuntimeSettingModel),
+        with open_config_database(installed_root(args.runtime_root, "web_search"), (WebSearchProviderModel, PalRuntimeSettingModel),
                                   read_only=action in {"list", "show", "active"}) as database:
             service = WebSearchService(WebSearchProviderRepository(), RuntimeSettingRepository())
             with database.transaction():

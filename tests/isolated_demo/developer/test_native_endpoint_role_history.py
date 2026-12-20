@@ -155,6 +155,30 @@ def test_role_history_uses_authenticated_checkpoint_and_typed_artifact(tmp_path)
         assert path.read_bytes() == role_bytes and key.read_bytes() == key_bytes
 
 
+def test_replacement_observes_the_private_manager_key_and_lifecycle(tmp_path):
+    from pal.plugins.migration import migrate_copy
+
+    root = tmp_path / "legacy"
+    root.mkdir()
+    source, _, path = seed(root)
+    (root / "config").mkdir(exist_ok=True)
+    (root / "config/native_tool_providers.json").write_text('{"modules":["pal.plugins_builtin.bunshin.native_tools"]}')
+    with closing(sqlite3.connect(path)) as db, db:
+        add_session(db)
+        db.execute("INSERT INTO bunshin_role_checkpoint_heads VALUES (?,?)", ("session-1", json.dumps(checkpoint(root))))
+    new = tmp_path / "private"
+    migrate_copy(root, new)
+    actual = check(new, changed(source))
+    assert actual.returncode == 2, actual
+    report = json.loads(actual.stdout)
+    assert report["role_history_checked"] and not report["role_history_unverified"], report
+    assert set(report["role_conflicts"]) == {"fixture-new", "fixture-alias"}
+    manager = new / "sidecars/bunshin/data/bunshin/manager.sock"
+    manager.touch()
+    denied = check(new, changed(source))
+    assert denied.returncode == 2 and json.loads(denied.stdout)["role_history_unverified"]
+
+
 def test_empty_role_store_does_not_provision_crypto_key(tmp_path):
     source, role, path = seed(tmp_path)
     key = tmp_path / "data/security/runtime_state.key"

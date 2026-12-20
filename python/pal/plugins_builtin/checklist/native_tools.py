@@ -7,11 +7,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import sys
 from typing import Any
 
 from pal.checklist.capabilities import ChecklistIntrospectionProvider
 from pal.checklist.service import ChecklistService
+from pal.checklist.native_service import NativeChecklistCursor
+from pal.foundation.native_contracts import bind_native_factory
 from pal.checklist.guidance import OPERATING_RULE, TASK_FLOW
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
@@ -22,6 +26,25 @@ from pal.execution.native_tool_facet import (
     FacetToolSession,
 )
 from pal.plugins_builtin.native_tool_support import mount_native_tool_provider
+
+
+def _cursor() -> ChecklistService:
+    # Standalone Python plugin hosts have no language image. An installed
+    # resident must load the sibling image or reject this generation.
+    language = vars(sys).get("_pal_language_image")
+    if language is None:
+        return ChecklistService()
+    image = Path(language).with_name("_pal_checklist.so")
+    if not image.is_absolute() or image.is_symlink() or image.parent.is_symlink() or not image.is_file():
+        raise ImportError("Missing installed Checklist image")
+    spec = spec_from_file_location("_pal_checklist", image)
+    if spec is None or spec.loader is None:
+        raise ImportError("Cannot load installed Checklist image")
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    factory = bind_native_factory(lambda: ((module.CHECKLIST_CURSOR_VERSION,), module.ResidentChecklist),
+                                  (1,), "native Checklist cursor unavailable")
+    return NativeChecklistCursor(factory(1))
 
 
 def _deny_approval(descriptor: FacetToolDescriptor, args: dict[str, Any], ctx: dict[str, Any]) -> bool:
@@ -49,7 +72,7 @@ def register_native_tools(
 
     session = mount_native_tool_provider(
         publish,
-        ChecklistIntrospectionProvider(service=ChecklistService()),
+        ChecklistIntrospectionProvider(service=_cursor()),
         module_id="checklist",
         lifecycle_scope=MODULE_TIER_DETACHABLE,
         detachable=True,

@@ -259,6 +259,14 @@ finally:
                 expected["manual_text"] = native_manuals.get(
                     name, expected["manual_text"].replace("`read_tool`", "`man_tool`"),
                 )
+                if name == "pal.web.browser":
+                    # Private browser files are now published as host snapshot IDs.
+                    before = "Read beyond the preview using rg/read_file on text_file.file_path."
+                    assert before in expected["manual_text"]
+                    expected["manual_text"] = expected["manual_text"].replace(
+                        before, "Read beyond the preview with read_result_snapshot using text_file.snapshot_id.\n"
+                        "   If the CLI returned a file_path instead, read that file.",
+                    )
                 if name == "pal.channel.provider.development":
                     # The native layout moved the channel guide with the Python package.
                     assert expected["source_refs"] == ["pal.skill.builtin_skills", "src/pal/channel/README.md"]

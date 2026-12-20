@@ -4,9 +4,12 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <string_view>
 
 namespace pal::native_v1::execution {
 inline constexpr std::size_t default_inline_chars = 5000;
+inline constexpr std::string_view inline_truncation_marker =
+    "\n...[truncated by native execution]...\n";
 // Positions are Python/IR Unicode code-point counts, not UTF-8 byte offsets.
 // Only geometry crosses Portal; the original text remains with its owner.
 using Position = std::uint64_t;

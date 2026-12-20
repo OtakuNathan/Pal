@@ -502,11 +502,14 @@ def _rejected(
         recovery_hint=exc.recovery_hint,
         details=dict(exc.details),
     )
+    text = result.llm_text
+    if result.recovery_hint and result.recovery_hint not in text:
+        text += "\n" + result.recovery_hint
     return ToolExecutionResult(
         name=call.name,
         ok=False,
         text=result.llm_text,
-        llm_text=result.llm_text,
+        llm_text=text,
         structured=result.model_dump(mode="json"),
         call_id=call.call_id,
         status=result.error_code,

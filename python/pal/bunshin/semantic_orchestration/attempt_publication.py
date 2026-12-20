@@ -1,4 +1,5 @@
 from __future__ import annotations
+from pal.bunshin.role_reads import SkillView
 from dataclasses import dataclass
 from pal.bunshin.storage.role_assignments import semantic_business_lease
 from pathlib import Path
@@ -29,6 +30,7 @@ class AttemptPublication:
     runtime_db_path: Path | None
     runtime_root: Path
     runtime_mounts: tuple[ReadOnlyBind, ...] = ()
+    skill_view: SkillView | None = None
 
     async def execute(
         self, command: RoleAttemptRequest, stage_attempt_admission: ClaimedRoleAttempt,
@@ -115,6 +117,10 @@ class AttemptPublication:
         if harness_spec.harness_id != NATIVE_ROLE_HARNESS_ID:
             raise ValueError(f"unsupported Bunshin role harness: {harness_spec.harness_id!r}")
         # Every role attempt runs as a `pal-native` child process on a private root the Manager built.
+        modules = tuple(harness_spec.config.get("tool_providers") or ())
+        skills = None
+        if self.skill_view and "pal.plugins_builtin.skill.native_tools" in modules:
+            skills = await self.skill_view()
         native = NativeRoleAttempt.start(
             runtime_root=self.runtime_root, invocation_id=invocation_id, run_id=run_id, pack=pack,
             model=issue_role_model(self.runtime_root, pack.metadata),
@@ -122,7 +128,7 @@ class AttemptPublication:
             manager_database=self.runtime_db_path if self.runtime_db_path is not None else self.runtime_root / "pal.sqlite3",
             python=Path(installed_language_location()[0]),
             language_paths=(Path(installed_language_location()[1]),),
-            tool_providers=tuple(harness_spec.config.get("tool_providers") or ()),
+            tool_providers=modules, role_skills=skills,
             role_gateway_token=assignment_access_token,
         )
         argv, env = list(native.argv), dict(native.env)

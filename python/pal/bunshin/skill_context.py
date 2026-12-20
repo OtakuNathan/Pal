@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from pal.shared.prompt_rendering import render_xml_block
 
@@ -26,3 +26,14 @@ def normalized_skill_injection(item: Mapping[str, Any]) -> dict[str, str] | None
     if not skill_id or not user_context:
         return None
     return {"skill_id": skill_id, "user_context": user_context}
+
+
+def unique_skill_injections(items: Iterable[object]) -> Iterator[dict[str, str]]:
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        injection = normalized_skill_injection(item)
+        if injection is not None and injection["skill_id"] not in seen:
+            seen.add(injection["skill_id"])
+            yield injection

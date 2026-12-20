@@ -1,0 +1,15 @@
+BEGIN_CLASS(pal_live, PluginManager)
+    DECL_CONSTRUCTOR(unsigned)
+    BEGIN_MEMBER_CALLABLE_GROUP(start)
+        DECL_MEMBER_FUNCTION(int, ::portal::pal_live::ManagerLaunch)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(confirm)
+        DECL_MEMBER_FUNCTION(int, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(observe)
+        DECL_MEMBER_FUNCTION(::portal::pal_live::ManagerStatus)
+    END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(stop)
+        DECL_MEMBER_FUNCTION(int, unsigned)
+    END_MEMBER_CALLABLE_GROUP
+END_CLASS

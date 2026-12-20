@@ -1,0 +1,306 @@
+"""Exercise installed provider replacement through the resident's management route."""
+import json
+import os
+from pathlib import Path
+import tempfile
+
+import pytest
+
+from tests.isolated_demo.developer.test_native_active_tools import (
+    _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+)
+from tests.native_service_fixture import installed_services
+
+
+pytestmark = pytest.mark.skipif(os.getenv("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed enhanced Shell")
+
+
+def _frozen_prefix(request):
+    # Preserve property order, including nested schema and example keys.
+    messages = request["messages"]
+    first_user = next(i for i, item in enumerate(messages) if item["role"] == "user")
+    assert first_user or request.get("instructions")
+    return json.dumps([request.get("instructions"), messages[:first_user], request["tools"]],
+                      ensure_ascii=False, separators=(",", ":")).encode()
+
+
+@pytest.mark.parametrize("case", ["normal", "busy", "disabled", "authority"])
+def test_execution_provider_switch(case):
+    busy = case == "busy"
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    site, = prefix.glob("lib/python*/site-packages")
+    manifest = Path(os.environ.get("PAL_TEST_SHELL_PACKAGE", str(site))) / "plugin.toml"
+    seen = []
+
+    def declare(root, _db):
+        dest = root / "plugins/community/remote/plugin.toml"
+        dest.parent.mkdir(parents=True)
+        source = manifest.read_text()
+        if case == "disabled":
+            source = source.replace("enabled_by_default = true", "enabled_by_default = false")
+        dest.write_text(source)
+
+    def manage(operation):
+        return "call_tool", {"alias": "manage_plugin", "arguments": {"name": "remote", "operation": operation}}
+
+    def shell(word):
+        return "run_shell", {"cmd": f"printf {word}"}
+
+    actions = [shell("enhanced"), manage("detach"), shell("basic"), manage("attach"), shell("again"),
+               manage("reload"), shell("reloaded")]
+
+    if case == "disabled":
+        actions = [shell("basic"), manage("enable"), shell("again"), manage("disable"), shell("basic")]
+    if busy:
+        actions = [("run_shell", {"cmd": "sleep 2; printf done", "wait_ms": 1}), manage("detach"), shell("retained")]
+
+    def model(request):
+        index = len(seen)
+        seen.append(request)
+        if index < len(actions):
+            name, args = actions[index]
+            return _tool_calls_reply(f"step{index}", [(f"call{index}", name, args)])
+        return _text_reply("end", "Done.")
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            if case == "authority":
+                path = root / "target"
+                path.write_text("before-edit\n")
+                read = "read_file", {"file_path": str(path)}
+
+                def edit(old, new):
+                    return "edit_file", {"file_path": str(path), "edits": [{"old_string": old, "new_string": new}]}
+
+                actions = [read, manage("detach"), edit("before-edit", "basic-edit"), read,
+                           manage("attach"), edit("basic-edit", "enhanced-edit")]
+            evidence = os.environ.get("PAL_USB_MEMCHECK") if case == "normal" else None
+            with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare,
+                                    memcheck_dir=Path(evidence) if evidence else None) as proc:
+                frames = _send_socket_turn(root / "pal.sock", "Test the provider switch.")
+                assert "Done." in "".join(frame.get("text") or "" for frame in frames), frames
+                assert proc.poll() is None
+            assert len(seen) == len(actions) + 1
+            assert len({_frozen_prefix(request) for request in seen}) == 1
+            replies = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
+            assert len(replies) == len(actions)
+            if case == "authority":
+                assert path.read_text() == "enhanced-edit\n", replies
+            for reply, (action, args) in zip(replies, actions, strict=True):
+                text = reply if isinstance(reply, str) else "".join(part["text"] for part in reply)
+                if action == "call_tool":
+                    if busy:
+                        assert "busy" in text.lower(), text
+                    else:
+                        receipt = json.loads(text)
+                        assert receipt["status"] == "ok", (args, text)
+                        assert receipt["attached"] == (args["arguments"]["operation"] not in {"detach", "disable"})
+                elif action == "read_file":
+                    assert "before-edit" in text or "basic-edit" in text or "File unchanged" in text, text
+                elif action == "edit_file":
+                    assert "+" + args["edits"][0]["new_string"] in text, text
+                elif "wait_ms" in args:
+                    assert '"status":"running"' in text, text
+                else:
+                    word = args["cmd"].split()[-1]
+                    assert word in text, text
+                    assert ('"details":{"shell":' in text) == (word != "basic"), text
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("fault", ["crash", "incompatible"])
+def test_execution_override_isolation(fault):
+    import select
+    import signal
+    import sys
+    import time
+
+    if sys.platform != "linux":
+        pytest.skip("checks child ownership through procfs")
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    site, = prefix.glob("lib/python*/site-packages")
+    manifest = Path(os.environ.get("PAL_TEST_SHELL_PACKAGE", str(site))) / "plugin.toml"
+    seen = []
+    resource = None
+
+    def declare(root, _db):
+        dest = root / "plugins/community/remote/plugin.toml"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(manifest.read_bytes())
+
+    def model(request):
+        i = len(seen)
+        seen.append(request)
+        if i == 0 and fault == "incompatible":
+            assert resource is not None
+            resource.write_bytes(resource.read_bytes() + b" ")
+            return _tool_calls_reply("reload", [("reload", "call_tool", {"alias": "manage_plugin", "arguments": {
+                "name": "remote", "operation": "reload",
+            }})])
+        if i == 0 or i == 1 and fault == "incompatible":
+            return _tool_calls_reply("test", [("test", "run_shell", {"cmd": f"touch {marker}; printf marker"})])
+        if i == 2 and fault == "incompatible":
+            assert not marker.exists()
+            assert "provider_unavailable" in json.dumps(request["messages"][-1])
+            assert resource is not None
+            resource.write_bytes(resource.read_bytes()[:-1])
+            return _tool_calls_reply("repair", [("repair", "call_tool", {"alias": "manage_plugin", "arguments": {
+                "name": "remote", "operation": "attach",
+            }})])
+        if i == 3 and fault == "incompatible":
+            return _tool_calls_reply("fresh", [("fresh", "run_shell", {"cmd": "printf RECOVERED"})])
+        return _text_reply("done", "Checked.")
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            marker = root / "invoked"
+            resource = root / "plugins/community/remote/pal_shell_native/native_direct.json"
+            with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare) as proc:
+                def worker():
+                    children = {Path("/proc") / pid for node in Path(f"/proc/{proc.pid}/task").glob("*/children")
+                                for pid in node.read_text().split()}
+                    workers = {Path("/proc") / pid for child in children
+                               for node in (child / "task").glob("*/children") for pid in node.read_text().split()}
+                    child, = [item for item in workers if (item / "exe").resolve().name == "pal-shell-local-worker"]
+                    assert (child / "exe").resolve().is_relative_to(root)
+                    return int(child.name)
+
+                if fault == "crash":
+                    before = worker()
+                    os.kill(before, signal.SIGKILL)
+                    deadline = time.monotonic() + 10
+                    output = b""
+                    while b"plugin remote attachment restored" not in output:
+                        left = deadline - time.monotonic()
+                        assert left > 0 and select.select([proc.stderr], [], [], left)[0], output[-1500:]
+                        chunk = os.read(proc.stderr.fileno(), 4096)
+                        assert chunk, output[-1500:]
+                        output += chunk
+                    assert worker() != before and not seen
+                frames = _send_socket_turn(root / "pal.sock", "Check the provider.")
+                assert "Checked." in "".join(frame.get("text") or "" for frame in frames), frames
+                assert proc.poll() is None
+                assert len({_frozen_prefix(request) for request in seen}) == 1
+                answer = json.dumps(seen[-1]["messages"][-1])
+                if fault == "crash":
+                    assert marker.exists() and "target_name" in answer, answer[-700:]
+                else:
+                    assert "contract mismatch" in json.dumps(seen[1]["messages"][-1])
+                    assert not marker.exists()
+                    assert "RECOVERED" in answer and "target_name" in answer, json.dumps(seen[-1]["messages"][-4:])[-1800:]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_packaged_shell_opens_transferred_ledger_in_both_directions():
+    import subprocess
+    from pal.plugins.migration import migrate_copy
+    from tests.test_private_plugin_state import _legacy, _local_config, _settled, _shell_evidence
+
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    site, = prefix.glob("lib/python*/site-packages")
+    package = Path(os.environ.get("PAL_TEST_SHELL_PACKAGE", str(site)))
+    verify = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from pal_shell_native.resident_state import FileCheckpoint
+from pal_shell_contracts import load_local_target
+owner = Path(sys.argv[2])
+target = load_local_target(owner)
+assert Path(target.socket_path) == owner / 'data/local-worker/worker.sock'
+assert Path(target.client_key).is_file()
+store = FileCheckpoint(owner)
+value = store.load()
+store.validate_transfer(value)
+assert value == json.loads(sys.stdin.read())
+value['scopes']['one']['revision'] += 1
+store.save(value)
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        old, new, back = (Path(directory).resolve() / name for name in ("old", "new", "back"))
+        _legacy(old)
+        _local_config(old)
+        expected = _settled()
+        _shell_evidence(old, expected)
+        for source, dest, reverse in ((old, new, False), (new, back, True)):
+            migrate_copy(source, dest, reverse=reverse)
+            owner = dest if reverse else dest / "sidecars/remote"
+            subprocess.run([prefix / "bin/python", "-I", "-c", verify, package, owner],
+                           input=json.dumps(expected), text=True, check=True, timeout=10)
+            expected["scopes"]["one"]["revision"] += 1
+
+
+@pytest.mark.parametrize("grant", [True, False])
+def test_remote_setup_manual_follows_live_authorized_attachment(grant):
+    from pal.plugins.layout import roster
+
+    plan = roster({"skill": {}, "remote": {}}, management=True, execution=True)
+    assert plan["links"] == [{"consumer": "skill", "provider": "remote", "service": "pal.declared-skills.v1"}]
+    if not grant:
+        plan["links"].clear()
+    read = {"alias": "read_skill", "arguments": {"name": "pal.remote.setup", "include_manual": True}}
+    actions = [read]
+    if grant:
+        for operation in ("detach", "attach", "reload"):
+            actions.extend([{"alias": "manage_plugin", "arguments": {"name": "remote", "operation": operation}}, read])
+    seen = []
+
+    def shadow(builtins):
+        # A stale interpreter wheel must never override the package generation.
+        wheel = builtins.parent.parent / "pal_shell_native"
+        wheel.mkdir()
+        (wheel / "__init__.py").write_text("raise ImportError('unselected interpreter wheel')")
+
+    def declare(directory, _):
+        # Conversely the package may not accidentally shadow the SDK itself.
+        plugin = directory / "plugins/community/remote"
+        plugin.mkdir(parents=True)
+        (plugin / "pal.py").write_text("raise ImportError('shadow SDK')")
+
+    def respond(request):
+        n = len(seen)
+        seen.append(request)
+        if n == len(actions):
+            return _text_reply("end", "Done.")
+        if n in (3, 5):
+            # Change only the installed private copy before attach and reload.
+            manual = root / "plugins/community/remote/pal_shell_native/remote_setup_manual.py"
+            text = manual.read_text().split("\n# fixture edition", 1)[0]
+            manual.write_text(text + f'\n# fixture edition\nPAL_REMOTE_SETUP_MANUAL = "edition-{n} " + PAL_REMOTE_SETUP_MANUAL\n')
+        return _tool_calls_reply(f"step{n}", [(f"call{n}", "call_tool", actions[n])])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "skill", management=True, shell_execution=True, host_plan=plan,
+                                    channel_fixture=declare, package_fixture=shadow):
+                frames = _send_socket_turn(root / "pal.sock", "Read the attached manual.")
+                assert "Done." in "".join(frame.get("text") or "" for frame in frames), frames
+            assert len(seen) == len(actions) + 1
+            assert len({_frozen_prefix(request) for request in seen}) == 1
+            for index, request in enumerate(seen[1:]):
+                message = request["messages"][-1]
+                assert message["role"] == "tool"
+                body = json.dumps(message["content"], ensure_ascii=False)
+                if index % 2:
+                    assert "logical_unload_committed" in body, body[:500]
+                elif not grant or index == 2:
+                    assert "skill_not_found" in body and "Pal Remote Host Setup" not in body, body[:500]
+                else:
+                    assert "Pal Remote Host Setup" in body and "sidecars/remote" in body, body[:500]
+                    if index:
+                        assert f"edition-{index - 1}" in body, body[:500]
+                    if index == 6:
+                        assert "edition-3" not in body
+    finally:
+        server.shutdown()
+        server.server_close()

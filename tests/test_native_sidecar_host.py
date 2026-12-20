@@ -1,0 +1,407 @@
+"""Installed resident, private socket and a real single-plugin Portal process."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+import pytest
+
+from tests.isolated_demo.developer.test_native_active_tools import (
+    _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+)
+from tests.native_service_fixture import installed_services
+from tests.test_native_shell_switch import _frozen_prefix
+
+FIXTURE = Path(__file__).parent / "isolated_demo/developer/sidecar_fixture.py"
+
+
+def test_sidecar_sdk_matches_portal_and_typing_contract():
+    root = Path(__file__).resolve().parents[1]
+    contract = (root / "src/include/pal_native/sidecar.def").read_text()
+    entries = re.findall(r"^PAL_SIDECAR\((\w+), (0x[0-9a-fA-F]+), \d+\)$", contract, re.M)
+    methods = {name: int(code, 16) for name, code in entries}
+    assert len(set(methods.values())) == len(entries) == len(methods) == contract.count("PAL_SIDECAR(")
+    stub = (root / "tests/native_support/contracts/_pal_sidecar.pyi").read_text()
+    assert set(re.findall(r"^(\w+): Final\[int\]$", stub, re.M)) == methods.keys()
+    functions = sorted(re.findall(r"^def (\w+)\(", stub, re.M))
+    if location := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+        prefix = Path(location).absolute()
+        manifest = subprocess.check_output([
+            prefix / "bin/python", "-I", "-B", "-c", """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import _pal_sidecar as api
+print(json.dumps([
+    {name: value for name, value in vars(api).items() if isinstance(value, int)},
+    sorted(name for name, value in vars(api).items() if callable(value) and not name.startswith("_")),
+]))
+""", prefix / "lib/pal-native",
+        ])
+        assert json.loads(manifest) == [methods, functions]
+
+
+def install(root, config, *, source=FIXTURE):
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+    bundle = root / "plugins/community/fixture"
+    bundle.mkdir(parents=True)
+    (bundle / "plugin.toml").write_text('''plugin_id="fixture"
+module_id="fixture"
+version="1.0.0"
+entrypoint="fixture"
+lifecycle_protocol="raii.v1"
+enabled_by_default=true
+requires_ports=[]
+requires_plugins=[]
+''')
+    script = bundle / "sidecar.py"
+    shutil.copyfile(source, script)
+    data = subprocess.check_output(
+        [prefix / "bin/python", "-B", script, "--describe"], cwd=root,
+        env={"PYTHONPATH": str(prefix / "lib/pal-native")},
+    )
+    (bundle / "sidecar.json").write_bytes(data)
+    (root / "config").mkdir(exist_ok=True)
+    (root / "config/native_tool_providers.json").write_text(json.dumps({
+        "protocol": "pal.sidecar.v1", "providers": {"fixture": config}, "management": True,
+    }))
+
+
+def mapped_without_interpreter(pid):
+    proc = Path(f"/proc/{pid}/maps")
+    if proc.exists():
+        images = proc.read_text()
+        assert "libpython" not in images
+        assert "pal_native_python_channel" not in images
+        assert "_pydantic_core." not in images
+
+
+@pytest.mark.parametrize("residency", ["resident", "on_demand"])
+def test_installed_plugin_attaches_with_frozen_surface_and_no_python(residency):
+    seen = []
+    actions = [("echo", {"value": "pid"}), ("echo", {"value": "delivery"}), ("echo", {"value": "verify"}),
+               ("echo", {"value": 42}), ("echo", {"value": "malformed"}), ("echo", {"value": "verify_abort"}),
+               ("manage_plugin", {"name": "fixture", "operation": "reload"}),
+               ("echo", {"value": "pid"}), ("echo", {"value": "crash"})]
+
+    def model(request):
+        index = len(seen)
+        seen.append(request)
+        if index == len(actions):
+            return _text_reply("end", "Done.")
+        name, args = actions[index]
+        return _tool_calls_reply(f"step{index}", [(f"call{index}", "call_tool", {"alias": name, "arguments": args})])
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            def declare(root, _db):
+                install(root, {"residency": residency})
+
+            check = os.environ.get("PAL_USB_MEMCHECK")
+            with installed_services(root, url, channel_fixture=declare,
+                                    memcheck_dir=Path(check) / residency if check else None) as proc:
+                mapped_without_interpreter(proc.pid)
+                frames = _send_socket_turn(root / "pal.sock", "Use the fixture.")
+                assert "Done." in "".join(frame.get("text") or "" for frame in frames), frames
+                mapped_without_interpreter(proc.pid)
+            assert len(seen) == len(actions) + 1
+            assert len({_frozen_prefix(request) for request in seen}) == 1
+            replies = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
+            receipts = [item if isinstance(item, str) else "".join(part["text"] for part in item) for item in replies]
+            assert len(receipts) == len(actions), receipts
+            assert receipts[0].startswith("child="), receipts
+            assert "delivery requested" in receipts[1] and "verify" in receipts[2], receipts
+            assert "value" in receipts[3] and "type" in receipts[3], receipts
+            assert "Verify" in receipts[4] and "private invalid" not in receipts[4], receipts
+            assert "commit,ack,abort" in receipts[5], receipts
+            assert json.loads(receipts[6])["status"] == "ok", receipts
+            assert re.match(r"child=\d+", receipts[7]) and receipts[0] != receipts[7], receipts
+            assert "Verify" in receipts[8], receipts
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("scenario", ["file", "long", "shell", "stale"])
+def test_installed_builtin_services(tmp_path, scenario):
+    seen = []
+    path = tmp_path / "source"
+    path.write_text("before\nsecond\n")
+    target = {"file_path": str(path)}
+    change = ("edit_file", {**target, "edits": [{"old_string": "before", "new_string": "after"}]})
+    if scenario == "file":
+        actions = [change, ("read_file", target), change, ("read_file", target),
+                   ("write_file", {**target, "content": "replaced\n"}), ("read_file", target)]
+    elif scenario == "long":
+        path.write_text("a\n" * 800 + "before\n" + "b\n" * 800)
+        actions = [("read_file", target), change, ("read_file", {**target, "offset": 801, "limit": 1}), change]
+    elif scenario == "stale":
+        actions = [("read_file", target), change, ("read_file", target)]
+    else:
+        actions = [("run_shell", {"cmd": "cat; printf warning >&2", "stdin": "first"}),
+                   ("run_shell", {"cmd": "exit 7"}), ("run_shell", {"cmd": "sleep 2", "timeout_ms": 40}),
+                   ("run_shell", {"cmd": "printf never", "tty": True}),
+                   ("run_shell", {"cmd": "printf never", "sudo": True}),
+                   ("run_shell", {"cmd": "printf never", "target": "other"}),
+                   ("run_shell", {"cmd": "true"})]
+
+    def model(request):
+        index = len(seen)
+        seen.append(request)
+        if scenario == "stale" and index == 1:
+            path.write_text("before\nexternal edit\n")
+        if index >= len(actions):
+            return _text_reply("end", "Done.")
+        name, args = actions[index]
+        return _tool_calls_reply(f"step{index}", [(f"call{index}", name, args)])
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path / "pal", url, execution=True) as proc:
+            mapped_without_interpreter(proc.pid)
+            frames = _send_socket_turn(tmp_path / "pal/pal.sock", "Use the local tools.")
+            assert "Done." in "".join(frame.get("text") or "" for frame in frames), frames
+            mapped_without_interpreter(proc.pid)
+        assert len(seen) == len(actions) + 1
+        replies = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
+        items = [item if isinstance(item, str) else "".join(part["text"] for part in item) for item in replies]
+        assert len(items) == len(actions), items
+        if scenario == "file":
+            assert "not been read" in items[0] and "before" in items[1] and "+after" in items[2], items
+            assert "+replaced" in items[4] and path.read_text() == "replaced\n", items
+        if scenario == "long":
+            assert "snapshot_id" in items[0] and "before" not in items[0]
+            assert "PARTIAL_READ" in items[1] and "before" in items[2] and "+after" in items[3], items[1:]
+        if scenario == "stale":
+            assert "changed since" in items[1] and "external edit" in items[2], items
+            assert path.read_text() == "before\nexternal edit\n"
+        if scenario == "shell":
+            assert "first" in items[0] and "warning" in items[0] and "exit_code: 7" in items[1], items
+            assert "timed out" in items[2] and all("never" not in item for item in items[3:6]), items
+            assert "command exited with code 0" in items[-1], items
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("sandbox,authorize,idle", [
+    ("off", True, False), ("platform", True, False), ("off", False, False),
+    ("off", True, True), ("platform", True, True),
+])
+def test_link_grant_roundtrip_revoke_and_replace(sandbox, authorize, idle):
+    if sandbox == "platform" and not shutil.which("bwrap"):
+        pytest.skip("requires local Linux bwrap")
+    names = ["consumer", "supplier"]
+    seen = []
+    actions = [("probe", {})]
+    if idle:
+        actions += [("end", {}), ("probe", {})]
+    elif authorize:
+        actions += [("manage_plugin", {"name": "supplier", "operation": "detach"}),
+                    ("probe", {}), ("manage_plugin", {"name": "supplier", "operation": "attach"}),
+                    ("probe", {})]
+
+    def declare(root, _db):
+        prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])
+        install(root, {})
+        template = root / "plugins/community/fixture"
+        for name in names:
+            p = template.with_name(name)
+            p.mkdir()
+            (p / "plugin.toml").write_text((template / "plugin.toml").read_text().replace("fixture", name))
+            shutil.copyfile(FIXTURE.with_name("peer_fixture.py"), p / "sidecar.py")
+            (p / "identity").write_text(name)
+            (p / "sidecar.json").write_bytes(subprocess.check_output(
+                [prefix / "bin/python", "-B", p / "sidecar.py", "--describe"],
+                cwd=root, env={"PYTHONPATH": str(prefix / "lib/pal-native")}))
+        shutil.rmtree(template)
+        grants = [{"consumer": "consumer", "provider": "supplier", "service": "echo.v1"}]
+        policies = {name: {"sandbox": sandbox, "residency": "on_demand"} for name in names}
+        if idle:
+            policies["consumer"]["residency"] = "resident"
+            policies["supplier"]["idle_timeout_seconds"] = 1
+        (root / "config/native_tool_providers.json").write_text(json.dumps({
+            "protocol": "pal.sidecar.v1", "management": True,
+            "providers": policies,
+            "links": grants if authorize else [],
+        }))
+
+    def model(request):
+        index = len(seen)
+        seen.append(request)
+        if index >= len(actions):
+            return _text_reply("done", "Done.")
+        if idle and index == 1:
+            return _text_reply("between", "Done.")
+        name, args = actions[index]
+        return _tool_calls_reply(f"step{index}", [(f"call{index}", "call_tool", {"alias": name, "arguments": args})])
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, channel_fixture=declare) as proc:
+                frames = _send_socket_turn(root / "pal.sock", "Exercise the direct service.")
+                assert "Done." in str(frames), frames
+                if idle:
+                    import time
+                    deadline = time.monotonic() + 6
+                    retired = root / "sidecars/supplier/closed"
+                    while not retired.is_file() and time.monotonic() < deadline:
+                        time.sleep(0.04)
+                    assert retired.is_file(), "unused grant kept on-demand plugin resident"
+                    frames = _send_socket_turn(root / "pal.sock", "Use that service again.", "next-turn")
+                    assert "Done." in str(frames), frames
+                mapped_without_interpreter(proc.pid)
+            assert len(seen) == len(actions) + 1
+            text = str([m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"])
+            if idle:
+                assert "no-grant" not in text and len((root / "sidecars/supplier/closed").read_text().splitlines()) == 2
+            else:
+                assert "no-grant" in text, text
+            found = re.findall(r"received=2150656,link=(\d+),pid=(\d+)", text)
+            if authorize:
+                assert len(found) == 2, text
+                assert found[0][0] != found[1][0] and found[0][1] == found[1][1], text
+            else:
+                assert not found, text
+            assert len({_frozen_prefix(request) for request in seen}) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_builtin_manual_sidecar_examples_are_runnable():
+    from pal.skill.builtin_skills import PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL, PAL_PLUGIN_DEVELOPMENT_MANUAL
+
+    location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    if not location:
+        pytest.skip("requires a candidate installation")
+    prefix = Path(location).absolute()
+    plugin = PAL_PLUGIN_DEVELOPMENT_MANUAL.split("## Native tool provider", 1)[1]
+    channel = PAL_CHANNEL_PROVIDER_DEVELOPMENT_MANUAL.split("## Native physical provider", 1)[1]
+
+    def code(manual, language):
+        return manual.split("```" + language + "\n", 1)[1].split("```", 1)[0]
+
+    def describe(path, state):
+        return subprocess.check_output(
+            [prefix / "bin/python", "-B", path, "--describe"], cwd=path.parent,
+            env={"PYTHONPATH": str(prefix / "lib/pal-native"), "PAL_PLUGIN_STATE": str(state)}, timeout=15)
+
+    def install_manual(root, _db):
+        bundle = root / "plugins/community/demo"
+        bundle.mkdir(parents=True)
+        (bundle / "plugin.toml").write_text(code(plugin, "toml"))
+        script = bundle / "sidecar.py"
+        script.write_text(code(plugin, "python"))
+        with tempfile.TemporaryDirectory(dir=root) as temporary:
+            state = Path(temporary)
+            contract = describe(script, state)
+            assert contract == describe(script, state)
+            (bundle / "sidecar.json").write_bytes(contract)
+            host = state / "channel_host.py"
+            host.write_text(code(channel, "python"))
+            assert json.loads(describe(host, state)) == json.loads(code(channel, "json"))
+        (root / "config").mkdir(exist_ok=True)
+        (root / "config/native_tool_providers.json").write_text(code(plugin, "json"))
+
+    rows = []
+    requests = [
+        ("demo_status", {"section": "version"}),
+        ("demo_status", {"section": "incorrect"}),
+        ("demo_status", {"section": "version", "unexpected": True}),
+        ("manage_plugin", {"name": "demo", "operation": "reload"}),
+        ("demo_status", {"section": "version"}),
+    ]
+
+    def model(request):
+        index = len(rows)
+        rows.append(request)
+        if index == len(requests):
+            return _text_reply("manual-done", "Checked.")
+        alias, arguments = requests[index]
+        return _tool_calls_reply(f"manual-{index}", [
+            (f"example-{index}", "call_tool", {"alias": alias, "arguments": arguments}),
+        ])
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, channel_fixture=install_manual) as proc:
+                frames = _send_socket_turn(root / "pal.sock", "Check the manual.")
+                assert "Checked." in str(frames), frames
+                mapped_without_interpreter(proc.pid)
+        assert len(rows) == len(requests) + 1
+        assert len({_frozen_prefix(row) for row in rows}) == 1
+        for index, text in enumerate(("Demo version 1.", "Use section=version.", "unexpected",
+                                      '"logical_unload_committed":true', "Demo version 1.")):
+            msg, = [m for m in rows[index+1]["messages"] if m.get("tool_call_id") == f"example-{index}"]
+            assert text in str(msg["content"]), msg
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_schema_receipts_are_local_to_one_invocation(tmp_path):
+    """Invalid input and a broken validator must never dispatch or lose sibling requests."""
+    source = tmp_path / "schema_probe.py"
+    source.write_text('''from pal.plugins.sidecar import Plugin, Result
+import os
+
+service = Plugin("fixture")
+
+@service.tool(alias="read_demo", canonical="fixture.read_demo", description="Read a marker.",
+              use_when="Testing input", do_not_use_when="Mutating state",
+              input_schema={"type": "object", "properties": {
+                 "row": {"type": "object", "required": ["title"],
+                    "properties": {"title": {"type": "string"}, "broken": {"$ref": "#/$defs/noSuchEntry"}},
+                    "additionalProperties": False}}, "required": ["row"], "additionalProperties": False})
+async def read_demo(args):
+    if args["row"] != {"title": "ok"}:
+        raise ValueError("unvalidated dispatch")
+    return Result("healthy-" + str(os.getpid()), "none")
+
+service.run()
+''')
+    seen = []
+    inputs = [{"title": "ok"}, {}, {"title": 77}, {"title": "ok", "extra": "SECRET-v42"},
+              {"title": "ok", "broken": "SECRET-ref"}, {"title": "ok"}]
+
+    def model(req):
+        n = len(seen)
+        seen.append(req)
+        if n == len(inputs):
+            return _text_reply("schema-end", "Done.")
+        return _tool_calls_reply(f"row-{n}", [(f"probe-{n}", "call_tool", {
+            "alias": "read_demo", "arguments": {"row": inputs[n]},
+        })])
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            def declare(root, _db):
+                install(root, {"residency": "resident"}, source=source)
+
+            with installed_services(root, url, channel_fixture=declare):
+                frames = _send_socket_turn(root / "pal.sock", "Check input failures.")
+                assert "Done." in str(frames), frames
+        assert len(seen) == len(inputs) + 1
+        replies = ["".join(p["text"] for p in msg["content"]) for msg in seen[-1]["messages"] if msg["role"] == "tool"]
+        assert len(replies) == len(inputs)
+        assert replies[0].startswith("healthy-") and replies[0] == replies[-1]
+        for index, field, rule in ((1, "title", "required"), (2, "title", "type string"), (3, "extra", "additionalProperties")):
+            assert f"$.row.{field}" in replies[index] and rule in replies[index]
+            assert "correct_input" in replies[index] and "man_tool" in replies[index]
+        assert "plugin_schema_unavailable" in replies[4] and "not_started" in replies[4]
+        assert "correct_input" not in replies[4] and "reload" in replies[4]
+        assert "SECRET-" not in str(replies)
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -20,6 +20,7 @@ from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt
 from pal.shared import RuntimeStatus
 from pal.shared.background_protocol import BACKGROUND_WORKFLOWS
+from pal.foundation.manager_process import manager_exit
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolSession
 from pal.plugins_builtin.native_service_guard import check_service_root
@@ -244,13 +245,13 @@ def register_owned_native_tools(
     runtime_root: Path,
     set_approval_policy: Callable[[FacetApprovalPolicy], None],
     capture_delivery: _DeliveryReader,
-    *, enabling: bool = False,
+    *, enabling: bool = False, role_reads_fd: int | None = None,
 ) -> FacetToolSession:
     """Called only for the installed first-party declaration selected by bootstrap."""
     check_service_root(runtime_root, "bunshin", enabling=enabling)
     owner = BunshinManagerProvider(
         runtime_root, runtime_db_path=runtime_root / "pal.sqlite3",
-        native_model_service=True, exclusive_attachment=True,
+        native_model_service=True, exclusive_attachment=True, role_reads_fd=role_reads_fd,
     )
     owner.attach_manager()
     try:
@@ -270,5 +271,6 @@ def register_owned_native_tools(
             finally:
                 events.close()
 
-    return FacetToolSession(close=close, search_records=session.search_records, events=events.port,
+    return FacetToolSession(close=close, search_records=session.search_records, events=events.port, manager_pid=owner.process.pid if owner.process is not None else None,
+                       manager_exit=manager_exit(owner.process),
                             deadline_port=(BACKGROUND_WORKFLOWS, _SchedulePort(owner)))

@@ -957,10 +957,13 @@ class TestResidentProvisioning(unittest.TestCase):
                 self.assertIsNone(data.resident_tools)
                 WizardService().initialize_new_resident(root, tools=data.resident_tools)
                 manifest = root / "config/native_tool_providers.json"
-                modules = json.loads(manifest.read_text())["modules"]
-                self.assertIn("pal.execution.native_tools", modules)
-                self.assertIn("pal.plugins_builtin.memory.native_mutations", modules)
-                self.assertEqual(len(modules), len(set(modules)))
+                plan = json.loads(manifest.read_text())
+                self.assertEqual(plan["protocol"], "pal.sidecar.v1")
+                self.assertNotIn("modules", plan)
+                for group in ("execution", "memory", "memory_writes", "management"):
+                    self.assertIs(plan[group], True)
+                self.assertIn("bunshin", plan["providers"])
+                self.assertIn({"consumer": "skill", "provider": "mcp", "service": "pal.declared-skills.v1"}, plan["links"])
                 _, second = prompts.run_interactive_wizard(runtime_root=root)
                 self.assertIsNone(second.resident_tools)
 

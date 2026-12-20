@@ -195,3 +195,28 @@ def test_native_tlc_suites_do_not_share_java_extraction_paths(tmp_path):
         assert scratch.is_dir()
         assert shlex.split(child["JAVA_TOOL_OPTIONS"]) == ["-ea", f"-Djava.io.tmpdir={scratch.resolve()}"]
     assert original == {"JAVA_TOOL_OPTIONS": "-ea"}
+
+
+def test_native_tlc_overlapping_coverage_cannot_hide_an_empty_suite(tmp_path):
+    from scripts.run_native_tlc import FILE_EMITTERS, coverage
+
+    spec = tmp_path / "spec"
+    spec.mkdir()
+    (spec / "Reset.cfg").touch()
+    (spec / "FileCommit.cfg").touch()
+    for suite in FILE_EMITTERS:
+        (tmp_path / f"file-{suite}.log").touch()
+    (tmp_path / "file-commit.log").write_text("FileCommit verified\n")
+    nested = tmp_path / "resident_journal/reset_commit"
+    nested.mkdir(parents=True)
+    report = json.dumps({"kind": "safety", "passed": True, "exit_code": 0, "config": "Reset.cfg"})
+    (nested / "report.json").write_text(report)
+    required = ("file-commit", "resident_journal", "reset_commit")
+    with pytest.raises(ValueError, match="No native model verdicts for .*reset_commit"):
+        coverage(spec, tmp_path, required=required)
+    standalone = tmp_path / "reset_commit"
+    standalone.mkdir()
+    (standalone / "report.json").write_text(report)
+    assert coverage(spec, tmp_path, required=required)["reports"]["safety"] == 2
+    with pytest.raises(ValueError, match="No native model verdicts for .*file-cancel"):
+        coverage(spec, tmp_path, required=(*required, "file-cancel"))

@@ -1,5 +1,5 @@
 """Project one Manager snapshot onto an installed native plugin generation."""
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 import time
 from pathlib import Path
@@ -10,6 +10,7 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from pal.skill.native_publication import publish_declarations
+from pal.foundation.manager_process import manager_exit
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.contracts import CapabilityCall, CapabilityResult
 from pal.execution.native_tool_facet import (
@@ -189,11 +190,29 @@ def _handler(record: CompiledToolRecord, generation: ToolRegistryGeneration,
     return invoke
 
 
+def _with_reader(handler, reader, fields):
+    async def resolve(args, ctx):
+        converted = dict(args)
+        for field, representation in fields.items():
+            value = args.get(field)
+            if not isinstance(value, dict) or set(value) != {"artifact_id"}:
+                continue
+            try:
+                converted[field] = await reader(value["artifact_id"], representation, ctx["turn_id"])
+            except (ValueError, RuntimeError, LookupError, OSError):
+                return FacetToolOutcome(False, "Artifact unavailable. Use search_artifacts to locate a current artifact before retrying.",
+                                        receipt=FacetReceipt("rejected", EffectOutcome.NOT_STARTED, RetryDirective.CORRECT_INPUT),
+                                        model_metadata={"recovery": "Check the current attachment with search_artifacts."})
+        return handler(converted, ctx)
+    return resolve
+
+
 PAL_TOOL_FACET_API = 2
 
 
 def register_service_native_tools(register: FacetRegister, runtime_root: Path,
-                                  set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False) -> FacetToolSession:
+                                  set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False,
+                                  reader: Callable[[str, str, str], Awaitable[str]] | None = None) -> FacetToolSession:
     check_service_root(runtime_root, "mcp", enabling=enabling)
     provider = _ResidentMcp(runtime_root, core_context=None)
     provider._cleanup_stale_endpoint()
@@ -257,7 +276,10 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
             action = record.binding.callable
             if isinstance(action, McpToolCall) and action.inputs.fields:
                 consumers[alias] = bind
-            register(facet_descriptor(record, generation), _handler(record, generation))
+            handler = _handler(record, generation)
+            if reader and isinstance(action, McpToolCall) and action.inputs.fields:
+                handler = _with_reader(handler, reader, action.inputs.fields)
+            register(facet_descriptor(record, generation), handler)
             search[alias] = generation.search_records[alias]
         return FacetToolSession(search_records=search, artifact_consumers=consumers,
                                 publication=publish_declarations(projection.skills),
@@ -266,7 +288,8 @@ def register_service_native_tools(register: FacetRegister, runtime_root: Path,
     try:
         provider.start_attachment()
         dynamic = project(register)
-        return replace(dynamic, close=close, search_records={**static.search_records, **dynamic.search_records})
+        return replace(dynamic, close=close, manager_pid=provider.process.pid if provider.process is not None else None,
+                       manager_exit=manager_exit(provider.process), search_records={**static.search_records, **dynamic.search_records})
     except BaseException:
         close()
         raise

@@ -1,0 +1,860 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "mcp",
+  "tools": [
+    {
+      "mode": "indirect",
+      "domain": "mcp",
+      "module_id": "mcp",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "mcp",
+        "state",
+        "states",
+        "hub",
+        "manager",
+        "projection",
+        "count",
+        "get",
+        "health",
+        "process",
+        "server",
+        "show",
+        "status",
+        "tools"
+      ],
+      "summary": "Inspect MCP manager process health, server counts and tool projection state.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "inspect_mcp_state",
+      "canonical": "intro_module_mcp_show",
+      "description": "Purpose: Inspect MCP manager process health, server counts and tool projection state.\nUse when: Diagnosing MCP system health — manager process, projection, server count.\nDo not use when: Listing servers (use list_mcp_servers). Checking one server (use read_mcp_server).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyToolInput",
+        "type": "object"
+      },
+      "use_when": "Diagnosing MCP system health — manager process, projection, server count.",
+      "do_not_use_when": "Listing servers (use list_mcp_servers). Checking one server (use read_mcp_server).",
+      "search_contract": {
+        "use_when": "Diagnosing MCP system health — manager process, projection, server count.",
+        "do_not_use_when": "Listing servers (use list_mcp_servers). Checking one server (use read_mcp_server).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "mcp",
+      "module_id": "mcp",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "mcp",
+        "server",
+        "servers"
+      ],
+      "summary": "List configured MCP servers.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "list_mcp_servers",
+      "canonical": "intro_mcp_server_list",
+      "description": "Purpose: List configured MCP servers.\nUse when: Discovering which MCP servers are configured and their attach status. An empty list means no servers are currently discovered. After adding or correcting server configuration, use rescan_mcp_servers.\nDo not use when: Checking manager health (use inspect_mcp_state). Reading one server's details (use read_mcp_server).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyToolInput",
+        "type": "object"
+      },
+      "use_when": "Discovering which MCP servers are configured and their attach status. An empty list means no servers are currently discovered. After adding or correcting server configuration, use rescan_mcp_servers.",
+      "do_not_use_when": "Checking manager health (use inspect_mcp_state). Reading one server's details (use read_mcp_server).",
+      "search_contract": {
+        "use_when": "Discovering which MCP servers are configured and their attach status. An empty list means no servers are currently discovered. After adding or correcting server configuration, use rescan_mcp_servers.",
+        "do_not_use_when": "Checking manager health (use inspect_mcp_state). Reading one server's details (use read_mcp_server).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "mcp",
+      "module_id": "mcp",
+      "namespace": "operation",
+      "family": "server",
+      "tags": [
+        "server",
+        "mcp",
+        "servers",
+        "attach",
+        "connect",
+        "detach",
+        "disconnect"
+      ],
+      "summary": "Attach or detach one configured MCP server and refresh its published tools.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "manage_mcp_server",
+      "canonical": "op_mcp_server_manage",
+      "description": "Purpose: Attach or detach one configured MCP server and refresh its published tools.\nUse when: Use operation=attach to connect one server, or operation=detach to disconnect it. This controls the current connection without changing configured enabled state; rescan can reconnect enabled servers. After correcting a quarantined server and reconciling prior writes, attach explicitly; rescan does not retry quarantined servers.\nDo not use when: Controlling the whole MCP plugin (use manage_plugin). Discovering changed configuration (use rescan_mcp_servers). Attach preserves an already attached server; it is not a forced restart.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Exact MCP server name returned by list_mcp_servers.",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          },
+          "operation": {
+            "description": "Control the current server connection; does not persistently change configured enabled state.",
+            "enum": [
+              "attach",
+              "detach"
+            ],
+            "title": "Operation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "operation"
+        ],
+        "title": "McpPluginMcpManagerPluginProviderManageServerInput",
+        "type": "object"
+      },
+      "use_when": "Use operation=attach to connect one server, or operation=detach to disconnect it. This controls the current connection without changing configured enabled state; rescan can reconnect enabled servers. After correcting a quarantined server and reconciling prior writes, attach explicitly; rescan does not retry quarantined servers.",
+      "do_not_use_when": "Controlling the whole MCP plugin (use manage_plugin). Discovering changed configuration (use rescan_mcp_servers). Attach preserves an already attached server; it is not a forced restart.",
+      "search_contract": {
+        "use_when": "Use operation=attach to connect one server, or operation=detach to disconnect it. This controls the current connection without changing configured enabled state; rescan can reconnect enabled servers. After correcting a quarantined server and reconciling prior writes, attach explicitly; rescan does not retry quarantined servers.",
+        "do_not_use_when": "Controlling the whole MCP plugin (use manage_plugin). Discovering changed configuration (use rescan_mcp_servers). Attach preserves an already attached server; it is not a forced restart.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Exact MCP server name returned by list_mcp_servers.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "operation": {
+              "description": "Control the current server connection; does not persistently change configured enabled state.",
+              "enum": [
+                "attach",
+                "detach"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "operation"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "mcp",
+      "module_id": "mcp",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "mcp",
+        "server",
+        "servers",
+        "capabilities",
+        "connection",
+        "discovery",
+        "error",
+        "health",
+        "info",
+        "inspect",
+        "metadata",
+        "prompts",
+        "quarantine",
+        "quarantined",
+        "show",
+        "status",
+        "tools"
+      ],
+      "summary": "Inspect one MCP server's observed connection, configuration, quarantine/errors and tool/prompt discovery snapshot.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_mcp_server",
+      "canonical": "intro_mcp_server_read",
+      "description": "Purpose: Inspect one MCP server's observed connection, configuration, quarantine/errors and tool/prompt discovery snapshot.\nUse when: Diagnosing one configured server or inspecting its discovered tools and prompts. Reads observed state without starting the manager or probing a new connection.\nDo not use when: Listing all servers (use list_mcp_servers). Manager health (use inspect_mcp_state).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "MCP server name returned by list_mcp_servers.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpPluginMcpManagerPluginProviderReadInput",
+        "type": "object"
+      },
+      "use_when": "Diagnosing one configured server or inspecting its discovered tools and prompts. Reads observed state without starting the manager or probing a new connection.",
+      "do_not_use_when": "Listing all servers (use list_mcp_servers). Manager health (use inspect_mcp_state).",
+      "search_contract": {
+        "use_when": "Diagnosing one configured server or inspecting its discovered tools and prompts. Reads observed state without starting the manager or probing a new connection.",
+        "do_not_use_when": "Listing all servers (use list_mcp_servers). Manager health (use inspect_mcp_state).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "MCP server name returned by list_mcp_servers.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "mcp",
+      "module_id": "mcp",
+      "namespace": "operation",
+      "family": "management",
+      "tags": [
+        "management",
+        "mcp",
+        "server",
+        "servers",
+        "discover",
+        "refresh",
+        "scan"
+      ],
+      "summary": "Rescan MCP server configs and refresh the tool projection.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "rescan_mcp_servers",
+      "canonical": "op_mcp_mgmt_rescan",
+      "description": "Purpose: Rescan MCP server configs and refresh the tool projection.\nUse when: After adding or modifying MCP server configuration files.\nDo not use when: Restarting the manager (use manage_plugin operation=reload with name='mcp'). Attaching one server (use manage_mcp_server operation=attach).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyToolInput",
+        "type": "object"
+      },
+      "use_when": "After adding or modifying MCP server configuration files.",
+      "do_not_use_when": "Restarting the manager (use manage_plugin operation=reload with name='mcp'). Attaching one server (use manage_mcp_server operation=attach).",
+      "search_contract": {
+        "use_when": "After adding or modifying MCP server configuration files.",
+        "do_not_use_when": "Restarting the manager (use manage_plugin operation=reload with name='mcp'). Attaching one server (use manage_mcp_server operation=attach).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    }
+  ],
+  "provides": [
+    "pal.declared-skills.v1"
+  ],
+  "consumes": [
+    "artifact.read.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "inspect_mcp_state",
+        "inspect_mcp_state",
+        "mcp",
+        [
+          "inspect",
+          "mcp",
+          "state"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "hub",
+          "manager",
+          "projection",
+          "state",
+          "states"
+        ],
+        [
+          "count",
+          "get",
+          "health",
+          "hub",
+          "manager",
+          "process",
+          "projection",
+          "server",
+          "show",
+          "state",
+          "states",
+          "status",
+          "tools"
+        ],
+        [],
+        [
+          "counts",
+          "health",
+          "inspect",
+          "manager",
+          "mcp",
+          "process",
+          "projection",
+          "server",
+          "state",
+          "tool"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "count",
+          "get",
+          "health",
+          "inspect",
+          "manager",
+          "mcp",
+          "process",
+          "projection",
+          "server",
+          "show",
+          "state",
+          "status",
+          "tool"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "list_mcp_servers",
+        "list_mcp_servers",
+        "mcp",
+        [
+          "list",
+          "mcp",
+          "servers"
+        ],
+        [
+          "list"
+        ],
+        [
+          "server",
+          "servers"
+        ],
+        [
+          "server",
+          "servers"
+        ],
+        [],
+        [
+          "configured",
+          "list",
+          "mcp",
+          "servers"
+        ],
+        [
+          "list"
+        ],
+        [
+          "configured",
+          "list",
+          "mcp",
+          "server"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "manage_mcp_server",
+        "manage_mcp_server",
+        "mcp",
+        [
+          "manage",
+          "mcp",
+          "server"
+        ],
+        [
+          "manage"
+        ],
+        [
+          "server",
+          "servers"
+        ],
+        [
+          "attach",
+          "connect",
+          "detach",
+          "disconnect",
+          "server",
+          "servers"
+        ],
+        [],
+        [
+          "attach",
+          "configured",
+          "detach",
+          "mcp",
+          "published",
+          "refresh",
+          "server",
+          "tools"
+        ],
+        [
+          "attach"
+        ],
+        [
+          "attach",
+          "configured",
+          "connect",
+          "detach",
+          "disconnect",
+          "mcp",
+          "published",
+          "refresh",
+          "server",
+          "tool"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_mcp_server",
+        "read_mcp_server",
+        "mcp",
+        [
+          "mcp",
+          "read",
+          "server"
+        ],
+        [
+          "read"
+        ],
+        [
+          "server",
+          "servers"
+        ],
+        [
+          "capabilities",
+          "connection",
+          "discovery",
+          "error",
+          "health",
+          "info",
+          "inspect",
+          "metadata",
+          "prompts",
+          "quarantine",
+          "quarantined",
+          "server",
+          "servers",
+          "show",
+          "status",
+          "tools"
+        ],
+        [],
+        [
+          "configuration",
+          "connection",
+          "discovery",
+          "errors",
+          "inspect",
+          "mcp",
+          "observed",
+          "prompt",
+          "quarantine",
+          "s",
+          "server",
+          "snapshot",
+          "tool"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "capability",
+          "configuration",
+          "connection",
+          "discovery",
+          "error",
+          "health",
+          "info",
+          "inspect",
+          "mcp",
+          "metadata",
+          "observed",
+          "prompt",
+          "quarantine",
+          "quarantined",
+          "s",
+          "server",
+          "show",
+          "snapshot",
+          "status",
+          "tool"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "rescan_mcp_servers",
+        "rescan_mcp_servers",
+        "mcp",
+        [
+          "mcp",
+          "rescan",
+          "servers"
+        ],
+        [
+          "rescan"
+        ],
+        [
+          "server",
+          "servers"
+        ],
+        [
+          "discover",
+          "refresh",
+          "scan",
+          "server",
+          "servers"
+        ],
+        [],
+        [
+          "configs",
+          "mcp",
+          "projection",
+          "refresh",
+          "rescan",
+          "server",
+          "tool"
+        ],
+        [
+          "rescan"
+        ],
+        [
+          "config",
+          "discover",
+          "mcp",
+          "projection",
+          "refresh",
+          "rescan",
+          "scan",
+          "server",
+          "tool"
+        ],
+        [],
+        [],
+        []
+      ]
+    ]
+  ],
+  "continuous": true,
+  "projection": true
+}

@@ -27,7 +27,7 @@ package-dir = { pal_provider_telegram = "." }
 include-package-data = false
 
 [tool.setuptools.package-data]
-pal_provider_telegram = ["provider.toml", "README.md", "LICENSE"]
+pal_provider_telegram = ["provider.toml", "sidecar.json", "README.md", "LICENSE"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["*.pyc", "*.pyo", "__pycache__/*"]

@@ -22,6 +22,7 @@
 #include "../history/revision_archive.hpp"
 #include "plugin_inventory_work.hpp"
 #include "installed_language_plan.hpp"
+#include "plugin_hub.hpp"
 #include "cache_reminder_owner.hpp"
 #include <filesystem>
 #include <set>
@@ -279,7 +280,9 @@ class CommonTextService final : public LoopService {
         void attached(plugin_rescan::batch::Step step, ToolPluginReceipt receipt) const {
             auto joined = owner->scan_attempt_->settled(
                 std::move(step), receipt.ok && receipt.attached,
-                "Plugin attachment failed; inspect the plugin lifecycle.");
+                receipt.diagnostic.empty()
+                    ? "Plugin attachment failed. Inspect the plugin lifecycle."
+                    : std::move(receipt.diagnostic));
             owner->advance_scan(std::move(joined));
         }
         std::optional<plugin_observation::Snapshot> plugins() const {
@@ -414,7 +417,7 @@ class CommonTextService final : public LoopService {
             bool attached = bool(source);
             int rc = channel->change_events(std::move(source));
             if (!rc)
-                owner->bunshin_declared_ = attached;
+                owner->plugins_.task_published(attached);
             return rc;
         }
     };
@@ -467,10 +470,7 @@ class CommonTextService final : public LoopService {
     bool attached_ = false;
     std::unique_ptr<DialogueTextSink> retired_sink_;
     bool review_active_ = false;
-    bool bunshin_declared_ = false;
-    bool bunshin_installed_ = false;
-    ToolServiceProviders tool_services_;
-    std::vector<std::string> default_disabled_tool_plugins_;
+    PluginHub plugins_;
     std::unique_ptr<swap_work::Background> swap_background_;
     std::unique_ptr<swap_work::GenerationBackground> generation_background_;
     std::function<View()> resident_view_;
@@ -2138,7 +2138,6 @@ class CommonTextService final : public LoopService {
         const bool installed = installed_.has_value();
         std::optional<RuntimeRootLease> admitted;
         std::optional<InstalledOwnerRoster> owners;
-        std::optional<bool> dreaming_enabled;
         if (installed) {
             std::error_code ec;
             auto canonical = std::filesystem::canonical(root_, ec);
@@ -2190,58 +2189,7 @@ class CommonTextService final : public LoopService {
             }
             auto ready = std::get<InstalledLanguageReady>(std::move(plan));
             owners.emplace(std::move(ready.owners));
-            // Exact installed first-party producer declaration, not a claim of
-            // a live Manager. The read-only RPC independently proves its ABI.
-            for (auto const& row : owners->declarations.rows) {
-                auto const& m = row.manifest;
-                if (!m.enabled_default)
-                    default_disabled_tool_plugins_.push_back(m.id);
-                // Declaration eligibility only. The language host independently requires
-                // an explicit local binding before importing a community observer.
-                if (m.source == config::plugins::Source::third_party && !row.removal_pending &&
-                    m.id == m.module && !m.native_memory && m.channel_types.empty() &&
-                    (m.requires_ports.empty() ||
-                     (m.requires_ports == std::vector<std::string>{"emotion:emotion"} &&
-                      std::ranges::find(m.requires_plugins, "emotion") !=
-                          m.requires_plugins.end()))) {
-                    tool_services_.candidates.push_back(
-                        {m.id, m.version, row.enabled, m.requires_plugins, false, true});
-                    continue;
-                }
-                if (!row.removal_pending && m.source == config::plugins::Source::first_party &&
-                    m.id == "bunshin" && m.module == "bunshin" && m.version == "0.1.0" &&
-                    m.requires_plugins.empty() &&
-                    m.requires_ports == std::vector<std::string>{"core:control"} &&
-                    m.channel_types.empty() && !m.native_memory) {
-                    bunshin_installed_ = true;
-                    bunshin_declared_ = row.enabled;
-                    tool_services_.candidates.push_back({m.id, m.version, row.enabled, {}, true});
-                    continue;
-                }
-                if (!row.removal_pending && m.source == config::plugins::Source::first_party &&
-                    m.id == "dreaming" && m.module == "memory.dreaming" && m.version == "1.0.0" &&
-                    m.requires_plugins == std::vector<std::string>{"sqlite_vec_l3"} &&
-                    m.requires_ports ==
-                        std::vector<std::string>{"core:control", "memory:memory", "llm:llm",
-                                                 "l3.sqlite_vec_l3:provider:sqlite_vec_l3"} &&
-                    m.channel_types.empty() && !m.native_memory) {
-                    dreaming_enabled = row.enabled;
-                    continue;
-                }
-                if (m.id == "dreaming" || row.removal_pending ||
-                    m.source != config::plugins::Source::first_party || m.id != m.module ||
-                    (!m.requires_ports.empty() &&
-                     m.requires_ports != std::vector<std::string>{"core:control"}) ||
-                    !m.channel_types.empty() || m.native_memory)
-                    continue;
-                tool_services_.candidates.push_back(
-                    {m.id, m.version, row.enabled, m.requires_plugins, !m.requires_ports.empty()});
-            }
-            // The roster already validated cycles and produced a dependency-first order.
-            auto const& order = owners->declarations.dependency_order;
-            std::ranges::sort(tool_services_.candidates, {}, [&](auto const& c) {
-                return std::ranges::find(order, c.id) - order.begin();
-            });
+            plugins_.discover(owners->declarations);
             if (ready.language) {
                 language_.emplace(std::move(*ready.language));
                 external_factory_.kinds = std::move(language_->kinds);
@@ -2532,18 +2480,15 @@ class CommonTextService final : public LoopService {
                 };
                 tool_options.preference_database =
                     (std::filesystem::path(root_) / "pal.sqlite3").string();
-                tool_options.default_disabled_tool_plugins =
-                    std::move(default_disabled_tool_plugins_);
                 // Memory dependencies are proven by the committed mount, outside the
                 // tool dependency graph. Never manufacture a sqlite_vec_l3 tool owner.
-                if (dreaming_enabled && review_bound() &&
+                if (plugins_.has_dreaming() && review_bound() &&
                     review_selection_->provider == "sqlite_vec_l3") {
                     auto registration = language_->review(review_selection_->provider);
                     if (registration && registration->plugin == "sqlite_vec_l3" &&
                         registration->module == "pal.plugins.l3.native_review_facade" &&
                         registration->version == "0.1.1" && registration->index_refresh) {
-                        tool_services_.candidates.push_back(
-                            {"dreaming", "1.0.0", *dreaming_enabled, {}, true});
+                        plugins_.bind_dreaming();
                         tool_options.control_reviews.emplace(
                             "dreaming",
                             ControlReviewBinding{
@@ -2616,24 +2561,8 @@ class CommonTextService final : public LoopService {
                             });
                     }
                 }
-                std::set<std::string> available;
-                for (auto& candidate : tool_services_.candidates) {
-                    tool_options.installed_tool_plugins.push_back(candidate.id);
-                    if (candidate.community_observer)
-                        tool_options.community_observers.emplace(candidate.id, candidate.version);
-                    if (!candidate.enabled)
-                        tool_options.disabled_tool_plugins.push_back(candidate.id);
-                    tool_options.tool_dependencies.emplace(candidate.id, candidate.dependencies);
-                    // The adapter gets mount permission only. Keep the actual setting
-                    // separate so a suspended dependent can be restored automatically.
-                    candidate.enabled =
-                        candidate.enabled &&
-                        std::ranges::all_of(candidate.dependencies,
-                                            [&](auto const& id) { return available.contains(id); });
-                    if (candidate.enabled)
-                        available.insert(candidate.id);
-                }
-                if (bunshin_installed_) {
+                auto mount = plugins_.prepare(tool_options);
+                if (!mount.owned_provider.empty()) {
                     struct EventSink final : TaskEventSink {
                         lease::access::shared_access<ServicePort const> app;
                         lease::access::shared_access<LocalResidentTextChannel const> channel;
@@ -2643,7 +2572,7 @@ class CommonTextService final : public LoopService {
                             return app->change(channel, std::move(source));
                         }
                     };
-                    tool_options.task_events.plugin = "bunshin";
+                    tool_options.task_events.plugin = plugins_.task_owner();
                     tool_options.task_events.sink.reset(new (std::nothrow)
                                                             EventSink(callback_, target));
                     if (!tool_options.task_events.sink) {
@@ -2651,10 +2580,7 @@ class CommonTextService final : public LoopService {
                         return false;
                     }
                 }
-                auto scope = ports->create_tool_facet(
-                    root_, ToolFacetMount{
-                               bunshin_installed_ ? "pal.plugins_builtin.bunshin.native_tools" : "",
-                               std::move(tool_services_)});
+                auto scope = ports->create_tool_facet(root_, std::move(mount));
                 if (!scope.facet || !scope.retirement) {
                     report({{"event", "error"}, {"stage", "native_tool_facet_open"}});
                     return false;
@@ -2874,7 +2800,7 @@ class CommonTextService final : public LoopService {
         // Native channel factories can operate without a language image.
         auto* observation_ports =
             (language_ && language_->ports) ? language_->ports.get() : tool_language_ports_.get();
-        if (observe_language && observation_ports) {
+        if (observe_language && observation_ports && observation_ports->observes()) {
             observation_id_ =
                 effects_.subscribe_core_events(observation_ports->observation_port(root_));
             if (!observation_id_) {
@@ -3072,6 +2998,7 @@ class CommonTextService final : public LoopService {
                     {{"event", "error"}, {"stage", "native_event_source_start"}, {"system", rc}});
                 return false;
             }
+            plugins_.task_published(true);
         }
         if (service_requested_ && !arm_service(1))
             return false;
@@ -3102,9 +3029,8 @@ class CommonTextService final : public LoopService {
             review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
         if (review_provider_ && !provider)
             return Enqueue::full;
-        auto source = provider && bunshin_declared_ && language_
-                          ? language_->ports->create_bunshin_review_source(root_)
-                          : nullptr;
+        auto source =
+            provider && language_ ? plugins_.review_source(*language_->ports, root_) : nullptr;
         review_active_ = true;
         auto accepted = run_authorized_commit(
             *configuration_loop_, root_, std::move(batch), std::move(provider), std::move(source),
@@ -3131,9 +3057,9 @@ class CommonTextService final : public LoopService {
         if (!request.stage && review_provider_ && !provider)
             return Enqueue::full;
         auto source =
-            provider && bunshin_declared_ && language_ && request.action &&
+            provider && language_ && request.action &&
                     (request.action->decision == "submit" || request.action->decision == "retry")
-                ? language_->ports->create_bunshin_review_source(root_)
+                ? plugins_.review_source(*language_->ports, root_)
                 : nullptr;
         review_active_ = true;
         auto accepted = run_memory_review(

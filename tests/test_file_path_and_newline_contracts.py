@@ -6,7 +6,7 @@ import re
 import pytest
 
 from pal.shared.tool_protocol import EffectOutcome
-from tests.test_tool_failure_affordances import invoke, metadata, read, runtime
+from tests.test_tool_failure_affordances import failure_text, invoke, metadata, read, runtime
 
 
 @pytest.mark.parametrize("kind", ["file", "directory", "dangling", "self", "root"])
@@ -109,7 +109,7 @@ def test_crlf_match_failure_explains_the_required_json_line_endings(runtime, tmp
 
     assert not result.ok
     assert metadata(result)["error_code"] == "NOT_FOUND_MATCH"
-    assert "encode CRLF as \\r\\n" in metadata(result)["recovery"]
+    assert "encode CRLF as \\r\\n" in failure_text(result)
     assert path.read_bytes() == b"alpha\r\nbeta\r\n"
 
 

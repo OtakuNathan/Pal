@@ -11,6 +11,8 @@ from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.emotion.runtime import EmotionRegistry, broadcast_provider
 from pal.execution.capability_compiler import compile_provider_subtree
 from pal.execution.tool_registry import compile_registry_generation
+from pal.execution.native_tools import NATIVE_EXECUTION_ALIASES, _NativeExecutionProvider
+from pal.plugins_builtin.provider_surface import direct_surface
 from pal.plugins_builtin.native_tool_support import facet_descriptor
 from pal.proactive import ProactiveManager, ProactiveIntrospectionProvider
 from pal.web_fetch.capabilities import WebFetchIntrospectionProvider
@@ -52,8 +54,10 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     base = Path(__file__).resolve().parents[1] / "python/pal/plugins_builtin"
-    for name, rows in surfaces():
-        target = base / name / "native_direct.json"
+    aliases = tuple(name for name in NATIVE_EXECUTION_ALIASES if name != "inspect_execution_state")
+    local = direct_surface(_NativeExecutionProvider(runtime=_Declarations()), aliases)
+    for name, rows in (*surfaces(), ("execution", local)):
+        target = (base.parent if name == "execution" else base) / name / "native_direct.json"
         text = json.dumps(rows, indent=2, ensure_ascii=False) + "\n"
         if args.check:
             if not target.is_file() or target.read_text(encoding="utf-8") != text:

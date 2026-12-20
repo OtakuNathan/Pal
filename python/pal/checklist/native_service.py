@@ -9,11 +9,14 @@ from pal.foundation.native_contracts import bind_native_factory
 from pal.checklist.service import ChecklistService, ChecklistSnapshot, CheckOutcome
 
 
-class ChecklistBinding(Protocol):
+class CursorBinding(Protocol):
     def replace(self, plan: tuple[tuple[str, str], ...]) -> tuple[int, int, Any]: ...
     def mark(self, step: str) -> tuple[int, int, Any]: ...
     def show(self) -> tuple[int, int, Any]: ...
     def clear(self) -> tuple[int, int, Any]: ...
+
+
+class ChecklistBinding(CursorBinding, Protocol):
     def prepare(self, value: tuple[str, str, bytes]) -> tuple[int, int, Any]: ...
     def install(self, prepared: object) -> tuple[int, int, Any]: ...
 
@@ -32,12 +35,11 @@ def _bind_checklist_factory(module: object) -> ChecklistFactory:
                                (1,), "native resident checklist owner unavailable")
 
 
-class NativeChecklistService(ChecklistService):
-    """The sole mutable plan lives in the native owner, never in Python."""
+class NativeChecklistCursor(ChecklistService):
+    """Generation-local plan. The tool image exports no restore capability."""
 
-    def __init__(self, module: object, *, _factory: ChecklistFactory | None = None) -> None:
-        factory = _bind_checklist_factory(module) if _factory is None else _factory
-        self._owner = factory(1)
+    def __init__(self, owner: CursorBinding) -> None:
+        self._owner = owner
 
     @staticmethod
     def _value(receipt: tuple[int, int, Any], plan: tuple[tuple[str, str], ...] = ()) -> Any:
@@ -92,6 +94,16 @@ class NativeChecklistService(ChecklistService):
 
     def clear(self) -> bool:
         return bool(self._value(self._owner.clear()))
+
+
+class NativeChecklistService(NativeChecklistCursor):
+    """The sole mutable plan lives in the native owner, never in Python."""
+
+    _owner: ChecklistBinding
+
+    def __init__(self, module: object, *, _factory: ChecklistFactory | None = None) -> None:
+        factory = _bind_checklist_factory(module) if _factory is None else _factory
+        self._owner = factory(1)
 
     def prepare_restore_state(self, payload: Mapping[str, Any]) -> Any:
         # The legacy state port already supplies a detached map. Pack the

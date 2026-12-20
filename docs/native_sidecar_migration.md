@@ -1,0 +1,318 @@
+# Resident without embedded Python
+
+## Cutover gates
+
+The installed tool path uses an FF/libuv Plugin Hub in the native process.
+The previous physical language image remains an explicit comparison fixture.
+Checking the executable's ELF dependencies alone misses a runtime load. Inspect
+resident mappings during a full installed run including Telegram, the enhanced
+Shell, memory and Bunshin. Inspect child memory separately.
+
+The first installed gate covers both residency modes, tool settlement,
+reload, invalid arguments, child failure, native Checklist, management,
+native file mutation and local subprocesses. An authorized read becomes
+editable only at the publication receipt. Its visible source excludes omitted
+lines. Failed edits retain the external writer's changes. Check these paths
+with tests/test_native_sidecar_host.py using PAL_NATIVE_RELEASE_TEST_PREFIX.
+Use PAL_USB_MEMCHECK to capture unsuppressed per-residency reports.
+
+Keep the previous executable, interpreter, plugin versions and runtime snapshot
+together. Give the new wheel and private native bundle a different prefix.
+The cutover test takes `PAL_NATIVE_PREVIOUS_TEST_PREFIX` and
+`PAL_NATIVE_RELEASE_TEST_PREFIX`. It runs the previous installation, migrates a
+stopped fixture, runs the candidate, changes a Skill, restores a third root,
+then verifies the Skill and conversation using the previous binaries.
+
+### Reproduce the installed checks on Linux
+
+Start at the repository root in the test environment. Select an isolated
+candidate, a separately installed predecessor and the extracted `host/`
+directory of the matching Shell package. The companion source directory
+contains the Android, voice, desktop-avatar and OLED repositories. The
+browser fixture needs an offline Playwright CLI and Chromium installation.
+Use the frozen checkout at `27874658` for catalogue comparisons. Use fresh
+directories for any Memcheck evidence.
+
+For release testing, set `SHELL_ARCHIVE` to the original Shell package and
+`COMPANION_ARCHIVES` to a directory containing exactly the Android Browser,
+OLED Status, ST7789 Face, Android Companion and Voice Intercom packages.
+The daily roster uses `pal package install` in a new runtime and checks all
+six receipts, the installed versions and the Shell protocol before starting
+the resident. Without `PAL_TEST_DAILY_PACKAGES` the development fixture
+stages local sources and skips the public installation path. Physical
+displays and phones are simulated in both runs.
+
+```sh
+export PAL_NATIVE_RELEASE_TEST_PREFIX="$CANDIDATE"
+export PAL_NATIVE_PREVIOUS_TEST_PREFIX="$PREVIOUS"
+export PAL_NATIVE_MODEL_BUILD="$PWD/build/native-release"
+export PAL_NATIVE_CATALOGUE_LEGACY_ROOT="$FROZEN_CHECKOUT"
+export PAL_TEST_SHELL_NATIVE=1
+export PAL_TEST_SHELL_PACKAGE="$EXTRACTED_SHELL/host"
+export PAL_TEST_PLUGIN_SOURCES="$COMPANION_SOURCES"
+export PAL_TEST_BROWSER_ASSETS="$BROWSER_FIXTURE"
+export PAL_TEST_DAILY_PACKAGES="$(printf '%s:' "$SHELL_ARCHIVE" "$COMPANION_ARCHIVES"/*.palpkg | sed 's/:$//')"
+python -m pytest -q -rs tests/test_private_plugin_state.py \
+  tests/test_native_sidecar_host.py tests/test_native_sidecar_consent.py \
+  tests/test_native_sidecar_cutover.py tests/test_native_manager_process.py \
+  tests/test_native_bunshin_role_reads.py tests/test_native_daily_plugins.py \
+  tests/test_native_shell_switch.py tests/test_native_docker_relay.py \
+  tests/test_native_browser_tools.py tests/test_native_mcp_tools.py \
+  tests/test_native_lsp_tools.py
+```
+
+Inspect skipped cases for missing fixtures, bwrap, clangd or procfs. The
+checks use local endpoints and generated identities. They never activate
+the operator's installation. The [native and general model suites](../spec/README.md)
+run separately. To check the Portal driver, configure the native tests with
+`-DPAL_NATIVE_TEST_BWRAP=ON` and build `native_sidecar_driver` before running
+`ctest --test-dir "$PAL_NATIVE_MODEL_BUILD" -R 'native_sidecar_.*test'`.
+
+### Inspect the installed resident with Memcheck
+
+With the same environment and an unused output directory, run the following
+five workloads. Each launch invokes the installed executable directly.
+
+```sh
+reports="$(mktemp -d)"
+PAL_USB_MEMCHECK="$reports" python -m pytest -q -rs \
+  tests/test_native_sidecar_host.py::test_installed_plugin_attaches_with_frozen_surface_and_no_python \
+  tests/test_native_daily_plugins.py::test_installed_complete_daily_roster
+PAL_USB_MEMCHECK="$reports/switch" python -m pytest -q -rs \
+  'tests/test_native_shell_switch.py::test_execution_provider_switch[normal]'
+grep -E 'FILE DESCRIPTORS|lost:|still reachable:|ERROR SUMMARY' "$reports"/*/resident.log
+```
+
+Compare each `evidence.json` image list with the installation. On Linux
+x86-64 on December 20, 2026, Valgrind 3.24 reported zero memory errors,
+zero definite, indirect and possible loss, zero suppressions and three
+standard descriptors at exit in all five cases. No resident mapped
+libpython. The reachable allocations had stacks in the time zone library,
+Lease root registry and dynamic loader.
+
+| Workload | Reachable bytes at exit |
+| --- | ---: |
+| Resident plugin | 4,304 |
+| On-demand plugin | 4,304 |
+| Shell switch | 4,304 |
+| Full roster, first start | 2,296 |
+| Full roster, restart | 2,296 |
+
+The three standalone service, switch and sidecar driver parents also
+closed their nonstandard descriptors and had no losses. The sidecar
+driver retained 200 reachable bytes. Preserve per-PID logs when using
+`--track-fds=yes`. The deliberate `UV_ENOENT` case in the service driver
+produced nine descriptor warnings in the failed pre-exec child. A separate
+libuv-only `uv_spawn` of the same nonexistent file reproduced all nine.
+These diagnostics are limited to the tested processes. They give no
+leak measurements for separate interpreters after a successful exec.
+
+## Portal transport
+
+[`sidecar.def`](../src/include/pal_native/sidecar.def) is shared by C++ callers and the Python plugin extension.
+The inherited stream carries Portal typed RPC frames. Frame size is limited
+to 2 MiB. The first request is a Handshake with the expected provider ID.
+Every request has a nonzero attachment, an increasing nonzero serial and a
+bounded payload. A reply echoes the identity pair and carries acceptance
+and a bounded body. Acceptance describes the protocol operation. It cannot
+stand in for an execution effect. Serial numbers are local to a connection.
+
+The sender admits at most 32 requests, reserving four slots for control and
+settlement. Out-of-order replies are matched by identity and method. A
+timeout or invalid reply retires the transport. Each unresolved callback
+gets its own submission evidence, including partial writes. Never retry
+an uncertain call on a new attachment.
+
+Build `native_sidecar_driver` and `native_plugin_service_driver`, then run
+`ctest --test-dir build/native-release -R '^native_(sidecar.*|plugin_service)_test$' --output-on-failure`.
+Set the CMake option `PAL_NATIVE_TEST_BWRAP=ON` for the Linux sandbox probe.
+It uses a disposable plugin, a system Python virtualenv and read-only code.
+The independent process tests cover transport and delivery. They do not
+exercise the resident's published routes.
+
+## Ownership at runtime
+
+| Owner | Responsibility |
+| --- | --- |
+| Plugin Hub (`src/bootstrap/sidecar_host.cpp`) | Admit installed declarations, launch and retire children, validate live descriptions, hold generation reservations through settlement and revoke links. |
+| Execution | Capture a route, authorize a call, enforce result budgets and pass the receipt back to the same generation. |
+| Native services | Manage plugins, own local file edit evidence, dispatch basic Shell and Checklist, and serve the recovery socket. |
+| Enhanced Shell | Use the same direct declarations, select the target, own workers, sessions and helper approval. |
+| Channel | The resident owns endpoints and reply routing. Each physical provider owns its ingress, menu, attachments and presentation in its own process. |
+| Observers | Rebuild a local projection from snapshots, clean up turns and handle overflow in a bounded mailbox. |
+| Memory | Keep local review, recall, mutations and lifecycle under native ownership. Use provider-specific operations and a batch tokenizer via Portal. |
+| Bunshin | Own Manager, jobs, roles and workflows. Access approved models and peer services through explicit grants. Role sandbox requirements still apply. |
+
+The production entry uses `make_sidecar_ports`. A plugin can use Python, or
+provide an executable named `sidecar` with `"launcher": "native"` in its host
+settings. Both implement the same Portal methods. For Python the normal entry
+is `sidecar.py`, or `channel_host.py` for physical channels. An operator can
+select a named Python file via `entry`. A widget can use the supplied
+[observer adapter](pal_core_events.md#community-observers-on-the-native-resident).
+The Python launcher binds the installed `pal` package before putting the
+attachment's directory ahead of interpreter-wide packages. This keeps the
+selected SDK and lets a newly attached package replace a same-named stale
+wheel. No plugin imports the resident extension to obtain its permissions.
+
+## Storage audit
+
+| Current reader | Destination |
+| --- | --- |
+| Skill and candidate delivery | Private Skill database for behavior_skills and candidate state |
+| Proactive scheduler | Private definitions and runs with prior job identities |
+| Web search | Private provider data and narrow active-selection setting |
+| Artifact and cold restore | Private records, representations and hot states with a recoverable reference proof for checkpoint restore |
+| Channel adapter | Host-projected authorized endpoint record with provider-private files |
+| Memory provider | Generation storage and reviewed migration from legacy memory tables |
+| Bunshin Manager | Own jobs and workflow store, host-authorized model requests and Skill declarations |
+| Plugin service guards | Native host grant and preference admission |
+
+No plugin may receive the shared resident database merely to check enablement.
+Rehearse migration and rollback on isolated snapshots before changing any
+production installation. Old plugin ABI packages require a rebuild.
+
+## Attachment cutover
+
+A host-selected plugin receives a private working directory under
+`sidecars/<id>`. The process owns its Python SDK, decorators, manager and
+all published tools. There is no cross-provider import of implementation
+classes. The cold declaration is `sidecar.json`, generated for first-party
+tools by `scripts/render_plugin_contracts.py` with the installed interpreter
+and native codecs on the import path. Use `scripts/render_sidecar_declarations.py`
+for the host-owned `native_core.json`. Run both with `--check` for drift. Live Describe
+must agree with the cold contract before dispatch. A dynamic projection may
+add indirect aliases only. Projection revision handles are independent of
+attachment IDs. A declined replacement leaves the previous revision in use.
+
+The host file `config/native_tool_providers.json` has this form for a small
+isolated installation with an optional peer service.
+
+```json
+{
+  "protocol": "pal.sidecar.v1",
+  "management": true,
+  "execution": true,
+  "providers": {
+    "skill": {"residency": "on_demand", "idle_timeout_seconds": 300},
+    "mcp": {"residency": "resident"},
+    "artifact": {}
+  },
+  "links": [
+    {"consumer": "mcp", "provider": "artifact", "service": "artifact.read.v1"}
+  ]
+}
+```
+
+`providers` binds builtin or installed community packages. `channels` is a
+separate map for physical providers. The endpoint registry still controls
+which channels are enabled. `pal.plugins.layout.roster` is the reference for
+the first-party bindings. Preserve each installation's grants during edits.
+The file uses an operator-selected provider ID, never an arbitrary Python
+import expression.
+
+The two packages must declare the same versioned service under `consumes`
+and `provides`. Neither declaration grants access. Each link requires a host
+grant matching all three fields. On Unix, fd 3 carries the Portal stream.
+A separate private datagram socket on fd 4 transfers one descriptor via
+SCM_RIGHTS. Each endpoint checks its attachment and the unique link number.
+A provider receives its endpoint before the consumer does. Peers exchange
+bounded Portal frames directly, with a 16 MiB reassembly limit. On retirement
+the owner calls shutdown on the retained socket. Publication of a replacement
+gets a fresh link and the old handle cannot invoke the new provider.
+
+For a service needed only on demand the consumer's settings can instead
+contain `"on_request": {"artifact.image.v1": "artifact"}`. The Acquire
+request identifies the service. The Hub selects the configured provider
+and binds a link for the active attachments. A channel owner uses the
+qualified provider ID, for example `channel.android_companion`. Peer data
+stays off the resident's control stream.
+
+Tests in `tests/test_native_sidecar_host.py` exercise absence of a grant,
+transfer of 2,150,656 bytes, revocation, replacement and the same RPC under
+Linux bwrap. The installed MCP tests cover live additions, withdrawal,
+quarantine, immutable direct descriptions and post-reload attachment reads.
+The installed LSP tests check that clangd and the plugin-owned manager exit.
+
+## Residency and isolation
+
+A regular tool provider defaults to `on_demand`. It can start on first use and
+stop after `idle_timeout_seconds` (default 300, range 1–86400). In-flight
+receipts, provider work and active sessions must settle before idle retirement.
+A request during eviction belongs to the next attachment. Continuous services,
+observers, task owners and deadline producers require `resident`. Explicitly
+selecting `on_demand` for one of these is a configuration error.
+
+Each provider defaults to `"sandbox": "off"`. Unsandboxed processes can have
+the OS permissions of the launching user. Use `"sandbox": "platform"` for
+isolation. Linux uses bwrap with read-only code and a writable private store.
+The sandbox's network requires an explicit `"network": true` grant.
+macOS additionally requires a local digest-pinned `docker_image`. Install the
+matching Linux SDK in that image. A missing isolation backend fails launch.
+The plugin cannot change this policy through Describe, input arguments or
+an event. A delegated role's own mandatory restrictions remain in effect.
+
+Run `python scripts/native/check_sidecar_docker.py` to exercise the relay over
+local pipes. On a Mac with Docker Desktop pass `--image <repository>@sha256:<digest>`
+to check the local image, mount modes, network policy and descriptor relay.
+Local protocol tests give no evidence of real Docker Desktop isolation.
+
+## Offline database preparation
+
+Choose a **stopped offline copy** with a complete configuration and databases.
+Keep the original snapshot, its keys, its binaries and all installed packages.
+Use a private destination parent with space for separate complete copies.
+Both commands run under the **candidate** installation's interpreter.
+
+```sh
+"$CANDIDATE/bin/python" -I -m pal.plugins.migration \
+  --runtime-root "$STOPPED_COPY" --candidate-root "$NEW_ROOT"
+# Stop the isolated candidate after verifying it. Restore to a fresh path.
+"$CANDIDATE/bin/python" -I -m pal.plugins.migration \
+  --runtime-root "$NEW_ROOT" --candidate-root "$RETURN_ROOT" --rollback
+```
+
+* Migration takes the runtime lease and checks the Bunshin runtime. A staged
+  copy is published after integrity checks. It never starts a service.
+  Both destinations must be absent and outside their source trees.
+* Supply `--host-plan <reviewed-json>` on the forward pass for a custom
+  assignment. Automatic conversion rejects ambiguous old modules. A role
+  needs an explicit `role_models` object. Its `endpoints` list selects enabled
+  HTTP endpoints and `environment` names only their required variables. Check
+  `role_model_access` in the result. Merely migrating job records grants
+  no model access. The rollback uses the original provider plan.
+* Rehearse the entire grant with the credentials available to the service.
+  A failed grant aborts that attachment. Diagnostics identify the zero-based
+  row and stage without logging keys, headers or model input. An endpoint
+  can remain in the main catalogue without being granted to background jobs.
+* The Manager gets a keyless projection. Known public API origins can be
+  used to validate the model strategy, including scoped instructions, token
+  counts and native compaction. Custom gateway addresses stay with the
+  authority. The role stores only the local entry and uses its Unix socket
+  and per-attempt token for transport. Test both a counted request and a
+  scoped request with `tests/test_native_bunshin_role_model_front.py`.
+* The split exports Skill, Artifact, Web Search and Proactive records from a
+  consistent snapshot. The host retains a baseline to detect conflicting
+  edits on return. The copy also transfers declared owner trees, remaps
+  artifact and local socket paths, and reseals role checkpoints. Review
+  `_TREES` and `_channel_trees` in `pal.plugins.migration` for the transfer
+  list. Back up custom stores separately and verify their owner's migration.
+  The lower-level `pal.plugins.private_state` utility handles the database
+  portion alone.
+* Shell transfers its local session high-water mark, target configuration,
+  dedicated `remote/` directory, capability observations and settled file
+  evidence into `sidecars/remote`. Inspect `SHELL_TREES` before transfer.
+  Confirm that only Shell assets are in `remote/`. The transfer verifies
+  the local client identity, rebinds the default local worker socket, and
+  reseals file evidence with the destination owner's key in either direction.
+  A returned copy includes the updated session sequence. No process, active
+  session or socket is resumed. Resolve pending, live or uncertain file work
+  first. Review `shell_checkpoints` in the receipt.
+  Use a short destination path for Unix sockets. Local sockets pointing
+  outside the source require an explicit rebind in the stopped copy. Review
+  external credentials and SSH paths separately. The transfer never reads
+  them or changes socket paths on other machines.
+* Install matching community and channel packages in the target copy.
+  Verify attachment receipts, conversation restore, model grants and the
+  private stores. Use the predecessor binaries for the returned copy.
+  Reconcile any baseline conflict explicitly. See
+  `tests/test_native_sidecar_cutover.py` and `tests/test_private_plugin_state.py`.

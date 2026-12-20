@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 
 from pal.bunshin.config import bunshin_db_path
+from pal.bunshin.paths import workflow_memory_base
 from pal.bunshin.contracts import AggregateType
 from pal.memory.storage import MemoryStorage
 
@@ -19,11 +20,12 @@ def _reference_lock(storage, workflow_id):
 
 def prepare_workflow_memory_references(runtime_root):
     """Upgrade an existing catalog once before standalone Manager recovery."""
-    storage = MemoryStorage(runtime_root, read_only=True)
+    base = workflow_memory_base(runtime_root)
+    storage = MemoryStorage(base, read_only=True)
     if not storage.catalog_path.exists():
         return
     from pal.memory.embedding_migration import require_completed_migration
-    require_completed_migration(runtime_root)
+    require_completed_migration(base)
     # Bunshin may upgrade catalog metadata, but never provision or recover a
     # generation on behalf of the resident Memory owner.
     with storage.connection() as catalog:
@@ -32,12 +34,12 @@ def prepare_workflow_memory_references(runtime_root):
             AND g.published_at IS NOT NULL AND g.retired_at IS NULL AND g.collected=0""").fetchone()
     if head is None or not storage.path(str(head[0])).is_file():
         raise RuntimeError("Bunshin requires an existing published Memory generation; complete Pal migration first")
-    MemoryStorage(runtime_root).initialize()
+    MemoryStorage(base).initialize()
 
 
 @contextmanager
 def workflow_memory_binding(runtime_root, repository, workflow_id):
-    storage = MemoryStorage(runtime_root)
+    storage = MemoryStorage(workflow_memory_base(runtime_root))
     if not storage.catalog_path.exists():
         yield
         return
@@ -60,7 +62,7 @@ def workflow_memory_binding(runtime_root, repository, workflow_id):
 
 
 def reconcile_workflow_memory_references(runtime_root):
-    storage = MemoryStorage(runtime_root)
+    storage = MemoryStorage(workflow_memory_base(runtime_root))
     path = bunshin_db_path(runtime_root)
     if not storage.catalog_path.exists() or not path.exists():
         return

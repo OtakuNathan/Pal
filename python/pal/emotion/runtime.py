@@ -131,7 +131,6 @@ def broadcast_emotion(
     emotion: str, renderers: Iterable[tuple[str, Callable[[], list[EmotionReceiver]]]],
 ) -> CapabilityResult:
     accepted, skipped, failures = [], [], []
-    targets = 0
     for name, resolve in renderers:
         try:
             receivers = list(resolve())
@@ -139,7 +138,6 @@ def broadcast_emotion(
             failures.append({"renderer": name, "reason": exception_reason(exc)})
             continue
         for receiver in receivers:
-            targets += 1
             if emotion not in receiver.emotions:
                 skipped.append({"renderer": receiver.name, "reason": "unsupported"})
                 continue
@@ -149,10 +147,16 @@ def broadcast_emotion(
                 failures.append({"renderer": receiver.name, "reason": exception_reason(exc)})
             else:
                 accepted.append(receiver.name)
+    return broadcast_result(emotion, accepted, skipped, failures)
+
+
+def broadcast_result(emotion, accepted, skipped, failures) -> CapabilityResult:
     outcome = ("partial" if failures else "accepted") if accepted else (
-        "failed" if failures else "unsupported" if targets else "unavailable")
+        "failed" if failures else "unsupported" if skipped else "unavailable")
     payload = {"emotion": emotion, "outcome": outcome, "accepted": accepted, "skipped": skipped, "failures": failures}
-    effect = EffectOutcome.UNKNOWN if failures else EffectOutcome.APPLIED if accepted else EffectOutcome.NOT_STARTED
+    # A confirmed receiver proves an external effect even when another
+    # renderer did not acknowledge. Preserve each failure in the receipt.
+    effect = EffectOutcome.APPLIED if accepted else EffectOutcome.UNKNOWN if failures else EffectOutcome.NOT_STARTED
     return CapabilityResult(
         status=RuntimeStatus.OK if accepted else RuntimeStatus.ERROR,
         text="Emotion broadcast", structured=payload,

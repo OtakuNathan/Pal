@@ -155,15 +155,13 @@ def verify_images(images: dict[str, str], binary: Path, tools: bool) -> None:
         raise AssertionError("Expected resident executable is not mapped")
     if any(name.startswith("_pal_native_resident.") for name in names):
         raise AssertionError("Transitional extension loaded in independent resident")
-    if not tools and any(name.startswith(("libpython", "_pydantic_core.", "libpal_native_python_channel_image.")) for name in names):
-        raise AssertionError("Unexpected Python image in standalone text workload")
+    if any(name.startswith(("libpython", "_pydantic_core.", "libpal_native_python_channel_image.")) for name in names):
+        raise AssertionError("Unexpected Python image in the resident process")
     library = binary.parent.parent / "lib/pal-native" if binary.parent.name == "bin" else binary.parent
     for path in map(Path, images):
         if path.name.startswith(("libpal_native_", "pal_model_")) and path.parent != library:
             raise AssertionError(f"Resident mapped a foreign library: {path}")
     expected = {"pal_model_openai_completion.so", "pal_model_default_assembly.so", "pal_model_common_strategies.so"}
-    if tools:
-        expected.add("libpal_native_python_channel_image.so")
     if missing := expected - names:
         raise AssertionError(f"Missing loopback images: {sorted(missing)}")
     for prefix in ("libpal_native_model_host.so", "libpal_native_ir.so"):
@@ -180,7 +178,7 @@ def memcheck_command(report: Path) -> list[str]:
     ]
 
 
-def memcheck_summary(report: str) -> dict[str, int]:
+def memcheck_summary(report: str, *, track_fds: bool = False) -> dict[str, int]:
     """Require a complete single-process result, even on a clean exit."""
     def number(pattern: str) -> int:
         matches = re.findall(pattern, report, re.MULTILINE)
@@ -193,6 +191,16 @@ def memcheck_summary(report: str) -> dict[str, int]:
               for kind in ("definitely lost", "indirectly lost", "possibly lost", "still reachable", "suppressed")}
     totals["errors"] = number(r"^==\d+== ERROR SUMMARY: ([\d,]+) errors from ")
     totals["suppressed_errors"] = number(r"^==\d+== ERROR SUMMARY: .*\(suppressed: ([\d,]+) from ")
+    if track_fds:
+        # A failed pre-exec child may also print a summary. Require the
+        # descriptor and memory totals to identify the same single process.
+        pid = number(r"^==(\d+)== ERROR SUMMARY:")
+        if re.findall(r"^==(\d+)== FILE DESCRIPTORS:", report, re.MULTILINE) != [str(pid)]:
+            raise ValueError("Missing or ambiguous resident descriptor report")
+        opened = number(r"^==\d+== FILE DESCRIPTORS: ([\d,]+) open \(3 std\) at exit\.$")
+        if opened < 3:
+            raise ValueError("Inconsistent resident descriptor count")
+        totals["nonstandard_fds"] = opened - 3
     return totals
 
 
@@ -221,7 +229,7 @@ def extension_losses(report: str, image: str) -> Counter:
     return records
 
 
-def compare_pydantic(root: Path, images: dict[str, str], resident: str) -> dict:
+def compare_pydantic(root: Path, images: dict[str, str], resident: str, *, python: str | Path = sys.executable) -> dict:
     """Run the dependency alone. Matching losses never change the resident verdict."""
     image, = [path for path in images if Path(path).name.startswith("_pydantic_core.")]
     log = root / "pydantic-memcheck.log"
@@ -235,9 +243,12 @@ if Path(extension.__file__).resolve() != Path(sys.argv[1]):
 create_model("Probe", text=(str | None, Field(None, min_length=1, pattern=r"\\S")))
 if "pal" in sys.modules:
     raise RuntimeError("Dependency baseline imported Pal")
+print("baseline complete")
 """
-    child = subprocess.run([*memcheck_command(log), sys.executable, "-I", "-c", probe, image], timeout=90)
-    if child.returncode not in (0, 91):
+    child = subprocess.run([*memcheck_command(log), python, "-I", "-c", probe, image],
+                           stdout=subprocess.PIPE, timeout=90)
+    # Memcheck can replace an interpreter error with its own exit code.
+    if child.returncode not in (0, 91) or child.stdout.strip() != b"baseline complete":
         raise RuntimeError(f"Standalone Pydantic probe exited {child.returncode}")
     with Path(image).open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != images[image]:
@@ -250,13 +261,34 @@ if "pal" in sys.modules:
                                   for (kind, size, blocks, allocator, page, offsets), count in common.items()])
 
 
+# Pin the independent fixtures to the public behavior on each side. A read
+# records edit evidence privately, with no mutation of the user's file.
+_READ_HINTS = (
+    {"name": "edit_file", "signature": "edit_file(edits: array, file_path: string, target?: integer | string)",
+     "use_when": "The affected source-file lines were delivered by read_file and a focused exact replacement "
+                 "is required; an output snapshot is not the source file."},
+    {"name": "write_file", "signature": "write_file(content: string, file_path: string, target?: integer | string)",
+     "use_when": "A new text file is needed, or a fully-read existing file must be replaced completely."},
+)
+
+
+def check_read_result(part: dict, backend: str, index: int) -> None:
+    content = ("     1\tPAL_PRIVATE_READ_OK" if index == 1 else
+               "File unchanged; this line range is already available in the current context.")
+    if backend == "native" and index == 1:
+        content += "\n\nTool result metadata: " + json.dumps({"next_tool_hints": _READ_HINTS}, separators=(",", ":"))
+    expected = {"kind": "tool_result", "name": "read_file", "call_id": f"read_{index}", "status": "ok",
+                "effect": {"python": "applied", "native": "none"}[backend], "content": content}
+    if part.get("ok") is not True or any(part.get(key) != value for key, value in expected.items()):
+        raise AssertionError(f"{backend} unexpected read_file receipt at turn {index}")
+
+
 async def measure(root: Path, backend: str, messages: int, provider_url: str, workload: str,
                   *, memcheck: bool = False, native_execution: bool = False, memory_tools: bool = False,
                   disabled_plugins: tuple[str, ...] = ()) -> dict:
     if memcheck and backend != "native":
         raise ValueError("Memcheck requires the standalone resident")
     provision(root, provider_url)
-    modules = ["pal.execution.native_tools"] if native_execution else []
     if memory_tools:
         from importlib.resources import files
         from pal.memory.storage import MemoryStorage
@@ -265,12 +297,13 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
         manifest_path = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_bytes(files("pal").joinpath("plugins_builtin/sqlite_vec_l3/plugin.toml").read_bytes())
-        modules.extend(("pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.memory.native_mutations"))
-    if modules and backend == "native":
+    if backend == "native" and (native_execution or memory_tools):
+        from pal.plugins.layout import roster
+
         manifest = root / "config/native_tool_providers.json"
         manifest.parent.mkdir(exist_ok=True)
-        manifest.write_text(json.dumps({"expose_discovery_builtins": True,
-                                        "modules": modules}), encoding="utf-8")
+        manifest.write_text(json.dumps(roster({}, execution=native_execution, memory=memory_tools,
+                                             memory_writes=memory_tools)), encoding="utf-8")
     if disabled_plugins:
         from pal.plugins.settings import PluginSettings
         settings = PluginSettings(root)
@@ -288,7 +321,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
         command = resident_command(root, backend)
         executable = Path(command[0])
         if memcheck:
-            command = [*memcheck_command(root / "memcheck.log"), *command]
+            command = [*memcheck_command(root / "memcheck.log"), "--track-fds=yes", *command]
         child = subprocess.Popen(command,
                                  stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
@@ -349,7 +382,7 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
             if backend == "native":
                 images = mapped_images(child.pid)
                 (root / "loaded-images.json").write_text(json.dumps(images, indent=2))
-                verify_images(images, executable, bool(modules))
+                verify_images(images, executable, native_execution or memory_tools)
             else:
                 images = {}
         finally:
@@ -381,15 +414,16 @@ async def measure(root: Path, backend: str, messages: int, provider_url: str, wo
             row = turn["messages"]
             if [m["role"] for m in row] != ["user", "assistant", "tool", "assistant"]:
                 raise AssertionError("Missing settled tool round")
-            call, result = row[1]["parts"][0], row[2]["parts"][0]
-            if (call["name"] != "read_file" or result["name"] != call["name"] or not result["ok"]
-                    or call["call_id"] != f"read_{index}" or result["call_id"] != call["call_id"]):
-                raise AssertionError("Mismatched settled read receipt")
+            call, = row[1]["parts"]
+            receipt, = row[2]["parts"]
+            if call["name"] != "read_file" or call["call_id"] != f"read_{index}":
+                raise AssertionError("Mismatched settled read call")
+            check_read_result(receipt, backend, index)
     if memcheck:
         # Instrumented process metrics are meaningless as benchmark data.
         report = root / "memcheck.log"
         raw = report.read_text()
-        summary = memcheck_summary(raw)
+        summary = memcheck_summary(raw, track_fds=True)
         passed = child.returncode == 0 and all(value == 0 for key, value in summary.items() if key != "still reachable")
         result = dict(backend=backend, workload=workload, settled_turns=len(turns), memcheck=str(report),
                       loaded_images=images, memcheck_passed=passed, memcheck_summary=summary)
@@ -511,17 +545,18 @@ async def run(messages: int, workload: str = "stub", *, no_builtins: bool = Fals
         check_requests(requests, backend, messages, workload, native_execution, memory_tools)
         results.append({**result, "disabled_plugins": disabled, "provider_requests": requests})
 
-    def observable(result):
-        if workload != "read-file":
-            return result["history_turns"]
-        # Compare the model-visible result and call identity. Retain both
-        # versions of owner-local delivery/snapshot metadata in the raw report.
-        return [[(m["role"], m["parts"] if m["role"] != "tool" else [
-            {key: part[key] for key in ("kind", "name", "call_id", "ok", "status", "content", "effect")}
-            for part in m["parts"]]) for m in turn["messages"]] for turn in result["history_turns"]]
+    # Each read receipt was checked in full against its own pinned contract
+    # above. Compare every remaining message and preserve both raw histories.
+    def common_messages(result):
+        return [[m for m in turn["messages"] if workload != "read-file" or m["role"] != "tool"]
+                for turn in result["history_turns"]]
 
-    if observable(results[0]) != observable(results[1]):
+    if common_messages(results[0]) != common_messages(results[1]):
         raise AssertionError("The two private workloads have different settled L1 content")
+    if workload == "read-file":
+        for result in results:
+            result["read_receipt_check"] = "pinned per host"
+            result["read_receipt_differences"] = ["effect", "first read next_tool_hints"]
     print(json.dumps(results, indent=2))
 
 
@@ -530,7 +565,7 @@ if __name__ == "__main__":
     parser.add_argument("--messages", type=int, default=5)
     parser.add_argument("--workload", choices=("stub", "sse", "read-file"), default="stub")
     parser.add_argument("--native-execution", action="store_true",
-                        help="Mount the execution facet in the private native root and require common file and shell aliases")
+                        help="Enable native execution in the private root and require common file and shell aliases")
     parser.add_argument("--memory-tools", action="store_true",
                         help="Keep SQLite L3 enabled in both roots and require all four memory functions")
     mode = parser.add_mutually_exclusive_group()

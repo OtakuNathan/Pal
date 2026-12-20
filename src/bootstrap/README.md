@@ -3,9 +3,28 @@
 `pal-native` is the independent entry target for the resident cutover,
 separate from the Python-linked differential driver and Portal extension.
 The full build implements `pal-native run`, including the resident owner
-graph, checkpoint recovery and optional language adapters. The native CLI
+graph, checkpoint recovery and the native Portal Plugin Hub. The native CLI
 hands off to the executable in its own installation prefix. Use a private
 runtime root while the release gates in the cutover plan remain open.
+
+## Current installed composition
+
+`dialogue_main.cpp` binds `make_sidecar_ports` for an installed run.
+`sidecar_catalogue.cpp` checks the cold roster and contracts.
+`sidecar_host.cpp` owns the FF/libuv lane and dispatch directory.
+`sidecar_session.hpp` owns an attachment, including startup, live contract
+validation, idle probing, bounded recovery and cleanup. `plugin_transport.hpp`
+correlates independent Portal receipts. `peer_links.hpp` establishes and
+revokes explicitly authorized peer streams. The invocation retains its
+generation until settlement. The host does not import plugin modules.
+
+Use [the sidecar runbook](../../docs/native_sidecar_migration.md) for policy,
+provider grants, packaging, offline cutover and rollback. See
+[execution replacement](../../docs/native_plugin_switch.md) and
+[the observer contract](../../docs/pal_core_events.md). The explicit
+`--language` adapter and physical language ABI entries in the historical
+cutover notes below document the comparison fixture. Use a private build
+and private runtime roots for those tests.
 
 Build the implemented entry without the Python, transport, plugin, or
 provider graph:

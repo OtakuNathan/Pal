@@ -7,6 +7,7 @@
 #include "bundle_deployment.hpp"
 #include "endpoint_history_guard.hpp"
 #include "endpoint_role_lease.hpp"
+#include "plugin_storage.hpp"
 #include "endpoint_role_history.hpp"
 #include "pal_native/cold_endpoint_policy.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -216,6 +217,9 @@ struct EndpointReplacementOwner {
         std::vector<std::string> conflicts;
         std::uint64_t sequence = 0;
         bool unverified_roles = false, role_history_checked = false;
+        auto task_root = plugin_storage_root(directory, "bunshin");
+        if (!task_root)
+            return error("role_storage", 1, 0, s::Extent::not_applied, lease.close());
         std::vector<std::string> role_conflicts;
         std::optional<RoleHistoryFailure> role_failure;
         std::optional<RoleQuiescence> role_quiescence;
@@ -248,9 +252,9 @@ struct EndpointReplacementOwner {
             };
             std::error_code role_error, marker_error;
             auto role_status =
-                std::filesystem::symlink_status(directory / "data/bunshin", role_error);
+                std::filesystem::symlink_status(*task_root / "data/bunshin", role_error);
             auto marker = std::filesystem::symlink_status(
-                directory / "data/.bunshin-archive-cutover.json", marker_error);
+                *task_root / "data/.bunshin-archive-cutover.json", marker_error);
             auto pending_cutover = !absent(marker, marker_error);
             unverified_roles = !absent(role_status, role_error) || pending_cutover;
             if (pending_cutover) {
@@ -259,17 +263,17 @@ struct EndpointReplacementOwner {
                 role_quiescence = RoleQuiescence::unverified;
             } else if (unverified_roles && std::filesystem::is_directory(role_status) &&
                        !role_error) {
-                auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::observation);
+                auto acquired = RoleLifecycleLease::acquire(*task_root, RoleLeaseUse::observation);
                 if (auto* failure = std::get_if<RoleLeaseFailure>(&acquired)) {
                     role_failure = RoleHistoryFailure{RoleHistoryCode::database, failure->system};
                     role_quiescence = RoleQuiescence::unverified;
                 } else {
                     role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
-                    role_quiescence = observe_role_publications(directory);
+                    role_quiescence = observe_role_publications(*task_root);
                     if (*role_quiescence != RoleQuiescence::stopped)
                         role_failure = RoleHistoryFailure{RoleHistoryCode::quiescence};
                     else {
-                        auto observed = inspect_role_history(directory);
+                        auto observed = inspect_role_history(*task_root);
                         if (auto* failure = std::get_if<RoleHistoryFailure>(&observed)) {
                             role_failure = *failure;
                             role_quiescence = RoleQuiescence::unverified;
@@ -304,7 +308,7 @@ struct EndpointReplacementOwner {
         auto blocked = !conflicts.empty() || !role_conflicts.empty() || unverified_roles;
         if (mutate && !blocked) {
             if (plan.route_changed && !role) {
-                auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::absence);
+                auto acquired = RoleLifecycleLease::acquire(*task_root, RoleLeaseUse::absence);
                 if (auto* fault = std::get_if<RoleLeaseFailure>(&acquired)) {
                     auto cleanup = lease.close();
                     auto report = Json{{"status", "error"},
@@ -540,6 +544,9 @@ static int endpoint_declaration(std::string root, std::string declaration,
     std::optional<e::InitialSelectionAdmission> selection;
     std::optional<RoleLifecycleLease> role;
     if (initial_selection) {
+        auto task_root = plugin_storage_root(directory, "bunshin");
+        if (!task_root)
+            return error("role_storage", 1, 0, s::Extent::not_applied, lease.close());
         if (!selection_enabled)
             return error("initial_selection_disabled", 1, 0, s::Extent::not_applied, lease.close());
         auto retained = read_endpoint_history(directory.string());
@@ -559,7 +566,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
             std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
             return 2;
         }
-        auto acquired = RoleLifecycleLease::acquire(directory, RoleLeaseUse::absence);
+        auto acquired = RoleLifecycleLease::acquire(*task_root, RoleLeaseUse::absence);
         if (auto* fault = std::get_if<RoleLeaseFailure>(&acquired)) {
             auto cleanup = lease.close();
             auto report = Json{{"status", "error"},

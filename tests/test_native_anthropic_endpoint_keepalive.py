@@ -11,6 +11,7 @@ import threading
 import time
 
 import pytest
+from tests.declared_endpoint_policy import paid_cache
 
 from pal.llm.cache_keepalive import NativeAnthropicKeepaliveMaterial
 from pal.llm.endpoint import ShapeEndpointInvoker
@@ -86,7 +87,9 @@ def test_native_endpoint_keepalive_lifecycle(native_module, monkeypatch, tmp_pat
         ep = endpoint("fixture", model, provider="openrouter" if gateway else "anthropic",
             transport="http", wire_shape="anthropic_messages",
             base_url="https://openrouter.ai/api" if gateway else "https://api.anthropic.com",
-            capabilities_blob={"prompt_cache": {"mode": "explicit", "minimum_tokens": 1024}},
+            capabilities_blob={"prompt_cache": {"mode": "explicit", "minimum_tokens": 1024,
+                               **paid_cache(model, "anthropic_messages", "https://openrouter.ai/api" if gateway else "https://api.anthropic.com")},
+                               "strategy_options": {"always_adaptive": True}},
             supports_response_continuation=False, supports_streaming=False)
         coordinator = PromptCacheCoordinator(rolling_net_threshold_tokens=0)
         if strict:

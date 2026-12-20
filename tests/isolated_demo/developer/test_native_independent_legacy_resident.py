@@ -267,9 +267,16 @@ def native_checkout(request, legacy_root):
     declared = next(line.split("=", 1)[1] for line in cache.splitlines()
                     if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="))
     assert Path(declared).resolve() == source / "src"
-    assert not subprocess.check_output(
-        ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"], text=True
-    ).strip(), "native oracle source has tracked edits"
+    if pin := os.environ.get("PAL_NATIVE_ORACLE_TREE_SHA256"):
+        from scripts.native.oracle_digest import source_digest
+        def check_source():
+            assert source_digest(source) == pin, "mixed oracle source changed after pinning"
+        check_source()
+        request.addfinalizer(check_source)
+    else:
+        assert not subprocess.check_output(
+            ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"], text=True
+        ).strip(), "native oracle source has tracked edits, pin local sources with scripts/native/oracle_digest.py"
     return source, artifact
 
 
@@ -442,8 +449,8 @@ def test_independent_installed_streamed_tool_restart(legacy_root):
                     # Legacy provisioning has no native module declaration. Opt
                     # into this one installed provider on the private copy only.
                     (root / "config").mkdir(exist_ok=True)
-                    with (root / "config/native_tool_providers.json").open("x") as file:
-                        json.dump({"modules": ["pal.plugins_builtin.proactive.native_tools"]}, file)
+                    from tests.isolated_demo.developer.portal_candidate import declare
+                    declare(root, "proactive")
                 first = run_host(args, env, root, ["ORACLE_INVENTORY", "/status"], native=native, tag="inventory")
                 assert_process_usage(first[1], native=native, successes=2)
                 assert "fixture reply 2" in first[0], first
@@ -620,8 +627,8 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                 args, env = prepare_checkout(legacy_root, cli if native else None, fixture, root)
                 if native:
                     (root / "config").mkdir(exist_ok=True)
-                    with (root / "config/native_tool_providers.json").open("x") as file:
-                        json.dump({"modules": ["pal.plugins_builtin.proactive.native_tools"]}, file)
+                    from tests.isolated_demo.developer.portal_candidate import declare
+                    declare(root, "proactive")
                 run_host(args, env, root, (), native=native, tag=mode, session=exercise)
                 restored, = run_host(args, env, root, ["ORACLE_RESTART"], native=native, tag="restart")
                 count = {"interrupt": 2, "interject": 3, "same_socket": 4}[mode]
@@ -670,8 +677,9 @@ def prepare_native_plugins(cli, root, env, with_local_tools):
         import sys
 
         from pal.memory.storage import MemoryStorage
-        from pal.wizard.resident_tools import ResidentTools
-        from pal.wizard.runtime import DEFAULT_RESIDENT_TOOL_PROVIDERS, WizardService
+        from pal.plugins.layout import first_install
+        from pal.plugins.private_state import split
+        from pal.wizard.runtime import WizardService
 
         service = WizardService()
         root = Path(sys.argv[1])
@@ -681,11 +689,12 @@ def prepare_native_plugins(cli, root, env, with_local_tools):
         service.provision_builtin_plugins(registration)
         MemoryStorage(root).create_initial()
         (root / "config").mkdir(exist_ok=True)
-        with (root / "config/native_tool_providers.json").open("x") as stream:
-            enabled = sys.argv[2] == "yes"
-            tools = ResidentTools(local_execution=enabled, memory_writes=enabled)
-            modules = list(dict.fromkeys(DEFAULT_RESIDENT_TOOL_PROVIDERS + tools.modules()))
-            json.dump({"modules": modules}, stream)
+        split(root)
+        enabled = sys.argv[2] == "yes"
+        plan = first_install()
+        plan.update(execution=enabled, memory_writes=enabled)
+        with (root / "config/native_tool_providers.json").open("w") as stream:
+            json.dump(plan, stream)
     """)
     subprocess.run([cli.with_name("python"), "-I", "-c", script, root, "yes" if with_local_tools else "no"],
                    env=env, cwd=root.parent, check=True, timeout=30)
@@ -749,8 +758,21 @@ def test_independent_installed_plugin_schemas(legacy_root):
     # parameter verbatim, without deleting titles, $defs or defaults here.
     plugins = legacy.keys() - {"read_tool", "call_tool", "search_tools"}
     assert {"remember_memory", "update_memory", "run_shell", "show_emotion"} <= plugins
-    for alias in sorted(plugins):
+    for alias in sorted(plugins - {"run_shell"}):
         assert resident[alias]["parameters"] == legacy[alias]["parameters"], alias
+    # Basic and enhanced shell handlers share the frozen public route.
+    # Validate the full new schema and the legacy argument subset separately.
+    canonical = Path(__file__).resolve().parents[3] / "python/pal/execution/native_direct.json"
+    shell = next(row for row in json.loads(canonical.read_text()) if row["alias"] == "run_shell")
+    assert resident["run_shell"]["parameters"] == shell["input_schema"]
+    assert resident["run_shell"]["description"] == shell["description"]
+    before, after = (surface["run_shell"]["parameters"] for surface in surfaces)
+    assert before["required"] == after["required"] == ["cmd"]
+    assert after["properties"].keys() - before["properties"].keys() == {"wait_ms", "tty", "sudo"}
+    assert before["properties"].keys() <= after["properties"].keys()
+    for alias in ("stdin", "target"):
+        assert before["properties"][alias]["anyOf"] == after["properties"][alias]["anyOf"]
+    assert after["properties"]["tty"]["default"] is after["properties"]["sudo"]["default"] is False
 
 
 def run_discovery_queries(legacy_root, cli, queries):
@@ -1284,9 +1306,24 @@ def test_independent_installed_dreaming_service(legacy_root):
                 assert "fixture reply 2" in replies[0] and len(fixture.requests) == 2
                 rows = {row["call_id"]: row["output"][0]["text"] for row in fixture.requests[1][1]["input"]
                         if row.get("type") == "function_call_output"}
-                assert len(rows) == len(calls) and all(text.startswith("Dreaming:\n") for text in rows.values()), rows
-                values = [json.loads(rows[f"call_search_{i}"].split("\n", 1)[1]) for i in range(len(calls))]
-                assert values[0]["status"] == "idle" and values[2]["status"] == values[3]["status"] == "not_found"
+                assert len(rows) == len(calls)
+                values = {}
+                for i in range(len(calls)):
+                    text = rows[f"call_search_{i}"]
+                    if binary and i == 3:
+                        # Resume is a mutation. An unknown run has no effect
+                        # and needs a concrete recovery instruction.
+                        message, metadata = text.split("\n\nTool result metadata: ")
+                        assert "run_id does not exist" in message
+                        assert 'manage_memory_dreaming(operation="status")' in message
+                        assert json.loads(metadata) == {"kind": "rejected", "effect": "not_started",
+                                                        "retry": "correct_input", "error_code": "run_not_found"}
+                        continue
+                    assert text.startswith("Dreaming:\n"), text
+                    values[i] = json.loads(text.split("\n", 1)[1])
+                if not binary:
+                    assert values.pop(3) == {"status": "not_found", "run_id": "missing"}
+                assert values[0]["status"] == "idle" and values[2]["status"] == "not_found"
                 assert values[4]["current_configuration"]["neighbors"] == 9
                 return values
         finally:

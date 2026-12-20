@@ -1,0 +1,16 @@
+// Single owner-loop transaction. The active binding stays installed until Commit.
+BEGIN_MACHINE(PluginSwitchPhase)
+  STATE(Open)
+  STATE(Fenced)
+  STATE(Ready)
+  EVENT(Prepare)
+  EVENT(Idle)
+  EVENT(Reject)
+  EVENT(Commit)
+  INIT(Open)
+  ON(Open, Prepare, Fenced)
+  ON(Fenced, Idle, Ready)
+  ON(Fenced, Reject, Open)
+  ON(Ready, Reject, Open)
+  ON(Ready, Commit, Open)
+END_MACHINE

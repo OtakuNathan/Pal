@@ -50,8 +50,10 @@ def test_output_contract_failure_keeps_operation_guidance_in_unbudgeted_metadata
         assert info["effect"] == "applied"
         assert info["operation_result"] == body
         assert info["effect_receipt"] == receipt
-        assert recovery in info["recovery"]
-        assert "Do not repeat side effects" in info["recovery"]
+        assert "recovery" not in info
+        guidance = result.llm_text.rsplit("Tool result metadata: ", 1)[0]
+        assert guidance.count(recovery.rstrip()) == 1
+        assert "Do not repeat side effects" in guidance
         assert "Traceback" not in result.llm_text
         if snapshot_fails:
             assert not result.snapshot_refs

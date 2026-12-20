@@ -1,0 +1,3508 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "bunshin",
+  "tools": [
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "question",
+        "questions",
+        "clarification",
+        "respond"
+      ],
+      "summary": "Answer the single pending Architect question for the named Task.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "answer_bunshin_question",
+      "canonical": "op_bunshin_answer_question",
+      "description": "Purpose: Answer the single pending Architect question for the named Task.\nUse when: When the user's response is not one of the inline options.\nDo not use when: Not for multiple-choice answers (use inline options when available).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+            "title": "Task",
+            "type": "string"
+          },
+          "answer": {
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderAnswerQuestionInput",
+        "type": "object"
+      },
+      "use_when": "When the user's response is not one of the inline options.",
+      "do_not_use_when": "Not for multiple-choice answers (use inline options when available).",
+      "search_contract": {
+        "use_when": "When the user's response is not one of the inline options.",
+        "do_not_use_when": "Not for multiple-choice answers (use inline options when available).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+              "type": "string"
+            },
+            "answer": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "answer"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "workflow",
+        "workflows",
+        "archive",
+        "async",
+        "cancel",
+        "pause",
+        "recover",
+        "resume",
+        "stop",
+        "task"
+      ],
+      "summary": "Pause, resume, cancel or archive the named Task's current Bunshin workflow.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "control_bunshin_workflow",
+      "canonical": "op_bunshin_control_workflow",
+      "description": "Purpose: Pause, resume, cancel or archive the named Task's current Bunshin workflow.\nUse when: Pause/cancel request an asynchronous stop. Resume continues a deliberately paused workflow or moves orphaned worker-owned work into TRIAGE_REQUIRED; it does not resolve blockers. Archive hides only a completed/rejected/cancelled workflow from default search while keeping its reusable Task active; include_archived=true finds its history.\nDo not use when: Starting a workflow (use start_bunshin_workflow), discarding an execution attempt (use restart_bunshin_execution), or resolving a specific blocker (use resolve_bunshin_triage). Read progress with read_bunshin_task_status.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+            "title": "Task",
+            "type": "string"
+          },
+          "operation": {
+            "description": "Pause/cancel are asynchronous requests. Resume may report triage blockers; archive requires a completed, rejected or cancelled workflow and keeps its Task.",
+            "enum": [
+              "pause",
+              "resume",
+              "cancel",
+              "archive"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderControlWorkflowInput",
+        "type": "object"
+      },
+      "use_when": "Pause/cancel request an asynchronous stop. Resume continues a deliberately paused workflow or moves orphaned worker-owned work into TRIAGE_REQUIRED; it does not resolve blockers. Archive hides only a completed/rejected/cancelled workflow from default search while keeping its reusable Task active; include_archived=true finds its history.",
+      "do_not_use_when": "Starting a workflow (use start_bunshin_workflow), discarding an execution attempt (use restart_bunshin_execution), or resolving a specific blocker (use resolve_bunshin_triage). Read progress with read_bunshin_task_status.",
+      "search_contract": {
+        "use_when": "Pause/cancel request an asynchronous stop. Resume continues a deliberately paused workflow or moves orphaned worker-owned work into TRIAGE_REQUIRED; it does not resolve blockers. Archive hides only a completed/rejected/cancelled workflow from default search while keeping its reusable Task active; include_archived=true finds its history.",
+        "do_not_use_when": "Starting a workflow (use start_bunshin_workflow), discarding an execution attempt (use restart_bunshin_execution), or resolving a specific blocker (use resolve_bunshin_triage). Read progress with read_bunshin_task_status.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+              "type": "string"
+            },
+            "operation": {
+              "description": "Pause/cancel are asynchronous requests. Resume may report triage blockers; archive requires a completed, rejected or cancelled workflow and keeps its Task.",
+              "enum": [
+                "pause",
+                "resume",
+                "cancel",
+                "archive"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "catalog",
+        "catalogs",
+        "families",
+        "inspect",
+        "list",
+        "profiles"
+      ],
+      "summary": "Read the effective Bunshin profile/family catalog from the sidecar.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_bunshin_catalog",
+      "canonical": "intro_bunshin_catalog_read",
+      "description": "Purpose: Read the effective Bunshin profile/family catalog from the sidecar.\nUse when: Checking available Bunshin profiles and families before starting a workflow.\nDo not use when: Starting a workflow (use start_bunshin_workflow). Checking task status (use read_bunshin_task_status).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "default": "all",
+            "enum": [
+              "all",
+              "profiles",
+              "families"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "title": "Query",
+            "type": "string"
+          },
+          "include_definitions": {
+            "default": false,
+            "title": "Include Definitions",
+            "type": "boolean"
+          }
+        },
+        "title": "BunshinCapabilitiesBunshinPublicProviderReadInput",
+        "type": "object"
+      },
+      "use_when": "Checking available Bunshin profiles and families before starting a workflow.",
+      "do_not_use_when": "Starting a workflow (use start_bunshin_workflow). Checking task status (use read_bunshin_task_status).",
+      "search_contract": {
+        "use_when": "Checking available Bunshin profiles and families before starting a workflow.",
+        "do_not_use_when": "Starting a workflow (use start_bunshin_workflow). Checking task status (use read_bunshin_task_status).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "default": "all",
+              "enum": [
+                "all",
+                "profiles",
+                "families"
+              ],
+              "type": "string"
+            },
+            "query": {
+              "default": "",
+              "type": "string"
+            },
+            "include_definitions": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "task",
+        "tasks",
+        "result",
+        "results",
+        "workflow",
+        "workflows",
+        "deliverable",
+        "deliverables"
+      ],
+      "summary": "Read a completed background task's actual result; optionally wait briefly.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_bunshin_task_result",
+      "canonical": "op_bunshin_read_task_result",
+      "description": "Purpose: Read a completed background task's actual result; optionally wait briefly.\nUse when: The current conversation needs the background task result.\nDo not use when: Only inspecting progress; use read_bunshin_task_status instead.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "wait_seconds": {
+            "default": 0,
+            "maximum": 60,
+            "minimum": 0,
+            "title": "Wait Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "title": "BackgroundResultInput",
+        "type": "object"
+      },
+      "use_when": "The current conversation needs the background task result.",
+      "do_not_use_when": "Only inspecting progress; use read_bunshin_task_status instead.",
+      "search_contract": {
+        "use_when": "The current conversation needs the background task result.",
+        "do_not_use_when": "Only inspecting progress; use read_bunshin_task_status instead.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "type": "string"
+            },
+            "wait_seconds": {
+              "default": 0,
+              "maximum": 60,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "task"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "task",
+        "tasks",
+        "workflow",
+        "workflows",
+        "architecture",
+        "blocker",
+        "blockers",
+        "get",
+        "inspect",
+        "liveness",
+        "phase",
+        "progress",
+        "review",
+        "show",
+        "read workflow liveness and blockers",
+        "read the pending human architecture review"
+      ],
+      "summary": "Read a named Bunshin Task and its current workflow progress, blockers, liveness and available next actions.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_bunshin_task_status",
+      "canonical": "intro_bunshin_task_status",
+      "description": "Purpose: Read a named Bunshin Task and its current workflow progress, blockers, liveness and available next actions.\nUse when: Checking workflow phase, module Coder/Verifier state, blockers, next legal actions, timings, or liveness. When workflow.human_review_available is true, call with view=human_review to read the durable review.\nDo not use when: Do not poll repeatedly after workflow acceptance; use read_bunshin_task_result when the conversation needs an internal result.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+            "title": "Task",
+            "type": "string"
+          },
+          "view": {
+            "default": "status",
+            "description": "status returns Task state plus its current workflow and per-module projection; human_review adds the durable pending review without internal ids or tokens.",
+            "enum": [
+              "status",
+              "human_review"
+            ],
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "title": "BunshinCapabilitiesBunshinPublicProviderStatusInput",
+        "type": "object"
+      },
+      "use_when": "Checking workflow phase, module Coder/Verifier state, blockers, next legal actions, timings, or liveness. When workflow.human_review_available is true, call with view=human_review to read the durable review.",
+      "do_not_use_when": "Do not poll repeatedly after workflow acceptance; use read_bunshin_task_result when the conversation needs an internal result.",
+      "search_contract": {
+        "use_when": "Checking workflow phase, module Coder/Verifier state, blockers, next legal actions, timings, or liveness. When workflow.human_review_available is true, call with view=human_review to read the durable review.",
+        "do_not_use_when": "Do not poll repeatedly after workflow acceptance; use read_bunshin_task_result when the conversation needs an internal result.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+              "type": "string"
+            },
+            "view": {
+              "default": "status",
+              "description": "status returns Task state plus its current workflow and per-module projection; human_review adds the durable pending review without internal ids or tokens.",
+              "enum": [
+                "status",
+                "human_review"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "delivery",
+        "deliveries",
+        "target",
+        "targets",
+        "channel",
+        "destination",
+        "output",
+        "recipient",
+        "reply",
+        "routing",
+        "change the reply destination for this task"
+      ],
+      "summary": "Rebind one Task's Manager-owned reply target without changing its workflow.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "rebind_bunshin_task_delivery",
+      "canonical": "op_bunshin_rebind_task_delivery",
+      "description": "Purpose: Rebind one Task's Manager-owned reply target without changing its workflow.\nUse when: Use only after the user explicitly names a Task and destination channel endpoint.\nDo not use when: Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Public semantic address for changing only a Task's reply target.",
+        "properties": {
+          "task": {
+            "description": "Exact human-readable Task title.",
+            "title": "Task",
+            "type": "string"
+          },
+          "channel_name": {
+            "description": "Enabled channel endpoint name returned by list_channel_endpoints that should receive future Task notifications. Provider-specific reply-target fields are Manager-owned and are not accepted.",
+            "title": "Channel Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "channel_name"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderRebindTaskDeliveryInput",
+        "type": "object"
+      },
+      "use_when": "Use only after the user explicitly names a Task and destination channel endpoint.",
+      "do_not_use_when": "Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.",
+      "search_contract": {
+        "use_when": "Use only after the user explicitly names a Task and destination channel endpoint.",
+        "do_not_use_when": "Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.",
+        "input_contract": {
+          "additionalProperties": false,
+          "description": "Public semantic address for changing only a Task's reply target.",
+          "properties": {
+            "task": {
+              "description": "Exact human-readable Task title.",
+              "type": "string"
+            },
+            "channel_name": {
+              "description": "Enabled channel endpoint name returned by list_channel_endpoints that should receive future Task notifications. Provider-specific reply-target fields are Manager-owned and are not accepted.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task",
+            "channel_name"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "triage",
+        "item",
+        "items"
+      ],
+      "summary": "Mark one TRIAGE_REQUIRED workflow item as manually handled and resume it.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "resolve_bunshin_triage",
+      "canonical": "op_bunshin_resolve_triage",
+      "description": "Purpose: Mark one TRIAGE_REQUIRED workflow item as manually handled and resume it.\nUse when: After the blocker has actually been addressed. Copy the exact semantic subject from workflow status (e.g. module:ohos_font).\nDo not use when: Does not accept a candidate, waive verification, or skip a gate.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+            "title": "Task",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Exact semantic subject reported by workflow status, such as module:ohos_font or phase:architecture. Optional only when the workflow has exactly one TRIAGE_REQUIRED item.",
+            "title": "Subject",
+            "type": "string"
+          },
+          "resolution": {
+            "description": "Auditable summary of the external or manual action that removed the blocker.",
+            "minLength": 1,
+            "title": "Resolution",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resolution"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderResolveTriageInput",
+        "type": "object"
+      },
+      "use_when": "After the blocker has actually been addressed. Copy the exact semantic subject from workflow status (e.g. module:ohos_font).",
+      "do_not_use_when": "Does not accept a candidate, waive verification, or skip a gate.",
+      "search_contract": {
+        "use_when": "After the blocker has actually been addressed. Copy the exact semantic subject from workflow status (e.g. module:ohos_font).",
+        "do_not_use_when": "Does not accept a candidate, waive verification, or skip a gate.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+              "type": "string"
+            },
+            "subject": {
+              "description": "Exact semantic subject reported by workflow status, such as module:ohos_font or phase:architecture. Optional only when the workflow has exactly one TRIAGE_REQUIRED item.",
+              "type": "string"
+            },
+            "resolution": {
+              "description": "Auditable summary of the external or manual action that removed the blocker.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "resolution"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "execution",
+        "executions",
+        "attempt",
+        "attempts",
+        "baseline",
+        "coder",
+        "coding",
+        "discard",
+        "implementation",
+        "rerun",
+        "retry",
+        "retry the implementation attempt from its accepted baseline"
+      ],
+      "summary": "Discard the current execution attempt and restart from its accepted architecture or direct task baseline.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "restart_bunshin_execution",
+      "canonical": "op_bunshin_restart_execution",
+      "description": "Purpose: Discard the current execution attempt and restart from its accepted architecture or direct task baseline.\nUse when: When execution policy or Coder behavior changed but the accepted architecture or direct task remains the intended baseline. Direct mode retains its pinned source snapshot and skips planning.\nDo not use when: Not for architecture changes (start a new workflow). Not for transient failures (use resolve_bunshin_triage).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "task": {
+            "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+            "title": "Task",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Auditable reason the current execution must be discarded and restarted.",
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderRestartExecutionInput",
+        "type": "object"
+      },
+      "use_when": "When execution policy or Coder behavior changed but the accepted architecture or direct task remains the intended baseline. Direct mode retains its pinned source snapshot and skips planning.",
+      "do_not_use_when": "Not for architecture changes (start a new workflow). Not for transient failures (use resolve_bunshin_triage).",
+      "search_contract": {
+        "use_when": "When execution policy or Coder behavior changed but the accepted architecture or direct task remains the intended baseline. Direct mode retains its pinned source snapshot and skips planning.",
+        "do_not_use_when": "Not for architecture changes (start a new workflow). Not for transient failures (use resolve_bunshin_triage).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "description": "Task title. Omit only when this actor has exactly one active Task; otherwise supply an unambiguous title.",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Auditable reason the current execution must be discarded and restarted.",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "task",
+        "tasks",
+        "find",
+        "lookup"
+      ],
+      "summary": "Search the durable Bunshin Task Ledger for the current actor.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "search_bunshin_tasks",
+      "canonical": "intro_bunshin_task_search",
+      "description": "Purpose: Search the durable Bunshin Task Ledger for the current actor.\nUse when: Before claiming a workflow cannot be found. Empty query lists most recently updated Tasks. An empty result means no matching actor-owned Task was found; broaden the query before declaring the workflow missing.\nDo not use when: Not for live workflow state (use read_bunshin_task_status).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "default": "",
+            "title": "Query",
+            "type": "string"
+          },
+          "family": {
+            "description": "Optional semantic Family name.",
+            "title": "Family",
+            "type": "string"
+          },
+          "include_archived": {
+            "default": false,
+            "description": "Include archived Tasks and archived Workflows in the ledger results. Defaults to hiding archived Workflows while keeping their reusable Tasks.",
+            "title": "Include Archived",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 10,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "title": "BunshinCapabilitiesBunshinPublicProviderSearchInput",
+        "type": "object"
+      },
+      "use_when": "Before claiming a workflow cannot be found. Empty query lists most recently updated Tasks. An empty result means no matching actor-owned Task was found; broaden the query before declaring the workflow missing.",
+      "do_not_use_when": "Not for live workflow state (use read_bunshin_task_status).",
+      "search_contract": {
+        "use_when": "Before claiming a workflow cannot be found. Empty query lists most recently updated Tasks. An empty result means no matching actor-owned Task was found; broaden the query before declaring the workflow missing.",
+        "do_not_use_when": "Not for live workflow state (use read_bunshin_task_status).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "default": "",
+              "type": "string"
+            },
+            "family": {
+              "description": "Optional semantic Family name.",
+              "type": "string"
+            },
+            "include_archived": {
+              "default": false,
+              "description": "Include archived Tasks and archived Workflows in the ledger results. Defaults to hiding archived Workflows while keeping their reusable Tasks.",
+              "type": "boolean"
+            },
+            "limit": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "direct",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "workflow",
+        "workflows",
+        "and",
+        "create",
+        "delegate",
+        "direct",
+        "execute",
+        "launch",
+        "new",
+        "planned",
+        "project",
+        "repair",
+        "requirement",
+        "review",
+        "standalone",
+        "task",
+        "tasks",
+        "then",
+        "trusted"
+      ],
+      "summary": "Start one durable Bunshin workflow from the complete, lossless authoritative task specification and bind its future delivery to the channel that owns the current turn.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "start_bunshin_workflow",
+      "canonical": "op_bunshin_start_workflow",
+      "description": "Purpose: Start one durable Bunshin workflow from the complete, lossless authoritative task specification and bind its future delivery to the channel that owns the current turn.\nUse when: Use when the requested work is identity-light executor work: a medium-to-large or long-running project, work that benefits from architect/coder/verifier gates, or sandboxed changes and investigation delegated to Bunshin. Select execution_mode=direct for a clear task or agreed plan; use planned when architecture design is needed. Direct supports general and software_engineering new_requirement workflows: it skips Architect and Architect Reviewer, and gives Executor and any configured Verifier the same complete task and frozen source inputs in an isolated repository workspace. For recurring general work, select workspace.kind=managed_git to keep a semantic Task directory. For ordinary delegated work or research, use profile=general.generic, execution_mode=direct, and managed_git. General Direct defaults to result_recipient=resident: Pal can read or wait for the result with read_bunshin_task_result, or receive it at the next ordinary user turn without a channel push. Set result_recipient=channel only when the user wants the result delivered directly to the current channel. Choose by identity binding and task nature, not by prose length or step count. Reuse known skill contracts, discovery results, and the user's existing approval for this workflow. Use search_skills only when relevant manuals still need discovery; man_tool is needed only for missing contract information. For newly selected manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. The short goal and title are routing metadata only and cannot substitute for the full task specification. When the user specifies models for this workflow, set role_endpoints to the enabled endpoint IDs from inspect_llm. Do not temporarily edit shared Profile defaults or switch the resident endpoint to select workflow models. To recover an unapproved plan after its cancellation settles, supply the same task and restart_cancelled_plan=true.\nDo not use when: Do not use for work strongly bound to Pal's relationship with the user, including conversation, Q&A, check-ins, quizzes, or personal technical discussion. A delegated repository investigation can use direct mode. Do not inspect or implement a delegated target concurrently in the foreground. After acceptance, do not poll status or create a proactive polling task. Clarification and review use callbacks; final results follow result_recipient. Read or briefly wait for an internal result when the current conversation needs it.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "$defs": {
+          "BunshinStartWorkflowWorkspace": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "Required workspace intent. Use new_project when Pal should create a missing repo_path; use existing_repo only when repo_path already exists. Use managed_git for a General Direct Task whose files persist across workflows; the Task title determines its workspace.",
+                "enum": [
+                  "new_project",
+                  "existing_repo",
+                  "managed_git"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "repo_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Exact project repository the workflow may inspect and modify. Bind the narrowest repository that owns the deliverable; never pass a parent container merely because it also contains requirements, benchmark comparators, or sibling implementations. Those inputs must remain outside the worker workspace and be supplied explicitly when relevant.",
+                "title": "Repo Path"
+              },
+              "repo_root": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Legacy fallback when repo_path is omitted or blank; prefer repo_path and do not supply both. It is not a broader search root and must identify the same exact project repository.",
+                "title": "Repo Root"
+              },
+              "primary_language": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Primary Language"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "BunshinStartWorkflowWorkspace",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Reloadable public contract for starting one Bunshin workflow.",
+        "properties": {
+          "task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing actor-owned active Task title; omit profile/workspace when supplied. Otherwise provide profile and workspace to create or reuse a Task.",
+            "title": "Task"
+          },
+          "restart_cancelled_plan": {
+            "default": false,
+            "description": "With the same Task title, start fresh planning from its cancelled, unapproved plan. Reuse its goal, durable task ledger and explicit role_endpoints. Optionally supply a new role_endpoints map ({} clears overrides); omit other workflow inputs.",
+            "title": "Restart Cancelled Plan",
+            "type": "boolean"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Canonical Task profile, such as software_engineering.v2_coder, general.generic (ordinary background tasks), or lifestyle.nutritionist. Required when task is omitted and immutable after Task creation.",
+            "title": "Profile"
+          },
+          "execution_mode": {
+            "default": "planned",
+            "description": "Direct uses an externally supplied task plan and one repository execution cycle. General Direct defaults to no independent verifier; software engineering retains its verifier. Planned designs and reviews contracts first. In task_spec, deliverable_paths lists repository-relative files that must be delivered.",
+            "enum": [
+              "planned",
+              "direct"
+            ],
+            "title": "Execution Mode",
+            "type": "string"
+          },
+          "result_recipient": {
+            "anyOf": [
+              {
+                "enum": [
+                  "resident",
+                  "channel"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Final result audience. General Direct defaults to resident (internal handoff to Pal; no channel push). Choose channel for direct delivery to the user. Other workflow types retain channel delivery. Approval and clarification still use the Task route.",
+            "title": "Result Recipient"
+          },
+          "memory_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "enabled",
+                  "disabled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Memory Policy"
+          },
+          "role_overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Override role profiles; null verifier/reviewer skips independent verification/review. Null executor requires an external product.",
+            "title": "Role Overrides"
+          },
+          "role_endpoints": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Workflow-local LLM endpoint IDs from inspect_llm, keyed by architect, reviewer, implementation (Coder/Executor), or verifier. Overrides only the selected role's model, not its Profile. Omitted roles retain their Profile default or inherit the active resident endpoint. Planned and Direct are supported; a null/unbound role cannot have an endpoint.",
+            "title": "Role Endpoints"
+          },
+          "operation": {
+            "default": "new_requirement",
+            "description": "new_requirement requires nonempty goal and task_spec or task_spec_file unless restart_cancelled_plan=true. Other operations require artifact and forbid task_spec/task_spec_file. execute_trusted requires trusted architecture; software review_and_repair requires a ContractArtifact with one implementation module.",
+            "enum": [
+              "new_requirement",
+              "execute_trusted",
+              "review_then_execute",
+              "standalone_review",
+              "review_and_repair"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Short routing objective only. It cannot substitute for, summarize, or carry the authoritative requirements. Supply those in task_spec or task_spec_file, or use restart_cancelled_plan to reuse the durable ledger.",
+            "title": "Goal"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BunshinStartWorkflowWorkspace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Required when task is omitted; omit for an existing task."
+          },
+          "task_spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Complete, lossless task specification for new_requirement. This becomes task.yaml.original in the immutable ledger. For conversation requirements, put the exact text in authoritative_text. Do not summarize, paraphrase, normalize, reinterpret, or omit examples. Preserve exact leading and trailing whitespace, including every final newline. For a local requirement file, use task_spec_file instead of copying its content; this object may supply additional structured fields, but authoritative_text and authoritative_source are then harness-owned. Later user-authorized changes are append-only revisions.",
+            "examples": [
+              {
+                "authoritative_text": "# Complete requirement\n\nPreserve every example exactly, including `0000 / 0248 / 69`.\n\n"
+              }
+            ],
+            "title": "Task Spec"
+          },
+          "task_spec_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute path to a local UTF-8 requirement file for new_requirement. The harness reads it once, preserves exact text and line endings in the immutable task ledger, and records its source digest. The file may be outside the worker repository; it does not widen workspace access. Do not also supply task_spec.authoritative_text or task_spec.authoritative_source. No foreground read is required.",
+            "title": "Task Spec File"
+          },
+          "skill_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exact active Pal skill names already known or discovered with search_skills that the user explicitly approved for this workflow. The Manager injects their manuals as user-side system reminders when each logical role session is first spawned.",
+            "title": "Skill Refs"
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional machine/environment constraints for execution and fingerprinting. Product-visible obligations belong in task_spec; Bunshin orchestration policy belongs to the family binding.",
+            "title": "Constraints"
+          },
+          "approved_evidence": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Already-approved evidence entries used when research_mode=none; source_kind must be approved, user_supplied, or input_artifact.",
+            "title": "Approved Evidence"
+          },
+          "references": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "References"
+          },
+          "research_mode": {
+            "default": "local_only",
+            "description": "Use external_allowed when the task requires internet research; local_only and none do not grant web tools.",
+            "enum": [
+              "none",
+              "local_only",
+              "external_allowed"
+            ],
+            "title": "Research Mode",
+            "type": "string"
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Natural-language name previously given to submit_bunshin_artifact.",
+            "title": "Artifact"
+          }
+        },
+        "title": "BunshinCapabilitiesBunshinPublicProviderStartWorkflowInput",
+        "type": "object"
+      },
+      "use_when": "Use when the requested work is identity-light executor work: a medium-to-large or long-running project, work that benefits from architect/coder/verifier gates, or sandboxed changes and investigation delegated to Bunshin. Select execution_mode=direct for a clear task or agreed plan; use planned when architecture design is needed. Direct supports general and software_engineering new_requirement workflows: it skips Architect and Architect Reviewer, and gives Executor and any configured Verifier the same complete task and frozen source inputs in an isolated repository workspace. For recurring general work, select workspace.kind=managed_git to keep a semantic Task directory. For ordinary delegated work or research, use profile=general.generic, execution_mode=direct, and managed_git. General Direct defaults to result_recipient=resident: Pal can read or wait for the result with read_bunshin_task_result, or receive it at the next ordinary user turn without a channel push. Set result_recipient=channel only when the user wants the result delivered directly to the current channel. Choose by identity binding and task nature, not by prose length or step count. Reuse known skill contracts, discovery results, and the user's existing approval for this workflow. Use search_skills only when relevant manuals still need discovery; man_tool is needed only for missing contract information. For newly selected manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. The short goal and title are routing metadata only and cannot substitute for the full task specification. When the user specifies models for this workflow, set role_endpoints to the enabled endpoint IDs from inspect_llm. Do not temporarily edit shared Profile defaults or switch the resident endpoint to select workflow models. To recover an unapproved plan after its cancellation settles, supply the same task and restart_cancelled_plan=true.",
+      "do_not_use_when": "Do not use for work strongly bound to Pal's relationship with the user, including conversation, Q&A, check-ins, quizzes, or personal technical discussion. A delegated repository investigation can use direct mode. Do not inspect or implement a delegated target concurrently in the foreground. After acceptance, do not poll status or create a proactive polling task. Clarification and review use callbacks; final results follow result_recipient. Read or briefly wait for an internal result when the current conversation needs it.",
+      "search_contract": {
+        "use_when": "Use when the requested work is identity-light executor work: a medium-to-large or long-running project, work that benefits from architect/coder/verifier gates, or sandboxed changes and investigation delegated to Bunshin. Select execution_mode=direct for a clear task or agreed plan; use planned when architecture design is needed. Direct supports general and software_engineering new_requirement workflows: it skips Architect and Architect Reviewer, and gives Executor and any configured Verifier the same complete task and frozen source inputs in an isolated repository workspace. For recurring general work, select workspace.kind=managed_git to keep a semantic Task directory. For ordinary delegated work or research, use profile=general.generic, execution_mode=direct, and managed_git. General Direct defaults to result_recipient=resident: Pal can read or wait for the result with read_bunshin_task_result, or receive it at the next ordinary user turn without a channel push. Set result_recipient=channel only when the user wants the result delivered directly to the current channel. Choose by identity binding and task nature, not by prose length or step count. Reuse known skill contracts, discovery results, and the user's existing approval for this workflow. Use search_skills only when relevant manuals still need discovery; man_tool is needed only for missing contract information. For newly selected manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. The short goal and title are routing metadata only and cannot substitute for the full task specification. When the user specifies models for this workflow, set role_endpoints to the enabled endpoint IDs from inspect_llm. Do not temporarily edit shared Profile defaults or switch the resident endpoint to select workflow models. To recover an unapproved plan after its cancellation settles, supply the same task and restart_cancelled_plan=true.",
+        "do_not_use_when": "Do not use for work strongly bound to Pal's relationship with the user, including conversation, Q&A, check-ins, quizzes, or personal technical discussion. A delegated repository investigation can use direct mode. Do not inspect or implement a delegated target concurrently in the foreground. After acceptance, do not poll status or create a proactive polling task. Clarification and review use callbacks; final results follow result_recipient. Read or briefly wait for an internal result when the current conversation needs it.",
+        "input_contract": {
+          "$defs": {
+            "BunshinStartWorkflowWorkspace": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "description": "Required workspace intent. Use new_project when Pal should create a missing repo_path; use existing_repo only when repo_path already exists. Use managed_git for a General Direct Task whose files persist across workflows; the Task title determines its workspace.",
+                  "enum": [
+                    "new_project",
+                    "existing_repo",
+                    "managed_git"
+                  ],
+                  "type": "string"
+                },
+                "repo_path": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Exact project repository the workflow may inspect and modify. Bind the narrowest repository that owns the deliverable; never pass a parent container merely because it also contains requirements, benchmark comparators, or sibling implementations. Those inputs must remain outside the worker workspace and be supplied explicitly when relevant."
+                },
+                "repo_root": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Legacy fallback when repo_path is omitted or blank; prefer repo_path and do not supply both. It is not a broader search root and must identify the same exact project repository."
+                },
+                "primary_language": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Reloadable public contract for starting one Bunshin workflow.",
+          "properties": {
+            "task": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Existing actor-owned active Task title; omit profile/workspace when supplied. Otherwise provide profile and workspace to create or reuse a Task."
+            },
+            "restart_cancelled_plan": {
+              "default": false,
+              "description": "With the same Task title, start fresh planning from its cancelled, unapproved plan. Reuse its goal, durable task ledger and explicit role_endpoints. Optionally supply a new role_endpoints map ({} clears overrides); omit other workflow inputs.",
+              "type": "boolean"
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "profile": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Canonical Task profile, such as software_engineering.v2_coder, general.generic (ordinary background tasks), or lifestyle.nutritionist. Required when task is omitted and immutable after Task creation."
+            },
+            "execution_mode": {
+              "default": "planned",
+              "description": "Direct uses an externally supplied task plan and one repository execution cycle. General Direct defaults to no independent verifier; software engineering retains its verifier. Planned designs and reviews contracts first. In task_spec, deliverable_paths lists repository-relative files that must be delivered.",
+              "enum": [
+                "planned",
+                "direct"
+              ],
+              "type": "string"
+            },
+            "result_recipient": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "resident",
+                    "channel"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Final result audience. General Direct defaults to resident (internal handoff to Pal; no channel push). Choose channel for direct delivery to the user. Other workflow types retain channel delivery. Approval and clarification still use the Task route."
+            },
+            "memory_policy": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "enabled",
+                    "disabled"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "role_overrides": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Override role profiles; null verifier/reviewer skips independent verification/review. Null executor requires an external product."
+            },
+            "role_endpoints": {
+              "anyOf": [
+                {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Workflow-local LLM endpoint IDs from inspect_llm, keyed by architect, reviewer, implementation (Coder/Executor), or verifier. Overrides only the selected role's model, not its Profile. Omitted roles retain their Profile default or inherit the active resident endpoint. Planned and Direct are supported; a null/unbound role cannot have an endpoint."
+            },
+            "operation": {
+              "default": "new_requirement",
+              "description": "new_requirement requires nonempty goal and task_spec or task_spec_file unless restart_cancelled_plan=true. Other operations require artifact and forbid task_spec/task_spec_file. execute_trusted requires trusted architecture; software review_and_repair requires a ContractArtifact with one implementation module.",
+              "enum": [
+                "new_requirement",
+                "execute_trusted",
+                "review_then_execute",
+                "standalone_review",
+                "review_and_repair"
+              ],
+              "type": "string"
+            },
+            "goal": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Short routing objective only. It cannot substitute for, summarize, or carry the authoritative requirements. Supply those in task_spec or task_spec_file, or use restart_cancelled_plan to reuse the durable ledger."
+            },
+            "workspace": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BunshinStartWorkflowWorkspace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required when task is omitted; omit for an existing task."
+            },
+            "task_spec": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Complete, lossless task specification for new_requirement. This becomes task.yaml.original in the immutable ledger. For conversation requirements, put the exact text in authoritative_text. Do not summarize, paraphrase, normalize, reinterpret, or omit examples. Preserve exact leading and trailing whitespace, including every final newline. For a local requirement file, use task_spec_file instead of copying its content; this object may supply additional structured fields, but authoritative_text and authoritative_source are then harness-owned. Later user-authorized changes are append-only revisions.",
+              "examples": [
+                {
+                  "authoritative_text": "# Complete requirement\n\nPreserve every example exactly, including `0000 / 0248 / 69`.\n\n"
+                }
+              ]
+            },
+            "task_spec_file": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Absolute path to a local UTF-8 requirement file for new_requirement. The harness reads it once, preserves exact text and line endings in the immutable task ledger, and records its source digest. The file may be outside the worker repository; it does not widen workspace access. Do not also supply task_spec.authoritative_text or task_spec.authoritative_source. No foreground read is required."
+            },
+            "skill_refs": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Exact active Pal skill names already known or discovered with search_skills that the user explicitly approved for this workflow. The Manager injects their manuals as user-side system reminders when each logical role session is first spawned."
+            },
+            "constraints": {
+              "anyOf": [
+                {
+                  "items": {},
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional machine/environment constraints for execution and fingerprinting. Product-visible obligations belong in task_spec; Bunshin orchestration policy belongs to the family binding."
+            },
+            "approved_evidence": {
+              "anyOf": [
+                {
+                  "items": {},
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Already-approved evidence entries used when research_mode=none; source_kind must be approved, user_supplied, or input_artifact."
+            },
+            "references": {
+              "anyOf": [
+                {
+                  "items": {},
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "research_mode": {
+              "default": "local_only",
+              "description": "Use external_allowed when the task requires internet research; local_only and none do not grant web tools.",
+              "enum": [
+                "none",
+                "local_only",
+                "external_allowed"
+              ],
+              "type": "string"
+            },
+            "artifact": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Natural-language name previously given to submit_bunshin_artifact."
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      },
+      "provider_schema": {
+        "$defs": {
+          "BunshinStartWorkflowWorkspace": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "description": "Required workspace intent. Use new_project when Pal should create a missing repo_path; use existing_repo only when repo_path already exists. Use managed_git for a General Direct Task whose files persist across workflows; the Task title determines its workspace.",
+                "enum": [
+                  "new_project",
+                  "existing_repo",
+                  "managed_git"
+                ],
+                "type": "string"
+              },
+              "repo_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Exact project repository the workflow may inspect and modify. Bind the narrowest repository that owns the deliverable; never pass a parent container merely because it also contains requirements, benchmark comparators, or sibling implementations. Those inputs must remain outside the worker workspace and be supplied explicitly when relevant."
+              },
+              "repo_root": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Legacy fallback when repo_path is omitted or blank; prefer repo_path and do not supply both. It is not a broader search root and must identify the same exact project repository."
+              },
+              "primary_language": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Reloadable public contract for starting one Bunshin workflow.",
+        "properties": {
+          "task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Existing actor-owned active Task title; omit profile/workspace when supplied. Otherwise provide profile and workspace to create or reuse a Task."
+          },
+          "restart_cancelled_plan": {
+            "default": false,
+            "description": "With the same Task title, start fresh planning from its cancelled, unapproved plan. Reuse its goal, durable task ledger and explicit role_endpoints. Optionally supply a new role_endpoints map ({} clears overrides); omit other workflow inputs.",
+            "type": "boolean"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Canonical Task profile, such as software_engineering.v2_coder, general.generic (ordinary background tasks), or lifestyle.nutritionist. Required when task is omitted and immutable after Task creation."
+          },
+          "execution_mode": {
+            "default": "planned",
+            "description": "Direct uses an externally supplied task plan and one repository execution cycle. General Direct defaults to no independent verifier; software engineering retains its verifier. Planned designs and reviews contracts first. In task_spec, deliverable_paths lists repository-relative files that must be delivered.",
+            "enum": [
+              "planned",
+              "direct"
+            ],
+            "type": "string"
+          },
+          "result_recipient": {
+            "anyOf": [
+              {
+                "enum": [
+                  "resident",
+                  "channel"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Final result audience. General Direct defaults to resident (internal handoff to Pal; no channel push). Choose channel for direct delivery to the user. Other workflow types retain channel delivery. Approval and clarification still use the Task route."
+          },
+          "memory_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "enabled",
+                  "disabled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "role_overrides": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Override role profiles; null verifier/reviewer skips independent verification/review. Null executor requires an external product."
+          },
+          "role_endpoints": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Workflow-local LLM endpoint IDs from inspect_llm, keyed by architect, reviewer, implementation (Coder/Executor), or verifier. Overrides only the selected role's model, not its Profile. Omitted roles retain their Profile default or inherit the active resident endpoint. Planned and Direct are supported; a null/unbound role cannot have an endpoint."
+          },
+          "operation": {
+            "default": "new_requirement",
+            "description": "new_requirement requires nonempty goal and task_spec or task_spec_file unless restart_cancelled_plan=true. Other operations require artifact and forbid task_spec/task_spec_file. execute_trusted requires trusted architecture; software review_and_repair requires a ContractArtifact with one implementation module.",
+            "enum": [
+              "new_requirement",
+              "execute_trusted",
+              "review_then_execute",
+              "standalone_review",
+              "review_and_repair"
+            ],
+            "type": "string"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Short routing objective only. It cannot substitute for, summarize, or carry the authoritative requirements. Supply those in task_spec or task_spec_file, or use restart_cancelled_plan to reuse the durable ledger."
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BunshinStartWorkflowWorkspace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Required when task is omitted; omit for an existing task."
+          },
+          "task_spec": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Complete, lossless task specification for new_requirement. This becomes task.yaml.original in the immutable ledger. For conversation requirements, put the exact text in authoritative_text. Do not summarize, paraphrase, normalize, reinterpret, or omit examples. Preserve exact leading and trailing whitespace, including every final newline. For a local requirement file, use task_spec_file instead of copying its content; this object may supply additional structured fields, but authoritative_text and authoritative_source are then harness-owned. Later user-authorized changes are append-only revisions.",
+            "examples": [
+              {
+                "authoritative_text": "# Complete requirement\n\nPreserve every example exactly, including `0000 / 0248 / 69`.\n\n"
+              }
+            ]
+          },
+          "task_spec_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absolute path to a local UTF-8 requirement file for new_requirement. The harness reads it once, preserves exact text and line endings in the immutable task ledger, and records its source digest. The file may be outside the worker repository; it does not widen workspace access. Do not also supply task_spec.authoritative_text or task_spec.authoritative_source. No foreground read is required."
+          },
+          "skill_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exact active Pal skill names already known or discovered with search_skills that the user explicitly approved for this workflow. The Manager injects their manuals as user-side system reminders when each logical role session is first spawned."
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional machine/environment constraints for execution and fingerprinting. Product-visible obligations belong in task_spec; Bunshin orchestration policy belongs to the family binding."
+          },
+          "approved_evidence": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Already-approved evidence entries used when research_mode=none; source_kind must be approved, user_supplied, or input_artifact."
+          },
+          "references": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "research_mode": {
+            "default": "local_only",
+            "description": "Use external_allowed when the task requires internet research; local_only and none do not grant web tools.",
+            "enum": [
+              "none",
+              "local_only",
+              "external_allowed"
+            ],
+            "type": "string"
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Natural-language name previously given to submit_bunshin_artifact."
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "artifact",
+        "artifacts",
+        "architecture",
+        "design",
+        "publish",
+        "specification"
+      ],
+      "summary": "Publish a named durable Bunshin workflow artifact for later task calls.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "submit_bunshin_artifact",
+      "canonical": "op_bunshin_submit_artifact",
+      "description": "Purpose: Publish a named durable Bunshin workflow artifact for later task calls.\nUse when: When the user has a named architecture or design to reference in later workflow calls.\nDo not use when: This does not execute the artifact. Not for unnamed or ad-hoc content.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "artifact_type": {
+            "title": "Artifact Type",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": "1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "media_type": {
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content"
+          }
+        },
+        "required": [
+          "name",
+          "artifact_type",
+          "content"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderSubmitArtifactInput",
+        "type": "object"
+      },
+      "use_when": "When the user has a named architecture or design to reference in later workflow calls.",
+      "do_not_use_when": "This does not execute the artifact. Not for unnamed or ad-hoc content.",
+      "search_contract": {
+        "use_when": "When the user has a named architecture or design to reference in later workflow calls.",
+        "do_not_use_when": "This does not execute the artifact. Not for unnamed or ad-hoc content.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "artifact_type": {
+              "type": "string"
+            },
+            "schema_version": {
+              "default": "1",
+              "type": "string"
+            },
+            "media_type": {
+              "default": "application/json",
+              "type": "string"
+            },
+            "content": {}
+          },
+          "required": [
+            "name",
+            "artifact_type",
+            "content"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "product",
+        "products",
+        "plan",
+        "plans",
+        "commit",
+        "commits",
+        "workflow",
+        "workflows"
+      ],
+      "summary": "Import an external plan or real Git commit into a waiting Bunshin workflow.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "submit_bunshin_external_product",
+      "canonical": "op_bunshin_submit_external_product",
+      "description": "Purpose: Import an external plan or real Git commit into a waiting Bunshin workflow.\nUse when: The bound external planner or executor has completed its product.\nDo not use when: A Bunshin worker is still responsible for production.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "workflow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional exact workflow ID from current context. Omit when using the waiting node or plan revision.",
+            "title": "Workflow Id"
+          },
+          "node_run_id": {
+            "description": "Exact node or plan revision ID returned by waiting_for_external_product in workflow status.",
+            "title": "Node Run Id",
+            "type": "string"
+          },
+          "generation": {
+            "description": "Current generation from the same external product wait record.",
+            "title": "Generation",
+            "type": "integer"
+          },
+          "submission_id": {
+            "description": "Choose a stable unique submission identity once; reuse the exact ID returned by this tool for retries.",
+            "title": "Submission Id",
+            "type": "string"
+          },
+          "target": {
+            "default": "node",
+            "enum": [
+              "node",
+              "plan"
+            ],
+            "title": "Target",
+            "type": "string"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          },
+          "artifact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Artifact"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commit Sha"
+          },
+          "result_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Result Text"
+          },
+          "next_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Steps"
+          },
+          "deliverable_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deliverable Paths"
+          }
+        },
+        "required": [
+          "node_run_id",
+          "generation",
+          "submission_id"
+        ],
+        "title": "ExternalProductInput",
+        "type": "object"
+      },
+      "use_when": "The bound external planner or executor has completed its product.",
+      "do_not_use_when": "A Bunshin worker is still responsible for production.",
+      "search_contract": {
+        "use_when": "The bound external planner or executor has completed its product.",
+        "do_not_use_when": "A Bunshin worker is still responsible for production.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "workflow_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional exact workflow ID from current context. Omit when using the waiting node or plan revision."
+            },
+            "node_run_id": {
+              "description": "Exact node or plan revision ID returned by waiting_for_external_product in workflow status.",
+              "type": "string"
+            },
+            "generation": {
+              "description": "Current generation from the same external product wait record.",
+              "type": "integer"
+            },
+            "submission_id": {
+              "description": "Choose a stable unique submission identity once; reuse the exact ID returned by this tool for retries.",
+              "type": "string"
+            },
+            "target": {
+              "default": "node",
+              "enum": [
+                "node",
+                "plan"
+              ],
+              "type": "string"
+            },
+            "repository": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "artifact": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "commit_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "result_text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "next_steps": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "deliverable_paths": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "node_run_id",
+            "generation",
+            "submission_id"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "bunshin",
+      "module_id": "bunshin",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "bunshin",
+        "decision",
+        "decisions"
+      ],
+      "summary": "Submit Accept/Edit/Reject for an architecture review.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "submit_bunshin_human_decision",
+      "canonical": "op_bunshin_submit_human_decision",
+      "description": "Purpose: Submit Accept/Edit/Reject for an architecture review.\nUse when: When an inline review card is unavailable and the user needs to decide manually.\nDo not use when: Not for live workflow state queries (use read_bunshin_task_status).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Reloadable public contract for the architecture human-review decision.",
+        "properties": {
+          "task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Human-readable Task title. Required when more than one active Task exists.",
+            "title": "Task"
+          },
+          "decision": {
+            "enum": [
+              "accept",
+              "edit",
+              "reject"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "edit_instruction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Required only for decision=edit; omit for accept/reject. Correct only architecture drift from the already pinned task; new requirements or preferences must use normal Pal communication and a new workflow revision.",
+            "title": "Edit Instruction"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "BunshinCapabilitiesBunshinPublicProviderSubmitHumanDecisionInput",
+        "type": "object"
+      },
+      "use_when": "When an inline review card is unavailable and the user needs to decide manually.",
+      "do_not_use_when": "Not for live workflow state queries (use read_bunshin_task_status).",
+      "search_contract": {
+        "use_when": "When an inline review card is unavailable and the user needs to decide manually.",
+        "do_not_use_when": "Not for live workflow state queries (use read_bunshin_task_status).",
+        "input_contract": {
+          "additionalProperties": false,
+          "description": "Reloadable public contract for the architecture human-review decision.",
+          "properties": {
+            "task": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Human-readable Task title. Required when more than one active Task exists."
+            },
+            "decision": {
+              "enum": [
+                "accept",
+                "edit",
+                "reject"
+              ],
+              "type": "string"
+            },
+            "edit_instruction": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required only for decision=edit; omit for accept/reject. Correct only architecture drift from the already pinned task; new requirements or preferences must use normal Pal communication and a new workflow revision."
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    }
+  ],
+  "provides": [
+    "workflows.scheduled.v1"
+  ],
+  "consumes": [
+    "skill.inject.v1",
+    "skill.role_view.v1",
+    "web.search.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "answer_bunshin_question",
+        "answer_bunshin_question",
+        "bunshin",
+        [
+          "answer",
+          "bunshin",
+          "question"
+        ],
+        [
+          "answer"
+        ],
+        [
+          "question",
+          "questions"
+        ],
+        [
+          "clarification",
+          "question",
+          "questions",
+          "respond"
+        ],
+        [],
+        [
+          "answer",
+          "architect",
+          "named",
+          "pending",
+          "question",
+          "single",
+          "task"
+        ],
+        [
+          "answer"
+        ],
+        [
+          "answer",
+          "architect",
+          "clarification",
+          "named",
+          "pending",
+          "question",
+          "respond",
+          "single",
+          "task"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "control_bunshin_workflow",
+        "control_bunshin_workflow",
+        "bunshin",
+        [
+          "bunshin",
+          "control",
+          "workflow"
+        ],
+        [
+          "control"
+        ],
+        [
+          "workflow",
+          "workflows"
+        ],
+        [
+          "archive",
+          "async",
+          "cancel",
+          "pause",
+          "recover",
+          "resume",
+          "stop",
+          "task",
+          "workflow",
+          "workflows"
+        ],
+        [],
+        [
+          "archive",
+          "bunshin",
+          "cancel",
+          "current",
+          "named",
+          "pause",
+          "resume",
+          "s",
+          "task",
+          "workflow"
+        ],
+        [
+          "pause"
+        ],
+        [
+          "archive",
+          "async",
+          "bunshin",
+          "cancel",
+          "current",
+          "named",
+          "pause",
+          "recover",
+          "resume",
+          "s",
+          "stop",
+          "task",
+          "workflow"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_bunshin_catalog",
+        "read_bunshin_catalog",
+        "bunshin",
+        [
+          "bunshin",
+          "catalog",
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "catalog",
+          "catalogs"
+        ],
+        [
+          "catalog",
+          "catalogs",
+          "families",
+          "inspect",
+          "list",
+          "profiles"
+        ],
+        [],
+        [
+          "bunshin",
+          "catalog",
+          "effective",
+          "family",
+          "profile",
+          "read",
+          "sidecar"
+        ],
+        [
+          "read"
+        ],
+        [
+          "bunshin",
+          "catalog",
+          "effective",
+          "family",
+          "inspect",
+          "list",
+          "profile",
+          "read",
+          "sidecar"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_bunshin_task_result",
+        "read_bunshin_task_result",
+        "bunshin",
+        [
+          "bunshin",
+          "read",
+          "result",
+          "task"
+        ],
+        [
+          "read"
+        ],
+        [
+          "deliverable",
+          "deliverables",
+          "result",
+          "results",
+          "task",
+          "tasks",
+          "workflow",
+          "workflows"
+        ],
+        [
+          "deliverable",
+          "deliverables",
+          "result",
+          "results",
+          "task",
+          "tasks",
+          "workflow",
+          "workflows"
+        ],
+        [],
+        [
+          "actual",
+          "background",
+          "briefly",
+          "completed",
+          "optionally",
+          "read",
+          "result",
+          "s",
+          "task",
+          "wait"
+        ],
+        [
+          "read"
+        ],
+        [
+          "actual",
+          "background",
+          "briefly",
+          "completed",
+          "optionally",
+          "read",
+          "result",
+          "s",
+          "task",
+          "wait"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_bunshin_task_status",
+        "read_bunshin_task_status",
+        "bunshin",
+        [
+          "bunshin",
+          "read",
+          "status",
+          "task"
+        ],
+        [
+          "read"
+        ],
+        [
+          "task",
+          "tasks",
+          "workflow",
+          "workflows"
+        ],
+        [
+          "architecture",
+          "blocker",
+          "blockers",
+          "get",
+          "inspect",
+          "liveness",
+          "phase",
+          "progress",
+          "review",
+          "show",
+          "task",
+          "tasks",
+          "workflow",
+          "workflows"
+        ],
+        [],
+        [
+          "actions",
+          "available",
+          "blockers",
+          "bunshin",
+          "current",
+          "liveness",
+          "named",
+          "next",
+          "progress",
+          "read",
+          "task",
+          "workflow"
+        ],
+        [
+          "read"
+        ],
+        [
+          "action",
+          "architecture",
+          "available",
+          "blocker",
+          "bunshin",
+          "current",
+          "get",
+          "human",
+          "inspect",
+          "liveness",
+          "named",
+          "next",
+          "pending",
+          "phase",
+          "progress",
+          "read",
+          "review",
+          "show",
+          "task",
+          "workflow"
+        ],
+        [
+          "architecture",
+          "blockers",
+          "human",
+          "liveness",
+          "pending",
+          "read",
+          "review",
+          "workflow"
+        ],
+        [],
+        [
+          [
+            [
+              "blocker",
+              "blockers",
+              "liveness",
+              "read",
+              "workflow"
+            ],
+            [
+              "read"
+            ]
+          ],
+          [
+            [
+              "architecture",
+              "human",
+              "pending",
+              "read",
+              "review"
+            ],
+            [
+              "read"
+            ]
+          ]
+        ]
+      ],
+      [
+        "rebind_bunshin_task_delivery",
+        "rebind_bunshin_task_delivery",
+        "bunshin",
+        [
+          "bunshin",
+          "delivery",
+          "rebind",
+          "task"
+        ],
+        [
+          "rebind"
+        ],
+        [
+          "deliveries",
+          "delivery",
+          "target",
+          "targets"
+        ],
+        [
+          "channel",
+          "deliveries",
+          "delivery",
+          "destination",
+          "output",
+          "recipient",
+          "reply",
+          "routing",
+          "target",
+          "targets"
+        ],
+        [],
+        [
+          "manager",
+          "owned",
+          "rebind",
+          "reply",
+          "s",
+          "target",
+          "task"
+        ],
+        [
+          "rebind"
+        ],
+        [
+          "change",
+          "channel",
+          "delivery",
+          "destination",
+          "manager",
+          "output",
+          "owned",
+          "rebind",
+          "recipient",
+          "reply",
+          "routing",
+          "s",
+          "target",
+          "task"
+        ],
+        [
+          "change",
+          "destination",
+          "reply",
+          "task"
+        ],
+        [],
+        [
+          [
+            [
+              "change",
+              "destination",
+              "reply",
+              "task"
+            ],
+            [
+              "change"
+            ]
+          ]
+        ]
+      ],
+      [
+        "resolve_bunshin_triage",
+        "resolve_bunshin_triage",
+        "bunshin",
+        [
+          "bunshin",
+          "resolve",
+          "triage"
+        ],
+        [
+          "resolve"
+        ],
+        [
+          "item",
+          "items",
+          "triage"
+        ],
+        [
+          "item",
+          "items",
+          "triage"
+        ],
+        [],
+        [
+          "handled",
+          "it",
+          "item",
+          "manually",
+          "mark",
+          "required",
+          "resume",
+          "triage",
+          "workflow"
+        ],
+        [
+          "mark"
+        ],
+        [
+          "handled",
+          "it",
+          "item",
+          "manually",
+          "mark",
+          "required",
+          "resume",
+          "triage",
+          "workflow"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "restart_bunshin_execution",
+        "restart_bunshin_execution",
+        "bunshin",
+        [
+          "bunshin",
+          "execution",
+          "restart"
+        ],
+        [
+          "restart"
+        ],
+        [
+          "attempt",
+          "attempts",
+          "execution",
+          "executions"
+        ],
+        [
+          "attempt",
+          "attempts",
+          "baseline",
+          "coder",
+          "coding",
+          "discard",
+          "execution",
+          "executions",
+          "implementation",
+          "rerun",
+          "retry"
+        ],
+        [],
+        [
+          "accepted",
+          "architecture",
+          "attempt",
+          "baseline",
+          "current",
+          "direct",
+          "discard",
+          "execution",
+          "restart",
+          "task"
+        ],
+        [
+          "discard"
+        ],
+        [
+          "accepted",
+          "architecture",
+          "attempt",
+          "baseline",
+          "coder",
+          "coding",
+          "current",
+          "direct",
+          "discard",
+          "execution",
+          "implementation",
+          "rerun",
+          "restart",
+          "retry",
+          "task"
+        ],
+        [
+          "accepted",
+          "attempt",
+          "baseline",
+          "implementation",
+          "retry"
+        ],
+        [],
+        [
+          [
+            [
+              "accepted",
+              "attempt",
+              "baseline",
+              "implementation",
+              "retry"
+            ],
+            [
+              "retry"
+            ]
+          ]
+        ]
+      ],
+      [
+        "search_bunshin_tasks",
+        "search_bunshin_tasks",
+        "bunshin",
+        [
+          "bunshin",
+          "search",
+          "tasks"
+        ],
+        [
+          "search"
+        ],
+        [
+          "task",
+          "tasks"
+        ],
+        [
+          "find",
+          "lookup",
+          "task",
+          "tasks"
+        ],
+        [],
+        [
+          "actor",
+          "bunshin",
+          "current",
+          "durable",
+          "ledger",
+          "search",
+          "task"
+        ],
+        [
+          "search"
+        ],
+        [
+          "actor",
+          "bunshin",
+          "current",
+          "durable",
+          "find",
+          "ledger",
+          "lookup",
+          "search",
+          "task"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "start_bunshin_workflow",
+        "start_bunshin_workflow",
+        "bunshin",
+        [
+          "bunshin",
+          "start",
+          "workflow"
+        ],
+        [
+          "start"
+        ],
+        [
+          "workflow",
+          "workflows"
+        ],
+        [
+          "and",
+          "create",
+          "delegate",
+          "direct",
+          "execute",
+          "launch",
+          "new",
+          "planned",
+          "project",
+          "repair",
+          "requirement",
+          "review",
+          "standalone",
+          "task",
+          "tasks",
+          "then",
+          "trusted",
+          "workflow",
+          "workflows"
+        ],
+        [],
+        [
+          "authoritative",
+          "bind",
+          "bunshin",
+          "channel",
+          "complete",
+          "current",
+          "delivery",
+          "durable",
+          "future",
+          "lossless",
+          "owns",
+          "specification",
+          "start",
+          "task",
+          "turn",
+          "workflow"
+        ],
+        [
+          "start"
+        ],
+        [
+          "authoritative",
+          "bind",
+          "bunshin",
+          "channel",
+          "complete",
+          "create",
+          "current",
+          "delegate",
+          "delivery",
+          "direct",
+          "durable",
+          "execute",
+          "future",
+          "launch",
+          "lossless",
+          "new",
+          "own",
+          "planned",
+          "project",
+          "repair",
+          "requirement",
+          "review",
+          "specification",
+          "standalone",
+          "start",
+          "task",
+          "then",
+          "trusted",
+          "turn",
+          "workflow"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "submit_bunshin_artifact",
+        "submit_bunshin_artifact",
+        "bunshin",
+        [
+          "artifact",
+          "bunshin",
+          "submit"
+        ],
+        [
+          "submit"
+        ],
+        [
+          "artifact",
+          "artifacts"
+        ],
+        [
+          "architecture",
+          "artifact",
+          "artifacts",
+          "design",
+          "publish",
+          "specification"
+        ],
+        [],
+        [
+          "artifact",
+          "bunshin",
+          "calls",
+          "durable",
+          "later",
+          "named",
+          "publish",
+          "task",
+          "workflow"
+        ],
+        [
+          "publish"
+        ],
+        [
+          "architecture",
+          "artifact",
+          "bunshin",
+          "call",
+          "design",
+          "durable",
+          "later",
+          "named",
+          "publish",
+          "specification",
+          "task",
+          "workflow"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "submit_bunshin_external_product",
+        "submit_bunshin_external_product",
+        "bunshin",
+        [
+          "bunshin",
+          "external",
+          "product",
+          "submit"
+        ],
+        [
+          "submit"
+        ],
+        [
+          "commit",
+          "commits",
+          "plan",
+          "plans",
+          "product",
+          "products",
+          "workflow",
+          "workflows"
+        ],
+        [
+          "commit",
+          "commits",
+          "plan",
+          "plans",
+          "product",
+          "products",
+          "workflow",
+          "workflows"
+        ],
+        [],
+        [
+          "bunshin",
+          "commit",
+          "external",
+          "git",
+          "import",
+          "plan",
+          "real",
+          "waiting",
+          "workflow"
+        ],
+        [
+          "import"
+        ],
+        [
+          "bunshin",
+          "commit",
+          "external",
+          "git",
+          "import",
+          "plan",
+          "real",
+          "waiting",
+          "workflow"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "submit_bunshin_human_decision",
+        "submit_bunshin_human_decision",
+        "bunshin",
+        [
+          "bunshin",
+          "decision",
+          "human",
+          "submit"
+        ],
+        [
+          "submit"
+        ],
+        [
+          "decision",
+          "decisions"
+        ],
+        [
+          "decision",
+          "decisions"
+        ],
+        [],
+        [
+          "accept",
+          "architecture",
+          "edit",
+          "reject",
+          "review",
+          "submit"
+        ],
+        [
+          "submit"
+        ],
+        [
+          "accept",
+          "architecture",
+          "edit",
+          "reject",
+          "review",
+          "submit"
+        ],
+        [],
+        [],
+        []
+      ]
+    ]
+  ],
+  "turn_destinations": [
+    "start_bunshin_workflow",
+    "rebind_bunshin_task_delivery"
+  ],
+  "continuous": true,
+  "tasks": true
+}

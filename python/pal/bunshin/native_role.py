@@ -108,6 +108,10 @@ def role_events(
         kind = str(frame.get("type") or "")
         if events and events[-1]["event_kind"] == "terminal":
             raise ValueError(f"frame after the terminal one: {kind}")
+        if kind == "tool_echo":
+            # Presentation belongs to the channel. Never turn echo payloads
+            # into role progress, task summaries or terminal evidence.
+            continue
         if kind == "text_delta":
             text = str(frame.get("text") or "")
             reply.append(text)
@@ -160,6 +164,8 @@ def role_command(binary: Path, runtime_root: Path, *, python: Path, language_pat
     argv = [str(binary), "dialogue-configured-socket", "--runtime-root", str(runtime_root), "--installed-language-python", str(python)]
     for path in language_paths:
         argv.extend(("--installed-language-path", str(path)))
+    if binary.parent.name != "bin" and (binary.parent / "_pal_sidecar.so").is_file():
+        argv.extend(("--installed-language-path", str(binary.parent)))
     argv.append("--enable-tools")
     return NativeRoleCommand(argv=tuple(argv), socket_path=socket_path)
 

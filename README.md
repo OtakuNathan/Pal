@@ -83,9 +83,11 @@ independently from one source repository.
 
 `pal run` launches `pal-native` from the same installation. The C++ resident
 owns the event loop, conversation history, model requests, tool dispatch
-and checkpoint recovery. Python remains available for plugin registration,
-permission decorators and extension code. Sidecars keep their own processes
-and communicate through RPC.
+and checkpoint recovery. The installed resident runs without an embedded
+Python interpreter. Python still powers the CLI and many plugins. The native
+Plugin Hub launches each provider in its own process and routes typed Portal
+requests. See [provider configuration, isolation and offline migration](docs/native_sidecar_migration.md)
+and [replacing execution tools](docs/native_plugin_switch.md).
 
 | Start here | What it owns |
 | --- | --- |
@@ -148,6 +150,13 @@ bound until the conversation has been compacted.
 Both `pal run` and `pal run --native-core` require the native executable.
 There is no automatic fallback. Run the Python version from a separate
 `legacy` installation.
+
+### Upgrading an earlier native installation
+
+If your installation uses a `modules` list in `native_tool_providers.json`,
+rehearse the [offline split and rollback](docs/native_sidecar_migration.md#offline-database-preparation)
+before switching. Keep matching package versions for both installations.
+The current plugin contract is `pal.sidecar.v1`.
 
 ### Building a native bundle
 

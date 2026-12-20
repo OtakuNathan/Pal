@@ -59,8 +59,9 @@ def _cli(root, action, *, patch=None, invalid_language=False, expected=0, timeou
     build = _build()
     if not list(build.glob("libpal_native_python_channel_image.*")):
         pytest.skip("optional physical embedding language image not supplied")
-    package = str(Path(__file__).resolve().parents[3] / "src")
-    interpreter = str(Path(sys.executable).absolute())
+    from tests.isolated_demo.developer.portal_candidate import runtime_python
+    package = str(Path(__file__).resolve().parents[3] / "python")
+    interpreter = str(runtime_python(build, root))
     if invalid_language:
         package = "/not-a-pal-package-fixture"
         interpreter = "/not-a-pal-interpreter-fixture"
@@ -257,7 +258,7 @@ def test_native_embedding_cli_missing_language_is_not_a_portable_fallback(tmp_pa
     before = (root / "config.toml").read_bytes()
     count = len(calls)
     result = _cli(root, "migrate", patch=patch, invalid_language=True, expected=2)
-    assert result["status"] == "error" and "physical embedding image unavailable" in result["error"]
+    assert result["status"] == "error" and "Native embedding tokenizer unavailable" in result["error"]
     assert MemoryStorage(root).current() == source
     assert (root / "config.toml").read_bytes() == before and len(calls) == count
     assert not (root / "memory/embedding-migration.json").exists()

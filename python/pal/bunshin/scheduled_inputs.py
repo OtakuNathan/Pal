@@ -7,7 +7,12 @@ import tempfile
 
 
 def capture_conversation_archive(runtime_root: Path, workflow_id: str) -> str:
-    source = runtime_root / "data" / "conversation-history"
+    if os.environ.get("PAL_PLUGIN_STATE") == str(runtime_root):
+        source = Path(os.environ.get("PAL_SCHEDULED_ARCHIVE", ""))
+        if not source.is_absolute() or source.resolve(strict=True) != source or not source.is_dir():
+            raise PermissionError("Scheduled archive capture needs a read grant")
+    else:
+        source = runtime_root / "data" / "conversation-history"
     target = runtime_root / "data" / "bunshin" / "scheduled-inputs" / workflow_id / "conversation-history"
     if target.is_dir():
         return str(target)

@@ -1,4 +1,5 @@
 """Admission and endpoint checks for public resident service facets."""
+from contextvars import ContextVar
 import errno
 import json
 import os
@@ -11,9 +12,18 @@ from pal.packages.uninstall import removal_record
 from pal.plugins_builtin.native_tool_support import NativeToolMountError
 
 
+# Set only around installation of the attachment in its own interpreter.
+# The native roster has already checked enablement under the root lease.
+private_attachment: ContextVar[tuple[Path, str] | None] = ContextVar("private_attachment", default=None)
+
+
 def check_service_root(root: Path, plugin_id: str, *, enabling: bool = False) -> None:
     if "PAL_BUNSHIN_ROLE_ASSIGNMENT_TOKEN" in os.environ or os.path.lexists(root / "role_pack.json"):
         raise NativeToolMountError(f"{plugin_id}: public tools cannot be mounted in a role")
+    if private_attachment.get() == (root, plugin_id):
+        if not root.is_dir() or root.is_symlink():
+            raise NativeToolMountError(f"{plugin_id}: invalid private root")
+        return
     if removal_record(root, plugin_id):
         raise NativeToolMountError(f"{plugin_id}: plugin removal pending or complete")
     # Discovery must not initialize or modify the resident settings database.

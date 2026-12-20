@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from pal.skill.native_publication import publish_declarations
+from pal.foundation.manager_process import manager_exit
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.contracts import CapabilityResult
 from pal.execution.native_tool_facet import FacetApprovalPolicy, FacetToolSession
@@ -22,6 +23,27 @@ _READS = (
 
 
 class _ResidentLsp(LspManagerPluginProvider):
+    def start_manager(self) -> None:
+        # This is the only admission point. Invocations on an old generation
+        # must never acquire another process after its Manager has exited.
+        super()._ensure_manager_started()
+        if not self.client_only:
+            self.last_health = self.client.rescan_sync()
+
+    def _ensure_manager_started(self) -> None:
+        if self.client_only:
+            return super()._ensure_manager_started()
+        status = self._process_status()
+        if status is None or status[1] is not None:
+            raise NativeToolMountError("lsp: Manager exited; reload the LSP plugin before retrying")
+        health = self._validate_health(self.client.health_sync())
+        if self._pid_from_health(health) != status[0] or health.get("shutdown_requested") is not False:
+            raise NativeToolMountError("lsp: Manager ownership changed; inspect the LSP attachment before retrying")
+        self.last_health = health
+
+    def _request_or_error(self, method: str, params: dict[str, Any] | None = None, *, start_manager: bool = True) -> dict[str, Any]:
+        return super()._request_or_error(method, params, start_manager=True)
+
     def _retire_existing_manager(self, health: dict[str, Any]) -> None:
         status = self._process_status()
         if status is None or status[1] is not None or self._pid_from_health(health) != status[0]:
@@ -79,7 +101,8 @@ def _mount(register: FacetRegister, root: Path, *, owner: bool, enabling: bool =
         provider.start_manager()
         if owner:
             provider.check_rescan(provider.last_health, startup=True)
-        return replace(session, close=close, publication=publish_declarations(lsp_declared_skills()) if owner else None)
+        return replace(session, close=close, manager_pid=provider.process.pid if provider.process is not None else None,
+                       manager_exit=manager_exit(provider.process), publication=publish_declarations(lsp_declared_skills()) if owner else None)
     except BaseException:
         close()
         raise

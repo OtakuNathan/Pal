@@ -68,12 +68,13 @@ def _native_image_args(build, root, registry):
 
 
 def _installed_language_args(build, root, extra_paths=()):
+    from tests.isolated_demo.developer.portal_candidate import runtime_python
     if not list(build.glob("libpal_native_python_channel_image.*")):
         pytest.skip("optional physical language image build not supplied")
     checkout = Path(__file__).resolve().parents[3]
     paths = [*extra_paths, checkout / "python", checkout]
     command = [str(build / "pal-native"), "dialogue-configured-socket", "--runtime-root", str(root),
-               "--installed-language-python", os.path.abspath(sys.executable)]
+               "--installed-language-python", str(runtime_python(build, root))]
     for path in paths:
         command.extend(("--installed-language-path", str(path)))
     return command
@@ -711,6 +712,12 @@ def _runtime_provider_manifest(root, *, provider_id="fixture-provider", version=
     directory = root / "channel" / "providers" / folder
     directory.mkdir(parents=True, exist_ok=True)
     manifest = directory / "provider.toml"
+    if native and module == "pal.channel.native_installed_provider":
+        (directory / "channel_host.py").write_text(f'from pal.channel.sidecar import run\nrun({provider_id!r}, __file__)\n')
+        (directory / "sidecar.json").write_text(json.dumps({
+            "protocol": "pal.sidecar.v1", "provider": provider_id,
+            "tools": [], "continuous": True, "observations": True,
+        }))
     manifest.write_text(
         f'provider_id={json.dumps(provider_id)}\nversion={json.dumps(version)}\n'
         'entrypoint="not_an_importable_fixture_entrypoint.py"\n'
@@ -952,6 +959,22 @@ def native_registration():
     assert (root / "order").read_text().splitlines() == ["first old", "second old", "first old", "first new"]
 
 
+def _watch_installed_provider(folder, mode):
+    # Resident does not collect a plugin's stdout. Capture it in its private store.
+    launcher = folder / "channel_host.py"
+    launcher.write_text(
+        "import os, sys\n"
+        f"os.environ['PAL_NATIVE_CHANNEL_FIXTURE_MODE'] = {mode!r}\n"
+        "sys.stdout = open(os.path.join(os.environ['PAL_PLUGIN_STATE'], 'events.jsonl'), 'a', buffering=1)\n"
+        + launcher.read_text()
+    )
+
+
+def _observed_events(root, name="events.jsonl"):
+    path = root / "sidecars/channel.fixture-provider" / name
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
 def test_installed_run_channel_generation_and_human_control(tmp_path, provider):
     import shutil
     from tempfile import TemporaryDirectory
@@ -976,6 +999,7 @@ def test_installed_run_channel_generation_and_human_control(tmp_path, provider):
 def native_registration():
     return PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider)
 ''')
+        _watch_installed_provider(folder, "normal")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("PAL_NATIVE_") and k not in {"PYTHONHOME", "PYTHONPATH"}}
         env.update(PAL_SYNTHETIC_HOST_KEY="private-fixture-key", NO_PROXY="127.0.0.1,localhost")
@@ -985,13 +1009,13 @@ def native_registration():
         )
         assert result.returncode == 0, (result.stdout, result.stderr)
         events = [json.loads(line) for line in result.stdout.splitlines()]
-        replies = [e for e in events if e["event"] == "python_reply"]
+        replies = [e for e in _observed_events(root) if e["event"] == "python_reply"]
         replies = _conversation_replies(replies)
         assert "Usage" in replies[1]["text"] and "Closing native dialogue" in replies[2]["text"], replies
         assert len(seen) == 1 and "external fixture question" in json.dumps(seen[0])
         assert "private-fixture-peer" not in json.dumps(seen[0])
         assert events[-1]["event"] == "closed" and events[-1]["delivered"] == 3
-        lifecycle = [json.loads(line) for line in (root / "physical-lifecycle.jsonl").read_text().splitlines()]
+        lifecycle = _observed_events(root, "physical-lifecycle.jsonl")
         assert [e["phase"] for e in lifecycle] == ["start", "render", "render", "render", "quiesce", "stop"]
         assert len({e["ticket"] for e in lifecycle}) == 1
 
@@ -1052,13 +1076,8 @@ def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
                 owner.peewee_db.create_tables([repo.definitions, repo.runs])
             finally:
                 owner.close()
-            (root / "config").mkdir()
-            (root / "config/native_tool_providers.json").write_text(json.dumps({
-                "modules": ["pal.plugins_builtin.proactive.native_tools"],
-            }))
-            manifest = root / "plugins/_builtin/proactive/plugin.toml"
-            manifest.parent.mkdir(parents=True)
-            shutil.copyfile(site / "pal/plugins_builtin/proactive/plugin.toml", manifest)
+            from tests.isolated_demo.developer.portal_candidate import declare
+            declare(root, "proactive", site=site)
             folder = _runtime_provider_manifest(root, module="pal.channel.native_installed_provider").parent
             shutil.copyfile(Path(__file__).with_name("python_channel_fixture.py"), folder / "physical_impl.py")
             (folder / "native_physical.py").write_text(
@@ -1066,6 +1085,7 @@ def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
                 'def native_registration():\n'
                 '    return PhysicalRegistration("fixture-provider", "1.0.0", ("fixture_provider",), Provider)\n'
             )
+            _watch_installed_provider(folder, "interjection")
             env = _edge_environment("interjection")
             env.pop("PYTHONPATH", None)
             result = subprocess.run(
@@ -1074,7 +1094,7 @@ def test_installed_physical_tool_round_folds_only_current_actor(tmp_path):
             )
             assert result.returncode == 0, (result.stdout, result.stderr)
             events = [json.loads(line) for line in result.stdout.splitlines()]
-            replies = {item["request"]: item["text"] for item in events if item["event"] == "python_reply"}
+            replies = {item["request"]: item["text"] for item in _observed_events(root) if item["event"] == "python_reply"}
             assert len(requests) == 3, replies
             assert replies["python-private-0"] == "Answer 2."
             assert all(replies[f"python-private-{i}"] == "" for i in (1, 2))

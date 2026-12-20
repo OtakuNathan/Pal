@@ -92,6 +92,20 @@ if [[ -z "${websocket_provider_wheel_path:-}" || ! -f "$websocket_provider_wheel
 fi
 
 required_wheel_paths=(
+  "pal/execution/native_direct.json"
+  "pal/execution/native_core.json"
+  "pal/plugins/sidecar.py"
+  "pal/plugins/tool_sidecar.py"
+  "pal/plugins/observer_sidecar.py"
+  "pal/plugins/event_sidecar.py"
+  "pal/plugins/shell_migration.py"
+  "pal/plugins/private_state.py"
+  "pal/plugins/layout.py"
+  "pal/plugins/peers.py"
+  "pal/plugins/migration.py"
+  "pal/plugins/docker_relay.py"
+  "pal/plugins_builtin/bunshin/sidecar.json"
+  "pal/plugins_builtin/provider_surface.py"
   "pal/packages/service.py"
   "pal/packages/hook_runner.py"
   "pal/web_fetch/provisioning.py"

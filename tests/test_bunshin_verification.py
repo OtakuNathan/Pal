@@ -2306,18 +2306,10 @@ class BunshinVerificationTests(unittest.TestCase):
             unfinished.invocation_result.retry,
             RetryDirective.CORRECT_INPUT,
         )
-        self.assertEqual(
-            unfinished.invocation_result.affordances[0].tool,
-            "update_checklist",
-        )
-        self.assertTrue(
-            all(
-                item["status"] == "completed"
-                for item in unfinished.invocation_result.affordances[0].arguments[
-                    "plan"
-                ]
-            )
-        )
+        self.assertIn("Finish the outstanding work", unfinished.llm_text)
+        self.assertIn("update_checklist(plan=...)", unfinished.llm_text)
+        self.assertIn("record actual progress", unfinished.llm_text)
+        self.assertFalse(unfinished.invocation_result.affordances)
         completed = self._candidate_call(
             workspace,
             "op_bunshin_update_checklist",

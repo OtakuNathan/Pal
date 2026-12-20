@@ -65,7 +65,7 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
-    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
+    for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "_pal_checklist", "_pal_plugin_manager", "_pal_sidecar", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
                   "pal_model_default_assembly", "pal_model_chatgpt_assembly",
                   "pal_model_deepseek_assembly", "pal_model_gemini_assembly",
                   "pal_model_openai_completion", "pal_model_openai_response",
@@ -121,6 +121,26 @@ process = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(process)
 if process.EXECUTION_PROCESS_VERSION != 1 or not process.LocalProcess("/").start(((), "", 1, None)):
     raise SystemExit("invalid local process contract")
+spec = importlib.util.spec_from_file_location("_pal_sidecar", sys.argv[9])
+sidecar = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sidecar)
+if not callable(sidecar.unpack) or not callable(sidecar.respond):
+    raise SystemExit("missing sidecar Portal codec")
+spec = importlib.util.spec_from_file_location("_pal_plugin_manager", sys.argv[8])
+manager = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(manager)
+if manager.PLUGIN_MANAGER_VERSION != 1 or manager.PluginManager(1).start(("", (), ())) >= 0:
+    raise SystemExit("invalid plugin Manager process contract")
+spec = importlib.util.spec_from_file_location("_pal_checklist", sys.argv[7])
+checklist = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(checklist)
+if checklist.CHECKLIST_CURSOR_VERSION != 1:
+    raise SystemExit("incompatible Checklist cursor contract")
+cursor = checklist.ResidentChecklist(1)
+if cursor.replace((("item","pending"),))[0] or checklist.ResidentChecklist(1).show() != (0, 0, None):
+    raise SystemExit("Checklist cursor crossed generations")
+if cursor.mark("item")[0] or cursor.show() != (0, 0, None):
+    raise SystemExit("Checklist cursor failed to retire")
 spec = importlib.util.spec_from_file_location("_pal_execution_logical", sys.argv[5])
 logical = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(logical)
@@ -195,7 +215,10 @@ for _ in range(2):
                     prefix / "lib/pal-native/_pal_execution_approval.so",
                     prefix / "lib/pal-native/_pal_dreaming.so",
                     prefix / "lib/pal-native/_pal_execution_logical.so",
-                    prefix / "lib/pal-native/_pal_execution_process.so"],
+                    prefix / "lib/pal-native/_pal_execution_process.so",
+                    prefix / "lib/pal-native/_pal_checklist.so",
+                    prefix / "lib/pal-native/_pal_plugin_manager.so",
+                    prefix / "lib/pal-native/_pal_sidecar.so"],
                    check=True, timeout=30)
 
 

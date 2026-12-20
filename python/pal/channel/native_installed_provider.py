@@ -7,6 +7,7 @@ provider manager, plugin lifecycle or model/tool dispatch is constructed.
 """
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -19,7 +20,10 @@ import tomllib
 from types import ModuleType
 
 from pal.plugins.native_imports import ChannelPackageImports
-from pal.channel.native_physical_provider import CommandMenu, PhysicalProviderRegistry, PhysicalRegistration, QueueOpening
+from pal.channel.native_data import Row
+from pal.channel.native_physical_provider import (
+    CommandMenu, PeerCall, PhysicalProvider, PhysicalProviderRegistry, PhysicalRegistration, QueueOpening,
+)
 from pal.channel.native_physical_queue import NativeCacheNotice, NativeInput, NativePresentation, NativeReceipt, NativeTaskNotice
 
 _MODULE = "pal.channel.native_installed_provider"
@@ -132,7 +136,8 @@ def release_channel_generation(generation: str) -> int:
 
 def open_channel_generation(
     root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str,
-    command_menu: CommandMenu, generation: str,
+    command_menu: CommandMenu, generation: str, *, package_root: Path | None = None, endpoint_record: Row | None = None, peer_call: PeerCall | None = None,
+    bindings: tuple[tuple[str, str], ...] = (),
 ) -> QueueOpening:
     global _last_ticket
     try:
@@ -144,7 +149,7 @@ def open_channel_generation(
             return -1
         _last_ticket = number
         base = Path(root).resolve(strict=True)
-        directory = _exact_directory(base, provider)
+        directory = _exact_directory(base, provider) if package_root is None else package_root
         kinds = _manifest(directory, provider, version)
         if kind not in kinds:
             return -1
@@ -160,10 +165,15 @@ def open_channel_generation(
         # Keep even a failed attempted mount until its exact physical
         # cleanup receipt. The physical registry owns all actual instances.
         _attempts[ticket] = package
-        return package.registry.open_queue(str(base), endpoint, kind, provider, version, ticket, command_menu)
+        return package.registry.open_queue(str(base), endpoint, kind, provider, version, ticket, command_menu, endpoint_record=endpoint_record, peer_call=peer_call, bindings=bindings)
     except Exception as error:
         logging.getLogger(__name__).error("Installed physical provider refused: %s", type(error).__name__)
         return -1
+
+
+async def visit_channels(callback: Callable[[PhysicalProvider], Awaitable[bytes]]) -> list[bytes]:
+    """Private to this channel process. Tickets cannot be supplied by another plugin."""
+    return [await package.registry.visit(ticket, callback) for ticket, package in tuple(_attempts.items())]
 
 
 def channel_echo_fd(ticket: str) -> int:
@@ -187,6 +197,16 @@ def channel_auth_fields(ticket: str) -> str:
     except Exception as error:
         logging.getLogger(__name__).error("Channel auth fields failed (%s)", type(error).__name__)
         return ""
+
+
+def pull_event(ticket: str) -> dict[str, NativeReceipt | NativeInput | str | None] | None:
+    """Transfer one item. A failed physical lane must close its ingress stream."""
+    registry = _attempts[ticket].registry
+    if ack := registry.take_receipt(ticket):
+        return {"receipt": ack}
+    if item := registry.take_input(ticket):
+        return {"input": item, "target": registry.route_snapshot(ticket, (item[1], item[2]))}
+    return None
 
 
 def take_input(ticket: str) -> NativeInput | None:

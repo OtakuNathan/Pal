@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.foundation.manager_process import ManagerProcess, confirm_manager, launch_manager
 from pal.execution.tool_semantics import (
     INDIRECT_CONTROL,
 )
@@ -107,7 +108,7 @@ class McpManagerPluginProvider:
     refresh_capabilities: Callable[[], None] | None = None
     client: McpManagerClient = field(init=False)
     compiler: McpCompiler = field(default_factory=McpCompiler)
-    process: subprocess.Popen | None = field(default=None, init=False, repr=False)
+    process: ManagerProcess | subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     _lifecycle_lock: threading.RLock = field(
         default_factory=threading.RLock, init=False, repr=False
     )
@@ -300,7 +301,7 @@ class McpManagerPluginProvider:
             self._retire_existing_manager(existing_health)
         self._cleanup_stale_endpoint()
         self.runtime_root.mkdir(parents=True, exist_ok=True)
-        process = subprocess.Popen(
+        process = launch_manager(
             [sys.executable, "-m", "pal.mcp.manager_main", "--runtime-root", str(self.runtime_root)],
             env=python_subprocess_env(),
             start_new_session=os.name != "nt",
@@ -317,6 +318,7 @@ class McpManagerPluginProvider:
                     raise RuntimeError("mcp manager endpoint is not owned by this plugin attachment")
                 if bool(health.get("shutdown_requested")):
                     raise RuntimeError("mcp manager is shutting down")
+                confirm_manager(process, current[0])
                 self.last_health = health
                 return
             except Exception:

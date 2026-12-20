@@ -261,6 +261,41 @@ def test_native_calendar_plan_writes_portable_header_and_opaque_rows_without_ree
 
 
 
+@pytest.mark.parametrize("damage", [False, True])
+def test_rejoin_prior_native_header_and_plan_order(tmp_path, native_module, damage):
+    """An interrupted v1 ordered-JSON writer may already have published a prefix."""
+    import time
+    owner = store(tmp_path, native_module)
+    owner.stage(batch("initial", "current", ["first"]))
+    reconcile(owner, "initial")
+    task = batch("old-native", "current", ["second"], state="committed")
+    task.update(range_version=1, range_task_version=1)
+    day = "2000-01-02"
+    task["records"][0]["timestamp"] = day + "T12:00:00+00:00"
+    plan = owner._range_writer.prepare(owner.writer, task)
+    part, = plan["ranges"]
+    header = dict(type="header", schema_version=2, kind="daily_dialogue", date=day, timezone="UTC",
+                  recorded_at=plan["recorded_at"], redaction="recognizable_credentials")
+    head = json.dumps(header, separators=(",", ":")).encode() + b"\n"
+    row = json.dumps(task["records"][0], sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    digest = hashlib.sha256(head + row).hexdigest()
+    old = dict(day=day, base=part["base"], size=len(head + row), digest="0" * 64 if damage else digest)
+    raw = json.dumps(task, sort_keys=True, separators=(",", ":"))[:-1] + ',"range_plan":' + json.dumps(
+        dict(recorded_at=plan["recorded_at"], ranges=[old]), separators=(",", ":")) + "}"
+    outbox = owner._outbox
+    outbox._check(outbox._bind(write=True).write(("old-native", raw.encode(), int(time.time()))), committed=True)
+    path = owner.writer.directory / (day + ".jsonl")
+    path.write_bytes(head[:19])
+    reopened = store(tmp_path, native_module)
+    if damage:
+        with pytest.raises(OutboxDataError):
+            reconcile(reopened, "old-native")
+        assert reopened.pending_count() == 1 and path.read_bytes() == head[:19]
+    else:
+        reconcile(reopened, "old-native")
+        assert reopened.pending_count() == 0 and path.read_bytes() == head + row
+
+
 def test_native_calendar_rejoins_preexisting_versioned_plan(tmp_path, native_module, monkeypatch):
     owner = store(tmp_path, native_module)
     owner.stage(batch("initial", "current", ["first"]))

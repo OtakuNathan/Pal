@@ -14,6 +14,7 @@ from pathlib import Path
 import threading
 from typing import Protocol
 
+from pal.channel.native_data import Row
 from pal.channel.native_echo import EchoMailbox, EchoTarget
 from pal.channel.native_physical_queue import (
     NativeBody, NativeCacheNotice, NativeFrame, NativeInput, NativePhysicalQueue, NativePresentation, NativeReceipt, NativeTaskNotice,
@@ -24,6 +25,7 @@ from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 logger = logging.getLogger(__name__)
 IngressOffer = Callable[[ChannelEnvelope, str, NativeBody], bool]
 CommandMenu = tuple[tuple[str, str], ...]
+PeerCall = Callable[[str, bytes], Awaitable[bytes]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +37,9 @@ class PhysicalBinding:
     version: str
     ticket: str
     command_menu: CommandMenu = ()
+    endpoint_record: Row | None = None
+    peer_call: PeerCall | None = None
+    bindings: tuple[tuple[str, str], ...] = ()
 
 
 class PhysicalProvider(Protocol):
@@ -132,6 +137,18 @@ class PhysicalProviderRuntime:
         self._worker = threading.Thread(target=self._run, name="pal-physical-provider", daemon=True)
         self._thread_started = False
         self.auth_fields: tuple[str, ...] | None = None
+
+    async def visit(self, callback: Callable[[PhysicalProvider], Awaitable[bytes]]) -> bytes:
+        """A provider-local service executes on its own physical loop."""
+        async def handle() -> bytes:
+            if not self._startup_ok or self._stop.is_set() or self._provider is None:
+                raise LookupError("Endpoint not available")
+            return await callback(self._provider)
+
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            raise LookupError("Endpoint retired")
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(handle(), loop))
 
     def refresh_menu(self, menu: CommandMenu) -> bool:
         if self._menu_update is None:
@@ -337,7 +354,7 @@ class PhysicalProviderRegistry:
         self._last_ticket = 0
         self._timeout = timeout
 
-    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = ()) -> QueueOpening:
+    def open_queue(self, root: str, endpoint: str, kind: str, provider: str, version: str, ticket: str, command_menu: CommandMenu = (), *, endpoint_record: Row | None = None, peer_call: PeerCall | None = None, bindings: tuple[tuple[str, str], ...] = ()) -> QueueOpening:
         # Native allocates non-wrapping process-scoped tickets. A
         # watermark fences stale/malformed attempts without a retired
         # object or unbounded per-generation membership set.
@@ -357,7 +374,7 @@ class PhysicalProviderRegistry:
             return -1
         if not _valid_menu(command_menu):
             return -1
-        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu)
+        binding = PhysicalBinding(Path(root), endpoint, kind, provider, version, ticket, command_menu, endpoint_record, peer_call, bindings)
         owner = PhysicalProviderRuntime(binding, registration.factory, registration.lifecycle_seconds or self._timeout, interactive=registration.interactive, sleep_notice=registration.sleep_notice,
                                         model_confirmation=registration.model_confirmation, cache_notice=registration.cache_notice,
                                         cache_hot_result=registration.cache_hot_result, reset_confirmation=registration.reset_confirmation, model_menu=registration.model_menu, control_panel=registration.control_panel, task_notice=registration.task_notice,
@@ -395,6 +412,12 @@ class PhysicalProviderRegistry:
             if not owner.refresh_menu(menu):
                 refused += 1
         return refused
+
+    async def visit(self, ticket: str, callback: Callable[[PhysicalProvider], Awaitable[bytes]]) -> bytes:
+        owner = self._instances.get(ticket)
+        if owner is None:
+            raise LookupError("Endpoint retired")
+        return await owner.visit(callback)
 
     def auth_fields(self, ticket: str) -> tuple[str, ...] | None:
         owner = self._instances.get(ticket)

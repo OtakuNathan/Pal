@@ -36,10 +36,11 @@ FILE_EMITTERS = {
 }
 
 
-def coverage(spec: Path, output: Path) -> dict:
+def coverage(spec: Path, output: Path, *, required: tuple[str, ...] = ()) -> dict:
     """Only successful safety runs cover configs. Mutants share their filenames."""
     covered: set[str] = set()
     counts: Counter[str] = Counter()
+    missing = set(required)
     for path in output.rglob("report.json"):
         report = json.loads(path.read_text())
         kind = report["kind"]
@@ -51,6 +52,7 @@ def coverage(spec: Path, output: Path) -> dict:
               or report["observed_invariant"] != report["expected_invariant"]):
             raise ValueError(f"Unexpected verdict {path}")
         counts[kind] += 1
+        missing.discard(path.relative_to(output).parts[0])
     for suite in FILE_EMITTERS:
         log = output / f"file-{suite}.log"
         for line in log.read_text().splitlines():
@@ -58,8 +60,13 @@ def coverage(spec: Path, output: Path) -> dict:
             expected = "expected counterexample" if name.endswith("Unsafe") else "verified"
             if verdict != expected:
                 raise ValueError(f"Unexpected file model verdict in {log}: {line}")
+            missing.discard(f"file-{suite}")
             covered.add(name + ".cfg")
             counts["file_" + verdict.replace(" ", "_")] += 1
+    # A second suite can exercise the same configuration and mask a
+    # successful but empty invocation, e.g. standalone and nested reset.
+    if missing:
+        raise ValueError(f"No native model verdicts for {sorted(missing)}")
     configs = {p.name for p in spec.glob("*.cfg")}
     if not configs or configs != covered:
         raise ValueError(f"Missing {sorted(configs - covered)}, unexpected {sorted(covered - configs)}")
@@ -149,7 +156,10 @@ def main() -> int:
         tasks = [pool.submit(run, name, cmd) for name, cmd in commands.items()]
         for task in tasks:
             task.result()
-    summary = coverage(SPEC, out)
+    # ArchiveAdmission checks generation only. Its TLC run belongs to the
+    # memory group in spec/tlc-suite.json.
+    required = tuple(name for name in commands if name != "archive_admission")
+    summary = coverage(SPEC, out, required=required)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Covered {len(summary['configs'])} native configurations", summary["reports"])
     return 0

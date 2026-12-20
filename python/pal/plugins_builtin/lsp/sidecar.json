@@ -1,0 +1,2005 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "lsp",
+  "tools": [
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "call",
+        "calls",
+        "caller",
+        "callers",
+        "callee",
+        "callees",
+        "called",
+        "callgraph",
+        "calling",
+        "hierarchy",
+        "incoming",
+        "invoked",
+        "invokes",
+        "outgoing"
+      ],
+      "summary": "Find callers or callees of a symbol at a file position, preparing its call hierarchy internally.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "find_lsp_calls",
+      "canonical": "op_lsp_calls",
+      "description": "Purpose: Find callers or callees of a symbol at a file position, preparing its call hierarchy internally.\nUse when: Choose direction=callers for functions calling this symbol; direction=callees for functions this symbol calls. No separate preparation is required. All candidate hierarchy items are handled.\nDo not use when: Finding all usage locations: use find_lsp_references.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "callers",
+              "callees"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional exact LSP server name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "line": {
+            "description": "0-based line number",
+            "minimum": 0,
+            "title": "Line",
+            "type": "integer"
+          },
+          "character": {
+            "description": "0-based UTF-16 character offset",
+            "minimum": 0,
+            "title": "Character",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "direction",
+          "file",
+          "line",
+          "character"
+        ],
+        "title": "LspPluginLspManagerPluginProviderCallsInput",
+        "type": "object"
+      },
+      "use_when": "Choose direction=callers for functions calling this symbol; direction=callees for functions this symbol calls. No separate preparation is required. All candidate hierarchy items are handled.",
+      "do_not_use_when": "Finding all usage locations: use find_lsp_references.",
+      "search_contract": {
+        "use_when": "Choose direction=callers for functions calling this symbol; direction=callees for functions this symbol calls. No separate preparation is required. All candidate hierarchy items are handled.",
+        "do_not_use_when": "Finding all usage locations: use find_lsp_references.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "direction": {
+              "enum": [
+                "callers",
+                "callees"
+              ],
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional exact LSP server name.",
+              "type": "string"
+            },
+            "line": {
+              "description": "0-based line number",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "character": {
+              "description": "0-based UTF-16 character offset",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "direction",
+            "file",
+            "line",
+            "character"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "reference",
+        "references",
+        "usage",
+        "usages",
+        "find symbol reference locations",
+        "list source usages of a symbol"
+      ],
+      "summary": "Find references at a file position.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "find_lsp_references",
+      "canonical": "op_lsp_references",
+      "description": "Purpose: Find references at a file position.\nUse when: Finding all places that reference a symbol. A successful empty result means no references were returned. Diagnose readiness only on a reported error.\nDo not use when: Finding definitions (use find_lsp_symbol_locations). Call hierarchy (use find_lsp_calls).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+            "title": "Name",
+            "type": "string"
+          },
+          "line": {
+            "description": "0-based line number",
+            "title": "Line",
+            "type": "integer"
+          },
+          "character": {
+            "description": "0-based UTF-16 character offset",
+            "title": "Character",
+            "type": "integer"
+          },
+          "include_declaration": {
+            "default": true,
+            "title": "Include Declaration",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "character"
+        ],
+        "title": "LspPluginLspManagerPluginProviderReferencesInput",
+        "type": "object"
+      },
+      "use_when": "Finding all places that reference a symbol. A successful empty result means no references were returned. Diagnose readiness only on a reported error.",
+      "do_not_use_when": "Finding definitions (use find_lsp_symbol_locations). Call hierarchy (use find_lsp_calls).",
+      "search_contract": {
+        "use_when": "Finding all places that reference a symbol. A successful empty result means no references were returned. Diagnose readiness only on a reported error.",
+        "do_not_use_when": "Finding definitions (use find_lsp_symbol_locations). Call hierarchy (use find_lsp_calls).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+              "type": "string"
+            },
+            "line": {
+              "description": "0-based line number",
+              "type": "integer"
+            },
+            "character": {
+              "description": "0-based UTF-16 character offset",
+              "type": "integer"
+            },
+            "include_declaration": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "file",
+            "line",
+            "character"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "definition",
+        "definitions",
+        "implementation",
+        "implementations",
+        "symbol",
+        "concrete",
+        "goto",
+        "jump",
+        "override",
+        "overrides"
+      ],
+      "summary": "Find a symbol's definition or concrete implementations at a file position.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "find_lsp_symbol_locations",
+      "canonical": "op_lsp_symbol_locations",
+      "description": "Purpose: Find a symbol's definition or concrete implementations at a file position.\nUse when: Choose kind=definition to locate where a symbol is defined; kind=implementation to locate concrete implementations of an interface or abstract method. Both use the same file position.\nDo not use when: Finding usage locations: use find_lsp_references. Locating a symbol by name: use search_lsp_workspace_symbols.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "definition",
+              "implementation"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional exact LSP server name.",
+            "title": "Name",
+            "type": "string"
+          },
+          "line": {
+            "description": "0-based line number",
+            "minimum": 0,
+            "title": "Line",
+            "type": "integer"
+          },
+          "character": {
+            "description": "0-based UTF-16 character offset",
+            "minimum": 0,
+            "title": "Character",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "file",
+          "line",
+          "character"
+        ],
+        "title": "LspPluginLspManagerPluginProviderSymbolLocationsInput",
+        "type": "object"
+      },
+      "use_when": "Choose kind=definition to locate where a symbol is defined; kind=implementation to locate concrete implementations of an interface or abstract method. Both use the same file position.",
+      "do_not_use_when": "Finding usage locations: use find_lsp_references. Locating a symbol by name: use search_lsp_workspace_symbols.",
+      "search_contract": {
+        "use_when": "Choose kind=definition to locate where a symbol is defined; kind=implementation to locate concrete implementations of an interface or abstract method. Both use the same file position.",
+        "do_not_use_when": "Finding usage locations: use find_lsp_references. Locating a symbol by name: use search_lsp_workspace_symbols.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "definition",
+                "implementation"
+              ],
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional exact LSP server name.",
+              "type": "string"
+            },
+            "line": {
+              "description": "0-based line number",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "character": {
+              "description": "0-based UTF-16 character offset",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "file",
+            "line",
+            "character"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "status",
+        "provider",
+        "server",
+        "servers",
+        "workspace",
+        "binary",
+        "check",
+        "doctor",
+        "health",
+        "initialization",
+        "readiness",
+        "show",
+        "state"
+      ],
+      "summary": "Inspect LSP host health, a workspace's recorded readiness, or one selected server's complete diagnosis.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "inspect_lsp_status",
+      "canonical": "op_lsp_status",
+      "description": "Purpose: Inspect LSP host health, a workspace's recorded readiness, or one selected server's complete diagnosis.\nUse when: Omit selectors for passive host health. Supply workspace_root for passive workspace readiness. Supply name or file to actively check one server's binary, project context and initialization, optionally within workspace_root. Cached observations are historical. An absent preparation record does not block ordinary queries.\nDo not use when: Routine code navigation or source diagnostics: call the relevant tool directly; it starts or reuses its server. Source errors and warnings belong to read_lsp_diagnostics.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace_root": {
+            "description": "Optional project/worktree root. Without a server selector this reads recorded readiness without starting the manager.",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Select one server for active binary, project-context and initialization diagnosis. Omit all selectors for passive host health.",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          },
+          "file": {
+            "description": "Select a server by source file when its name is unknown. name pins the server when also supplied.",
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "title": "LspPluginLspManagerPluginProviderStatusInput",
+        "type": "object"
+      },
+      "use_when": "Omit selectors for passive host health. Supply workspace_root for passive workspace readiness. Supply name or file to actively check one server's binary, project context and initialization, optionally within workspace_root. Cached observations are historical. An absent preparation record does not block ordinary queries.",
+      "do_not_use_when": "Routine code navigation or source diagnostics: call the relevant tool directly; it starts or reuses its server. Source errors and warnings belong to read_lsp_diagnostics.",
+      "search_contract": {
+        "use_when": "Omit selectors for passive host health. Supply workspace_root for passive workspace readiness. Supply name or file to actively check one server's binary, project context and initialization, optionally within workspace_root. Cached observations are historical. An absent preparation record does not block ordinary queries.",
+        "do_not_use_when": "Routine code navigation or source diagnostics: call the relevant tool directly; it starts or reuses its server. Source errors and warnings belong to read_lsp_diagnostics.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "workspace_root": {
+              "description": "Optional project/worktree root. Without a server selector this reads recorded readiness without starting the manager.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "name": {
+              "description": "Select one server for active binary, project-context and initialization diagnosis. Omit all selectors for passive host health.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "file": {
+              "description": "Select a server by source file when its name is unknown. name pins the server when also supplied.",
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "symbol",
+        "symbols",
+        "function",
+        "functions",
+        "class",
+        "classes",
+        "variable",
+        "variables",
+        "file",
+        "outline"
+      ],
+      "summary": "List document symbols (functions, classes, variables) for a file.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "list_lsp_document_symbols",
+      "canonical": "op_lsp_document_symbols",
+      "description": "Purpose: List document symbols (functions, classes, variables) for a file.\nUse when: Mapping the structure of a file before reading it in detail. A successful empty result means no document symbols were returned. Read the file if its contents are needed; diagnose readiness only on a reported error.\nDo not use when: Workspace-wide symbol search (use search_lsp_workspace_symbols). Reading file content (use read_file).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "LspPluginLspManagerPluginProviderDocumentSymbolsInput",
+        "type": "object"
+      },
+      "use_when": "Mapping the structure of a file before reading it in detail. A successful empty result means no document symbols were returned. Read the file if its contents are needed; diagnose readiness only on a reported error.",
+      "do_not_use_when": "Workspace-wide symbol search (use search_lsp_workspace_symbols). Reading file content (use read_file).",
+      "search_contract": {
+        "use_when": "Mapping the structure of a file before reading it in detail. A successful empty result means no document symbols were returned. Read the file if its contents are needed; diagnose readiness only on a reported error.",
+        "do_not_use_when": "Workspace-wide symbol search (use search_lsp_workspace_symbols). Reading file content (use read_file).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "workspace",
+        "workspaces",
+        "configure",
+        "initialize",
+        "project",
+        "setup"
+      ],
+      "summary": "Configure a workspace's LSP project environment and optionally prewarm its language servers.",
+      "examples": [],
+      "next_tool_hints": [
+        {
+          "name": "inspect_lsp_status",
+          "signature": "call_tool(name=\"inspect_lsp_status\", args={file?: string, name?: string, workspace_root?: string})",
+          "use_when": "Preparation was partial or failed and workspace-wide readiness must be inspected."
+        }
+      ],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "automatic",
+      "alias": "prepare_lsp_workspace",
+      "canonical": "op_lsp_prepare_workspace",
+      "description": "Purpose: Configure a workspace's LSP project environment and optionally prewarm its language servers.\nUse when: Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.\nDo not use when: Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `inspect_lsp_status` (indirect) — Preparation was partial or failed and workspace-wide readiness must be inspected.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace_root": {
+            "description": "Canonical project/worktree root to prepare for later LSP queries.",
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "primary_language": {
+            "description": "Optional primary language; omit to detect it from workspace source files.",
+            "title": "Primary Language",
+            "type": "string"
+          },
+          "languages": {
+            "description": "Optional additional workspace languages.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Languages",
+            "type": "array"
+          },
+          "compile_commands_path": {
+            "description": "Optional existing compile_commands.json path for C/C++/Objective-C.",
+            "title": "Compile Commands Path",
+            "type": "string"
+          },
+          "include_paths": {
+            "description": "Existing project include directories, relative to workspace_root or absolute.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Include Paths",
+            "type": "array"
+          },
+          "stub_include_paths": {
+            "description": "Existing caller-created SDK/stub include directories; LSP never fabricates these APIs.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Stub Include Paths",
+            "type": "array"
+          },
+          "cpp_standard": {
+            "description": "Optional C/C++ language standard such as c++17.",
+            "title": "Cpp Standard",
+            "type": "string"
+          },
+          "lsp_compile_flags": {
+            "description": "Optional fallback compile flags when no project compile database exists.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lsp Compile Flags",
+            "type": "array"
+          },
+          "prewarm": {
+            "default": true,
+            "description": "Initialize matching language servers immediately after preparing the environment.",
+            "title": "Prewarm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workspace_root"
+        ],
+        "title": "LspPluginLspManagerPluginProviderPrepareWorkspaceInput",
+        "type": "object"
+      },
+      "use_when": "Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.",
+      "do_not_use_when": "Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.",
+      "search_contract": {
+        "use_when": "Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.",
+        "do_not_use_when": "Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "workspace_root": {
+              "description": "Canonical project/worktree root to prepare for later LSP queries.",
+              "type": "string"
+            },
+            "primary_language": {
+              "description": "Optional primary language; omit to detect it from workspace source files.",
+              "type": "string"
+            },
+            "languages": {
+              "description": "Optional additional workspace languages.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "compile_commands_path": {
+              "description": "Optional existing compile_commands.json path for C/C++/Objective-C.",
+              "type": "string"
+            },
+            "include_paths": {
+              "description": "Existing project include directories, relative to workspace_root or absolute.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "stub_include_paths": {
+              "description": "Existing caller-created SDK/stub include directories; LSP never fabricates these APIs.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "cpp_standard": {
+              "description": "Optional C/C++ language standard such as c++17.",
+              "type": "string"
+            },
+            "lsp_compile_flags": {
+              "description": "Optional fallback compile flags when no project compile database exists.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "prewarm": {
+              "default": true,
+              "description": "Initialize matching language servers immediately after preparing the environment.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "workspace_root"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "diagnostic",
+        "diagnostics",
+        "error",
+        "errors",
+        "warning",
+        "warnings",
+        "check",
+        "problems"
+      ],
+      "summary": "Read diagnostics (errors/warnings) for a file.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_lsp_diagnostics",
+      "canonical": "op_lsp_diagnostics",
+      "description": "Purpose: Read diagnostics (errors/warnings) for a file.\nUse when: Checking compile errors or type issues after editing a file. A successful empty result means no diagnostics were reported. Diagnose readiness only when the operation reports an error.\nDo not use when: Reading file content (use read_file). Searching code (use run_shell rg). No LSP server available.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "LspPluginLspManagerPluginProviderDiagnosticsInput",
+        "type": "object"
+      },
+      "use_when": "Checking compile errors or type issues after editing a file. A successful empty result means no diagnostics were reported. Diagnose readiness only when the operation reports an error.",
+      "do_not_use_when": "Reading file content (use read_file). Searching code (use run_shell rg). No LSP server available.",
+      "search_contract": {
+        "use_when": "Checking compile errors or type issues after editing a file. A successful empty result means no diagnostics were reported. Diagnose readiness only when the operation reports an error.",
+        "do_not_use_when": "Reading file content (use read_file). Searching code (use run_shell rg). No LSP server available.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "hover",
+        "information",
+        "type",
+        "types",
+        "docs",
+        "documentation",
+        "signature",
+        "read symbol type signature and documentation",
+        "inspect hover documentation at source position"
+      ],
+      "summary": "Read hover information (type, docs) at a file position.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_lsp_hover",
+      "canonical": "op_lsp_hover",
+      "description": "Purpose: Read hover information (type, docs) at a file position.\nUse when: Checking a symbol's type signature or documentation at a specific location. A successful empty result means no hover information was returned at this position. Diagnose readiness only on a reported error.\nDo not use when: Finding definitions (use find_lsp_symbol_locations). Reading file content (use read_file).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+            "title": "Name",
+            "type": "string"
+          },
+          "line": {
+            "description": "0-based line number",
+            "title": "Line",
+            "type": "integer"
+          },
+          "character": {
+            "description": "0-based UTF-16 character offset",
+            "title": "Character",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "character"
+        ],
+        "title": "LspPluginLspManagerPluginProviderHoverInput",
+        "type": "object"
+      },
+      "use_when": "Checking a symbol's type signature or documentation at a specific location. A successful empty result means no hover information was returned at this position. Diagnose readiness only on a reported error.",
+      "do_not_use_when": "Finding definitions (use find_lsp_symbol_locations). Reading file content (use read_file).",
+      "search_contract": {
+        "use_when": "Checking a symbol's type signature or documentation at a specific location. A successful empty result means no hover information was returned at this position. Diagnose readiness only on a reported error.",
+        "do_not_use_when": "Finding definitions (use find_lsp_symbol_locations). Reading file content (use read_file).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+              "type": "string"
+            },
+            "line": {
+              "description": "0-based line number",
+              "type": "integer"
+            },
+            "character": {
+              "description": "0-based UTF-16 character offset",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "file",
+            "line",
+            "character"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "management",
+      "tags": [
+        "management",
+        "lsp",
+        "server",
+        "servers",
+        "refresh",
+        "scan"
+      ],
+      "summary": "Rescan LSP server configs and refresh health.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "rescan_lsp_servers",
+      "canonical": "op_lsp_mgmt_rescan",
+      "description": "Purpose: Rescan LSP server configs and refresh health.\nUse when: After adding or modifying LSP server configuration.\nDo not use when: Restarting the manager (use manage_plugin operation=reload with name='lsp').\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyToolInput",
+        "type": "object"
+      },
+      "use_when": "After adding or modifying LSP server configuration.",
+      "do_not_use_when": "Restarting the manager (use manage_plugin operation=reload with name='lsp').",
+      "search_contract": {
+        "use_when": "After adding or modifying LSP server configuration.",
+        "do_not_use_when": "Restarting the manager (use manage_plugin operation=reload with name='lsp').",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "lsp",
+      "module_id": "lsp",
+      "namespace": "operation",
+      "family": "lsp",
+      "tags": [
+        "lsp",
+        "symbol",
+        "symbols",
+        "locate",
+        "lookup",
+        "name",
+        "workspace",
+        "locate a symbol by name across the project"
+      ],
+      "summary": "Search workspace symbols by name.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "search_lsp_workspace_symbols",
+      "canonical": "op_lsp_workspace_symbols",
+      "description": "Purpose: Search workspace symbols by name.\nUse when: Finding where a symbol is defined across the entire workspace. A successful empty result means no matching symbols were returned. Refine the query or use text search if needed; diagnose readiness only on a reported error.\nDo not use when: One file's symbols (use list_lsp_document_symbols). Text search (use run_shell rg).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "title": "Query",
+            "type": "string"
+          },
+          "workspace_root": {
+            "title": "Workspace Root",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "LspPluginLspManagerPluginProviderWorkspaceSymbolsInput",
+        "type": "object"
+      },
+      "use_when": "Finding where a symbol is defined across the entire workspace. A successful empty result means no matching symbols were returned. Refine the query or use text search if needed; diagnose readiness only on a reported error.",
+      "do_not_use_when": "One file's symbols (use list_lsp_document_symbols). Text search (use run_shell rg).",
+      "search_contract": {
+        "use_when": "Finding where a symbol is defined across the entire workspace. A successful empty result means no matching symbols were returned. Refine the query or use text search if needed; diagnose readiness only on a reported error.",
+        "do_not_use_when": "One file's symbols (use list_lsp_document_symbols). Text search (use run_shell rg).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "type": "string"
+            },
+            "workspace_root": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Optional LSP server name returned by inspect_lsp_status or prepare_lsp_workspace.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    }
+  ],
+  "provides": [
+    "pal.declared-skills.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "find_lsp_calls",
+        "find_lsp_calls",
+        "lsp",
+        [
+          "calls",
+          "find",
+          "lsp"
+        ],
+        [
+          "find"
+        ],
+        [
+          "call",
+          "callee",
+          "callees",
+          "caller",
+          "callers",
+          "calls"
+        ],
+        [
+          "call",
+          "called",
+          "callee",
+          "callees",
+          "caller",
+          "callers",
+          "callgraph",
+          "calling",
+          "calls",
+          "hierarchy",
+          "incoming",
+          "invoked",
+          "invokes",
+          "outgoing"
+        ],
+        [],
+        [
+          "call",
+          "callees",
+          "callers",
+          "file",
+          "find",
+          "hierarchy",
+          "internally",
+          "position",
+          "preparing",
+          "symbol"
+        ],
+        [
+          "find"
+        ],
+        [
+          "call",
+          "called",
+          "callee",
+          "caller",
+          "callgraph",
+          "calling",
+          "file",
+          "find",
+          "hierarchy",
+          "incoming",
+          "internally",
+          "invoke",
+          "invoked",
+          "outgoing",
+          "position",
+          "preparing",
+          "symbol"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "find_lsp_references",
+        "find_lsp_references",
+        "lsp",
+        [
+          "find",
+          "lsp",
+          "references"
+        ],
+        [
+          "find"
+        ],
+        [
+          "reference",
+          "references"
+        ],
+        [
+          "reference",
+          "references",
+          "usage",
+          "usages"
+        ],
+        [],
+        [
+          "file",
+          "find",
+          "position",
+          "references"
+        ],
+        [
+          "find"
+        ],
+        [
+          "file",
+          "find",
+          "list",
+          "location",
+          "position",
+          "reference",
+          "source",
+          "symbol",
+          "usage"
+        ],
+        [
+          "find",
+          "list",
+          "locations",
+          "reference",
+          "source",
+          "symbol",
+          "usages"
+        ],
+        [],
+        [
+          [
+            [
+              "find",
+              "location",
+              "locations",
+              "reference",
+              "symbol"
+            ],
+            [
+              "find"
+            ]
+          ],
+          [
+            [
+              "list",
+              "source",
+              "symbol",
+              "usage",
+              "usages"
+            ],
+            [
+              "list"
+            ]
+          ]
+        ]
+      ],
+      [
+        "find_lsp_symbol_locations",
+        "find_lsp_symbol_locations",
+        "lsp",
+        [
+          "find",
+          "locations",
+          "lsp",
+          "symbol"
+        ],
+        [
+          "find"
+        ],
+        [
+          "definition",
+          "definitions",
+          "implementation",
+          "implementations",
+          "symbol"
+        ],
+        [
+          "concrete",
+          "definition",
+          "definitions",
+          "goto",
+          "implementation",
+          "implementations",
+          "jump",
+          "override",
+          "overrides",
+          "symbol"
+        ],
+        [],
+        [
+          "concrete",
+          "definition",
+          "file",
+          "find",
+          "implementations",
+          "position",
+          "s",
+          "symbol"
+        ],
+        [
+          "find"
+        ],
+        [
+          "concrete",
+          "definition",
+          "file",
+          "find",
+          "goto",
+          "implementation",
+          "jump",
+          "override",
+          "position",
+          "s",
+          "symbol"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "inspect_lsp_status",
+        "inspect_lsp_status",
+        "lsp",
+        [
+          "inspect",
+          "lsp",
+          "status"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "provider",
+          "server",
+          "servers",
+          "status",
+          "workspace"
+        ],
+        [
+          "binary",
+          "check",
+          "doctor",
+          "health",
+          "initialization",
+          "provider",
+          "readiness",
+          "server",
+          "servers",
+          "show",
+          "state",
+          "status",
+          "workspace"
+        ],
+        [],
+        [
+          "complete",
+          "diagnosis",
+          "health",
+          "host",
+          "inspect",
+          "lsp",
+          "readiness",
+          "recorded",
+          "s",
+          "selected",
+          "server",
+          "workspace"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "binary",
+          "check",
+          "complete",
+          "diagnosis",
+          "doctor",
+          "health",
+          "host",
+          "initialization",
+          "inspect",
+          "lsp",
+          "readiness",
+          "recorded",
+          "s",
+          "selected",
+          "server",
+          "show",
+          "state",
+          "workspace"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "list_lsp_document_symbols",
+        "list_lsp_document_symbols",
+        "lsp",
+        [
+          "document",
+          "list",
+          "lsp",
+          "symbols"
+        ],
+        [
+          "list"
+        ],
+        [
+          "class",
+          "classes",
+          "function",
+          "functions",
+          "symbol",
+          "symbols",
+          "variable",
+          "variables"
+        ],
+        [
+          "class",
+          "classes",
+          "file",
+          "function",
+          "functions",
+          "outline",
+          "symbol",
+          "symbols",
+          "variable",
+          "variables"
+        ],
+        [],
+        [
+          "classes",
+          "document",
+          "file",
+          "functions",
+          "list",
+          "symbols",
+          "variables"
+        ],
+        [
+          "list"
+        ],
+        [
+          "classe",
+          "document",
+          "file",
+          "function",
+          "list",
+          "outline",
+          "symbol",
+          "variable"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "prepare_lsp_workspace",
+        "prepare_lsp_workspace",
+        "lsp",
+        [
+          "lsp",
+          "prepare",
+          "workspace"
+        ],
+        [
+          "prepare"
+        ],
+        [
+          "workspace",
+          "workspaces"
+        ],
+        [
+          "configure",
+          "initialize",
+          "project",
+          "setup",
+          "workspace",
+          "workspaces"
+        ],
+        [],
+        [
+          "configure",
+          "environment",
+          "language",
+          "lsp",
+          "optionally",
+          "prewarm",
+          "project",
+          "s",
+          "servers",
+          "workspace"
+        ],
+        [
+          "configure"
+        ],
+        [
+          "configure",
+          "environment",
+          "initialize",
+          "language",
+          "lsp",
+          "optionally",
+          "prewarm",
+          "project",
+          "s",
+          "server",
+          "setup",
+          "workspace"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_lsp_diagnostics",
+        "read_lsp_diagnostics",
+        "lsp",
+        [
+          "diagnostics",
+          "lsp",
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "diagnostic",
+          "diagnostics",
+          "error",
+          "errors",
+          "warning",
+          "warnings"
+        ],
+        [
+          "check",
+          "diagnostic",
+          "diagnostics",
+          "error",
+          "errors",
+          "problems",
+          "warning",
+          "warnings"
+        ],
+        [],
+        [
+          "diagnostics",
+          "errors",
+          "file",
+          "read",
+          "warnings"
+        ],
+        [
+          "read"
+        ],
+        [
+          "check",
+          "diagnostic",
+          "error",
+          "file",
+          "problem",
+          "read",
+          "warning"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_lsp_hover",
+        "read_lsp_hover",
+        "lsp",
+        [
+          "hover",
+          "lsp",
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "hover",
+          "information",
+          "type",
+          "types"
+        ],
+        [
+          "docs",
+          "documentation",
+          "hover",
+          "information",
+          "signature",
+          "type",
+          "types"
+        ],
+        [],
+        [
+          "docs",
+          "file",
+          "hover",
+          "information",
+          "position",
+          "read",
+          "type"
+        ],
+        [
+          "read"
+        ],
+        [
+          "doc",
+          "documentation",
+          "file",
+          "hover",
+          "information",
+          "inspect",
+          "position",
+          "read",
+          "signature",
+          "source",
+          "symbol",
+          "type"
+        ],
+        [
+          "documentation",
+          "hover",
+          "inspect",
+          "position",
+          "read",
+          "signature",
+          "source",
+          "symbol",
+          "type"
+        ],
+        [],
+        [
+          [
+            [
+              "documentation",
+              "read",
+              "signature",
+              "symbol",
+              "type"
+            ],
+            [
+              "read"
+            ]
+          ],
+          [
+            [
+              "documentation",
+              "hover",
+              "inspect",
+              "position",
+              "source"
+            ],
+            [
+              "inspect"
+            ]
+          ]
+        ]
+      ],
+      [
+        "rescan_lsp_servers",
+        "rescan_lsp_servers",
+        "lsp",
+        [
+          "lsp",
+          "rescan",
+          "servers"
+        ],
+        [
+          "rescan"
+        ],
+        [
+          "server",
+          "servers"
+        ],
+        [
+          "refresh",
+          "scan",
+          "server",
+          "servers"
+        ],
+        [],
+        [
+          "configs",
+          "health",
+          "lsp",
+          "refresh",
+          "rescan",
+          "server"
+        ],
+        [
+          "rescan"
+        ],
+        [
+          "config",
+          "health",
+          "lsp",
+          "refresh",
+          "rescan",
+          "scan",
+          "server"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "search_lsp_workspace_symbols",
+        "search_lsp_workspace_symbols",
+        "lsp",
+        [
+          "lsp",
+          "search",
+          "symbols",
+          "workspace"
+        ],
+        [
+          "search"
+        ],
+        [
+          "symbol",
+          "symbols"
+        ],
+        [
+          "locate",
+          "lookup",
+          "name",
+          "symbol",
+          "symbols",
+          "workspace"
+        ],
+        [],
+        [
+          "name",
+          "search",
+          "symbols",
+          "workspace"
+        ],
+        [
+          "search"
+        ],
+        [
+          "across",
+          "locate",
+          "lookup",
+          "name",
+          "project",
+          "search",
+          "symbol",
+          "workspace"
+        ],
+        [
+          "across",
+          "locate",
+          "name",
+          "project",
+          "symbol"
+        ],
+        [],
+        [
+          [
+            [
+              "across",
+              "locate",
+              "name",
+              "project",
+              "symbol"
+            ],
+            [
+              "locate"
+            ]
+          ]
+        ]
+      ]
+    ]
+  ],
+  "continuous": true
+}

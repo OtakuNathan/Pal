@@ -93,7 +93,9 @@ from .revision import revision
 class Provider:
     def __init__(self, binding, offer):
         self.binding = binding
-        self.root = binding.runtime_root
+        from pathlib import Path
+        # Synthetic signals are test-harness files, separate from private channel state.
+        self.root = Path(__file__).resolve().parents[3]
         self.offer = offer
 
     def trace(self, event):

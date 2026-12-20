@@ -951,6 +951,10 @@ def test_strict_native_switch_refusal_is_compaction_advice_not_generate_admissio
         pytest.skip("native control selection and model budget required")
     source, target = endpoint(), endpoint("b", "gpt-6-astra")
     other_service = endpoint("other", credential_ref="OTHER_TEST_KEY")
+    from tests.declared_endpoint_policy import migrated
+    for spec in (source, target, other_service):
+        spec.capabilities_blob = migrated(spec.model_id, spec.wire_shape, spec.base_url, spec.capabilities_blob,
+                                          window=spec.context_window)
     host = NativeModelHost(native_module)
     host.configure_secrets(tmp_path)
     monkeypatch.setenv("SHARED_TEST_KEY", "synthetic-offline")

@@ -256,7 +256,7 @@ def test_binding_repo_root_comes_from_task_workspace_not_request(
         monkeypatch,
         declarations=(DeclaredInput(name="spec", repo_path="docs/spec.md"),),
     )
-    with pytest.raises(ValueError, match="workspace is owned by Task"):
+    with pytest.raises(ValueError, match="workspace is owned by the selected Task"):
         environment.service.start_workflow(
             start_request(workspace={"repo_path": str(environment.decoy_repo)})
         )

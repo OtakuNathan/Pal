@@ -6,6 +6,7 @@ import threading
 import time
 
 import pytest
+from tests.declared_endpoint_policy import paid_cache
 
 from pal.llm.cache_capabilities import keepalive_profile
 from pal.llm.cache_keepalive import NativeKeepaliveMaterial
@@ -55,7 +56,7 @@ def test_native_heartbeat_wire_replay_and_refusal(native_module, monkeypatch, ca
     host = NativeModelHost(native_module)
     try:
         ep = endpoint("marker", "gpt-6.2-sol", provider="openai", transport="http", wire_shape="openai_response",
-            base_url="https://api.openai.com/v1", capabilities_blob={"prompt_cache": {"mode": "explicit"}},
+            base_url="https://api.openai.com/v1", capabilities_blob={"prompt_cache": {"mode": "explicit", **paid_cache()}},
             thinking_levels_blob=["high"], default_thinking_level="high", supports_response_continuation=False)
         transport = DirectEndpointTransport(credential_resolver=lambda _: "offline")
         attempts = []
@@ -192,7 +193,7 @@ def test_strict_responses_retained_carrier_never_recompiles(native_module, monke
         pytest.fail("native retained heartbeat must not reconstruct semantic request or publish L")
 
     ep = endpoint("marker", "gpt-6.2-sol", provider="openai", wire_shape="openai_response",
-        transport="http", base_url="https://api.openai.com/v1", capabilities_blob={"prompt_cache": {"mode": "explicit"}},
+        transport="http", base_url="https://api.openai.com/v1", capabilities_blob={"prompt_cache": {"mode": "explicit", **paid_cache()}},
         thinking_levels_blob=["high"], default_thinking_level="high", supports_streaming=False)
     bridge = NativeProjectionBridge(host, direct=True)
     observed = []

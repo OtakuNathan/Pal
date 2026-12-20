@@ -53,8 +53,11 @@ def test_resident_recovers_crash_leftovers():
     with tempfile.TemporaryDirectory(dir="/tmp") as name:
         root = Path(name)
         paths = [root / path for path in (
-            "pal.sock", "data/control/config.sock", "data/lsp/manager.sock", "data/mcp/manager.sock",
+            "pal.sock", "data/control/config.sock", "sidecars/lsp/data/lsp/manager.sock", "sidecars/mcp/data/mcp/manager.sock",
         )]
+        (root / "sidecars").mkdir(mode=0o700)
+        for name in ("lsp", "mcp"):
+            (root / "sidecars" / name).mkdir(mode=0o700)
         for path in paths:
             bind(path).close()
         with installed_services(root, "http://127.0.0.1:1", "lsp", "mcp"):

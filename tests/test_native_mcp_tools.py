@@ -1,6 +1,7 @@
 """Installed plugin facet with an independent local MCP Manager and stdio peer."""
 from tests import native_facet_calls as fixture_calls
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -113,9 +114,15 @@ def test_installed_mcp_generation():
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
             _server(root)
-            client = McpManagerClient(root, request_timeout_seconds=5)
+            client = McpManagerClient(root / "sidecars/mcp", request_timeout_seconds=5)
             with installed_services(root, url, "mcp", management=True) as proc:
                 pid = client.health_sync()["manager_pid"]
+                maps = Path(f"/proc/{proc.pid}/maps")
+                if maps.is_file():
+                    assert "libpython" not in maps.read_text()
+                    parent = int(next(line.split()[1] for line in Path(f"/proc/{pid}/status").read_text().splitlines() if line.startswith("PPid:")))
+                    assert parent != proc.pid and "/lib/pal-native/_pal_plugin_manager.so" in Path(f"/proc/{parent}/maps").read_text()
+                    assert os.getpgid(pid) == pid
                 assert pid != proc.pid
                 frames = _send_socket_turn(root / "pal.sock", "Inspect the local fixture.")
                 assert "MCP complete." in str(frames), frames
@@ -302,7 +309,7 @@ def test_installed_mcp_uses_artifact_after_manager_reload():
 
         server, url = _start_model_server(respond)
         try:
-            client = McpManagerClient(root, request_timeout_seconds=5)
+            client = McpManagerClient(root / "sidecars/mcp", request_timeout_seconds=5)
             with installed_services(root, url, "artifact", "mcp", management=True):
                 pid = client.health_sync()["manager_pid"]
                 frames = _send_socket_turn(root / "pal.sock", "Process the local fixture.")
@@ -436,12 +443,12 @@ def test_installed_mcp_live_projection(withdrawal):
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             root = Path(d)
             _server(root)
-            client = McpManagerClient(root, request_timeout_seconds=5)
+            client = McpManagerClient(root / "sidecars/mcp", request_timeout_seconds=5)
             source = root / "sample.txt"
             source.write_text("sibling")
             with installed_services(root, url, "mcp", "artifact", management=True):
                 pid = client.health_sync()["manager_pid"]
-                config = root / "plugins/mcp/demo.json"
+                config = root / "sidecars/mcp/plugins/mcp/demo.json"
                 config.with_name("second.json").write_text(json.dumps({**json.loads(config.read_text()), "server_id": "second"}))
                 frames = _send_socket_turn(root / "pal.sock", "Exercise the live catalogue.")
                 texts = _message_texts(requests[-1])
@@ -486,10 +493,10 @@ def test_installed_mcp_refuses_new_direct_surface_and_keeps_old_routes():
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             root = Path(d)
             _server(root)
-            client = McpManagerClient(root, request_timeout_seconds=5)
+            client = McpManagerClient(root / "sidecars/mcp", request_timeout_seconds=5)
             with installed_services(root, url, "mcp", management=True):
                 pid = client.health_sync()["manager_pid"]
-                config = root / "plugins/mcp/demo.json"
+                config = root / "sidecars/mcp/plugins/mcp/demo.json"
                 ordinary = json.loads(config.read_text())
                 second = config.with_name("second.json")
                 direct = root / "direct.py"

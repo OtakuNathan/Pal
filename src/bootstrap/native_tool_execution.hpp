@@ -90,7 +90,8 @@ struct NativeToolHostOptions {
     std::string snapshot_root;
     bool expose_snapshot_reader = false;
     std::vector<std::string> installed_tool_plugins{};
-    std::map<std::string, std::string> community_observers{};
+    std::map<std::string, std::string> community_versions{};
+    std::vector<std::string> execution_extensions{};
     std::map<std::string, std::vector<std::string>> tool_dependencies{};
     std::vector<std::string> disabled_tool_plugins{};
     std::vector<std::string> default_disabled_tool_plugins{};

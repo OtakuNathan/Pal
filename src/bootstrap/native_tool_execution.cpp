@@ -2037,6 +2037,20 @@ struct NativeToolExecutionHost::Impl {
                     return schedule_deferred(
                         std::move(finish),
                         make_error_result(req, "unavailable", "dispatch index unavailable"));
+                if (management && (*management)->fenced(alias))
+                    return schedule_deferred(
+                        std::move(finish),
+                        make_error_result(
+                            req, "provider_switching",
+                            "Plugin retirement in progress. Wait for the published routes before retrying.",
+                            "safe", "native.execution", ir::Effect::not_started));
+                if (management && (*management)->unavailable(alias))
+                    return schedule_deferred(
+                        std::move(finish),
+                        make_error_result(
+                            req, "manager_unavailable",
+                            "The Manager exited. No call was submitted. Check plugin status and wait for attachment recovery before retrying.",
+                            "reconcile_first", "native.execution", ir::Effect::not_started));
                 auto route = dispatch_->resolve(alias, execution::Mode::indirect);
                 if (!route.outcome) {
                     return schedule_deferred(
@@ -2174,6 +2188,27 @@ struct NativeToolExecutionHost::Impl {
             return schedule_deferred(
                 std::move(finish),
                 make_error_result(req, "unavailable", "no dispatch index configured"));
+        if (management && (*management)->fenced(normalized))
+            return schedule_deferred(
+                std::move(finish),
+                make_error_result(
+                    req, "provider_switching",
+                    "Plugin retirement in progress. Wait for the published routes before retrying.",
+                    "safe", "native.execution", ir::Effect::not_started));
+        if (management && (*management)->lost_override(normalized))
+            return schedule_deferred(
+                std::move(finish),
+                make_error_result(
+                    req, "provider_unavailable",
+                    "The replacement failed after retirement. Inspect plugin status and explicitly reattach the enhanced provider or detach it to select the basic one.",
+                    "reconcile_first", "native.execution", ir::Effect::not_started));
+        if (management && (*management)->unavailable(normalized))
+            return schedule_deferred(
+                std::move(finish),
+                make_error_result(
+                    req, "manager_unavailable",
+                    "The Manager exited. No call was submitted. Check plugin status and wait for attachment recovery before retrying.",
+                    "reconcile_first", "native.execution", ir::Effect::not_started));
         auto selected = dispatch_->select_model(req.tool_name, normalized);
         if (!selected.route.outcome) {
             return schedule_deferred(
@@ -2208,6 +2243,22 @@ struct NativeToolExecutionHost::Impl {
 NativeToolExecutionHost::NativeToolExecutionHost(std::unique_ptr<Impl> impl) noexcept
     : impl_(std::move(impl)) {}
 
+void NativeToolExecutionHost::Management::fence_manager(Watch& watch, std::string id) const {
+    if (auto owner = state->probes.find(id); owner != state->probes.end()) {
+        watch.blocked = owner->second;
+        return;
+    }
+    auto const& catalog = state->host->impl_->catalog_;
+    if (!catalog)
+        return;
+    execution::CatalogQuery query{};
+    query.module = std::move(id);
+    auto selection = catalog->select(std::move(query));
+    if (selection.code == execution::CatalogCode::ok)
+        watch.blocked = std::move(selection.selected);
+    else
+        std::fputs("Manager route quarantine failed\n", stderr);
+}
 bool NativeToolExecutionHost::reserve_continuation() noexcept {
     return impl_->facet_owner_->calls.try_acquire();
 }
@@ -2224,6 +2275,11 @@ void NativeToolExecutionHost::settle_channel_change(PluginChangeDone done,
 
 void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
     auto guard = impl_->facet_owner_->access;
+    if (management_ && management_->state->clock) {
+        if (guard->calls.try_acquire())
+            management_->state->clock->closed = [guard] { guard->complete(); };
+        management_->state->clock.reset();
+    }
     if (joined)
         guard->waiters.push_back(std::move(joined));
     // Retiring a suspended generation can re-enter quiesce or release the host.
@@ -2235,6 +2291,8 @@ void NativeToolExecutionHost::quiesce(std::function<void()> joined) noexcept {
 }
 
 NativeToolExecutionHost::~NativeToolExecutionHost() {
+    if (management_)
+        management_->state->clock.reset();
     if (!impl_ || !impl_->facet_owner_)
         return;
     auto owner = std::move(impl_->facet_owner_);
@@ -2254,7 +2312,7 @@ NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) 
     auto text = std::move(options.control_text);
     auto reviews = std::move(options.control_reviews);
     auto installed = std::move(options.installed_tool_plugins);
-    auto community_observers = std::move(options.community_observers);
+    auto community_versions = std::move(options.community_versions);
     auto task_events = std::move(options.task_events);
     auto channels = std::move(options.channel_plugins);
     auto facet = std::move(options.facet);
@@ -2272,13 +2330,15 @@ NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) 
         if (std::ranges::find(installed, id) == installed.end())
             return ToolHostError{ToolHostCode::invalid_manifest,
                                  "unbound plugin management target"};
+    auto unavailable = std::move(merged.unavailable_on_start);
     auto disabled = std::move(options.disabled_tool_plugins);
     auto defaults = std::move(options.default_disabled_tool_plugins);
     auto dependencies = std::move(options.tool_dependencies);
     auto database = std::move(options.preference_database);
     std::unordered_map<std::string, std::string> reserved;
     for (auto& slot : merged.dormant) {
-        if (disabled.empty() || !reserved.emplace(slot.tool.name, std::move(slot.canonical)).second)
+        if ((disabled.empty() && unavailable.empty()) ||
+            !reserved.emplace(slot.tool.name, std::move(slot.canonical)).second)
             return ToolHostError{ToolHostCode::invalid_manifest,
                                  "invalid disabled provider declarations"};
         merged.provider_tools.push_back(std::move(slot.tool));
@@ -2286,6 +2346,13 @@ NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) 
     auto controls = std::move(merged.controls);
     if (!controls.empty() && (!publisher || !resolver || merged.manageable.empty()))
         return ToolHostError{ToolHostCode::invalid_manifest, "unbound human control owner"};
+    auto granted = std::move(options.execution_extensions);
+    auto offer = std::move(merged.extension);
+    if (offer && (std::ranges::find(granted, offer->id) == granted.end() ||
+                  std::ranges::find(installed, offer->id) == installed.end()))
+        return ToolHostError{ToolHostCode::invalid_manifest, "ungranted execution extension"};
+    auto probes = std::move(merged.idle_probes);
+    auto managers = std::move(merged.manager_pids);
     installed = merged.manageable;
     auto assembled = Impl::assemble(std::move(merged), std::move(options), false);
     if (auto* error = std::get_if<ToolHostError>(&assembled))
@@ -2340,12 +2407,12 @@ NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) 
             bool active = std::ranges::find(disabled, id) == disabled.end();
             bool default_enabled = std::ranges::find(defaults, id) == defaults.end();
             auto required = std::move(dependencies[id]);
+            auto mounted = active && std::ranges::find(unavailable, id) == unavailable.end();
             Management::Registration registration{
-                active, active, {}, default_enabled, std::move(required)};
-            if (auto observer = community_observers.find(id);
-                observer != community_observers.end()) {
+                mounted, active, {}, default_enabled, std::move(required)};
+            if (auto observer = community_versions.find(id); observer != community_versions.end()) {
                 registration.source = pm::Source::third_party;
-                registration.observer_version = observer->second;
+                registration.community_version = observer->second;
             }
             if (id.empty() ||
                 id.find_first_not_of(
@@ -2360,6 +2427,19 @@ NativeToolExecutionHost::create(uv_loop_s* loop, NativeToolHostOptions options) 
             return ToolHostError{ToolHostCode::invalid_manifest,
                                  "invalid installed tool dependency graph"};
         auto& registry = *host->management_->state;
+        if (offer) {
+            auto active = registry.entries.find(offer->id);
+            if (active == registry.entries.end() ||
+                active->second.attached != probes.contains(offer->id) ||
+                !registry.extension.initialize(std::move(*offer), host->generation(),
+                                               active->second.attached))
+                return ToolHostError{ToolHostCode::invalid_manifest,
+                                     "execution extension admission refused"};
+        }
+        registry.probes = std::move(probes);
+        registry.managers = std::move(managers);
+        if (!registry.managers.empty() && !host->management_->supervise(loop))
+            return ToolHostError{ToolHostCode::invalid_manifest, "manager watch unavailable"};
         for (auto& group : controls) {
             auto id = group.owner;
             auto found = registry.entries.find(id);
@@ -2676,9 +2756,22 @@ NativeToolExecutionHost::submit_binding(ToolBindingWork work,
     if (!state->worker || !state->facet || state->calls.closing())
         return Enqueue::closed;
     if (auto* change = std::get_if<ToolBindingChange>(&work)) {
+        if (change->attach && management_ && management_->state->current &&
+            management_->state->extension.owns(management_->state->current->target) &&
+            std::ranges::any_of(state->pins, [](auto const& pin) {
+                return pin.second.count != pin.second.deadlines;
+            }))
+            return Enqueue::full;
         if (change->base != generation() || change->generation <= generation() ||
             change->provider.empty())
             return Enqueue::invalid;
+    } else if (auto probe = std::get_if<ToolBindingProbe>(&work)) {
+        if (!management_ || probe->generation != generation() || probe->provider.empty())
+            return Enqueue::invalid;
+        if (std::ranges::any_of(state->pins, [](auto const& pin) {
+                return pin.second.count != pin.second.deadlines;
+            }))
+            return Enqueue::full;
     } else {
         auto id = std::get<ToolBindingRelease>(work).generation;
         if (!id || id == generation() || state->pins.contains(id))
@@ -2834,6 +2927,8 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(
         impl_->facet_owner_->calls.closing() || expected != generation() ||
         candidate.generation <= expected)
         return ToolHostError{ToolHostCode::invalid_manifest, "stale or unavailable tool registry"};
+    auto probes = std::move(candidate.idle_probes);
+    auto managers = std::move(candidate.manager_pids);
     if (!candidate.dormant.empty() ||
         candidate.resident_management != impl_->resident_management_ ||
         candidate.manageable != impl_->manageable_)
@@ -2886,6 +2981,8 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(
          registry->current->target != registry->task_events.plugin ||
          registry->current->candidate != next->generation_ || !registry->task_events.sink))
         return ToolHostError{ToolHostCode::invalid_manifest, "unbound task event publication"};
+    if (registry && !managers.empty() && !registry->clock && !management_->supervise(impl_->loop_))
+        return ToolHostError{ToolHostCode::invalid_manifest, "manager watch unavailable"};
     int event_error = 0;
     auto commit_events = [&] {
         if (events)
@@ -2944,6 +3041,12 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(
         return ToolHostError{ToolHostCode::facet_error,
                              std::string("task event publication refused: ") +
                                  uv_strerror(event_error)};
+    if (registry && registry->current && registry->current->switch_ticket) {
+        if (!registry->extension.commit(*registry->current->switch_ticket))
+            return ToolHostError{ToolHostCode::surface_error,
+                                 "execution provider publication refused"};
+        registry->current->switch_ticket.reset();
+    }
     // Only no-fail moves from here. Keep the original frozen IR, service
     // callbacks, physical worker and resident handlers (including their state).
     next->loop_ = impl_->loop_;
@@ -2958,6 +3061,10 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(
         next->native_handlers_.find(spec.definition.name)->second =
             std::move(impl_->native_handlers_.find(spec.definition.name)->second);
     impl_.swap(next);
+    if (management_) {
+        management_->state->probes = std::move(probes);
+        management_->state->managers = std::move(managers);
+    }
     if (deadline_changed_)
         deadline_changed_(impl_->service_deadline_);
     auto owner = impl_->facet_owner_->access;

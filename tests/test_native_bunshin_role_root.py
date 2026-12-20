@@ -270,7 +270,7 @@ def test_a_built_root_is_the_residents_own_storage_with_the_issued_model_and_the
         ("deploy-checks", "Deploy checks", "Run the deploy checks, then read every result."),
     ]
     assert _schema(root.database, "behavior_skills") == _schema(manager_root / "pal.sqlite3", "behavior_skills")
-    assert json.loads((root.path / "config" / "native_tool_providers.json").read_text(encoding="utf-8")) == {"modules": [SKILL_PROVIDER]}
+    assert json.loads((root.path / "config" / "native_tool_providers.json").read_text(encoding="utf-8")) == {"protocol": "pal.sidecar.v1", "providers": {}, "role": ["skill"]}
     # The resident's own storage made the root: its identity tables are there.
     assert _rows(root.database, "SELECT COUNT(*) FROM pal_personas WHERE persona_id IS NOT NULL")[0][0] >= 1
     # No provider address or key anywhere the role can read: not its storage, its config, or its providers.

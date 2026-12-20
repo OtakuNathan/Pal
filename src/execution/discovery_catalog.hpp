@@ -23,6 +23,9 @@ struct CatalogManifest {
     std::string domains;
     std::optional<CatalogPresentationManifest> presentation{};
     std::map<std::string, std::string> domain_aliases{};
+    // Host vocabulary reserves names even when an owner isn't mounted. Only
+    // aliases of domains present in the final role-specific surface are live.
+    std::map<std::string, std::string> vocabulary{};
 };
 struct CatalogBuild {
     CatalogCode code;
@@ -112,6 +115,19 @@ class DiscoveryCatalog {
             presentation_.emplace(std::move(compiled));
         }
         domains_.erase(std::unique(domains_.begin(), domains_.end()), domains_.end());
+        for (auto const& [key, owner] : manifest.vocabulary) {
+            if (key.empty() || owner.empty())
+                return;
+            const auto declared = manifest.domain_aliases.find(key);
+            if (declared != manifest.domain_aliases.end() && declared->second != owner)
+                return;
+            if (key == owner)
+                continue;
+            if (std::binary_search(domains_.begin(), domains_.end(), key))
+                return;
+            if (std::binary_search(domains_.begin(), domains_.end(), owner))
+                manifest.domain_aliases.emplace(key, owner);
+        }
         for (auto const& [key, owner] : manifest.domain_aliases)
             if (key.empty() || std::binary_search(domains_.begin(), domains_.end(), key) ||
                 !std::binary_search(domains_.begin(), domains_.end(), owner))

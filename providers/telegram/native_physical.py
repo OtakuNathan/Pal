@@ -15,6 +15,7 @@ import logging
 import re
 from typing import Any, cast
 
+from pal.channel.artifact_ingress import FileReceipt, ingest
 from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
 from pal.channel.tool_echo import BaseToolRenderer, ToolEcho
 from pal.channel.native_endpoint_record import read_physical_endpoint
@@ -49,6 +50,7 @@ def _rejected(reason: str) -> ChannelDeliveryError:
 
 
 class NativeTelegramEndpoint(TelegramChannelEndpoint):
+    peer_call = None
     """Physical-only ingress using the existing authenticated SDK lane."""
 
     _native_cleanup_failed = False
@@ -108,9 +110,9 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         encoded = base64.b64encode(raw).decode("ascii")
         return ("image", f"data:{media_type};base64,{encoded}", media_type)
 
-    async def _native_file(self, item: Any, fallback: str) -> IncomingArtifact:
-        receive = channel_artifact_receiver(str(self.runtime_root))
-        if receive is None:
+    async def _native_file(self, item: Any, fallback: str) -> IncomingArtifact | FileReceipt:
+        receive = None if self.peer_call else channel_artifact_receiver(str(self.runtime_root))
+        if self.peer_call is None and receive is None:
             raise _rejected("native_file_owner")
         declared = _safe_int(getattr(item, "file_size", None))
         if declared is not None and not 0 <= declared <= _MAX_FILE_BYTES:
@@ -137,7 +139,9 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         mime = str(getattr(item, "mime_type", "") or "")
         if not re.fullmatch(r"[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+", mime) or len(mime) > 128:
             mime = ""
-        task = asyncio.create_task(asyncio.to_thread(receive, "telegram", name, mime, bytes(data)))
+        work = (ingest(self.peer_call, name, mime, bytes(data)) if self.peer_call is not None
+                else asyncio.to_thread(receive, "telegram", name, mime, bytes(data)))
+        task = asyncio.create_task(work)
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
@@ -150,14 +154,16 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         except Exception as exc:
             raise _rejected("native_file_store") from exc
 
-    async def _abort_file(self, artifact: IncomingArtifact) -> None:
+    async def _abort_file(self, artifact: IncomingArtifact | FileReceipt) -> None:
         try:
-            if not await asyncio.to_thread(artifact.abort):
+            retired = (await artifact.settle(False) if isinstance(artifact, FileReceipt)
+                       else await asyncio.to_thread(artifact.abort))
+            if not retired:
                 _LOG.error("Telegram attachment retirement pending")
         except Exception as error:
             _LOG.error("Telegram attachment retirement failed: %s", type(error).__name__)
 
-    async def _native_body(self, message: Any) -> tuple[NativeBody, IncomingArtifact | None]:
+    async def _native_body(self, message: Any) -> tuple[NativeBody, IncomingArtifact | FileReceipt | None]:
         text = str(getattr(message, "text", None) or getattr(message, "caption", None) or "")
         if len(text.encode("utf-8")) > _MAX_TEXT or "\0" in text:
             raise _rejected("native_text_limit")
@@ -303,6 +309,12 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
             await self._send_reply_async(handle, _FILE_ERRORS.get(
                 reason, "Pal could not confirm acceptance of this message or attachment on the native channel."))
             return
+        if isinstance(artifact, FileReceipt):
+            try:
+                if not await artifact.settle(True):
+                    _LOG.warning("Accepted Telegram attachment settlement pending")
+            except Exception as error:
+                _LOG.warning("Accepted Telegram attachment settlement failed: %s", type(error).__name__)
         await self._send_receipt_marker_async(handle, {})
 
 
@@ -347,6 +359,7 @@ class TelegramPhysical(NativeEndpointAdapter):
         if (not isinstance(endpoint, NativeTelegramEndpoint) or not endpoint._can_start()
                 or endpoint.binding.binding_key != record.binding_key):
             raise ValueError("Telegram physical pairing unavailable")
+        endpoint.peer_call = binding.peer_call
         # A Native cold mount is a continuation of this configured endpoint,
         # not a new bot installation. Preserve the existing SDK backlog.
         endpoint.drop_pending_updates_on_start = False

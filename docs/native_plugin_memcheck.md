@@ -1,5 +1,10 @@
 # Installed plugin Memcheck differential
 
+This record covers the earlier embedded plugin host. For the current Portal
+host, use the [installed acceptance checks](native_sidecar_migration.md#cutover-gates).
+Inspect the resident and each plugin process separately. This document's
+historical CPython allocation traces do not apply to the resident test.
+
 This experiment isolates a dependency allocation on Linux x86-64, Debian
 CPython 3.13.5. It does not change the dependency resolver, grant a leak
 allowance or authorize a replacement wheel for release.

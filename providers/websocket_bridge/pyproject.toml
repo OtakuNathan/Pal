@@ -27,7 +27,7 @@ package-dir = { pal_provider_websocket_bridge = "." }
 include-package-data = false
 
 [tool.setuptools.package-data]
-pal_provider_websocket_bridge = ["provider.toml", "README.md", "LICENSE"]
+pal_provider_websocket_bridge = ["provider.toml", "sidecar.json", "README.md", "LICENSE"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["*.pyc", "*.pyo", "__pycache__/*"]

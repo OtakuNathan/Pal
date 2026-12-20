@@ -4,21 +4,20 @@ import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import shutil
-import socket
 import tempfile
 import threading
 
 import pytest
 
 from pal.execution import native_tool_facet as facet
-from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 from pal.plugins.settings import PluginSettings
 from tests.isolated_demo.developer.test_native_active_tools import (
     _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
-from tests.native_service_fixture import installed_services
+from tests.native_service_fixture import confirmed_socket_reset, installed_services
 from tests.test_native_artifact_read_repository import native_module  # noqa: F401
 
 
@@ -110,29 +109,6 @@ def test_browser_attachment_and_turn_scope(tmp_path, monkeypatch):
     assert path.exists()
 
 
-def _confirmed_reset(path):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(20)
-        conn.connect(str(path))
-        with conn.makefile("rb") as stream:
-            def send(request_id, command):
-                conn.sendall(pack_sidecar_message({
-                    "type": "user_message", "request_id": request_id, "text": command, "attachments": [],
-                }))
-                frames = []
-                while True:
-                    frame = read_sidecar_message_sync(stream)
-                    assert frame["request_id"] == request_id
-                    frames.append(frame)
-                    if frame["type"] in {"done", "error", "llm_done"}:
-                        assert frame["type"] == "done", frames
-                        return frames
-
-            confirm = send("offer", "/reset")[0]["text"].splitlines()[-1]
-            assert confirm.startswith("/reset confirm ")
-            send("confirm", confirm)
-
-
 @pytest.mark.parametrize("finish", ["screenshot", "compact", "reset", "artifact_reload"])
 def test_installed_browser_turns(finish):
     from pal.memory.persistence.journal import open_resident_journal
@@ -172,6 +148,14 @@ def test_installed_browser_turns(finish):
             action = ({"alias": "manage_plugin", "arguments": {"name": "artifact", "operation": op}}
                       if op else {"alias": "capture_browser_screenshot", "arguments": {}})
             return _tool_calls_reply(f"action{n}", [(f"action{n}", "call_tool", action)])
+        if n == 5 and finish == "screenshot":
+            source = next(m for m in req["messages"] if m.get("tool_call_id") == "read3")
+            rendered = _message_texts({"messages": [source]})
+            match = re.search(r"text_file.{0,200}?snapshot_id[^a-f0-9]{1,12}([a-f0-9]{32})", rendered, re.S)
+            if match:
+                return _tool_calls_reply("full", [("full", "read_result_snapshot", {
+                    "snapshot_id": match[1], "offset": 1600, "limit": 1000,
+                })])
         if n == 4 and finish == "screenshot":
             return _tool_calls_reply("capture", [("shot", "call_tool", {"alias": "capture_browser_screenshot", "arguments": {}})])
         return _text_reply(f"done{n}", "Browser checked.")
@@ -180,9 +164,14 @@ def test_installed_browser_turns(finish):
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
-            for subdir in ("tooling/current", "browsers"):
-                shutil.copytree(Path(assets) / subdir, root / "data/web_fetch" / subdir, symlinks=True)
-            with installed_services(root, url, "web_fetch", "artifact", management=finish == "artifact_reload"):
+            from pal.plugins.layout import roster
+            def browser_assets(stores):
+                state = stores / "web_fetch"
+                state.mkdir(mode=0o700, exist_ok=True)
+                for subdir in ("tooling/current", "browsers"):
+                    shutil.copytree(Path(assets) / subdir, state / "data/web_fetch" / subdir, symlinks=True)
+            plan = roster({"web_fetch": {}, "artifact": {}}, management=finish == "artifact_reload")
+            with installed_services(root, url, "web_fetch", "artifact", host_plan=plan, state_fixture=browser_assets):
                 for i in (1, 2):
                     frames = _send_socket_turn(root / "pal.sock", f"Inspect page {i}", f"req-{i}")
                     assert "Browser checked." in "".join(f.get("text") or "" for f in frames), frames
@@ -191,6 +180,7 @@ def test_installed_browser_turns(finish):
                              if m.get("role") == "tool" and m.get("tool_call_id") == call_id]
                     reply = _message_texts({"messages": [tool]})
                     assert "resident-browser-proof" in reply and "only-in-file" not in reply, reply[-2000:]
+                    assert "snapshot_id" in reply and "sidecars/web_fetch" not in reply, reply[-1200:]
             if finish == "artifact_reload":
                 assert len(requests) == 11
                 for n in range(4, 11):
@@ -204,11 +194,13 @@ def test_installed_browser_turns(finish):
                     else:
                         assert "Browser screenshot registered" in reply, reply
             elif finish == "screenshot":
-                assert len(requests) == 5
+                assert len(requests) == 6, reply[-1200:]
+                assert "only-in-file" in _message_texts(requests[5]), _message_texts(requests[5])[-1800:]
                 assert "Browser screenshot registered" in _message_texts(requests[4]), _message_texts(requests[4])[-2000:]
             else:
                 assert len(requests) == 4
             assert all(r["tools"] == requests[0]["tools"] for r in requests)
+            assert not list((root / "sidecars/web_fetch/data/result-snapshots").glob("*.txt"))
             captures = list((root / "data/result-snapshots").glob("*.txt"))
             assert sum("only-in-file" in p.read_text() for p in captures) == 2
             journal = open_resident_journal(root, read_only=True).read()
@@ -223,7 +215,7 @@ def test_installed_browser_turns(finish):
                     stream.write("unowned")
                 with installed_services(root, url, "web_fetch", "artifact", restart=True):
                     if finish == "reset":
-                        _confirmed_reset(root / "pal.sock")
+                        confirmed_socket_reset(root / "pal.sock")
                     else:
                         frames = _send_socket_turn(root / "pal.sock", "/compact UTC", "req-compact")
                         assert frames[-1]["type"] == "done", frames

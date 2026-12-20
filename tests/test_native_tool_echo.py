@@ -114,7 +114,9 @@ from pal.shared.enums import EventKind, SourceKind
 
 class Provider:
     def __init__(self, binding, offer):
-        self.root = binding.runtime_root
+        from pathlib import Path
+        # Synthetic signals are test-harness files, separate from private channel state.
+        self.root = Path(__file__).resolve().parents[3]
         self.offer = offer
         self.replied = asyncio.Event()
 
@@ -265,7 +267,8 @@ def test_echo_mailbox_pressure_is_scoped_and_close_cancels_inflight():
 def _public_tool_fixture(directory):
     # A private installation extends the builtin tool with a test projection.
     # Keep the real native invocation, result, receipt and snapshot pipeline.
-    path = directory / "checklist/native_tools.py"
+    from tests.native_service_fixture import checklist_probe
+    path = checklist_probe(directory)
     with path.open("a") as stream:
         stream.write('''
 import inspect
@@ -311,7 +314,7 @@ def test_only_declared_bounded_data_escapes_and_dedupe_is_per_turn(tmp_path):
     server, url = _start_model_server(model)
     closed = {}
     try:
-        with installed_services(tmp_path, url, "checklist", package_fixture=_public_tool_fixture, closed_event=closed):
+        with installed_services(tmp_path, url, "probe_checklist", package_fixture=_public_tool_fixture, closed_event=closed):
             for name in ("first", "second"):
                 frames = _send_socket_turn(tmp_path / "pal.sock", name, name)
                 echoes = [frame for frame in frames if frame["type"] == "tool_echo"]
@@ -357,7 +360,7 @@ def test_installed_telegram_edits_one_checklist_and_clears_it(tmp_path):
         _endpoint_row(_seed(root, url))
         (root / "config").mkdir()
         (root / "config/native_tool_providers.json").write_text(
-            json.dumps({"modules": ["pal.plugins_builtin.checklist.native_tools"]}))
+            json.dumps({"protocol": "pal.sidecar.v1", "providers": {"checklist": {}}}))
         manifest = root / "plugins/_builtin/checklist/plugin.toml"
         manifest.parent.mkdir(parents=True)
         shutil.copyfile(Path(__file__).resolve().parents[1] / "python/pal/plugins_builtin/checklist/plugin.toml", manifest)

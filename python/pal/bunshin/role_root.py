@@ -25,6 +25,7 @@ from contextlib import closing
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -40,6 +41,7 @@ from pal.bunshin.llm_output_budget import with_role_output_budget
 from pal.bunshin.paths import RESIDENT_CONTROL_SOCKET, role_runtime_root
 from pal.bunshin.role_model_front import SOCKET_HOST, Upstream, upstream_for
 from pal.foundation.persistence import utc_now
+from pal.llm.cache_capabilities import public_policy_origin
 from pal.llm.credentials import LLMCredentialResolver
 from pal.llm.endpoint_spec import LLMEndpointSpec
 from pal.llm.repository import THINK_LEVEL_SETTING_PREFIX, LLMEndpointRepository, RuntimeSettingRepository
@@ -161,6 +163,29 @@ class RoleModel:
     upstream: Upstream
 
 
+def accept_model_catalogue(state: Path) -> None:
+    """Replace only the attachment's local, keyless view of the host grant."""
+    directory = os.environ.get("PAL_TASK_MODELS")
+    projection = (json.loads((Path(directory) / "access.json").read_text())
+                  if directory else {"rows": [], "settings": {}})
+    with closing(sqlite3.connect(state / "pal.sqlite3")) as db, db:
+        db.execute("DELETE FROM llm_endpoints")
+        db.execute("DELETE FROM pal_runtime_settings WHERE setting_key=? OR substr(setting_key,1,?)=?",
+                   (ACTIVE_ENDPOINT_SETTING, len(THINK_LEVEL_SETTING_PREFIX), THINK_LEVEL_SETTING_PREFIX))
+        for item in projection["rows"]:
+            endpoint = LLMEndpointSpec.from_value(item["endpoint"])
+            # The Manager validates upstream policy. Its only connection is
+            # the grant socket, even when the policy uses a public origin.
+            policy_url = public_policy_origin(endpoint.base_url) or f"http://{SOCKET_HOST}"
+            values = role_endpoint_row(endpoint, base_url=policy_url, credential_ref="PAL_ROLE_ACCESS")
+            columns = ", ".join(ENDPOINT_COLUMNS)
+            db.execute(f"INSERT INTO llm_endpoints({columns}) VALUES({', '.join('?' for _ in values)})", tuple(values.values()))
+        for name, value in projection["settings"].items():
+            if name != ACTIVE_ENDPOINT_SETTING and not name.startswith(THINK_LEVEL_SETTING_PREFIX):
+                raise RoleModelRefused("Unexpected model setting")
+            db.execute("INSERT INTO pal_runtime_settings VALUES(?,?,?)", (name, value, utc_now()))
+
+
 def issue_role_model(runtime_root: Path, pack_metadata: Mapping[str, Any]) -> RoleModel:
     """Choose the run's endpoint and resolve its key on the Manager side, as the portable proxy does.
 
@@ -169,6 +194,20 @@ def issue_role_model(runtime_root: Path, pack_metadata: Mapping[str, Any]) -> Ro
     at the provider.
     """
     endpoint = role_endpoint(pack_metadata)
+    if directory := os.environ.get("PAL_TASK_MODELS"):
+        rows = json.loads((Path(directory) / "access.json").read_text())["rows"]
+        for item in rows:
+            if item["endpoint"]["endpoint_id"] == endpoint.endpoint_id:
+                if (not re.fullmatch(r"m[0-9]+\.sock", item["socket"])
+                        or item["endpoint"]["model_id"] != endpoint.model_id
+                        or item["endpoint"]["wire_shape"] != endpoint.wire_shape
+                        or item["endpoint"]["base_url"] != endpoint.base_url):
+                    raise RoleModelRefused("Role grant no longer matches the selected model")
+                return RoleModel(endpoint, Upstream(f"http://{SOCKET_HOST}", {"Authorization": "Bearer " + item["token"]},
+                                                    socket_path=Path(directory) / item["socket"]))
+        raise RoleModelRefused("Model outside the task grant")
+    if endpoint.credential_ref == "PAL_ROLE_ACCESS":
+        raise RoleModelRefused("Model grant directory unavailable")
     key: str | None = None
     if endpoint.auth_kind == "api_key_ref":
         resolver = LLMCredentialResolver(secret_store=EncryptedFileSecretStore(Path(runtime_root) / "secrets.json"))
@@ -221,6 +260,7 @@ def build_role_root(
     native_binary: Path,
     manager_database: Path,
     tool_providers: Sequence[str] = (),
+    role_skills: list[list[str]] | None = None,
 ) -> RoleRoot:
     """Build the root a role session's resident starts on, for one attempt.
 
@@ -252,6 +292,9 @@ def build_role_root(
             _write_think_level(connection, model.endpoint.endpoint_id)
             _write_channel(connection, root.channel_socket)
             _borrow_tables(connection, manager_database, BORROWED_TABLES)
+            if role_skills is not None:
+                from pal.skill.role_view import install_view
+                install_view(connection, role_skills)
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -402,4 +445,12 @@ def _write_tool_providers(root: Path, modules: Sequence[str]) -> None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write(path, json.dumps({"modules": list(modules)}) + "\n")
+    adapters = {
+        "pal.execution.native_tools": "workspace",
+        "pal.plugins_builtin.skill.native_tools": "skill",
+        "pal.bunshin.native_tools": "workflow",
+    }
+    if not set(modules).issubset(adapters) or len(set(modules)) != len(modules):
+        raise RoleRootRefused("Unrecognized or duplicate role adapter")
+    _write(path, json.dumps({"protocol": "pal.sidecar.v1", "providers": {},
+                             "role": [adapters[name] for name in modules]}) + "\n")

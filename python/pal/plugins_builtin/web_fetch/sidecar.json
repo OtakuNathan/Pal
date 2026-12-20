@@ -1,0 +1,5098 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "web_fetch",
+  "tools": [
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "screenshot",
+        "screenshots",
+        "image",
+        "picture",
+        "png"
+      ],
+      "summary": "Capture a PNG screenshot of the current page or target and register its artifact for automatic core delivery. Vision-capable models receive pixels within image budgets; other models receive the artifact reference.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "capture_browser_screenshot",
+      "canonical": "op_browser_screenshot",
+      "description": "Purpose: Capture a PNG screenshot of the current page or target and register its artifact for automatic core delivery. Vision-capable models receive pixels within image budgets; other models receive the artifact reference.\nUse when: Pixel-level visual evidence is required.\nDo not use when: Text or geometry evidence is sufficient.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "title": "Target"
+          },
+          "full_page": {
+            "default": false,
+            "title": "Full Page",
+            "type": "boolean"
+          },
+          "hires": {
+            "default": false,
+            "title": "Hires",
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "default": 30000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "title": "BrowserScreenshotInput",
+        "type": "object"
+      },
+      "use_when": "Pixel-level visual evidence is required.",
+      "do_not_use_when": "Text or geometry evidence is sufficient.",
+      "search_contract": {
+        "use_when": "Pixel-level visual evidence is required.",
+        "do_not_use_when": "Text or geometry evidence is sufficient.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors."
+            },
+            "full_page": {
+              "default": false,
+              "type": "boolean"
+            },
+            "hires": {
+              "default": false,
+              "type": "boolean"
+            },
+            "timeout_ms": {
+              "default": 30000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "snapshot",
+        "snapshots",
+        "element",
+        "elements",
+        "accessibility",
+        "inspect",
+        "tree",
+        "inspect accessibility tree and element references",
+        "capture page controls snapshot"
+      ],
+      "summary": "Capture a bounded accessibility snapshot containing current element refs.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_read",
+      "retry_policy": "automatic",
+      "alias": "capture_browser_snapshot",
+      "canonical": "op_browser_snapshot",
+      "description": "Purpose: Capture a bounded accessibility snapshot containing current element refs.\nUse when: Locating interactive controls before acting or verifying a changed page.\nDo not use when: Pixel-level evidence is required (use capture_browser_screenshot).\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "title": "Target"
+          },
+          "depth": {
+            "anyOf": [
+              {
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 8,
+            "title": "Depth"
+          },
+          "boxes": {
+            "default": false,
+            "title": "Boxes",
+            "type": "boolean"
+          },
+          "max_chars": {
+            "default": 12000,
+            "description": "Inline preview budget; captured output is saved to text_file for reading beyond the preview.",
+            "maximum": 100000,
+            "minimum": 1000,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "title": "BrowserSnapshotInput",
+        "type": "object"
+      },
+      "use_when": "Locating interactive controls before acting or verifying a changed page.",
+      "do_not_use_when": "Pixel-level evidence is required (use capture_browser_screenshot).",
+      "search_contract": {
+        "use_when": "Locating interactive controls before acting or verifying a changed page.",
+        "do_not_use_when": "Pixel-level evidence is required (use capture_browser_screenshot).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors."
+            },
+            "depth": {
+              "anyOf": [
+                {
+                  "maximum": 30,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": 8
+            },
+            "boxes": {
+              "default": false,
+              "type": "boolean"
+            },
+            "max_chars": {
+              "default": 12000,
+              "description": "Inline preview budget; captured output is saved to text_file for reading beyond the preview.",
+              "maximum": 100000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "target",
+        "targets",
+        "locator",
+        "locators",
+        "button",
+        "buttons",
+        "element",
+        "elements",
+        "link",
+        "links"
+      ],
+      "summary": "Click a current snapshot ref or unique locator.",
+      "examples": [],
+      "next_tool_hints": [
+        {
+          "name": "manage_browser_tabs",
+          "signature": "call_tool(name=\"manage_browser_tabs\", args={index?: integer | null, operation?: string, timeout_ms?: integer, url?: string | null})",
+          "use_when": "Inspect or select a popup or new tab after clicking."
+        }
+      ],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "click_browser_target",
+      "canonical": "op_browser_click",
+      "description": "Purpose: Click a current snapshot ref or unique locator.\nUse when: The requested UI action is authorized and its target was inspected.\nDo not use when: The target is guessed or the prior result is uncertain.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nPossible next tools:\n- `manage_browser_tabs` (indirect) — Inspect or select a popup or new tab after clicking.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "maxLength": 500,
+            "title": "Target",
+            "type": "string"
+          },
+          "button": {
+            "default": "left",
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "title": "Button",
+            "type": "string"
+          },
+          "modifiers": {
+            "description": "Modifier keys held during the click.",
+            "items": {
+              "enum": [
+                "Alt",
+                "Control",
+                "ControlOrMeta",
+                "Meta",
+                "Shift"
+              ],
+              "type": "string"
+            },
+            "title": "Modifiers",
+            "type": "array"
+          },
+          "double": {
+            "default": false,
+            "title": "Double",
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "BrowserClickInput",
+        "type": "object"
+      },
+      "use_when": "The requested UI action is authorized and its target was inspected.",
+      "do_not_use_when": "The target is guessed or the prior result is uncertain.",
+      "search_contract": {
+        "use_when": "The requested UI action is authorized and its target was inspected.",
+        "do_not_use_when": "The target is guessed or the prior result is uncertain.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+              "maxLength": 500,
+              "type": "string"
+            },
+            "button": {
+              "default": "left",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ],
+              "type": "string"
+            },
+            "modifiers": {
+              "description": "Modifier keys held during the click.",
+              "items": {
+                "enum": [
+                  "Alt",
+                  "Control",
+                  "ControlOrMeta",
+                  "Meta",
+                  "Shift"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "double": {
+              "default": false,
+              "type": "boolean"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "slider",
+        "sliders",
+        "handle",
+        "handles",
+        "target",
+        "targets",
+        "pointer",
+        "captcha",
+        "drag",
+        "drop",
+        "mousedown",
+        "mousemove",
+        "mouseup",
+        "puzzle",
+        "swipe",
+        "drag slider captcha handle to unlock",
+        "拖动滑块完成安全验证",
+        "perform drag and drop between two elements",
+        "press mouse at one point and move it to another"
+      ],
+      "summary": "Drag between two inspected elements, or perform a pointer drag across viewport coordinates with interpolated steps.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "drag_browser_target",
+      "canonical": "op_browser_drag",
+      "description": "Purpose: Drag between two inspected elements, or perform a pointer drag across viewport coordinates with interpolated steps.\nUse when: Slider verifications, drag-and-drop lists, and range inputs. Element mode uses start_target/end_target; coordinate mode (start_x/start_y/end_x/end_y with steps) fits slider tracks whose end position is not an element and moves the pointer through human-like intermediate points.\nDo not use when: A click or hover suffices, or the endpoints are guessed rather than inspected.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nValid example: {\"end_target\": \"e15\", \"start_target\": \"e12\"}",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "start_target": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "title": "Start Target"
+          },
+          "end_target": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "title": "End Target"
+          },
+          "start_x": {
+            "anyOf": [
+              {
+                "maximum": 16384,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Coordinate mode: start x in viewport pixels.",
+            "title": "Start X"
+          },
+          "start_y": {
+            "anyOf": [
+              {
+                "maximum": 16384,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Coordinate mode: start y in viewport pixels.",
+            "title": "Start Y"
+          },
+          "end_x": {
+            "anyOf": [
+              {
+                "maximum": 16384,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Coordinate mode: end x in viewport pixels.",
+            "title": "End X"
+          },
+          "end_y": {
+            "anyOf": [
+              {
+                "maximum": 16384,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Coordinate mode: end y in viewport pixels.",
+            "title": "End Y"
+          },
+          "steps": {
+            "default": 10,
+            "description": "Coordinate mode: interpolation steps between press and release; more steps look more human.",
+            "maximum": 40,
+            "minimum": 2,
+            "title": "Steps",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "default": 60000,
+            "description": "Timeout in milliseconds for the whole drag; releasing the pointer may take a bounded cleanup grace period.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "title": "BrowserDragInput",
+        "type": "object"
+      },
+      "use_when": "Slider verifications, drag-and-drop lists, and range inputs. Element mode uses start_target/end_target; coordinate mode (start_x/start_y/end_x/end_y with steps) fits slider tracks whose end position is not an element and moves the pointer through human-like intermediate points.",
+      "do_not_use_when": "A click or hover suffices, or the endpoints are guessed rather than inspected.",
+      "search_contract": {
+        "use_when": "Slider verifications, drag-and-drop lists, and range inputs. Element mode uses start_target/end_target; coordinate mode (start_x/start_y/end_x/end_y with steps) fits slider tracks whose end position is not an element and moves the pointer through human-like intermediate points.",
+        "do_not_use_when": "A click or hover suffices, or the endpoints are guessed rather than inspected.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "start_target": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors."
+            },
+            "end_target": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors."
+            },
+            "start_x": {
+              "anyOf": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Coordinate mode: start x in viewport pixels."
+            },
+            "start_y": {
+              "anyOf": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Coordinate mode: start y in viewport pixels."
+            },
+            "end_x": {
+              "anyOf": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Coordinate mode: end x in viewport pixels."
+            },
+            "end_y": {
+              "anyOf": [
+                {
+                  "maximum": 16384,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Coordinate mode: end y in viewport pixels."
+            },
+            "steps": {
+              "default": 10,
+              "description": "Coordinate mode: interpolation steps between press and release; more steps look more human.",
+              "maximum": 40,
+              "minimum": 2,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 60000,
+              "description": "Timeout in milliseconds for the whole drag; releasing the pointer may take a bounded cleanup grace period.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "script",
+        "scripts",
+        "function",
+        "functions",
+        "execute",
+        "javascript",
+        "js",
+        "run"
+      ],
+      "summary": "Evaluate a JavaScript function in the current page and return its result.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "evaluate_browser_script",
+      "canonical": "op_browser_evaluate",
+      "description": "Purpose: Evaluate a JavaScript function in the current page and return its result.\nUse when: Reading page-internal state such as localStorage, sessionStorage, or JS globals that snapshots cannot expose.\nDo not use when: The value is available via read_browser_page, capture_browser_snapshot, or inspect_browser_layout.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "func": {
+            "maxLength": 20000,
+            "title": "Func",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "title": "Target"
+          },
+          "max_chars": {
+            "default": 20000,
+            "description": "Inline preview budget. Oversized objects/arrays return a JSON preview and original result_type; text_file preserves the complete result. Read that file instead of rerunning the script.",
+            "maximum": 100000,
+            "minimum": 200,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "func"
+        ],
+        "title": "BrowserEvaluateInput",
+        "type": "object"
+      },
+      "use_when": "Reading page-internal state such as localStorage, sessionStorage, or JS globals that snapshots cannot expose.",
+      "do_not_use_when": "The value is available via read_browser_page, capture_browser_snapshot, or inspect_browser_layout.",
+      "search_contract": {
+        "use_when": "Reading page-internal state such as localStorage, sessionStorage, or JS globals that snapshots cannot expose.",
+        "do_not_use_when": "The value is available via read_browser_page, capture_browser_snapshot, or inspect_browser_layout.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "func": {
+              "maxLength": 20000,
+              "type": "string"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors."
+            },
+            "max_chars": {
+              "default": 20000,
+              "description": "Inline preview budget. Oversized objects/arrays return a JSON preview and original result_type; text_file preserves the complete result. Read that file instead of rerunning the script.",
+              "maximum": 100000,
+              "minimum": 200,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "func"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "field",
+        "fields",
+        "form",
+        "forms",
+        "input",
+        "submit",
+        "set input field value",
+        "replace text in browser form field",
+        "替换网页输入框内容"
+      ],
+      "summary": "Replace the value of an editable target, optionally submitting it.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "fill_browser_field",
+      "canonical": "op_browser_fill",
+      "description": "Purpose: Replace the value of an editable target, optionally submitting it.\nUse when: Filling a known form control.\nDo not use when: The target has not been inspected.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "maxLength": 500,
+            "title": "Target",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 20000,
+            "title": "Text",
+            "type": "string"
+          },
+          "submit": {
+            "default": false,
+            "title": "Submit",
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "text"
+        ],
+        "title": "BrowserFillInput",
+        "type": "object"
+      },
+      "use_when": "Filling a known form control.",
+      "do_not_use_when": "The target has not been inspected.",
+      "search_contract": {
+        "use_when": "Filling a known form control.",
+        "do_not_use_when": "The target has not been inspected.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+              "maxLength": 500,
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 20000,
+              "type": "string"
+            },
+            "submit": {
+              "default": false,
+              "type": "boolean"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "text",
+        "expression",
+        "expressions",
+        "regex",
+        "regexp",
+        "search"
+      ],
+      "summary": "Find text or a regular expression in the current browser snapshot.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_read",
+      "retry_policy": "automatic",
+      "alias": "find_browser_text",
+      "canonical": "op_browser_find",
+      "description": "Purpose: Find text or a regular expression in the current browser snapshot.\nUse when: A full snapshot would be too large or a particular control needs locating.\nDo not use when: Both text and regex are available; provide exactly one.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nValid example: {\"text\": \"Sign in\"}",
+      "input_schema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "properties": {
+              "text": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "regex": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          },
+          {
+            "properties": {
+              "regex": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "regex"
+            ]
+          }
+        ],
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Literal text; supply exactly one of text or regex.",
+            "title": "Text"
+          },
+          "regex": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Regular expression; supply exactly one of text or regex.",
+            "title": "Regex"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "title": "BrowserFindInput",
+        "type": "object"
+      },
+      "use_when": "A full snapshot would be too large or a particular control needs locating.",
+      "do_not_use_when": "Both text and regex are available; provide exactly one.",
+      "search_contract": {
+        "use_when": "A full snapshot would be too large or a particular control needs locating.",
+        "do_not_use_when": "Both text and regex are available; provide exactly one.",
+        "input_contract": {
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "properties": {
+                "text": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "regex": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            },
+            {
+              "properties": {
+                "regex": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "text": {
+                  "type": "null"
+                }
+              },
+              "required": [
+                "regex"
+              ]
+            }
+          ],
+          "properties": {
+            "text": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Literal text; supply exactly one of text or regex."
+            },
+            "regex": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Regular expression; supply exactly one of text or regex."
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "dialog",
+        "dialogs",
+        "accept",
+        "alert",
+        "confirm",
+        "dismiss",
+        "prompt"
+      ],
+      "summary": "Accept or dismiss the currently open browser dialog.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "handle_browser_dialog",
+      "canonical": "op_browser_dialog",
+      "description": "Purpose: Accept or dismiss the currently open browser dialog.\nUse when: A known page dialog blocks the authorized workflow.\nDo not use when: No dialog was observed.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "enum": [
+              "accept",
+              "dismiss"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Prompt response for accept; ignored for dismiss.",
+            "title": "Prompt"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "BrowserDialogInput",
+        "type": "object"
+      },
+      "use_when": "A known page dialog blocks the authorized workflow.",
+      "do_not_use_when": "No dialog was observed.",
+      "search_contract": {
+        "use_when": "A known page dialog blocks the authorized workflow.",
+        "do_not_use_when": "No dialog was observed.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "enum": [
+                "accept",
+                "dismiss"
+              ],
+              "type": "string"
+            },
+            "prompt": {
+              "anyOf": [
+                {
+                  "maxLength": 4000,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Prompt response for accept; ignored for dismiss."
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "target",
+        "targets",
+        "locator",
+        "locators",
+        "element",
+        "elements"
+      ],
+      "summary": "Hover a current snapshot ref or unique locator.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "hover_browser_target",
+      "canonical": "op_browser_hover",
+      "description": "Purpose: Hover a current snapshot ref or unique locator.\nUse when: Revealing hover-only UI. Capture a fresh browser snapshot when interaction changes visible content or makes existing refs stale.\nDo not use when: No target has been inspected.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "maxLength": 500,
+            "title": "Target",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "BrowserTargetInput",
+        "type": "object"
+      },
+      "use_when": "Revealing hover-only UI. Capture a fresh browser snapshot when interaction changes visible content or makes existing refs stale.",
+      "do_not_use_when": "No target has been inspected.",
+      "search_contract": {
+        "use_when": "Revealing hover-only UI. Capture a fresh browser snapshot when interaction changes visible content or makes existing refs stale.",
+        "do_not_use_when": "No target has been inspected.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+              "maxLength": 500,
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "layout",
+        "layouts",
+        "geometry",
+        "bounding",
+        "bounds",
+        "box",
+        "css",
+        "element",
+        "elements",
+        "style",
+        "styles"
+      ],
+      "summary": "Inspect computed layout and geometry for a bounded selector on the current page.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_read",
+      "retry_policy": "automatic",
+      "alias": "inspect_browser_layout",
+      "canonical": "op_browser_inspect_layout",
+      "description": "Purpose: Inspect computed layout and geometry for a bounded selector on the current page.\nUse when: Diagnosing CSS or rendered geometry without relying on pixels. For layout problems, compare relevant computed styles, bounding geometry and gaps before and after the change; include nested or edge-case content when the affected behavior requires it.\nDo not use when: Only text content is needed.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "selector": {
+            "maxLength": 500,
+            "title": "Selector",
+            "type": "string"
+          },
+          "max_elements": {
+            "default": 20,
+            "description": "Inline element preview limit; text_file contains the full captured layout for the selector.",
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Max Elements",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selector"
+        ],
+        "title": "BrowserInspectLayoutInput",
+        "type": "object"
+      },
+      "use_when": "Diagnosing CSS or rendered geometry without relying on pixels. For layout problems, compare relevant computed styles, bounding geometry and gaps before and after the change; include nested or edge-case content when the affected behavior requires it.",
+      "do_not_use_when": "Only text content is needed.",
+      "search_contract": {
+        "use_when": "Diagnosing CSS or rendered geometry without relying on pixels. For layout problems, compare relevant computed styles, bounding geometry and gaps before and after the change; include nested or edge-case content when the affected behavior requires it.",
+        "do_not_use_when": "Only text content is needed.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "selector": {
+              "maxLength": 500,
+              "type": "string"
+            },
+            "max_elements": {
+              "default": 20,
+              "description": "Inline element preview limit; text_file contains the full captured layout for the selector.",
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "selector"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "status",
+        "session",
+        "extension",
+        "extensions",
+        "capabilities",
+        "check",
+        "configuration",
+        "health",
+        "show",
+        "state",
+        "worker",
+        "workers",
+        "inspect browser extension configuration and observed workers"
+      ],
+      "summary": "Inspect browser host and current session health, extension summaries, or one selected extension's complete configured state and observed workers.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "inspect_browser_status",
+      "canonical": "intro_module_web_fetch_show",
+      "description": "Purpose: Inspect browser host and current session health, extension summaries, or one selected extension's complete configured state and observed workers.\nUse when: Omit extension_id for passive host/session health and extension summaries. Supply extension_id for that extension's complete state. Inspection does not start the sidecar or browser. Configuration and worker observations do not prove extension behavior.\nDo not use when: Reading or interacting with a page.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "extension_id": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional configured extension ID for its complete state. Omit for host/session health and extension summaries.",
+            "title": "Extension Id"
+          }
+        },
+        "title": "BrowserInspectionInput",
+        "type": "object"
+      },
+      "use_when": "Omit extension_id for passive host/session health and extension summaries. Supply extension_id for that extension's complete state. Inspection does not start the sidecar or browser. Configuration and worker observations do not prove extension behavior.",
+      "do_not_use_when": "Reading or interacting with a page.",
+      "search_contract": {
+        "use_when": "Omit extension_id for passive host/session health and extension summaries. Supply extension_id for that extension's complete state. Inspection does not start the sidecar or browser. Configuration and worker observations do not prove extension behavior.",
+        "do_not_use_when": "Reading or interacting with a page.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "extension_id": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional configured extension ID for its complete state. Omit for host/session health and extension summaries."
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "extension",
+        "extensions",
+        "mount",
+        "reload",
+        "unmount"
+      ],
+      "summary": "Mount, reload, or unmount an unpacked local Manifest V3 extension for this conversation's browser.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "manage_browser_extension",
+      "canonical": "op_web_fetch_extension_manage",
+      "description": "Purpose: Mount, reload, or unmount an unpacked local Manifest V3 extension for this conversation's browser.\nUse when: The user requests extension development or installation. For mount supply a directory containing manifest.json; for reload/unmount supply extension_id from inspect_browser_status. Unmount remains available after the source directory is deleted. After mount/reload, navigate to a test page and verify behavior.\nDo not use when: Installing Chrome Web Store packages, using temporary Bunshin browser scopes, or assuming configuration proves the extension works. This closes current browser tabs; persistent login data is retained.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nValid example: {\"operation\": \"mount\", \"path\": \"/tmp/pal-test-extension\"}",
+      "input_schema": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "const": "mount"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "path": {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "operation": {
+                  "enum": [
+                    "reload",
+                    "unmount"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "extension_id": {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "extension_id"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "operation": {
+            "enum": [
+              "mount",
+              "unmount",
+              "reload"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Required for mount: extension directory path; ignored for reload/unmount.",
+            "title": "Path"
+          },
+          "extension_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Required for reload/unmount: ID returned by extension management; ignored for mount.",
+            "title": "Extension Id"
+          },
+          "timeout_ms": {
+            "default": 20000,
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "BrowserExtensionManageInput",
+        "type": "object"
+      },
+      "use_when": "The user requests extension development or installation. For mount supply a directory containing manifest.json; for reload/unmount supply extension_id from inspect_browser_status. Unmount remains available after the source directory is deleted. After mount/reload, navigate to a test page and verify behavior.",
+      "do_not_use_when": "Installing Chrome Web Store packages, using temporary Bunshin browser scopes, or assuming configuration proves the extension works. This closes current browser tabs; persistent login data is retained.",
+      "search_contract": {
+        "use_when": "The user requests extension development or installation. For mount supply a directory containing manifest.json; for reload/unmount supply extension_id from inspect_browser_status. Unmount remains available after the source directory is deleted. After mount/reload, navigate to a test page and verify behavior.",
+        "do_not_use_when": "Installing Chrome Web Store packages, using temporary Bunshin browser scopes, or assuming configuration proves the extension works. This closes current browser tabs; persistent login data is retained.",
+        "input_contract": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "const": "mount"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "path": {
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "operation": {
+                    "enum": [
+                      "reload",
+                      "unmount"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "extension_id": {
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "extension_id"
+                ]
+              }
+            }
+          ],
+          "properties": {
+            "operation": {
+              "enum": [
+                "mount",
+                "unmount",
+                "reload"
+              ],
+              "type": "string"
+            },
+            "path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required for mount: extension directory path; ignored for reload/unmount."
+            },
+            "extension_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required for reload/unmount: ID returned by extension management; ignored for mount."
+            },
+            "timeout_ms": {
+              "default": 20000,
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "capture",
+        "captures",
+        "request",
+        "requests",
+        "response",
+        "responses",
+        "api",
+        "clear",
+        "read",
+        "start",
+        "traffic",
+        "xhr"
+      ],
+      "summary": "Observe fetch/XHR API traffic of the current page through an injected JavaScript hook.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_read",
+      "retry_policy": "automatic",
+      "alias": "manage_browser_network_capture",
+      "canonical": "op_browser_network",
+      "description": "Purpose: Observe fetch/XHR API traffic of the current page through an injected JavaScript hook.\nUse when: Capturing API requests, headers, or tokens the page sends; start after navigating, interact, then read entries. Navigation retires the capture hook; after navigation run operation=start and confirm installed=true before capturing more traffic.\nDo not use when: Raw HTTP via curl is sufficient, or no page interaction is expected.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "default": "read",
+            "description": "url_filter/since/limit/clear_on_read apply only to read; start/clear ignore them. Navigation retires the capture hook; install it again afterwards.",
+            "enum": [
+              "start",
+              "read",
+              "clear"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "url_filter": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Url Filter"
+          },
+          "since": {
+            "default": 0,
+            "description": "Exclusive sequence cursor: pass next_since from the previous read. Reset to 0 after navigation.",
+            "minimum": 0,
+            "title": "Since",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "clear_on_read": {
+            "default": false,
+            "description": "Discard the scanned prefix through next_since, including nonmatching entries; preserve subsequent pages.",
+            "title": "Clear On Read",
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "title": "BrowserNetworkInput",
+        "type": "object"
+      },
+      "use_when": "Capturing API requests, headers, or tokens the page sends; start after navigating, interact, then read entries. Navigation retires the capture hook; after navigation run operation=start and confirm installed=true before capturing more traffic.",
+      "do_not_use_when": "Raw HTTP via curl is sufficient, or no page interaction is expected.",
+      "search_contract": {
+        "use_when": "Capturing API requests, headers, or tokens the page sends; start after navigating, interact, then read entries. Navigation retires the capture hook; after navigation run operation=start and confirm installed=true before capturing more traffic.",
+        "do_not_use_when": "Raw HTTP via curl is sufficient, or no page interaction is expected.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "default": "read",
+              "description": "url_filter/since/limit/clear_on_read apply only to read; start/clear ignore them. Navigation retires the capture hook; install it again afterwards.",
+              "enum": [
+                "start",
+                "read",
+                "clear"
+              ],
+              "type": "string"
+            },
+            "url_filter": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "since": {
+              "default": 0,
+              "description": "Exclusive sequence cursor: pass next_since from the previous read. Reset to 0 after navigation.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "clear_on_read": {
+              "default": false,
+              "description": "Discard the scanned prefix through next_since, including nonmatching entries; preserve subsequent pages.",
+              "type": "boolean"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "session",
+        "sessions",
+        "cache",
+        "profile",
+        "clear",
+        "close",
+        "cookies",
+        "http",
+        "login",
+        "reset",
+        "shutdown"
+      ],
+      "summary": "Close the conversation browser, clear its HTTP cache, or explicitly reset its profile.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "manage_browser_session",
+      "canonical": "op_web_fetch_manage_session",
+      "description": "Purpose: Close the conversation browser, clear its HTTP cache, or explicitly reset its profile.\nUse when: Choose close to release the browser while keeping login/profile; clear_cache to clear HTTP cache while retaining cookies and site storage; reset to close and delete the profile, with confirm=true. No operation is chosen implicitly.\nDo not use when: Ordinary page navigation or failure recovery. Cache clearing does not log out or delete service-worker CacheStorage. Reset is only for intentional profile deletion.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "enum": [
+              "close",
+              "clear_cache",
+              "reset"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "confirm": {
+            "default": false,
+            "description": "Set true explicitly for reset, which deletes the conversation profile and login state.",
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "BrowserSessionManageInput",
+        "type": "object"
+      },
+      "use_when": "Choose close to release the browser while keeping login/profile; clear_cache to clear HTTP cache while retaining cookies and site storage; reset to close and delete the profile, with confirm=true. No operation is chosen implicitly.",
+      "do_not_use_when": "Ordinary page navigation or failure recovery. Cache clearing does not log out or delete service-worker CacheStorage. Reset is only for intentional profile deletion.",
+      "search_contract": {
+        "use_when": "Choose close to release the browser while keeping login/profile; clear_cache to clear HTTP cache while retaining cookies and site storage; reset to close and delete the profile, with confirm=true. No operation is chosen implicitly.",
+        "do_not_use_when": "Ordinary page navigation or failure recovery. Cache clearing does not log out or delete service-worker CacheStorage. Reset is only for intentional profile deletion.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "enum": [
+                "close",
+                "clear_cache",
+                "reset"
+              ],
+              "type": "string"
+            },
+            "confirm": {
+              "default": false,
+              "description": "Set true explicitly for reset, which deletes the conversation profile and login state.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "tab",
+        "tabs",
+        "close",
+        "create",
+        "list",
+        "new",
+        "open",
+        "select"
+      ],
+      "summary": "List, create, select, or close tabs in the current browser session.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "manage_browser_tabs",
+      "canonical": "op_browser_tabs",
+      "description": "Purpose: List, create, select, or close tabs in the current browser session.\nUse when: A workflow genuinely needs multiple pages.\nDo not use when: One page is sufficient.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "operation": {
+              "const": "select"
+            }
+          },
+          "required": [
+            "operation"
+          ]
+        },
+        "properties": {
+          "operation": {
+            "default": "list",
+            "enum": [
+              "list",
+              "new",
+              "select",
+              "close"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Zero-based index from manage_browser_tabs list; required for select. Omit for close to close the current tab. Ignored for list/new.",
+            "title": "Index"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Used only by new; ignored by list/select/close.",
+            "title": "Url"
+          },
+          "timeout_ms": {
+            "default": 60000,
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "then": {
+          "properties": {
+            "index": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "index"
+          ]
+        },
+        "title": "BrowserTabsInput",
+        "type": "object"
+      },
+      "use_when": "A workflow genuinely needs multiple pages.",
+      "do_not_use_when": "One page is sufficient.",
+      "search_contract": {
+        "use_when": "A workflow genuinely needs multiple pages.",
+        "do_not_use_when": "One page is sufficient.",
+        "input_contract": {
+          "additionalProperties": false,
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "select"
+              }
+            },
+            "required": [
+              "operation"
+            ]
+          },
+          "properties": {
+            "operation": {
+              "default": "list",
+              "enum": [
+                "list",
+                "new",
+                "select",
+                "close"
+              ],
+              "type": "string"
+            },
+            "index": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Zero-based index from manage_browser_tabs list; required for select. Omit for close to close the current tab. Ignored for list/new."
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "maxLength": 8192,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Used only by new; ignored by list/select/close."
+            },
+            "timeout_ms": {
+              "default": 60000,
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "then": {
+            "properties": {
+              "index": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "index"
+            ]
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "page",
+        "pages",
+        "back",
+        "forward",
+        "refresh",
+        "reload"
+      ],
+      "summary": "Go back, go forward, or reload the current browser page.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_read",
+      "retry_policy": "automatic",
+      "alias": "navigate_browser_history",
+      "canonical": "op_browser_history",
+      "description": "Purpose: Go back, go forward, or reload the current browser page.\nUse when: Navigating browser history without a new URL. Capture a fresh browser snapshot after history navigation before using old element refs.\nDo not use when: A specific URL is known (use read_browser_page).\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation": {
+            "enum": [
+              "back",
+              "forward",
+              "reload"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "default": 60000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "title": "BrowserHistoryInput",
+        "type": "object"
+      },
+      "use_when": "Navigating browser history without a new URL. Capture a fresh browser snapshot after history navigation before using old element refs.",
+      "do_not_use_when": "A specific URL is known (use read_browser_page).",
+      "search_contract": {
+        "use_when": "Navigating browser history without a new URL. Capture a fresh browser snapshot after history navigation before using old element refs.",
+        "do_not_use_when": "A specific URL is known (use read_browser_page).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "operation": {
+              "enum": [
+                "back",
+                "forward",
+                "reload"
+              ],
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 60000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "operation"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "key",
+        "keys",
+        "keyboard"
+      ],
+      "summary": "Press one keyboard key in the current page.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "press_browser_key",
+      "canonical": "op_browser_press",
+      "description": "Purpose: Press one keyboard key in the current page.\nUse when: Keyboard interaction is required.\nDo not use when: The focused target is unknown.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Playwright key or chord, e.g. Enter, ArrowLeft, a, Control+a. Acts on the currently focused element.",
+            "maxLength": 80,
+            "title": "Key",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "BrowserPressInput",
+        "type": "object"
+      },
+      "use_when": "Keyboard interaction is required.",
+      "do_not_use_when": "The focused target is unknown.",
+      "search_contract": {
+        "use_when": "Keyboard interaction is required.",
+        "do_not_use_when": "The focused target is unknown.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "description": "Playwright key or chord, e.g. Enter, ArrowLeft, a, Control+a. Acts on the currently focused element.",
+              "maxLength": 80,
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "direct",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "page",
+        "pages",
+        "text",
+        "link",
+        "links",
+        "url",
+        "urls",
+        "content",
+        "fetch",
+        "get",
+        "navigate",
+        "open",
+        "show",
+        "visit",
+        "web",
+        "webpage",
+        "webpages",
+        "website",
+        "websites"
+      ],
+      "summary": "Open a webpage URL and read rendered text, metadata and links, or read the current conversation browser page.",
+      "examples": [],
+      "next_tool_hints": [
+        {
+          "name": "capture_browser_snapshot",
+          "signature": "call_tool(name=\"capture_browser_snapshot\", args={boxes?: boolean, depth?: integer | null, max_chars?: integer, target?: string | null, timeout_ms?: integer})",
+          "use_when": "Current controls and element refs are needed before interaction."
+        },
+        {
+          "name": "find_browser_text",
+          "signature": "call_tool(name=\"find_browser_text\", args={regex?: string | null, text?: string | null, timeout_ms?: integer})",
+          "use_when": "Locate particular page text or controls."
+        },
+        {
+          "name": "inspect_browser_status",
+          "signature": "call_tool(name=\"inspect_browser_status\", args={extension_id?: string | null})",
+          "use_when": "Browser startup, session or extension diagnosis is needed."
+        },
+        {
+          "name": "manage_browser_extension",
+          "signature": "call_tool(name=\"manage_browser_extension\", args={operation: string, extension_id?: string | null, path?: string | null, timeout_ms?: integer})",
+          "use_when": "Mount, reload or unmount a local Manifest V3 extension."
+        }
+      ],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_read",
+      "retry_policy": "automatic",
+      "alias": "read_browser_page",
+      "canonical": "op_browser_read",
+      "description": "Purpose: Open a webpage URL and read rendered text, metadata and links, or read the current conversation browser page.\nUse when: Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.\nDo not use when: Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `capture_browser_snapshot` (indirect) — Current controls and element refs are needed before interaction.\n- `find_browser_text` (indirect) — Locate particular page text or controls.\n- `inspect_browser_status` (indirect) — Browser startup, session or extension diagnosis is needed.\n- `manage_browser_extension` (indirect) — Mount, reload or unmount a local Manifest V3 extension.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Omit to read the current page; supplying a URL navigates first.",
+            "title": "Url"
+          },
+          "timeout_ms": {
+            "default": 60000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          },
+          "max_chars": {
+            "default": 12000,
+            "description": "Inline page-text preview budget; the complete captured text is saved to text_file for rg/read_file.",
+            "maximum": 100000,
+            "minimum": 1000,
+            "title": "Max Chars",
+            "type": "integer"
+          },
+          "max_links": {
+            "default": 80,
+            "description": "Maximum inline links; the complete captured list is saved to links_file. Zero skips link collection.",
+            "maximum": 500,
+            "minimum": 0,
+            "title": "Max Links",
+            "type": "integer"
+          }
+        },
+        "title": "BrowserReadInput",
+        "type": "object"
+      },
+      "use_when": "Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.",
+      "do_not_use_when": "Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.",
+      "search_contract": {
+        "use_when": "Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.",
+        "do_not_use_when": "Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "url": {
+              "anyOf": [
+                {
+                  "maxLength": 8192,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Omit to read the current page; supplying a URL navigates first."
+            },
+            "timeout_ms": {
+              "default": 60000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "max_chars": {
+              "default": 12000,
+              "description": "Inline page-text preview budget; the complete captured text is saved to text_file for rg/read_file.",
+              "maximum": 100000,
+              "minimum": 1000,
+              "type": "integer"
+            },
+            "max_links": {
+              "default": 80,
+              "description": "Maximum inline links; the complete captured list is saved to links_file. Zero skips link collection.",
+              "maximum": 500,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      },
+      "provider_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Omit to read the current page; supplying a URL navigates first."
+          },
+          "timeout_ms": {
+            "default": 60000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "max_chars": {
+            "default": 12000,
+            "description": "Inline page-text preview budget; the complete captured text is saved to text_file for rg/read_file.",
+            "maximum": 100000,
+            "minimum": 1000,
+            "type": "integer"
+          },
+          "max_links": {
+            "default": 80,
+            "description": "Maximum inline links; the complete captured list is saved to links_file. Zero skips link collection.",
+            "maximum": 500,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "viewport",
+        "viewports",
+        "dimensions",
+        "height",
+        "resolution",
+        "screen",
+        "set",
+        "size",
+        "width",
+        "window",
+        "set browser window dimensions"
+      ],
+      "summary": "Resize the current browser viewport.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "control",
+      "retry_policy": "reconcile_first",
+      "alias": "resize_browser_viewport",
+      "canonical": "op_browser_resize",
+      "description": "Purpose: Resize the current browser viewport.\nUse when: Checking responsive behavior at a known viewport size. Capture a fresh browser snapshot when the viewport change alters layout or element refs.\nDo not use when: No layout change is needed.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "width": {
+            "maximum": 4096,
+            "minimum": 320,
+            "title": "Width",
+            "type": "integer"
+          },
+          "height": {
+            "maximum": 4096,
+            "minimum": 320,
+            "title": "Height",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "BrowserResizeInput",
+        "type": "object"
+      },
+      "use_when": "Checking responsive behavior at a known viewport size. Capture a fresh browser snapshot when the viewport change alters layout or element refs.",
+      "do_not_use_when": "No layout change is needed.",
+      "search_contract": {
+        "use_when": "Checking responsive behavior at a known viewport size. Capture a fresh browser snapshot when the viewport change alters layout or element refs.",
+        "do_not_use_when": "No layout change is needed.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "maximum": 4096,
+              "minimum": 320,
+              "type": "integer"
+            },
+            "height": {
+              "maximum": 4096,
+              "minimum": 320,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "width",
+            "height"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "control",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "page",
+        "pages",
+        "above",
+        "below",
+        "down",
+        "left",
+        "move",
+        "right",
+        "up",
+        "wheel",
+        "move down the current page"
+      ],
+      "summary": "Scroll the current page by wheel deltas.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "scroll_browser",
+      "canonical": "op_browser_scroll",
+      "description": "Purpose: Scroll the current page by wheel deltas.\nUse when: More of the rendered page must be exposed. Capture a fresh browser snapshot when scrolling changes the content needed for the next interaction.\nDo not use when: A direct target is already visible.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "dx": {
+            "default": 0,
+            "maximum": 100000,
+            "minimum": -100000,
+            "title": "Dx",
+            "type": "integer"
+          },
+          "dy": {
+            "maximum": 100000,
+            "minimum": -100000,
+            "title": "Dy",
+            "type": "integer"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dy"
+        ],
+        "title": "BrowserScrollInput",
+        "type": "object"
+      },
+      "use_when": "More of the rendered page must be exposed. Capture a fresh browser snapshot when scrolling changes the content needed for the next interaction.",
+      "do_not_use_when": "A direct target is already visible.",
+      "search_contract": {
+        "use_when": "More of the rendered page must be exposed. Capture a fresh browser snapshot when scrolling changes the content needed for the next interaction.",
+        "do_not_use_when": "A direct target is already visible.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "dx": {
+              "default": 0,
+              "maximum": 100000,
+              "minimum": -100000,
+              "type": "integer"
+            },
+            "dy": {
+              "maximum": 100000,
+              "minimum": -100000,
+              "type": "integer"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "dy"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "option",
+        "options",
+        "value",
+        "values",
+        "dropdown",
+        "dropdowns",
+        "select dropdown option value",
+        "choose browser select menu item"
+      ],
+      "summary": "Select a value in a known dropdown.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "select_browser_option",
+      "canonical": "op_browser_select",
+      "description": "Purpose: Select a value in a known dropdown.\nUse when: A snapshot identifies a select control and desired value.\nDo not use when: The option value is unknown.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "maxLength": 500,
+            "title": "Target",
+            "type": "string"
+          },
+          "value": {
+            "description": "HTML option value from the inspected dropdown, not its index or assumed display label.",
+            "maxLength": 1000,
+            "title": "Value",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "value"
+        ],
+        "title": "BrowserSelectInput",
+        "type": "object"
+      },
+      "use_when": "A snapshot identifies a select control and desired value.",
+      "do_not_use_when": "The option value is unknown.",
+      "search_contract": {
+        "use_when": "A snapshot identifies a select control and desired value.",
+        "do_not_use_when": "The option value is unknown.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+              "maxLength": 500,
+              "type": "string"
+            },
+            "value": {
+              "description": "HTML option value from the inspected dropdown, not its index or assumed display label.",
+              "maxLength": 1000,
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "target",
+            "value"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "checkbox",
+        "checkboxes",
+        "radio",
+        "state",
+        "states",
+        "toggle",
+        "uncheck"
+      ],
+      "summary": "Set a checkbox or radio target's checked state.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "set_browser_checked_state",
+      "canonical": "op_browser_check",
+      "description": "Purpose: Set a checkbox or radio target's checked state.\nUse when: Ensure a known checkbox or radio control is checked or unchecked. Set checked to the desired value; its current checked value may be unknown. A current ref or known unique locator is sufficient; no preliminary state read is needed solely to learn whether it is already checked.\nDo not use when: The desired checked value is unspecified, or the target is not a checkable control. Blindly toggling an unknown current value; this tool sets a desired value rather than inverting it.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+            "maxLength": 500,
+            "title": "Target",
+            "type": "string"
+          },
+          "checked": {
+            "default": true,
+            "title": "Checked",
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "BrowserCheckInput",
+        "type": "object"
+      },
+      "use_when": "Ensure a known checkbox or radio control is checked or unchecked. Set checked to the desired value; its current checked value may be unknown. A current ref or known unique locator is sufficient; no preliminary state read is needed solely to learn whether it is already checked.",
+      "do_not_use_when": "The desired checked value is unspecified, or the target is not a checkable control. Blindly toggling an unknown current value; this tool sets a desired value rather than inverting it.",
+      "search_contract": {
+        "use_when": "Ensure a known checkbox or radio control is checked or unchecked. Set checked to the desired value; its current checked value may be unknown. A current ref or known unique locator is sufficient; no preliminary state read is needed solely to learn whether it is already checked.",
+        "do_not_use_when": "The desired checked value is unspecified, or the target is not a checkable control. Blindly toggling an unknown current value; this tool sets a desired value rather than inverting it.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "description": "Current snapshot ref such as e15, or a unique CSS selector (#main > button.submit) or Playwright locator (getByRole('button', { name: 'Submit' })). Obtain refs from capture_browser_snapshot/find_browser_text on the current page; refresh after navigation or stale-ref errors.",
+              "maxLength": 500,
+              "type": "string"
+            },
+            "checked": {
+              "default": true,
+              "type": "boolean"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "browser",
+      "module_id": "web_fetch",
+      "namespace": "operation",
+      "family": "",
+      "tags": [
+        "web_fetch",
+        "text",
+        "element",
+        "elements",
+        "keyboard",
+        "type text with keyboard into input",
+        "append text by typing keystrokes",
+        "逐键输入文字"
+      ],
+      "summary": "Type into the currently focused editable element.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "external_write",
+      "retry_policy": "reconcile_first",
+      "alias": "type_browser_text",
+      "canonical": "op_browser_type",
+      "description": "Purpose: Type into the currently focused editable element.\nUse when: Focus is already established and keystroke-like entry matters.\nDo not use when: A target can be filled directly.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 20000,
+            "title": "Text",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "default": 15000,
+            "description": "Timeout in milliseconds.",
+            "maximum": 120000,
+            "minimum": 1000,
+            "title": "Timeout Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "BrowserTypeInput",
+        "type": "object"
+      },
+      "use_when": "Focus is already established and keystroke-like entry matters.",
+      "do_not_use_when": "A target can be filled directly.",
+      "search_contract": {
+        "use_when": "Focus is already established and keystroke-like entry matters.",
+        "do_not_use_when": "A target can be filled directly.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "maxLength": 20000,
+              "type": "string"
+            },
+            "timeout_ms": {
+              "default": 15000,
+              "description": "Timeout in milliseconds.",
+              "maximum": 120000,
+              "minimum": 1000,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "external_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    }
+  ],
+  "provides": [
+    "pal.declared-skills.v1"
+  ],
+  "consumes": [
+    "artifact.image.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "capture_browser_screenshot",
+        "capture_browser_screenshot",
+        "browser",
+        [
+          "browser",
+          "capture",
+          "screenshot"
+        ],
+        [
+          "capture"
+        ],
+        [
+          "screenshot",
+          "screenshots"
+        ],
+        [
+          "image",
+          "picture",
+          "png",
+          "screenshot",
+          "screenshots"
+        ],
+        [],
+        [
+          "artifact",
+          "automatic",
+          "budgets",
+          "capable",
+          "capture",
+          "core",
+          "current",
+          "delivery",
+          "image",
+          "models",
+          "other",
+          "page",
+          "pixels",
+          "png",
+          "receive",
+          "reference",
+          "register",
+          "screenshot",
+          "target",
+          "vision",
+          "within"
+        ],
+        [
+          "capture"
+        ],
+        [
+          "artifact",
+          "automatic",
+          "budget",
+          "capable",
+          "capture",
+          "core",
+          "current",
+          "delivery",
+          "image",
+          "model",
+          "other",
+          "page",
+          "picture",
+          "pixel",
+          "png",
+          "receive",
+          "reference",
+          "register",
+          "screenshot",
+          "target",
+          "vision",
+          "within"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "capture_browser_snapshot",
+        "capture_browser_snapshot",
+        "browser",
+        [
+          "browser",
+          "capture",
+          "snapshot"
+        ],
+        [
+          "capture"
+        ],
+        [
+          "element",
+          "elements",
+          "snapshot",
+          "snapshots"
+        ],
+        [
+          "accessibility",
+          "element",
+          "elements",
+          "inspect",
+          "snapshot",
+          "snapshots",
+          "tree"
+        ],
+        [],
+        [
+          "accessibility",
+          "bounded",
+          "capture",
+          "containing",
+          "current",
+          "element",
+          "refs",
+          "snapshot"
+        ],
+        [
+          "capture"
+        ],
+        [
+          "accessibility",
+          "bounded",
+          "capture",
+          "containing",
+          "control",
+          "current",
+          "element",
+          "inspect",
+          "page",
+          "ref",
+          "reference",
+          "snapshot",
+          "tree"
+        ],
+        [
+          "accessibility",
+          "capture",
+          "controls",
+          "element",
+          "inspect",
+          "page",
+          "references",
+          "snapshot",
+          "tree"
+        ],
+        [],
+        [
+          [
+            [
+              "accessibility",
+              "element",
+              "inspect",
+              "reference",
+              "references",
+              "tree"
+            ],
+            [
+              "inspect"
+            ]
+          ],
+          [
+            [
+              "capture",
+              "control",
+              "controls",
+              "page",
+              "snapshot"
+            ],
+            [
+              "capture"
+            ]
+          ]
+        ]
+      ],
+      [
+        "click_browser_target",
+        "click_browser_target",
+        "browser",
+        [
+          "browser",
+          "click",
+          "target"
+        ],
+        [
+          "click"
+        ],
+        [
+          "locator",
+          "locators",
+          "target",
+          "targets"
+        ],
+        [
+          "button",
+          "buttons",
+          "element",
+          "elements",
+          "link",
+          "links",
+          "locator",
+          "locators",
+          "target",
+          "targets"
+        ],
+        [],
+        [
+          "click",
+          "current",
+          "locator",
+          "ref",
+          "snapshot",
+          "unique"
+        ],
+        [
+          "click"
+        ],
+        [
+          "button",
+          "click",
+          "current",
+          "element",
+          "link",
+          "locator",
+          "ref",
+          "snapshot",
+          "unique"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "drag_browser_target",
+        "drag_browser_target",
+        "browser",
+        [
+          "browser",
+          "drag",
+          "target"
+        ],
+        [
+          "drag"
+        ],
+        [
+          "handle",
+          "handles",
+          "pointer",
+          "slider",
+          "sliders",
+          "target",
+          "targets"
+        ],
+        [
+          "captcha",
+          "drag",
+          "drop",
+          "handle",
+          "handles",
+          "mousedown",
+          "mousemove",
+          "mouseup",
+          "pointer",
+          "puzzle",
+          "slider",
+          "sliders",
+          "swipe",
+          "target",
+          "targets"
+        ],
+        [],
+        [
+          "across",
+          "between",
+          "coordinates",
+          "drag",
+          "elements",
+          "inspected",
+          "interpolated",
+          "perform",
+          "pointer",
+          "steps",
+          "two",
+          "viewport"
+        ],
+        [
+          "drag"
+        ],
+        [
+          "across",
+          "another",
+          "between",
+          "captcha",
+          "coordinate",
+          "drag",
+          "drop",
+          "element",
+          "handle",
+          "inspected",
+          "interpolated",
+          "it",
+          "mouse",
+          "mousedown",
+          "mousemove",
+          "mouseup",
+          "move",
+          "perform",
+          "point",
+          "pointer",
+          "press",
+          "puzzle",
+          "slider",
+          "step",
+          "swipe",
+          "two",
+          "unlock",
+          "viewport",
+          "安全",
+          "完成",
+          "拖动",
+          "滑块",
+          "验证"
+        ],
+        [
+          "another",
+          "between",
+          "captcha",
+          "drag",
+          "drop",
+          "elements",
+          "handle",
+          "it",
+          "mouse",
+          "move",
+          "perform",
+          "point",
+          "press",
+          "slider",
+          "two",
+          "unlock",
+          "安全",
+          "完成",
+          "拖动",
+          "滑块",
+          "验证"
+        ],
+        [],
+        [
+          [
+            [
+              "captcha",
+              "drag",
+              "handle",
+              "slider",
+              "unlock"
+            ],
+            [
+              "drag"
+            ]
+          ],
+          [
+            [
+              "安全",
+              "完成",
+              "拖动",
+              "滑块",
+              "验证"
+            ],
+            []
+          ],
+          [
+            [
+              "between",
+              "drag",
+              "drop",
+              "element",
+              "elements",
+              "perform",
+              "two"
+            ],
+            [
+              "perform"
+            ]
+          ],
+          [
+            [
+              "another",
+              "it",
+              "mouse",
+              "move",
+              "point",
+              "press"
+            ],
+            [
+              "press"
+            ]
+          ]
+        ]
+      ],
+      [
+        "evaluate_browser_script",
+        "evaluate_browser_script",
+        "browser",
+        [
+          "browser",
+          "evaluate",
+          "script"
+        ],
+        [
+          "evaluate"
+        ],
+        [
+          "function",
+          "functions",
+          "script",
+          "scripts"
+        ],
+        [
+          "execute",
+          "function",
+          "functions",
+          "javascript",
+          "js",
+          "run",
+          "script",
+          "scripts"
+        ],
+        [],
+        [
+          "current",
+          "evaluate",
+          "function",
+          "javascript",
+          "page",
+          "result",
+          "return"
+        ],
+        [
+          "evaluate"
+        ],
+        [
+          "current",
+          "evaluate",
+          "execute",
+          "function",
+          "javascript",
+          "js",
+          "page",
+          "result",
+          "return",
+          "run"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "fill_browser_field",
+        "fill_browser_field",
+        "browser",
+        [
+          "browser",
+          "field",
+          "fill"
+        ],
+        [
+          "fill"
+        ],
+        [
+          "field",
+          "fields"
+        ],
+        [
+          "field",
+          "fields",
+          "form",
+          "forms",
+          "input",
+          "submit"
+        ],
+        [],
+        [
+          "editable",
+          "it",
+          "optionally",
+          "replace",
+          "submitting",
+          "target",
+          "value"
+        ],
+        [
+          "replace"
+        ],
+        [
+          "browser",
+          "editable",
+          "field",
+          "form",
+          "input",
+          "it",
+          "optionally",
+          "replace",
+          "set",
+          "submit",
+          "submitting",
+          "target",
+          "text",
+          "value",
+          "内容",
+          "替换",
+          "网页",
+          "输入",
+          "输入框"
+        ],
+        [
+          "browser",
+          "field",
+          "form",
+          "input",
+          "replace",
+          "set",
+          "text",
+          "value",
+          "内容",
+          "替换",
+          "网页",
+          "输入",
+          "输入框"
+        ],
+        [],
+        [
+          [
+            [
+              "field",
+              "input",
+              "set",
+              "value"
+            ],
+            [
+              "set"
+            ]
+          ],
+          [
+            [
+              "browser",
+              "field",
+              "form",
+              "replace",
+              "text"
+            ],
+            [
+              "replace"
+            ]
+          ],
+          [
+            [
+              "内容",
+              "替换",
+              "网页",
+              "输入",
+              "输入框"
+            ],
+            []
+          ]
+        ]
+      ],
+      [
+        "find_browser_text",
+        "find_browser_text",
+        "browser",
+        [
+          "browser",
+          "find",
+          "text"
+        ],
+        [
+          "find"
+        ],
+        [
+          "expression",
+          "expressions",
+          "text"
+        ],
+        [
+          "expression",
+          "expressions",
+          "regex",
+          "regexp",
+          "search",
+          "text"
+        ],
+        [],
+        [
+          "browser",
+          "current",
+          "expression",
+          "find",
+          "regular",
+          "snapshot",
+          "text"
+        ],
+        [
+          "find"
+        ],
+        [
+          "browser",
+          "current",
+          "expression",
+          "find",
+          "regex",
+          "regexp",
+          "regular",
+          "search",
+          "snapshot",
+          "text"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "handle_browser_dialog",
+        "handle_browser_dialog",
+        "browser",
+        [
+          "browser",
+          "dialog",
+          "handle"
+        ],
+        [
+          "handle"
+        ],
+        [
+          "dialog",
+          "dialogs"
+        ],
+        [
+          "accept",
+          "alert",
+          "confirm",
+          "dialog",
+          "dialogs",
+          "dismiss",
+          "prompt"
+        ],
+        [],
+        [
+          "accept",
+          "browser",
+          "currently",
+          "dialog",
+          "dismiss",
+          "open"
+        ],
+        [
+          "accept"
+        ],
+        [
+          "accept",
+          "alert",
+          "browser",
+          "confirm",
+          "currently",
+          "dialog",
+          "dismiss",
+          "open",
+          "prompt"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "hover_browser_target",
+        "hover_browser_target",
+        "browser",
+        [
+          "browser",
+          "hover",
+          "target"
+        ],
+        [
+          "hover"
+        ],
+        [
+          "locator",
+          "locators",
+          "target",
+          "targets"
+        ],
+        [
+          "element",
+          "elements",
+          "locator",
+          "locators",
+          "target",
+          "targets"
+        ],
+        [],
+        [
+          "current",
+          "hover",
+          "locator",
+          "ref",
+          "snapshot",
+          "unique"
+        ],
+        [
+          "hover"
+        ],
+        [
+          "current",
+          "element",
+          "hover",
+          "locator",
+          "ref",
+          "snapshot",
+          "unique"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "inspect_browser_layout",
+        "inspect_browser_layout",
+        "browser",
+        [
+          "browser",
+          "inspect",
+          "layout"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "geometry",
+          "layout",
+          "layouts"
+        ],
+        [
+          "bounding",
+          "bounds",
+          "box",
+          "css",
+          "element",
+          "elements",
+          "geometry",
+          "layout",
+          "layouts",
+          "style",
+          "styles"
+        ],
+        [],
+        [
+          "bounded",
+          "computed",
+          "current",
+          "geometry",
+          "inspect",
+          "layout",
+          "page",
+          "selector"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "bound",
+          "bounded",
+          "bounding",
+          "box",
+          "computed",
+          "css",
+          "current",
+          "element",
+          "geometry",
+          "inspect",
+          "layout",
+          "page",
+          "selector",
+          "style"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "inspect_browser_status",
+        "inspect_browser_status",
+        "browser",
+        [
+          "browser",
+          "inspect",
+          "status"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "extension",
+          "extensions",
+          "session",
+          "status"
+        ],
+        [
+          "capabilities",
+          "check",
+          "configuration",
+          "extension",
+          "extensions",
+          "health",
+          "session",
+          "show",
+          "state",
+          "status",
+          "worker",
+          "workers"
+        ],
+        [],
+        [
+          "browser",
+          "complete",
+          "configured",
+          "current",
+          "extension",
+          "health",
+          "host",
+          "inspect",
+          "observed",
+          "s",
+          "selected",
+          "session",
+          "state",
+          "summaries",
+          "workers"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "browser",
+          "capability",
+          "check",
+          "complete",
+          "configuration",
+          "configured",
+          "current",
+          "extension",
+          "health",
+          "host",
+          "inspect",
+          "observed",
+          "s",
+          "selected",
+          "session",
+          "show",
+          "state",
+          "summary",
+          "worker"
+        ],
+        [
+          "browser",
+          "configuration",
+          "extension",
+          "inspect",
+          "observed",
+          "workers"
+        ],
+        [],
+        [
+          [
+            [
+              "browser",
+              "configuration",
+              "extension",
+              "inspect",
+              "observed",
+              "worker",
+              "workers"
+            ],
+            [
+              "inspect"
+            ]
+          ]
+        ]
+      ],
+      [
+        "manage_browser_extension",
+        "manage_browser_extension",
+        "browser",
+        [
+          "browser",
+          "extension",
+          "manage"
+        ],
+        [
+          "manage"
+        ],
+        [
+          "extension",
+          "extensions"
+        ],
+        [
+          "extension",
+          "extensions",
+          "mount",
+          "reload",
+          "unmount"
+        ],
+        [],
+        [
+          "browser",
+          "conversation",
+          "extension",
+          "local",
+          "manifest",
+          "mount",
+          "reload",
+          "s",
+          "unmount",
+          "unpacked",
+          "v3"
+        ],
+        [
+          "mount"
+        ],
+        [
+          "browser",
+          "conversation",
+          "extension",
+          "local",
+          "manifest",
+          "mount",
+          "reload",
+          "s",
+          "unmount",
+          "unpacked",
+          "v3"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "manage_browser_network_capture",
+        "manage_browser_network_capture",
+        "browser",
+        [
+          "browser",
+          "capture",
+          "manage",
+          "network"
+        ],
+        [
+          "manage"
+        ],
+        [
+          "capture",
+          "captures",
+          "request",
+          "requests",
+          "response",
+          "responses"
+        ],
+        [
+          "api",
+          "capture",
+          "captures",
+          "clear",
+          "read",
+          "request",
+          "requests",
+          "response",
+          "responses",
+          "start",
+          "traffic",
+          "xhr"
+        ],
+        [],
+        [
+          "api",
+          "current",
+          "fetch",
+          "hook",
+          "injected",
+          "javascript",
+          "observe",
+          "page",
+          "through",
+          "traffic",
+          "xhr"
+        ],
+        [
+          "observe"
+        ],
+        [
+          "api",
+          "clear",
+          "current",
+          "fetch",
+          "hook",
+          "injected",
+          "javascript",
+          "observe",
+          "page",
+          "read",
+          "start",
+          "through",
+          "traffic",
+          "xhr"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "manage_browser_session",
+        "manage_browser_session",
+        "browser",
+        [
+          "browser",
+          "manage",
+          "session"
+        ],
+        [
+          "manage"
+        ],
+        [
+          "cache",
+          "profile",
+          "session",
+          "sessions"
+        ],
+        [
+          "cache",
+          "clear",
+          "close",
+          "cookies",
+          "http",
+          "login",
+          "profile",
+          "reset",
+          "session",
+          "sessions",
+          "shutdown"
+        ],
+        [],
+        [
+          "browser",
+          "cache",
+          "clear",
+          "close",
+          "conversation",
+          "explicitly",
+          "http",
+          "profile",
+          "reset"
+        ],
+        [
+          "close"
+        ],
+        [
+          "browser",
+          "cache",
+          "clear",
+          "close",
+          "conversation",
+          "cooky",
+          "explicitly",
+          "http",
+          "login",
+          "profile",
+          "reset",
+          "shutdown"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "manage_browser_tabs",
+        "manage_browser_tabs",
+        "browser",
+        [
+          "browser",
+          "manage",
+          "tabs"
+        ],
+        [
+          "manage"
+        ],
+        [
+          "tab",
+          "tabs"
+        ],
+        [
+          "close",
+          "create",
+          "list",
+          "new",
+          "open",
+          "select",
+          "tab",
+          "tabs"
+        ],
+        [],
+        [
+          "browser",
+          "close",
+          "create",
+          "current",
+          "list",
+          "select",
+          "session",
+          "tabs"
+        ],
+        [
+          "list"
+        ],
+        [
+          "browser",
+          "close",
+          "create",
+          "current",
+          "list",
+          "new",
+          "open",
+          "select",
+          "session",
+          "tab"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "navigate_browser_history",
+        "navigate_browser_history",
+        "browser",
+        [
+          "browser",
+          "history",
+          "navigate"
+        ],
+        [
+          "navigate"
+        ],
+        [
+          "page",
+          "pages"
+        ],
+        [
+          "back",
+          "forward",
+          "page",
+          "pages",
+          "refresh",
+          "reload"
+        ],
+        [],
+        [
+          "back",
+          "browser",
+          "current",
+          "forward",
+          "go",
+          "page",
+          "reload"
+        ],
+        [
+          "go"
+        ],
+        [
+          "back",
+          "browser",
+          "current",
+          "forward",
+          "go",
+          "page",
+          "refresh",
+          "reload"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "press_browser_key",
+        "press_browser_key",
+        "browser",
+        [
+          "browser",
+          "key",
+          "press"
+        ],
+        [
+          "press"
+        ],
+        [
+          "key",
+          "keys"
+        ],
+        [
+          "key",
+          "keyboard",
+          "keys"
+        ],
+        [],
+        [
+          "current",
+          "key",
+          "keyboard",
+          "page",
+          "press"
+        ],
+        [
+          "press"
+        ],
+        [
+          "current",
+          "key",
+          "keyboard",
+          "page",
+          "press"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_browser_page",
+        "read_browser_page",
+        "browser",
+        [
+          "browser",
+          "page",
+          "read"
+        ],
+        [
+          "read"
+        ],
+        [
+          "link",
+          "links",
+          "page",
+          "pages",
+          "text",
+          "url",
+          "urls"
+        ],
+        [
+          "content",
+          "fetch",
+          "get",
+          "link",
+          "links",
+          "navigate",
+          "open",
+          "page",
+          "pages",
+          "show",
+          "text",
+          "url",
+          "urls",
+          "visit",
+          "web",
+          "webpage",
+          "webpages",
+          "website",
+          "websites"
+        ],
+        [],
+        [
+          "browser",
+          "conversation",
+          "current",
+          "links",
+          "metadata",
+          "open",
+          "page",
+          "read",
+          "rendered",
+          "text",
+          "url",
+          "webpage"
+        ],
+        [
+          "open"
+        ],
+        [
+          "browser",
+          "content",
+          "conversation",
+          "current",
+          "fetch",
+          "get",
+          "link",
+          "metadata",
+          "navigate",
+          "open",
+          "page",
+          "read",
+          "rendered",
+          "show",
+          "text",
+          "url",
+          "visit",
+          "web",
+          "webpage",
+          "website"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "resize_browser_viewport",
+        "resize_browser_viewport",
+        "browser",
+        [
+          "browser",
+          "resize",
+          "viewport"
+        ],
+        [
+          "resize"
+        ],
+        [
+          "viewport",
+          "viewports"
+        ],
+        [
+          "dimensions",
+          "height",
+          "resolution",
+          "screen",
+          "set",
+          "size",
+          "viewport",
+          "viewports",
+          "width",
+          "window"
+        ],
+        [],
+        [
+          "browser",
+          "current",
+          "resize",
+          "viewport"
+        ],
+        [
+          "resize"
+        ],
+        [
+          "browser",
+          "current",
+          "dimension",
+          "height",
+          "resize",
+          "resolution",
+          "screen",
+          "set",
+          "size",
+          "viewport",
+          "width",
+          "window"
+        ],
+        [
+          "browser",
+          "dimensions",
+          "set",
+          "window"
+        ],
+        [],
+        [
+          [
+            [
+              "browser",
+              "dimension",
+              "dimensions",
+              "set",
+              "window"
+            ],
+            [
+              "set"
+            ]
+          ]
+        ]
+      ],
+      [
+        "scroll_browser",
+        "scroll_browser",
+        "browser",
+        [
+          "browser",
+          "scroll"
+        ],
+        [
+          "scroll"
+        ],
+        [
+          "page",
+          "pages"
+        ],
+        [
+          "above",
+          "below",
+          "down",
+          "left",
+          "move",
+          "page",
+          "pages",
+          "right",
+          "up",
+          "wheel"
+        ],
+        [],
+        [
+          "current",
+          "deltas",
+          "page",
+          "scroll",
+          "wheel"
+        ],
+        [
+          "scroll"
+        ],
+        [
+          "above",
+          "below",
+          "current",
+          "delta",
+          "down",
+          "left",
+          "move",
+          "page",
+          "right",
+          "scroll",
+          "up",
+          "wheel"
+        ],
+        [
+          "current",
+          "down",
+          "move",
+          "page"
+        ],
+        [],
+        [
+          [
+            [
+              "current",
+              "down",
+              "move",
+              "page"
+            ],
+            [
+              "move"
+            ]
+          ]
+        ]
+      ],
+      [
+        "select_browser_option",
+        "select_browser_option",
+        "browser",
+        [
+          "browser",
+          "option",
+          "select"
+        ],
+        [
+          "select"
+        ],
+        [
+          "dropdown",
+          "dropdowns",
+          "option",
+          "options",
+          "value",
+          "values"
+        ],
+        [
+          "dropdown",
+          "dropdowns",
+          "option",
+          "options",
+          "value",
+          "values"
+        ],
+        [],
+        [
+          "dropdown",
+          "known",
+          "select",
+          "value"
+        ],
+        [
+          "select"
+        ],
+        [
+          "browser",
+          "choose",
+          "dropdown",
+          "item",
+          "known",
+          "menu",
+          "option",
+          "select",
+          "value"
+        ],
+        [
+          "browser",
+          "choose",
+          "dropdown",
+          "item",
+          "menu",
+          "option",
+          "select",
+          "value"
+        ],
+        [],
+        [
+          [
+            [
+              "dropdown",
+              "option",
+              "select",
+              "value"
+            ],
+            [
+              "select"
+            ]
+          ],
+          [
+            [
+              "browser",
+              "choose",
+              "item",
+              "menu",
+              "select"
+            ],
+            [
+              "choose"
+            ]
+          ]
+        ]
+      ],
+      [
+        "set_browser_checked_state",
+        "set_browser_checked_state",
+        "browser",
+        [
+          "browser",
+          "checked",
+          "set",
+          "state"
+        ],
+        [
+          "set"
+        ],
+        [
+          "checkbox",
+          "checkboxes",
+          "radio",
+          "state",
+          "states"
+        ],
+        [
+          "checkbox",
+          "checkboxes",
+          "radio",
+          "state",
+          "states",
+          "toggle",
+          "uncheck"
+        ],
+        [],
+        [
+          "checkbox",
+          "checked",
+          "radio",
+          "s",
+          "set",
+          "state",
+          "target"
+        ],
+        [
+          "set"
+        ],
+        [
+          "checkbox",
+          "checked",
+          "radio",
+          "s",
+          "set",
+          "state",
+          "target",
+          "toggle",
+          "uncheck"
+        ],
+        [],
+        [
+          [
+            [
+              "checkbox",
+              "checkboxes",
+              "radio"
+            ],
+            [
+              "check"
+            ],
+            [
+              "check"
+            ]
+          ]
+        ],
+        []
+      ],
+      [
+        "type_browser_text",
+        "type_browser_text",
+        "browser",
+        [
+          "browser",
+          "text",
+          "type"
+        ],
+        [
+          "type"
+        ],
+        [
+          "element",
+          "elements",
+          "text"
+        ],
+        [
+          "element",
+          "elements",
+          "keyboard",
+          "text"
+        ],
+        [],
+        [
+          "currently",
+          "editable",
+          "element",
+          "focused",
+          "type"
+        ],
+        [
+          "type"
+        ],
+        [
+          "append",
+          "currently",
+          "editable",
+          "element",
+          "focused",
+          "input",
+          "keyboard",
+          "keystroke",
+          "text",
+          "type",
+          "typing",
+          "文字",
+          "输入",
+          "逐键"
+        ],
+        [
+          "append",
+          "input",
+          "keyboard",
+          "keystrokes",
+          "text",
+          "type",
+          "typing",
+          "文字",
+          "输入",
+          "逐键"
+        ],
+        [],
+        [
+          [
+            [
+              "input",
+              "keyboard",
+              "text",
+              "type"
+            ],
+            [
+              "type"
+            ]
+          ],
+          [
+            [
+              "append",
+              "keystroke",
+              "keystrokes",
+              "text",
+              "typing"
+            ],
+            [
+              "append"
+            ]
+          ],
+          [
+            [
+              "文字",
+              "输入",
+              "逐键"
+            ],
+            []
+          ]
+        ]
+      ]
+    ]
+  ],
+  "continuous": true
+}

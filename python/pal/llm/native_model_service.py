@@ -1334,7 +1334,7 @@ CatalogueCandidateRow = SelectedCatalogueRow | CatalogEndpointFacts
 CatalogueCandidateUpdate = tuple[int, tuple[CatalogueCandidateRow, ...]]
 
 
-CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool]
+CacheLifetimeCommand = tuple[str, str, str, str, str, str, str, tuple[str, ...], int | None, bool, str]
 CacheLifetimeValue = tuple[int, int, int, int, KeepaliveTermsValue | None]
 CacheReminderCommand = tuple[int, str, str, str, str, str, str, str, int, int, float, float, str, bool, int, int]
 CacheReminderValue = tuple[int, bool, bool, bool, str, str, str, str, int, str, int, float, str]
@@ -2916,11 +2916,14 @@ class NativeModelHost:
         return wire
 
     def cache_lifetime(self, assembly: str, *, provider: str, model: str, shape: str, url: str, auth: str,
-                       transport: str, requested_ttls: tuple[str, ...], reminder_ttl: int | None, general: bool) -> NativeCacheLifetime:
+                       transport: str, requested_ttls: tuple[str, ...], reminder_ttl: int | None, general: bool,
+                       cache_options: Mapping[str, Any] | None = None) -> NativeCacheLifetime:
         if not self.owns_cache_lifetime:
             raise RuntimeError("native model cache lifetime descriptor unavailable")
+        # A refresh can change economics without changing the URL, model or TTL.
+        prices = {"paid_terms": cache_options["paid_terms"]} if cache_options and "paid_terms" in cache_options else {}
         key: CacheLifetimeCommand = (str(self._image(assembly)), provider, model, shape, url, auth, transport,
-            tuple(sorted(set(requested_ttls))), reminder_ttl, general)
+            tuple(sorted(set(requested_ttls))), reminder_ttl, general, self._policy_json(prices))
         cached = self._cache_lifetimes.get(key)
         if cached is not None:
             return cached

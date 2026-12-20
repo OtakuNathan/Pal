@@ -83,3 +83,42 @@ def test_existing_checklist_plugin_registers_native_state_port(native_module, tm
     assert service.show() is None
     port.install_prepared_state(prepared)
     assert port.snapshot_state() == payload
+
+
+def test_installed_cursor_is_generation_local(monkeypatch, tmp_path):
+    import os
+    import sys
+    from pathlib import Path
+    # Take both facades from the same import generation after the plugin
+    # reload tests. Snapshot dataclasses from distinct images cannot compare.
+    from pal.checklist.native_service import NativeChecklistCursor
+    from pal.checklist.service import ChecklistService
+    from pal.plugins_builtin.checklist.native_tools import _cursor
+
+    monkeypatch.setattr(sys, "_pal_language_image", str(tmp_path / "host.so"), raising=False)
+    with pytest.raises(ImportError, match="Checklist image"):
+        _cursor()
+    if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+        root = Path(prefix) / "lib/pal-native"
+    elif build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+        root = Path(build)
+    else:
+        pytest.skip("requires native Checklist image")
+    monkeypatch.setattr(sys, "_pal_language_image", str(root.absolute() / "libpal_native_python_channel_image.so"))
+    first = _cursor()
+    assert isinstance(first, NativeChecklistCursor)
+    assert not hasattr(first._owner, "install")
+    legacy = ChecklistService()
+    plan = [{"step": "　第一项 "}, {"step": "second", "status": "in_progress"}]
+    assert first.upsert(plan) == legacy.upsert(plan)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert pool.submit(first.check, "第一项").result() == legacy.check("第一项")
+        assert pool.submit(first.show).result() == legacy.show()
+    with pytest.raises(ValueError):
+        first.upsert([{"step": "bad"}, {"step": " bad "}])
+    assert first.show() == legacy.show()
+    second = _cursor()
+    assert second.show() is None
+    assert first.check("second") == legacy.check("second")
+    assert first.show() is None
+    assert not first.clear()

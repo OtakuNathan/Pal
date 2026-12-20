@@ -487,6 +487,7 @@ def test_strict_compact_checks_endpoint_before_touching_source_or_successor(nati
     host.configure_secrets(tmp_path)
     try:
         spec = endpoint("compact", "gpt-6.2-sol", provider="openai", wire_shape="openai_response",
+                        capabilities_blob={"prompt_cache": {"enabled": False}, "compaction_strategy": "openai_responses"},
                         base_url="https://api.openai.com/v1", transport="http")
         invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=lambda _: pytest.fail("unexpected credential lookup")), native_model_host=host, native_model_auto=True, native_model_required=True,
             native_projection_bridge=NativeProjectionBridge(host, direct=True))

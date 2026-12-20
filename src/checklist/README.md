@@ -32,3 +32,14 @@ retain the resident-affine variant. Restore tokens cross Portal as
 one-use owning capsules; no Python business state is retained.
 The portable legacy composition still uses its own Python owner.
 No runtime activation is implied.
+
+## Installed tool cursor
+
+The installed native tool plugin loads the small sibling Portal image
+`_pal_checklist.so` and checks `CHECKLIST_CURSOR_VERSION` before construction.
+An absent or incompatible image fails registration in the resident. The
+standalone Python composition still constructs its portable service. Each
+generation has its own cursor. Completion, close, reload and process exit
+discard the cursor. The installed tool image intentionally omits the legacy
+prepare/install operations. Historical passive checkpoint admission lives
+in `installed.hpp` and remains independent of the live tool cursor.

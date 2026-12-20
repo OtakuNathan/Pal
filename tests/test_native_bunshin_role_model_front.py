@@ -1,11 +1,13 @@
 """The local HTTP entry a role's model traffic goes through, and the resident using it."""
 from __future__ import annotations
 
+import asyncio
 import http.client
 import json
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -16,7 +18,7 @@ from typing import Any, cast
 import pytest
 
 from pal.bunshin.native_role import NativeRoleCommand, NativeRoleProcess, role_command, role_events
-from pal.bunshin.role_model_front import ModelFront, Upstream, upstream_for
+from pal.bunshin.role_model_front import ModelFront, Upstream, model_admission, upstream_for
 from pal.bunshin.role_root import issue_role_model
 from pal.bunshin.sandbox import NativeRoleSandbox, _bind_installed_language, _python_dependency_paths, _python_sandbox
 from pal.foundation import PalV2Database
@@ -103,6 +105,108 @@ def _diagnostics(stderr: str) -> list[dict[str, Any]]:
         assert line.startswith("pal-diag "), stderr
         events.append(json.loads(line[len("pal-diag "):]))
     return events
+
+
+@pytest.mark.parametrize(("shape", "path"), [
+    ("openai_completion", "/chat/completions"), ("openai_response", "/responses"),
+    ("openai_response", "/responses/compact"), ("gemini_interactions", "/interactions?alt=sse"),
+    ("anthropic_messages", "/messages"), ("anthropic_messages", "/messages/count_tokens"),
+])
+def test_host_model_grant_checks_wire_action_and_model_before_forwarding(shape, path):
+    from urllib.parse import urlsplit
+    allow = model_admission(_spec(shape, model_id="chosen"))
+    value = b'{"model":"chosen"}'
+    assert allow("POST", urlsplit(path), value)
+    assert not allow("GET", urlsplit(path), value)
+    for other in ("/files", "/v1/accounts", "//example.invalid/messages", "/responses/../files",
+                  "/chat/completions?key=unrelated", "/messages#fragment"):
+        assert not allow("POST", urlsplit(other), value)
+    for invalid in (b'{"model":"different"}', b'{"model":"chosen","model":"chosen"}', None, b"[]", b"{"):
+        assert not allow("POST", urlsplit(path), invalid)
+
+
+def test_gemini_count_grant_checks_both_uri_and_nested_model():
+    from urllib.parse import urlsplit
+    allow = model_admission(_spec("gemini_interactions", model_id="gemini-3.1"))
+    path = urlsplit("/models/gemini-3.1:countTokens")
+    valid = b'{"generateContentRequest":{"model":"models/gemini-3.1","contents":[]}}'
+    assert allow("POST", path, valid)
+    assert not allow("POST", urlsplit("/models/other:countTokens"), valid)
+    assert not allow("POST", path, valid.replace(b"gemini-3.1", b"other"))
+    assert not allow("POST", path, valid.replace(b"contents", b"model"))
+    assert not allow("POST", path, b'{"model":"gemini-3.1"}')
+    assert not allow("POST", path, valid[:-1] + b',"model":"other"}')
+    assert not model_admission(_spec("openai_response", model_id="gemini-3.1"))("POST", path, valid)
+
+
+def test_model_grant_preserves_scoped_policy_but_not_private_addresses_or_keys(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(_build()))
+    from pal.bunshin.role_authority import ModelAccess
+    from pal.bunshin.role_root import RoleModelRefused, accept_model_catalogue, role_endpoint_row
+    from pal.plugins.sidecar import rpc
+
+    endpoint = _spec("anthropic_messages", provider="openrouter", model_id="anthropic/claude-opus-5.5",
+                     endpoint_id="openrouter-anthropic/claude-opus-5.5",
+                     base_url="https://openrouter.ai/api",
+                     capabilities_blob={**DECLARATION, "request_instruction_mode": "turn_scoped"})
+    private = _spec(base_url="https://proxy.invalid/private", notes="private notes")
+    rows = [dict(role_endpoint_row(spec, base_url=spec.base_url, credential_ref="PROVIDER_KEY"),
+                 environment_key="private provider key") for spec in (endpoint, private)]
+    monkeypatch.setenv("PAL_PLUGIN_STATE", str(tmp_path))
+    monkeypatch.setenv("PAL_TASK_MODELS", str(tmp_path))
+    authority = ModelAccess()
+    database = PalV2Database(tmp_path / "pal.sqlite3")
+    database.initialize((LLMEndpointModel, PalRuntimeSettingModel))
+    try:
+        body = json.dumps({"rows": rows, "settings": {}, "secret_file": str(tmp_path / "secrets.json")})
+        assert asyncio.run(authority.operate(rpc.Configure, body)) == b""
+        grant = (tmp_path / "access.json").read_text()
+        for private_value in ("private provider key", "PROVIDER_KEY", "proxy.invalid", "private notes"):
+            assert private_value not in grant
+        accept_model_catalogue(tmp_path)
+        choice = {"preferred_endpoint_id": endpoint.endpoint_id}
+        selected = issue_role_model(tmp_path, choice)
+        assert selected.endpoint.base_url == endpoint.base_url
+        assert selected.upstream.base_url == "http://pal-model-entry"
+        assert selected.upstream.socket_path == tmp_path / "m0.sock"
+        assert issue_role_model(tmp_path, {"preferred_endpoint_id": private.endpoint_id}).endpoint.base_url == "http://pal-model-entry"
+        monkeypatch.delenv("PAL_TASK_MODELS")
+        monkeypatch.setenv("PAL_ROLE_ACCESS", "must not be sent")
+        with pytest.raises(RoleModelRefused, match="grant directory"):
+            issue_role_model(tmp_path, choice)
+    finally:
+        database.close()
+        asyncio.run(authority.close())
+
+
+def test_scoped_entry_rejects_malformed_bodies_and_filters_caller_headers():
+    upstream, url = _provider()
+    upstream.replies.append((200, JSON_HEADERS, [b"{}"], 0))
+    front = ModelFront(Upstream(url, {"Authorization": "Bearer upstream"}), allow=model_admission(_spec()))
+    front.start()
+    try:
+        for headers, value, status in (
+            ({"Content-Length": "bad"}, b"", 400),
+            ({}, b'{"model":"other"}', 403),
+            ({"X-Private-Local": "private"}, b'{"model":"openai_completion"}', 200),
+        ):
+            connection = _entry_connection(front)
+            try:
+                connection.request("POST", "/chat/completions", body=value, headers={
+                    **headers, "Content-Type": "application/json", "Authorization": f"Bearer {front.token}",
+                })
+                response = connection.getresponse()
+                response.read()
+                assert response.status == status
+            finally:
+                connection.close()
+        seen, = upstream.seen
+        assert seen["headers"]["authorization"] == "Bearer upstream"
+        assert "x-private-local" not in seen["headers"]
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
 
 
 def test_the_entry_admits_its_token_and_swaps_it_for_the_upstreams_own():
@@ -370,7 +474,10 @@ def test_a_resident_told_a_socket_that_cannot_be_dialed_refuses_the_model(tmp_pa
         frames = role.submit("say it anywhere", request_id="role-1")
         status, stderr = role.close()
         assert status == 0, stderr
-        (diagnostic,) = _diagnostics(stderr)
+        diagnostics = _diagnostics(stderr)
+        assert all(d["event"] == "model_operation_failed" and d["diagnostic_only"] is True
+                   and d["model_kind"] == diagnostics[-1]["failure"]["model_kind"] for d in diagnostics[:-1]), diagnostics
+        diagnostic = diagnostics[-1]
         assert diagnostic["event"] == "turn_failed" and diagnostic["failure"]["code"] == 6
     finally:
         front.close()
@@ -441,7 +548,10 @@ def test_a_sandboxed_role_without_its_entry_cannot_reach_the_hosts_loopback(tmp_
         frames = role.submit("to the host's loopback", request_id="role-1")
         status, stderr = role.close()
         assert status == 0, stderr
-        (diagnostic,) = _diagnostics(stderr)
+        diagnostics = _diagnostics(stderr)
+        assert all(d["event"] == "model_operation_failed" and d["diagnostic_only"] is True
+                   and d["model_kind"] == diagnostics[-1]["failure"]["model_kind"] for d in diagnostics[:-1]), diagnostics
+        diagnostic = diagnostics[-1]
         assert diagnostic["event"] == "turn_failed" and diagnostic["failure"]["code"] == 6
         assert diagnostic["failure"]["model_kind"] == 4
     finally:
@@ -468,6 +578,53 @@ ANSWERS = {
 CARRIERS = {"openai_completion": "authorization", "openai_response": "authorization", "anthropic_messages": "x-api-key", "gemini_interactions": "x-goog-api-key"}
 # The capabilities a shape's endpoint carries beside the fixture's model declaration.
 CAPABILITIES = {"gemini_interactions": {**DECLARATION, "continuation_mode": "full"}}
+
+
+@pytest.mark.parametrize(("wire_shape", "origin", "model_id", "options"), [
+    ("openai_response", "https://api.openai.com/v1", "gpt-test", {"compaction_strategy": "openai_responses"}),
+    ("gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini-test", {"continuation_mode": "full"}),
+    ("anthropic_messages", "https://openrouter.ai/api", "anthropic/claude-opus-5.5", {"request_instruction_mode": "turn_scoped"}),
+])
+def test_role_strategy_sees_policy_origin_and_transport_uses_only_entry(tmp_path, wire_shape, origin, model_id, options):
+    from pal.bunshin.ipc import MODEL_ENTRY_SOCKET_ENV, MODEL_POLICY_ORIGIN_ENV, ROLE_MODEL_TOKEN_ENV
+    capabilities = {**DECLARATION, **options}
+    if wire_shape != "anthropic_messages":
+        capabilities["strategy_options"] = {"count_input": True}
+    endpoint = _spec(wire_shape, endpoint_id=f"fixture-{model_id}", model_id=model_id, base_url=origin, capabilities_blob=capabilities)
+    root, socket_path = _role_root(tmp_path, "http://pal-model-entry", endpoint=endpoint)
+    with sqlite3.connect(root / "pal.sqlite3") as db:
+        db.execute("UPDATE llm_endpoints SET credential_ref=?", (ROLE_MODEL_TOKEN_ENV,))
+    entry = root / "model-entry.sock"
+    upstream, url = _provider()
+    if wire_shape != "anthropic_messages":
+        count = b'{"totalTokens":10}' if wire_shape == "gemini_interactions" else b'{"input_tokens":10}'
+        upstream.replies.append((200, JSON_HEADERS, [count], 0.0))
+    reply = {**ANSWERS[wire_shape], "model": model_id}
+    upstream.replies.append((200, JSON_HEADERS, [json.dumps(reply).encode()], 0.0))
+    front = ModelFront(Upstream(url, headers={"Authorization": "Bearer upstream"}), socket_path=entry,
+                       allow=model_admission(endpoint))
+    front.start()
+    try:
+        command = role_command(_build() / "pal-native", root, python=Path(sys.executable),
+                               language_paths=_language_paths(), socket_path=socket_path)
+        role = NativeRoleProcess(command, environment={
+            **_edge_environment(), ROLE_MODEL_TOKEN_ENV: front.token, MODEL_ENTRY_SOCKET_ENV: str(entry),
+            MODEL_POLICY_ORIGIN_ENV: origin,
+        })
+        role.start()
+        frames = role.submit("say it over the file", request_id="role-1")
+        assert role.close() == (0, "")
+    finally:
+        front.close()
+        upstream.shutdown()
+        upstream.server_close()
+    assert role_events(frames, IDENTITY)[-1]["payload"]["user_feedback"] == "ok", frames
+    assert len(upstream.seen) == (1 if wire_shape == "anthropic_messages" else 2)
+    assert all(request["headers"]["authorization"] == "Bearer upstream" for request in upstream.seen)
+    assert all(front.token not in str(request) for request in upstream.seen)
+    if wire_shape == "gemini_interactions":
+        assert upstream.seen[0]["path"] == "/v1/models/gemini-test:countTokens"
+        assert all("api-revision" in request["headers"] for request in upstream.seen)
 
 
 @pytest.mark.parametrize("wire_shape", WIRE_SHAPES)
@@ -544,7 +701,10 @@ def test_the_roles_resident_with_another_credential_never_reaches_the_upstream(t
         frames = role.submit("say it through the entry", request_id="role-1")
         status, stderr = role.close()
         assert status == 0, stderr
-        (diagnostic,) = _diagnostics(stderr)
+        diagnostics = _diagnostics(stderr)
+        assert all(d["event"] == "model_operation_failed" and d["diagnostic_only"] is True
+                   and d["model_kind"] == diagnostics[-1]["failure"]["model_kind"] for d in diagnostics[:-1]), diagnostics
+        diagnostic = diagnostics[-1]
         assert diagnostic["event"] == "turn_failed" and diagnostic["failure"]["code"] == 6
         assert diagnostic["failure"]["model_kind"] == 5 and diagnostic["failure"]["http_status"] == 401
     finally:

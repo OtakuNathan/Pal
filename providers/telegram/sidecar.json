@@ -1,0 +1,1 @@
+{"protocol":"pal.sidecar.v1","provider":"telegram","tools":[],"consumes":["artifact.ingest.v1"],"continuous":true,"observations":true}

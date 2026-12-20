@@ -15,6 +15,12 @@ from pal.channel.native_physical_provider import PhysicalBinding
 
 
 def read_physical_endpoint(binding: PhysicalBinding) -> EndpointRecord:
+    if binding.endpoint_record is not None:
+        record = EndpointRecord.decode(binding.endpoint_record)
+        if (record.endpoint_id != binding.endpoint or record.channel_kind != binding.kind
+                or record.enabled is not True or record.detached_at is not None):
+            raise ValueError("physical endpoint registration differs")
+        return record
     database = binding.runtime_root / "pal.sqlite3"
     if database.is_symlink() or not database.is_file():
         raise ValueError("physical endpoint database unavailable")

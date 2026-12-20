@@ -176,7 +176,7 @@ def main() -> int:
             check(module, name, invariant=invariant, support_module=slot)
     # The reset storage pipeline has its own generated relation and
     # receipt guards; include it in the same full persistence gate.
-    run(sys.executable, SPEC / "check_reset_commit.py", "--jacquard", jacquard,
+    run(sys.executable, Path(__file__).resolve().with_name("check_reset_commit.py"), "--jacquard", jacquard,
         "--jar", jar, "--output", output / "reset_commit", "--cxx", args.cxx)
     return 0
 

@@ -1,5 +1,6 @@
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
 #include "physical_language_loader.hpp"
+#include "sidecar_host.hpp"
 #endif
 #include "dialogue.hpp"
 #include "dialogue_ingress.hpp"
@@ -746,14 +747,9 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
         }
         composition.emplace(std::get<LanguageComposition>(std::move(loaded)));
     } else if (installed_python) {
-        auto loaded = load_physical_language_ports({*installed_python, installed_paths});
-        if (auto* fault = std::get_if<LanguageLoadCode>(&loaded)) {
-            emit({{"event", "error"},
-                  {"stage", "installed_language_image"},
-                  {"code", static_cast<int>(*fault)}});
+        installed_ports = make_sidecar_ports({*installed_python, installed_paths});
+        if (!installed_ports)
             return 1;
-        }
-        installed_ports = std::get<std::unique_ptr<LanguagePortFactory>>(std::move(loaded));
     }
 #else
     if (language || installed_python || !installed_paths.empty())
