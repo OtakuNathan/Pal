@@ -55,7 +55,14 @@ class ManagerReads:
         try:
             reader, writer = await asyncio.open_connection(sock=client)
             async with asyncio.timeout(55):
-                request = await read_sidecar_message(reader)
+                try:
+                    request = await read_sidecar_message(reader)
+                except asyncio.IncompleteReadError as error:
+                    print(f"Bunshin read request truncated ({len(error.partial)}/{error.expected} bytes)",
+                          file=sys.stderr)
+                    writer.write(pack_sidecar_message({"ok": False, "error": "incomplete_request"}))
+                    await writer.drain()
+                    return
                 service = SERVICES[request["operation"]]
                 if set(request) != {"operation", "arguments"} or type(request["arguments"]) is not dict:
                     raise ValueError("invalid role request")
