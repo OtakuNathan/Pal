@@ -317,7 +317,8 @@ def test_shell_identity_checkpoint_and_session_sequence_round_trip():
     from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
     from pal.plugins.migration import migrate_copy
 
-    with tempfile.TemporaryDirectory() as private:
+    # macOS runner TMPDIRs can exhaust sun_path after adding the owner path.
+    with tempfile.TemporaryDirectory(dir="/tmp") as private:
         base, candidate, rollback = (Path(private).resolve() / name for name in ("old", "new", "back"))
         _legacy(base)
         local = _local_config(base)
@@ -364,6 +365,19 @@ def test_shell_identity_checkpoint_and_session_sequence_round_trip():
                 _shell_evidence(owner, evidence)
                 (owner / ledger).write_text(json.dumps({"next": (1 << 47) + (1 << 20)}))
         assert (record.read_bytes(), local.read_bytes(), route.read_bytes()) == original
+
+
+def test_shell_migration_rejects_overlong_worker_socket_before_publication(tmp_path):
+    from pal.plugins.migration import migrate_copy
+
+    base, dest = tmp_path / "old", tmp_path / ("x" * 108)
+    _legacy(base)
+    local = _local_config(base)
+    before = local.read_bytes()
+    with pytest.raises(ValueError, match="socket-safe destination"):
+        migrate_copy(base, dest)
+    assert local.read_bytes() == before
+    assert not dest.exists() and not list(tmp_path.glob(".private-*"))
 
 
 @pytest.mark.parametrize("problem", ["live", "pending", "unresolved", "tampered", "missing_owner",
