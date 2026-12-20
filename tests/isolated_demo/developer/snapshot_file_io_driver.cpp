@@ -1,4 +1,5 @@
 #include "snapshot_file_io.hpp"
+#include "snapshot_handoff.hpp"
 #include "../../../src/persistence/snapshot_retirement_io.hpp"
 #include <array>
 #include <cstdlib>
@@ -20,6 +21,47 @@ std::string read(std::string path) {
   std::ifstream input(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
+void handoff(std::string runtime) {
+  auto local = runtime + "/sidecars/browser/data/result-snapshots";
+  auto host = runtime + "/data/result-snapshots";
+  auto capture = [&](char suffix) {
+    auto opened = OpenWriter::open({local, std::string(32, suffix), "tool-1", "page"});
+    check(opened.failure.ok());
+    auto appended = OpenWriter::append(std::move(opened.value), std::string(131099, suffix));
+    check(appended.failure.ok());
+    auto saved = OpenWriter::finish(std::move(appended.value));
+    check(saved.failure.ok());
+    return std::move(saved.value);
+  };
+  auto a = capture('b'), b = capture('c'), mismatch = b;
+  mismatch.digest = std::string(64, 'f');
+  auto output = host + "/" + a.id + ".txt";
+  auto target = host + "/" + b.id + ".txt";
+  check(!adopt_files({runtime, "browser", {a, mismatch}}).failure.ok());
+  check(!std::filesystem::exists(output) && !std::filesystem::exists(target));
+  check(!adopt_files({runtime, "../browser", {a}}).failure.ok());
+  std::ofstream(target) << "unowned";
+  check(!adopt_files({runtime, "browser", {a, b}}).failure.ok());
+  check(!std::filesystem::exists(output) && read(target) == "unowned");
+  check(::unlink(target.c_str()) == 0);
+  auto adopted = adopt_files({runtime, "browser", {a, b}});
+  check(adopted.failure.ok() && read(output) == read(a.path) && read(target) == read(b.path));
+  check(::unlink(a.path.c_str()) == 0 && ::symlink(b.path.c_str(), a.path.c_str()) == 0);
+  check(read(output) == std::string(131099, 'b'));
+  check(::unlink(target.c_str()) == 0);
+  std::ofstream(target) << std::string(131099, 'd');
+  check(!retract_files(std::move(adopted.value)).ok());
+  check(!std::filesystem::exists(output) && read(target) == std::string(131099, 'd'));
+  a.digest = b.digest;
+  check(!adopt_files({runtime, "browser", {a}}).failure.ok());
+  check(::unlink(a.path.c_str()) == 0 && ::link(b.path.c_str(), a.path.c_str()) == 0);
+  check(!adopt_files({runtime, "browser", {a}}).failure.ok());
+  check(::unlink(a.path.c_str()) == 0);
+  check(::symlink((runtime + "/sidecars/browser").c_str(), (runtime + "/sidecars/alias").c_str()) == 0);
+  check(::unlink(target.c_str()) == 0);
+  check(!adopt_files({runtime, "alias", {b}}).failure.ok());
+  check(!std::filesystem::exists(target));
+}
 int main() {
   std::array<char, 32> scratch{};
   std::snprintf(scratch.data(), scratch.size(), "/tmp/pal-snapshot-XXXXXX");
@@ -28,6 +70,7 @@ int main() {
   std::error_code canonical_error;
   auto runtime_root = std::filesystem::canonical(base, canonical_error).string();
   check(!canonical_error);
+  handoff(runtime_root);
   auto root = runtime_root + "/data/result-snapshots";
   auto id = std::string(32, 'a');
   auto writer = OpenWriter::open({root, id, "call", "full"});

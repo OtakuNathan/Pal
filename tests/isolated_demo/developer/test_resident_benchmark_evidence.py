@@ -1,11 +1,40 @@
 """Verify rejection paths for evidence gathered from the private resident."""
 import hashlib
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from scripts.native.live.benchmark_runtime import check_requests, mapped_images, verify_images
+
+
+def test_installed_benchmark_uses_current_execution_and_memory_contracts():
+    installed = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
+    legacy = os.environ.get("PAL_NATIVE_CATALOGUE_LEGACY_ROOT")
+    if not installed or not legacy or not sys.platform.startswith("linux"):
+        pytest.skip("requires the installed Linux bundle and frozen Python checkout")
+    prefix = Path(installed).absolute()
+    script = Path(__file__).resolve().parents[3] / "scripts/native/live/benchmark_runtime.py"
+    with TemporaryDirectory(dir="/tmp") as home:
+        result = subprocess.run(
+            [prefix / "bin/python", script, "--no-builtins", "--memory-tools", "--workload", "read-file",
+             "--messages", "1"],
+            cwd=home, timeout=120, capture_output=True, text=True,
+            env={"HOME": home, "TMPDIR": home, "PATH": os.environ.get("PATH", os.defpath),
+                 "PAL_NATIVE_CATALOGUE_LEGACY_ROOT": str(Path(legacy).absolute()),
+                 "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(prefix / "lib/pal-native")},
+        )
+        assert result.returncode == 0, result.stderr
+        previous, current = json.loads(result.stdout)
+        assert (previous["backend"], current["backend"]) == ("python", "native")
+        assert str((prefix / "bin/pal-native").resolve()) in current["loaded_images"]
+        for row in (previous, current):
+            assert len(row["history_turns"]) == 2 and len(row["provider_requests"]) == 4
+            assert row["read_receipt_differences"] == ["effect", "first read next_tool_hints"]
 
 
 def test_mapping_hash_requires_the_same_file(tmp_path, monkeypatch):
@@ -31,12 +60,11 @@ def test_standalone_and_tool_image_boundaries(tmp_path):
                  "pal_model_openai_completion.so", "pal_model_default_assembly.so", "pal_model_common_strategies.so"):
         images[str(library / name)] = "digest"
     verify_images(images, binary, False)
-    with pytest.raises(AssertionError, match="Missing loopback"):
-        verify_images(images, binary, True)
-    images[str(library / "libpal_native_python_channel_image.so")] = "digest"
     verify_images(images, binary, True)
     for tools, path, reason in (
         (False, "libpython3.13.so", "Unexpected Python"),
+        (True, "libpython3.13.so", "Unexpected Python"),
+        (True, "lib/pal-native/libpal_native_python_channel_image.so", "Unexpected Python"),
         (True, "_pal_native_resident.cpython-313.so", "Transitional"),
         (True, "pal_model_openai_completion.so", "foreign library"),
         (True, "lib/pal-native/libpal_native_ir.so.37", "exactly one"),
@@ -54,6 +82,32 @@ def test_request_evidence_requires_tool_mounts_and_a_stable_surface():
         check_requests(rows[:-1], "native", 1, "read-file", True, False)
     with pytest.raises(AssertionError, match="changed"):
         check_requests([*rows[:-1], {"aliases": []}], "native", 1, "read-file", True, False)
+
+
+def test_read_receipt_differences_are_limited_to_the_pinned_hosts_and_first_hint():
+    from scripts.native.live.benchmark_runtime import _READ_HINTS, check_read_result
+
+    body = "     1\tPAL_PRIVATE_READ_OK"
+    unchanged = "File unchanged; this line range is already available in the current context."
+    footer = "\n\nTool result metadata: " + json.dumps({"next_tool_hints": _READ_HINTS}, separators=(",", ":"))
+    assert [hint["name"] for hint in _READ_HINTS] == ["edit_file", "write_file"]
+    previous = dict(kind="tool_result", name="read_file", status="ok", ok=True, call_id="read_1",
+                    content=body, effect="applied")
+    first = dict(previous, content=body + footer, effect="none")
+    second = dict(first, content=unchanged, call_id="read_2")
+    check_read_result(previous, "python", 1)
+    check_read_result(first, "native", 1)
+    check_read_result(second, "native", 2)
+    for invalid in (previous, dict(first, effect="applied"), dict(first, content=body),
+                    dict(first, content=body.replace("READ", "WRITE") + footer), dict(first, status="error"),
+                    dict(first, content=body + footer.replace("edit_file", "run_shell")),
+                    dict(first, ok=1), dict(first, call_id="read_2")):
+        with pytest.raises(AssertionError):
+            check_read_result(invalid, "native", 1)
+    with pytest.raises(AssertionError):
+        check_read_result(dict(second, content=unchanged + footer), "native", 2)
+    with pytest.raises(AssertionError):
+        check_read_result(first, "python", 1)
 
 
 def test_memcheck_evidence_requires_complete_unsuppressed_totals():
@@ -78,6 +132,20 @@ def test_memcheck_evidence_requires_complete_unsuppressed_totals():
 ==35== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 1 from 1)
 """
     assert memcheck_summary(freed)["suppressed_errors"] == 1
+
+
+def test_resident_memcheck_rejects_missing_or_unrelated_descriptor_reports():
+    from scripts.native.live.benchmark_runtime import memcheck_summary
+
+    fd = "==25== FILE DESCRIPTORS: 3 open (3 std) at exit.\n"
+    heap = """==25== All heap blocks were freed -- no leaks are possible
+==25== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)
+"""
+    assert memcheck_summary(fd + heap, track_fds=True)["nonstandard_fds"] == 0
+    assert memcheck_summary(fd.replace("3 open", "5 open") + heap, track_fds=True)["nonstandard_fds"] == 2
+    for invalid in ("", fd + fd, fd.replace("25", "26"), fd.replace("3 std", "2 std"), fd.replace("3 open", "2 open")):
+        with pytest.raises(ValueError):
+            memcheck_summary(invalid + heap, track_fds=True)
 
 
 def test_extension_loss_comparison_preserves_stack_identity_and_multiplicity():

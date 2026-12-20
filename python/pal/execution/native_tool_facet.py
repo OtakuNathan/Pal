@@ -22,6 +22,7 @@ import json
 import logging
 from pathlib import Path
 import stat
+import sys
 import threading
 import time
 import tomllib
@@ -293,6 +294,9 @@ class FacetToolSession:
 
     close: FacetCloser | None = None
     search_records: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    probe_idle: Callable[[], bool] | None = field(default=None, kw_only=True)
+    manager_pid: int | None = field(default=None, kw_only=True)
+    manager_exit: Callable[[], Awaitable[int]] | None = field(default=None, kw_only=True)
     observations: bool = field(default=False, kw_only=True)
     events: FacetTaskEvents | None = None
     artifacts: FacetArtifactPort | None = None
@@ -336,6 +340,8 @@ class _ToolBindings:
     events: _EventRegistration | None
     reader: str
     controls: dict[str, Callbacks]
+    probes: dict[str, Callable[[], bool]]
+    managers: dict[str, int]
     projections: dict[str, FacetProjection]
     publications: dict[str, FacetPublication]
     observers: dict[str, FacetObserver]
@@ -354,6 +360,8 @@ class _RootToolSession:
     deadline_ports: dict[str, tuple[PortKey[object], object]] = field(default_factory=dict, kw_only=True)
     publications: dict[str, FacetPublication] = field(default_factory=dict, kw_only=True)
     observers: dict[str, FacetObserver] = field(default_factory=dict, kw_only=True)
+    probes: dict[str, Callable[[], bool]] = field(default_factory=dict, kw_only=True)
+    managers: dict[str, int] = field(default_factory=dict, kw_only=True)
     projections: dict[str, FacetProjection] = field(default_factory=dict, kw_only=True)
     controls: dict[str, Callbacks] = field(default_factory=dict, kw_only=True)
     root: Path
@@ -361,6 +369,9 @@ class _RootToolSession:
     service_providers: dict[str, _InstalledService] = field(default_factory=dict)
     installed_candidates: tuple[tuple[str, str, tuple[str, ...], bool], ...] = ()
     control_providers: set[str] = field(default_factory=set)
+    extension_candidates: tuple[tuple[str, str, bool], ...] = ()
+    base_execution: dict[str, _RegisteredTool] = field(default_factory=dict)
+    base_records: dict[str, dict[str, Any]] = field(default_factory=dict)
     community_candidates: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     observation_entries: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
     observation_commits: dict[int, tuple[int, str]] = field(default_factory=dict)
@@ -524,6 +535,60 @@ def _mount_observer(session: _RootToolSession, entry: str) -> None:
         session.publications[entry] = publish_renderer(scope.receivers)
 
 
+_BASE = "pal.execution.native_tools"
+_ENHANCED = "pal_shell_native.native_tools"
+_OVERRIDE = "pal.community.remote.native_tools"
+
+
+def _mount_override(session: _RootToolSession) -> None:
+    # Both installed eligibility and the explicit module selection are
+    # required. A manifest cannot name Python to import or add direct tools.
+    if not session.base_execution or _OVERRIDE not in session.reload_scopes:
+        raise NativeFacetVersionError("missing execution extension grant")
+    for alias in session.base_execution:
+        session.tools.pop(alias)
+        session.search_records.pop(alias, None)
+    session.aliases[_BASE] -= frozenset(session.base_execution)
+    directory = session.root / "plugins/community/remote"
+    manifest = directory / "plugin.toml"
+    version, = (v for name, v, _ in session.extension_candidates if name == "remote")
+    if manifest.resolve(strict=True) != manifest:
+        raise NativeFacetVersionError("invalid execution extension manifest path")
+    with manifest.open("rb") as source:
+        identity = tomllib.load(source)
+    if (identity.get("plugin_id") != "remote" or identity.get("version") != version
+            or identity.get("module_id") != "remote" or identity.get("entrypoint") != "pal_shell_native.plugin"
+            or identity.get("requires_plugins") != [] or identity.get("lifecycle_protocol") != "raii.v1"
+            or identity.get("requires_ports") != ["execution:extensions", "core:control"]
+            or identity.get("reload_modules") != list(session.reload_scopes[_OVERRIDE])):
+        raise NativeFacetVersionError("execution extension identity changed; reconcile the installed package")
+    with registration_imports(_ENHANCED, session.reload_scopes[_OVERRIDE], directory=directory):
+        module = _load_provider(_ENHANCED)
+        local = {alias: (tool.descriptor, tool.handler) for alias, tool in session.base_execution.items()
+                 if alias in {"read_file", "edit_file", "write_file"}}
+        _mount_provider(session, _OVERRIDE, partial(module.register_native_tools, local_files=local))
+    direct = {alias for alias in session.aliases[_OVERRIDE] if session.tools[alias].descriptor.mode == "direct"}
+    if direct != session.base_execution.keys() or _OVERRIDE not in session.probes:
+        raise NativeFacetVersionError("execution extension lacks its complete direct surface or idle probe")
+
+
+def _open_execution(session: _RootToolSession, enabled: bool) -> None:
+    if (session.root / "role_pack.json").is_file() or _BASE in session.aliases or _OVERRIDE in session.aliases:
+        raise NativeFacetVersionError("invalid resident execution extension scope")
+    _mount_provider(session, _BASE, _load_provider(_BASE).register_native_tools)
+    session.base_execution = {name: session.tools[name] for name in session.aliases[_BASE]
+                              if session.tools[name].descriptor.mode == "direct"}
+    session.base_records = {name: session.search_records[name] for name in session.base_execution if name in session.search_records}
+    session.reload_scopes[_OVERRIDE] = ("pal_shell_native", "pal_shell_remote", "pal_shell_contracts")
+    # Reserve the existing turn consent and observation ports at cold open.
+    # No approval is granted by having a port.
+    session.delivery_reader = session.consent_enabled = session.expose_discovery_builtins = True
+    if enabled:
+        _mount_override(session)
+    else:
+        session.dormant[_OVERRIDE] = []
+
+
 def _load_declared_providers(session: _RootToolSession) -> None:
     """Load optional per-root declarative Python tool provider modules.
 
@@ -564,7 +629,15 @@ def _load_declared_providers(session: _RootToolSession) -> None:
         if any(deps for _, _, deps, _ in session.installed_candidates):
             ordered = iter(session.reload_scopes)
             modules = [next(ordered) if entry in session.reload_scopes else entry for entry in modules]
+    extension = [enabled for name, _, enabled in session.extension_candidates if name == "remote"]
+    if _ENHANCED in modules and not extension and vars(sys).get("_pal_language_image") is not None:
+        raise NativeFacetVersionError("enhanced execution requires an installed extension grant")
+    if extension and _ENHANCED in modules and (_BASE in modules or len(extension) != 1):
+        raise NativeFacetVersionError("conflicting execution providers")
     for entry in modules:
+        if entry == _ENHANCED and extension:
+            _open_execution(session, extension[0])
+            continue
         if entry in session.disabled_modules:
             # A disabled provider is never imported. Its packaged declarations
             # reserve the frozen direct slots without publishing dispatch.
@@ -788,6 +861,32 @@ def _load_declared_providers(session: _RootToolSession) -> None:
     _bind_artifact_consumers(session)
 
 
+def _check_execution_surface(root: Path, pending: dict[str, tuple[FacetToolDescriptor, FacetToolHandler]]) -> None:
+    # Role packs can expose a subset. Compare only the frozen model projection,
+    # never output schemas, search records, runtime hints or delivery state.
+    if not any(desc.module_id == "execution" for desc, _ in pending.values()):
+        return
+    resource = files("pal.execution").joinpath("native_direct.json")
+    rows = json.loads(resource.read_text(encoding="utf-8"))
+    expected = {row["alias"] for row in rows}
+    actual = {desc.alias for desc, _ in pending.values()
+              if desc.module_id == "execution" and desc.mode == "direct" and not desc.inspect_registry}
+    if actual - expected:
+        raise NativeFacetVersionError("unexpected execution tool on frozen direct surface")
+    restricted = (root / "role_pack.json").is_file()
+    for row in rows:
+        alias = row["alias"]
+        if alias not in pending:
+            if restricted:
+                continue
+            raise NativeFacetVersionError(f"missing frozen execution tool: {alias}")
+        desc, _ = pending[alias]
+        if (desc.mode != "direct" or desc.module_id != "execution"
+                or desc.canonical != row["canonical"] or desc.description != row["description"]
+                or json.dumps(desc.provider_schema, ensure_ascii=False) != json.dumps(row["input_schema"], ensure_ascii=False)):
+            raise NativeFacetVersionError(f"frozen execution tool contract changed: {alias}")
+
+
 def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any], *, refreshing: bool = False) -> None:
     owner = threading.get_ident()
     active = True
@@ -908,6 +1007,7 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
     closer = result.close if isinstance(result, FacetToolSession) else result
     if callable(closer):
         session.close_callbacks[entry] = closer
+    _check_execution_surface(session.root, pending)
     if refreshing and (
         not isinstance(result, FacetToolSession) or result.close is not None or result.projection is None
         or result.projection.aliases != pending.keys() or result.events is not None or result.artifacts is not None
@@ -919,6 +1019,17 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
         raise ValueError("duplicate tool alias across providers")
     consumers = {}
     if isinstance(result, FacetToolSession):
+        if result.probe_idle is not None:
+            if refreshing or not callable(result.probe_idle) or not callable(closer):
+                raise ValueError("an idle probe requires a retiring attachment")
+            session.probes[entry] = result.probe_idle
+        if result.manager_pid is not None:
+            if (refreshing or not callable(closer) or type(result.manager_pid) is not int or result.manager_pid <= 1
+                    or not ((entry == _OVERRIDE and session.base_execution)
+                            or (entry.startswith("pal.plugins_builtin.")
+                                and (entry in session.service_providers or entry == session.owned_provider)))):
+                raise ValueError("invalid installed Manager owner")
+            session.managers[entry] = result.manager_pid
         if type(result.developer_guides) is not tuple or len(result.developer_guides) > 64:
             raise ValueError("invalid developer guides")
         if result.developer_guides:
@@ -1060,16 +1171,20 @@ def open_tool_facet(root: str, owned_provider: str = "") -> int:
 def open_installed_tool_facet(
     root: str, owned_provider: str, candidates: tuple[tuple[str, str] | tuple[str, str, bool] | tuple[str, str, bool, tuple[str, ...]]
                                                 | tuple[str, str, bool, tuple[str, ...], bool]
-                                                | tuple[str, str, bool, tuple[str, ...], bool, bool], ...],
+                                                | tuple[str, str, bool, tuple[str, ...], bool, bool]
+                                                | tuple[str, str, bool, tuple[str, ...], bool, bool, bool], ...],
 ) -> int:
     if (type(candidates) is not tuple or any(
-            type(row) is not tuple or len(row) not in (2, 3, 4, 5, 6) or type(row[0]) is not str or type(row[1]) is not str
+            type(row) is not tuple or len(row) not in (2, 3, 4, 5, 6, 7) or type(row[0]) is not str or type(row[1]) is not str
             or (len(row) >= 3 and type(row[2]) is not bool)
             or (len(row) >= 5 and type(row[4]) is not bool)
+            or (len(row) == 7 and (row[6] is not True or row[5] is not False or row[4] is not False or row[3] != ()))
             or (len(row) == 6 and (type(row[5]) is not bool or (row[5] and row[4])))
             or (len(row) >= 4 and (type(row[3]) is not tuple or any(type(dep) is not str or not dep for dep in row[3])))
             for row in candidates)):
         return 1
+    extensions = tuple((row[0], row[1], row[2]) for row in candidates if len(row) == 7)
+    candidates = tuple(row for row in candidates if len(row) != 7)
     community = tuple((row[0], row[1], row[3]) for row in candidates if len(row) == 6 and row[5])
     disabled_observers = {f"pal.community.{row[0]}.native_tools" for row in candidates if len(row) == 6 and row[5] and not row[2]}
     candidates = tuple(row[:5] for row in candidates if len(row) < 6 or not row[5])
@@ -1087,10 +1202,10 @@ def open_installed_tool_facet(
             return 1
         if key in _SESSIONS:
             current = _SESSIONS[key]
-            if (current.community_candidates != community or (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, declarations, disabled)):
+            if (current.extension_candidates != extensions or current.community_candidates != community or (current.owned_provider, current.installed_candidates, current.disabled_modules) != (owned_provider, declarations, disabled)):
                 return 1
             return 0
-        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, community_candidates=community, disabled_modules=disabled)
+        session = _RootToolSession(root=Path(key), owned_provider=owned_provider, installed_candidates=declarations, extension_candidates=extensions, community_candidates=community, disabled_modules=disabled)
         _ROOT_CLAIMS.add(key)
     # Imports, registration and rollback can call other facets. Never hold
     # the directory lock over provider code or expose a partial generation.
@@ -1110,9 +1225,13 @@ def open_installed_tool_facet(
         session.original_direct.update({
             entry: frozenset(row["alias"] for row in rows) for entry, rows in session.dormant.items()
         })
+        if session.base_execution:
+            session.original_direct[_OVERRIDE] = frozenset(session.base_execution)
         session.guides = {}
         session.publications = {}
         session.observers = {}
+        session.probes = {}
+        session.managers = {}
         session.projections = {}
         session.controls = {}
         session.artifacts = None  # The generation owns the producer.
@@ -1172,7 +1291,7 @@ def _bindings(session: _RootToolSession) -> _ToolBindings:
                          session.expose_discovery_builtins, tuple(sorted(
                              entry.split(".")[2] for entry in session.detachable if entry in session.reload_scopes
                          )), tuple(row for rows in session.dormant.values() for row in rows), session.artifacts, session.events, session.reader, session.controls,
-                         session.projections, session.publications, session.observers, scopes,
+                         session.probes, session.managers, session.projections, session.publications, session.observers, scopes,
                          session.deadlines, session.deadline_ports, bound, session.guides)
 
 
@@ -1188,7 +1307,7 @@ def describe_tool_facet(root: str) -> str:
             initial = owner.bindings.get(1) if owner else None
         if not initial or not owner:
             return _refusal("initial tool facet not open for root")
-        return _describe(initial, turn_destinations=owner.tool_observations is not None or owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
+        return _describe(initial, extension=bool(owner.base_execution), turn_destinations=owner.tool_observations is not None or owner.consent_enabled or any(service.turn_destinations for service in owner.service_providers.values()))
     except Exception as error:
         logging.getLogger(__name__).error("Native tool facet describe failed (%s)", type(error).__name__)
         return _refusal("tool facet describe failed")
@@ -1217,7 +1336,7 @@ def _success_hints(session: _ToolBindings, source: FacetToolDescriptor) -> list[
     return hints
 
 
-def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str:
+def _describe(session: _ToolBindings, *, extension: bool = False, turn_destinations: bool = False) -> str:
     tools_list = []
     for alias in sorted(session.tools):
         desc = session.tools[alias].descriptor
@@ -1264,6 +1383,9 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
     described: dict[str, Any] = {
         "ok": True,
         "generation": session.generation,
+        "manager_pids": {entry.split(".")[2]: pid for entry, pid in session.managers.items()},
+        "idle_probes": {entry.split(".")[2]: sorted(session.aliases[entry]) for entry in session.probes
+                        if len(entry.split(".")) == 4 and entry.split(".")[2] in session.manageable},
         "expose_discovery_builtins": session.expose_discovery_builtins or any(
             t["mode"] == "indirect" for t in tools_list
         ),
@@ -1275,6 +1397,10 @@ def _describe(session: _ToolBindings, *, turn_destinations: bool = False) -> str
         "manageable": session.manageable,
         "dormant": session.dormant,
     }
+    if extension:
+        host = files("pal.execution").joinpath("native_direct.json").read_bytes()
+        offered = files("pal_shell_native").joinpath("native_direct.json").read_bytes() if _OVERRIDE in session.aliases else b""
+        described["execution_extension"] = {"id": "remote", "host": host.decode(), "offered": offered.decode()}
     if turn_destinations:
         described["turn_destinations"] = True
     if session.bound_deadlines or any(table.review_wake is not None for table in session.controls.values()):
@@ -1381,6 +1507,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         events=previous.events, reader=previous.reader, scope=owner.scope, owned_provider=owner.owned_provider,
         deadlines=dict(previous.deadlines), deadline_ports=dict(previous.deadline_ports),
         guides=dict(previous.guides), publications=dict(previous.publications), observers=dict(previous.observers),
+        base_execution=owner.base_execution, base_records=owner.base_records, extension_candidates=owner.extension_candidates,
+        probes=dict(previous.probes), managers=dict(previous.managers),
         aliases=dict(previous.aliases), projections=dict(previous.projections), controls=dict(previous.controls), search_records=dict(previous.search_records),
         expose_discovery_builtins=previous.expose_discovery_builtins,
         service_providers=owner.service_providers, detachable=owner.detachable, reload_scopes=owner.reload_scopes,
@@ -1399,6 +1527,8 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                     staged.search_records.pop(alias, None)
                 _mount_provider(staged, entry, projection.refresh, refreshing=True)
                 staged.aliases[entry] |= retained
+            elif entry == _OVERRIDE and owner.base_execution:
+                _mount_override(staged)
             elif entry in staged.observation_entries:
                 _mount_observer(staged, entry)
             else:
@@ -1433,11 +1563,17 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
             staged.observers.pop(entry, None)
             staged.deadlines.pop(entry, None)
             staged.deadline_ports.pop(entry, None)
+            staged.probes.pop(entry, None)
+            staged.managers.pop(entry, None)
             staged.projections.pop(entry, None)
             staged.controls.pop(entry, None)
             for alias in staged.aliases.pop(entry):
                 staged.tools.pop(alias)
                 staged.search_records.pop(alias, None)
+            if entry == _OVERRIDE and owner.base_execution:
+                staged.tools.update(owner.base_execution)
+                staged.search_records.update(owner.base_records)
+                staged.aliases[_BASE] |= frozenset(owner.base_execution)
         if staged.artifacts is not previous.artifacts or (
             attach and any(staged.tools[a].artifact_consumer for a in staged.aliases[entry])
         ):
@@ -1445,7 +1581,7 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
         if staged.consent_enabled and not owner.consent_enabled:
             raise ValueError("adding human consent requires a cold route binding")
         table = _bindings(staged)
-        description = _describe(table)
+        description = _describe(table, extension=entry == _OVERRIDE and bool(owner.base_execution))
         with _LOCK:
             if (_SESSIONS.get(key) is not owner or owner.bindings.get(base) is not previous
                     or generation in owner.bindings):
@@ -1466,6 +1602,43 @@ def stage_tool_generation(root: str, base: int, generation: int, entry: str, att
                 owner.failed_stages[generation] = entry
             return json.dumps({"ok": False, "error": detail, "rollback": True})
         return _refusal(detail)
+
+
+def start_probe_tool_idle(root: str, generation: int, entry: str, complete: Callable[[int], bool]) -> int:
+    """Only a positive idle proof on the owning loop can authorize retirement.
+
+    The native caller holds the admission fence through publication. The
+    provider cannot override pending delivery custody or consent.
+    """
+    try:
+        if type(generation) is not int or type(entry) is not str:
+            return 1
+        with _LOCK:
+            owner = _SESSIONS.get(_canonical_root(root))
+            table = owner.bindings.get(generation) if owner else None
+            probe = table.probes.get(entry) if table else None
+        if owner is None or table is None or probe is None:
+            return 1
+
+        async def check() -> None:
+            code = 2
+            try:
+                with _LOCK:
+                    current = owner.bindings.get(generation) is table
+                    unsettled = bool(owner.deliveries or owner.approvals)
+                if current:
+                    idle = False if unsettled else probe()
+                    if type(idle) is bool:
+                        code = 0 if idle else 1
+            except Exception as error:
+                logging.getLogger(__name__).error("Provider idle check failed (%s)", type(error).__name__)
+            if not complete(code):
+                logging.getLogger(__name__).error("Provider idle receipt rejected")
+
+        return _submit(owner, check)
+    except Exception as error:
+        logging.getLogger(__name__).error("Provider idle probe unavailable (%s)", type(error).__name__)
+        return 1
 
 
 def start_release_tool_generation(root: str, generation: int, complete: Callable[[int], bool]) -> int:
@@ -2085,6 +2258,13 @@ def channel_artifact_receiver(root: str) -> Callable[[str, str, str, bytes], Inc
     return ingest
 
 
+from contextvars import ContextVar as _InvocationVariable
+
+# Plugin-local, bound only for an invocation delivered over an authenticated
+# attachment. No routing state or writable conversation handle lives here.
+private_call_scope: _InvocationVariable[tuple[str, str, str] | None] = _InvocationVariable("private_call_scope", default=None)
+
+
 def turn_scope(root: str, turn_id: str | None) -> str | None:
     """The scope a tool files a turn's data under, for a turn this facet is running.
 
@@ -2094,6 +2274,9 @@ def turn_scope(root: str, turn_id: str | None) -> str | None:
     normalized = str(turn_id or "").strip()
     if not normalized:
         return None
+    private = private_call_scope.get()
+    if private is not None:
+        return private[2] if private[:2] == (root, normalized) else None
     with _LOCK:
         session = _SESSIONS.get(_canonical_root(root))
         if session is None or normalized not in session.active_turns:
@@ -2137,7 +2320,7 @@ def _facet_loop(session: _RootToolSession) -> asyncio.AbstractEventLoop:
 def tool_observation_binding(root: str) -> tuple[int, str]:
     with _LOCK:
         session = _SESSIONS[_canonical_root(root)]
-        if not any(tool.observations for tool in session.tools.values()):
+        if not session.base_execution and not any(tool.observations for tool in session.tools.values()):
             return (-1, "")
         if session.tool_observations is None:
             session.tool_observations = ToolObservations()

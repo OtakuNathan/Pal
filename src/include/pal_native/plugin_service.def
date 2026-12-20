@@ -1,0 +1,4 @@
+// Host provisions the attachment once on the private connection. The client
+// supplies only the transaction ticket, never the identity of its responder.
+PAL_PLUGIN_RPC(Describe, 0x504c0101, 1, w::record<Description>)
+PAL_PLUGIN_RPC(ProbeIdle, 0x504c0102, 1, w::record<IdleReceipt>, w::u64)

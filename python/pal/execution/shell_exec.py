@@ -449,6 +449,12 @@ class ShellExecTool:
             structured=structured,
             llm_text=output_text,
             public_returncode=execution.returncode if error_code else None,
+            recovery_hint=(
+                "Check the returncode, command output and actual effects before deciding whether repetition is safe."
+                if error_code and execution.started else
+                "The command did not start. Check the cancellation or startup failure before retrying."
+                if error_code else ""
+            ),
             snapshot_refs=execution.snapshot_refs,
             effect_receipt=EffectReceipt(outcome=EffectOutcome.UNKNOWN if execution.started and error_code else
                 EffectOutcome.APPLIED if execution.started else EffectOutcome.NOT_STARTED),

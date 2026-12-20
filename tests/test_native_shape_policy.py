@@ -19,19 +19,19 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
 @pytest.mark.parametrize("shape,model,level,capabilities,budget,choice", [
-    (WireShape.OPENAI_RESPONSE, "gpt-6-sol", ThinkingLevel.OFF, {}, None, "auto"),
-    (WireShape.OPENAI_RESPONSE, "openai/gpt-6.2-sol", ThinkingLevel.HIGH, {}, None, "auto"),
+    (WireShape.OPENAI_RESPONSE, "gpt-6-sol", ThinkingLevel.OFF, {"sampling_policy": "requires_no_reasoning"}, None, "auto"),
+    (WireShape.OPENAI_RESPONSE, "openai/gpt-6.2-sol", ThinkingLevel.HIGH, {"sampling_policy": "unsupported"}, None, "auto"),
     (WireShape.OPENAI_RESPONSE, "gpt-6.2-sol", ThinkingLevel.HIGH, {"sampling_policy": "supported"}, None, "auto"),
     (WireShape.OPENAI_COMPLETION, "local-model", ThinkingLevel.HIGH, {}, None, "auto"),
     (WireShape.OPENAI_COMPLETION, "local-model", ThinkingLevel.OFF, {"sampling_policy": "requires_no_reasoning"}, None, "auto"),
     (WireShape.OPENAI_COMPLETION, "local-model", ThinkingLevel.HIGH, {"sampling_policy": "requires_no_reasoning"}, None, "auto"),
     (WireShape.OPENAI_COMPLETION, "local-model", None, {"sampling_policy": "unsupported"}, None, "omit"),
     (WireShape.OPENAI_COMPLETION, "local-model", ThinkingLevel.HIGH, {"sampling_policy": "supported"}, None, "auto"),
-    (WireShape.OPENAI_COMPLETION, "gpt-6.2-sol", ThinkingLevel.HIGH, {}, None, "auto"),
+    (WireShape.OPENAI_COMPLETION, "gpt-6.2-sol", ThinkingLevel.HIGH, {"sampling_policy": "unsupported"}, None, "auto"),
     (WireShape.ANTHROPIC_MESSAGES, "local-model", ThinkingLevel.HIGH, {}, None, "required"),
     (WireShape.ANTHROPIC_MESSAGES, "local-model", ThinkingLevel.HIGH, {"supports_temperature": True}, 1024, "auto"),
     (WireShape.ANTHROPIC_MESSAGES, "local-model", ThinkingLevel.OFF, {"supports_temperature": False}, None, "auto"),
-    (WireShape.ANTHROPIC_MESSAGES, "ANTHROPIC/Claude-Opus-5.5-20261201", ThinkingLevel.HIGH, {"supports_temperature": True}, None, "required"),
+    (WireShape.ANTHROPIC_MESSAGES, "ANTHROPIC/Claude-Opus-5.5-20261201", ThinkingLevel.HIGH, {"supports_temperature": True, "strategy_options": {"always_adaptive": True}}, None, "required"),
     (WireShape.GEMINI_INTERACTIONS, "local-model", ThinkingLevel.HIGH, {"continuation_mode": "full"}, None, "required"),
     (WireShape.GEMINI_INTERACTIONS, "local-model", ThinkingLevel.HIGH, {"continuation_mode": "full", "supports_temperature": True}, None, "auto"),
     (WireShape.GEMINI_INTERACTIONS, "local-model", ThinkingLevel.OFF, {"continuation_mode": "full", "unsupported_request_parameters": ["temperature"]}, None, "auto"),
@@ -105,7 +105,7 @@ def test_always_adaptive_model_refusal_never_submits(native_module):
     try:
         spec = endpoint("shape-policy", "claude-opus-5-5", provider="test", transport="http",
                         wire_shape=WireShape.ANTHROPIC_MESSAGES.value, base_url="http://127.0.0.1:1/v1",
-                        capabilities_blob={}, thinking_levels_blob=["high"], default_thinking_level="high",
+                        capabilities_blob={"strategy_options": {"always_adaptive": True}}, thinking_levels_blob=["high"], default_thinking_level="high",
                         supports_response_continuation=False)
         binding = transport.bind(spec)
         for level, budget in ((ThinkingLevel.OFF, None), (ThinkingLevel.HIGH, 1024)):

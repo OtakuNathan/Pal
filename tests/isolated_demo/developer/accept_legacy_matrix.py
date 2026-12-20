@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from tests.native_support.demo import check_observable
-from tests.isolated_demo.developer.audit_legacy_receipts import audit
+from tests.isolated_demo.developer.audit_legacy_receipts import FAILURE_POSITIONS, audit
 
 
 def check_projection(row: dict) -> None:
@@ -29,9 +29,21 @@ def check_projection(row: dict) -> None:
     expected = ["observable projection: DIFFERENCE"] + [
         f"difference: incarnation 1 provider #1{field} (value){suffix}" for field in fields
     ]
+    # Keep the raw report. Verify both exact receipt locations here, then
+    # independently reconstruct text, metadata and call identity in audit().
+    if script in FAILURE_POSITIONS:
+        if wire != "openai_completion":
+            raise ValueError("Unexpected failure scenario wire")
+        expected[1:1] = [
+            f"difference: incarnation 1 history #2[2][0][2][{i}][7][0].{field} (value)"
+            for i in FAILURE_POSITIONS[script]
+            for field in ("content", "structured.recovery_hint")
+        ]
+        if script == "revoked_tool":
+            expected.append("difference: incarnation 1 provider #2[2][1].messages[3].content[0].text (value)")
     if (row["strict_code"] != 1 or row["code"] != 1 or row["err"]
-            or len(lines) != 5 or lines[:3] != expected
-            or not lines[3].startswith("scope: ") or not lines[4].startswith("not compared: ")):
+            or len(lines) != len(expected) + 2 or lines[:-2] != expected
+            or not lines[-2].startswith("scope: ") or not lines[-1].startswith("not compared: ")):
         raise ValueError(f"Unexpected projection for {script}/{wire}")
 
 

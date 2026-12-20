@@ -3,6 +3,7 @@
 #include "pal_native/utf8_validate.hpp"
 #include <sqlite3.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <cerrno>
 #include <optional>
 
@@ -31,8 +32,18 @@ struct Db {
   }
   bool exec(char const* sql) noexcept { return check(sqlite3_exec(handle, sql, nullptr, nullptr, nullptr)); }
   bool open(std::string root, bool write) noexcept {
-    auto dir = root + "/data";
+    auto dir = root + "/sidecars/.inbox";
     struct stat st{};
+    if(::lstat(dir.c_str(), &st)) {
+      if(errno != ENOENT) {
+        status.system = errno;
+        return false;
+      }
+      dir = root + "/data";
+    } else if(st.st_uid != ::geteuid() || (st.st_mode & 0077)) {
+      status.system = EACCES;
+      return false;
+    }
     if(::lstat(dir.c_str(), &st)) {
       if(errno != ENOENT || write) status.system = errno;
       return false;

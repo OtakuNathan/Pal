@@ -1,0 +1,279 @@
+#include "sidecar_session.hpp"
+namespace launch = pal::native_v1::bootstrap::sidecar_launch;
+#include "plugin_transport.hpp"
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <numeric>
+namespace transport = pal::native_v1::bootstrap::plugin_transport;
+namespace child = pal::native_v1::bootstrap::plugin_child;
+namespace api = pal::native_v1::sidecar;
+namespace service = pal::native_v1::config::plugin_service;
+using namespace transport;
+struct Fixture {
+  uv_loop_t loop{};
+  child::Child process;
+  Channel port;
+  bool exited{};
+  std::vector<api::Receipt> results;
+  template <class M> void start(std::string payload = {}) {
+    assert(!port.request<M>(std::move(payload), 6000, [this](Reply reply) {
+      assert(std::holds_alternative<Bytes>(reply));
+      auto result = rpc::decode_response<M>(wire::view(std::get<Bytes>(reply)), limits);
+      assert(result && result.value.attachment == process.generation());
+      results.push_back(std::move(result.value));
+    }));
+  }
+  template <class M> api::Receipt call(std::string payload = {}, bool accepted = true) {
+    auto prior = results.size();
+    start<M>(std::move(payload));
+    while(results.size() == prior) assert(uv_run(&loop, UV_RUN_ONCE) || results.size() != prior);
+    assert(results.back().accepted == accepted);
+    return results.back();
+  }
+  // Send complete batches through the same channel and Python SDK used by
+  // the conformance fixture. Validate every receipt outside the timed region.
+  void benchmark(std::size_t bytes, unsigned width) {
+    assert(width && width <= 28);
+    std::vector<std::string> values, requests;
+    for(unsigned i = 0; i < width; ++i) {
+      values.emplace_back(bytes, char('a' + i));
+      requests.push_back(R"({"alias":"echo","canonical":"fixture.echo","arguments":{"value":")" + values.back() + R"("}})");
+    }
+    std::vector<std::uint64_t> samples;
+    constexpr unsigned warm = 10, count = 200;
+    auto first = results.back().serial + 1;
+    results.reserve(width);
+    for(unsigned i = 0; i < warm + count; ++i) {
+      results.clear();
+      auto before = uv_hrtime();
+      for(auto const& request : requests) start<api::Invoke>(request);
+      while(results.size() < width) assert(uv_run(&loop, UV_RUN_ONCE));
+      if(i >= warm) samples.push_back(uv_hrtime() - before);
+      unsigned seen{};
+      for(auto const& receipt : results) {
+        auto slot = receipt.serial - first;
+        assert(receipt.accepted && slot < width && !(seen & (1u << slot)));
+        seen |= 1u << slot;
+        assert(receipt.body.find(values[slot]) != std::string::npos);
+      }
+      first += width;
+    }
+    std::ranges::sort(samples);
+    auto ns = std::accumulate(samples.begin(), samples.end(), std::uint64_t{});
+    std::printf(R"({"bytes":%zu,"width":%u,"batches":%u,"batch_p50_us":%.2f,"batch_p95_us":%.2f,"batch_p99_us":%.2f,"calls_per_s":%.0f})"
+                "\n",
+                bytes, width, count, samples[count / 2 - 1] / 1e3, samples[count * 95 / 100 - 1] / 1e3, samples[count * 99 / 100 - 1] / 1e3,
+                width * count * 1e9 / ns);
+    // A normal control request gives the next run the last issued serial.
+    call<api::ProbeIdle>();
+  }
+  void run(std::string python, std::string path, std::string script, bool sandbox, bool measure) {
+    assert(!uv_loop_init(&loop));
+    auto pair = std::get<Pair>(open_pair());
+    auto step = process.launch();
+    assert(!port.bind(&loop, std::move(pair.host), step.generation));
+    child::Launch command{python, {"-B", script}, {"PYTHONPATH=" + path}, *pair.child};
+    auto cfg = launch::configure({{"sandbox", sandbox ? "platform" : "off"}}, false);
+    auto policy = std::get<launch::Policy>(cfg);
+    launch::Grants grants;
+    if(sandbox) {
+      auto split = path.find(':');
+      auto venv = std::filesystem::path(python).parent_path().parent_path();
+      grants.mounts = {{venv.string(), "/pal/runtime"},
+                       {std::filesystem::canonical(path.substr(split + 1) + "/pal").string(), "/pal/pal"},
+                       {path.substr(0, split) + "/_pal_sidecar.so", "/pal/_pal_sidecar.so"},
+                       {std::filesystem::canonical(script).string(), "/pal/fixture.py"}};
+      command = {"/pal/runtime/bin/python", {"-B", "/pal/fixture.py", "sandbox"}, {}, *pair.child};
+    }
+    auto plan = launch::local(std::move(command), policy, std::move(grants));
+    assert(!process.spawn(&loop, step, std::get<child::Launch>(std::move(plan)), [this](child::Exit exit) {
+      assert(exit.status == 0 && !exit.signal);
+      assert(process.exited(exit.generation, uv_now(&loop)).action == service::Action::detached);
+      exited = true;
+    }));
+    pair.child.reset();
+    auto hello = call<api::Handshake>("fixture");
+    assert(hello.body == "fixture");
+    assert(process.authenticate(hello.attachment, uv_now(&loop)).action == service::Action::available);
+    auto contract = call<api::Describe>().body;
+    assert(contract.find("fixture.echo") != std::string::npos);
+    auto invoke = [](std::string value) { return R"({"alias":"echo","canonical":"fixture.echo","arguments":{"value":")" + value + R"("}})"; };
+    start<api::Invoke>(invoke("first"));
+    start<api::Invoke>(invoke("second"));
+    while(results.size() < 4) assert(uv_run(&loop, UV_RUN_ONCE));
+    assert(results[2].serial == 4 && results[2].body.find("second") != std::string::npos);
+    assert(results[3].serial == 3 && results[3].body.find(R"("delivery_token":"3")") != std::string::npos);
+    assert(call<api::ProbeIdle>().body == "false");
+    call<api::Drain>("", false);
+    call<api::Acknowledge>("3", false);
+    call<api::Commit>("3");
+    call<api::Commit>("3", false);
+    call<api::Acknowledge>("3");
+    call<api::Invoke>(invoke("verify"));
+    call<api::Invoke>(R"({"alias":"echo","canonical":"fixture.echo","arguments":{"value":7}})", false);
+    assert(call<api::ProbeIdle>().body == "true");
+    auto previous = results.size();
+    auto cancelled = results.back().serial + 1;
+    start<api::Invoke>(invoke("wait"));
+    start<api::Cancel>(std::to_string(cancelled));
+    while(results.size() < previous + 2) assert(uv_run(&loop, UV_RUN_ONCE));
+    for(auto i = previous; i < results.size(); ++i) {
+      if(results[i].serial == cancelled) assert(!results[i].accepted && results[i].body == "cancelled_check_effect");
+      else assert(results[i].accepted && results[i].serial == cancelled + 1);
+    }
+    assert(call<api::ProbeIdle>().body == "true");
+    if(measure) {
+      for(auto bytes : {1024u, 65536u})
+        for(auto width : {1u, 16u}) benchmark(bytes, width);
+    }
+    call<api::Drain>();
+    call<api::Invoke>(invoke("late"), false);
+    assert(process.stop(step.generation).action == service::Action::terminate);
+    call<api::Shutdown>();
+    port.close();
+    uv_run(&loop, UV_RUN_DEFAULT);
+    assert(exited);
+    assert(!uv_loop_close(&loop));
+    namespace host = pal::native_v1::bootstrap::sidecar_host;
+    if(sandbox) return;
+    host::OwnerLoop owner;
+    assert(!uv_loop_init(&owner.loop));
+    {
+      auto port = lease::access::make_ro(std::as_const(owner));
+      host::Declaration plugin{"fixture", host::Json::parse(contract), {python, {"-B", script}, {"PYTHONPATH=" + path}}, policy, {}};
+      plugin.policy.idle_timeout_seconds = 1;
+      host::Session session(port, plugin);
+      int opened = 0;
+      for(unsigned i = 0; i < 8; ++i)
+        session.activate([&](int rc) {
+          assert(!rc);
+          ++opened;
+        });
+      while(opened < 8) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+      auto first = session.attachment();
+      assert(session.active() && first == 1);
+      bool notified = false;
+      session.request<api::Invoke>(invoke("quick"), 1000, [&](Response response) {
+        assert(std::get<api::Receipt>(response).accepted);
+        notified = true;
+      });
+      while(!notified) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+      session.hold();
+      session.probe([](int rc) { assert(rc == UV_EBUSY); });
+      session.release();
+      assert(session.reserve("pending"));
+      session.probe([](int rc) { assert(rc == UV_EBUSY); });
+      session.settle("pending");
+      auto end = owner.now() + 1050;
+      while(owner.now() < end) {
+        uv_sleep(10);
+        uv_update_time(&owner.loop);
+      }
+      session.tick();
+      while(!session.dormant()) assert(uv_run(&owner.loop, UV_RUN_ONCE) || session.dormant());
+      session.activate([&](int rc) {
+        assert(!rc);
+        ++opened;
+      });
+      while(opened < 9) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+      assert(session.active() && session.attachment() != first);
+      session.retire([&](int rc) {
+        assert(!rc);
+        --opened;
+      });
+      while(opened > 8) assert(uv_run(&owner.loop, UV_RUN_ONCE) || opened == 8);
+      plugin.contract["tools"][0]["description"] = "stale";
+      host::Session stale(port, plugin);
+      stale.activate([&](int rc) {
+        assert(rc == UV_EPROTO);
+        --opened;
+      });
+      uv_run(&owner.loop, UV_RUN_DEFAULT);
+      assert(stale.dormant() && opened == 7);
+    }
+    uv_run(&owner.loop, UV_RUN_DEFAULT);
+    assert(!uv_loop_close(&owner.loop));
+  }
+};
+void reject_bad_correlation(bool stale) {
+  uv_loop_t loop{};
+  assert(!uv_loop_init(&loop));
+  auto pair = std::get<Pair>(open_pair());
+  Channel port;
+  assert(!port.bind(&loop, std::move(pair.host), 7));
+  unsigned failed = 0;
+  auto done = [&](Reply result) {
+    auto trouble = std::get<Trouble>(result);
+    assert(trouble.submitted && trouble.system == UV_EPROTO);
+    ++failed;
+  };
+  assert(!port.request<api::Invoke>("one", 3000, done));
+  assert(!port.request<api::Invoke>("two", 3000, done));
+  for(int i = 0; i < 2; ++i) {
+    assert(uv_run(&loop, UV_RUN_ONCE));
+    Bytes frame(rpc::header_size);
+    assert(::recv(*pair.child, frame.data(), frame.size(), MSG_WAITALL) == ssize_t(frame.size()));
+    auto length = wire::detail::little_endian_io<std::uint32_t>::load(frame.data() + 20);
+    frame.resize(frame.size() + length);
+    assert(::recv(*pair.child, frame.data() + rpc::header_size, length, MSG_WAITALL) == length);
+    auto decoded = api::decode(wire::view(frame));
+    assert(decoded && decoded.value.serial == std::uint64_t(i + 1));
+  }
+  Bytes bad;
+  assert(api::respond(bad, api::Invoke::id, {stale ? 6u : 7u, stale ? 1u : 99u, true, "bad"}) == wire::errc::ok);
+  assert(::write(*pair.child, bad.data(), bad.size()) == ssize_t(bad.size()));
+  uv_run(&loop, UV_RUN_DEFAULT);
+  assert(failed == 2);
+  assert(port.request<api::Invoke>("", 1000, done) == UV_ENOTCONN);
+  port.close();
+  uv_run(&loop, UV_RUN_DEFAULT);
+  assert(!uv_loop_close(&loop));
+}
+void pressure() {
+  uv_loop_t loop{};
+  assert(!uv_loop_init(&loop));
+  auto pair = std::get<Pair>(open_pair());
+  Channel port;
+  assert(!port.bind(&loop, std::move(pair.host), 1));
+  int calls = 0;
+  auto done = [&](Reply reply) {
+    auto error = std::get<Trouble>(reply);
+    assert(!error.submitted && error.system == UV_ECANCELED);
+    ++calls;
+  };
+  for(int i = 0; i < 28; ++i) assert(!port.request<api::Invoke>("", 1000, done));
+  assert(port.request<api::Invoke>("", 1000, done) == UV_EBUSY);
+  for(int i = 0; i < 4; ++i) assert(!port.request<api::Cancel>("1", 1000, done));
+  assert(port.request<api::Cancel>("1", 1000, done) == UV_EBUSY);
+  port.close();
+  assert(calls == 32);
+  uv_run(&loop, UV_RUN_DEFAULT);
+  assert(!uv_loop_close(&loop));
+}
+int main(int argc, char** argv) {
+  assert(argc == 4 || argc == 5);
+  assert(std::get<launch::Failure>(launch::configure({{"residency", "on_demand"}}, true)) == launch::Failure::continuous_service);
+  assert(std::get<launch::Failure>(launch::configure({{"idle_timeout_seconds", -1}}, false)) == launch::Failure::invalid_policy);
+  assert(std::get<launch::Failure>(launch::configure({{"sandbox", "auto"}}, false)) == launch::Failure::invalid_policy);
+  auto digest = "pal/demo@sha256:" + std::string(64, 'a');
+  auto mac = std::get<launch::Policy>(launch::configure({{"sandbox", "platform"}, {"docker_image", digest}}, false, true));
+  assert(mac.docker_image == digest);
+  assert(std::holds_alternative<launch::Failure>(launch::configure({{"sandbox", "platform"}}, false, true)));
+  assert(std::holds_alternative<launch::Failure>(launch::configure({{"sandbox", "off"}, {"docker_image", digest}}, false, true)));
+  assert(std::holds_alternative<launch::Failure>(launch::configure({{"sandbox", "platform"}, {"docker_image", "pal:latest"}}, false, true)));
+  assert(std::holds_alternative<launch::Failure>(launch::configure({{"sandbox", "platform"}, {"docker_image", digest}}, false, false)));
+  launch::Grants grants;
+  grants.interpreter = std::filesystem::absolute(argv[1]).string();
+  grants.relay = std::filesystem::canonical(argv[3]).string();
+  grants.mounts = {{grants.relay, "/pal/plugin"}};
+  auto host = std::get<child::Launch>(launch::docker({"/pal/plugin/sidecar", {}, {}, 8, true, 9}, mac, grants));
+  assert(host.image == grants.interpreter && host.private_fd == 8 && host.peer_fd == 9 && host.environment.empty());
+  auto spec = nlohmann::json::parse(host.arguments.back(), nullptr, false);
+  assert(spec["image"] == digest && spec["network"] == false && spec["command"][0] == "/pal/plugin/sidecar");
+  pressure();
+  reject_bad_correlation(true);
+  reject_bad_correlation(false);
+  bool benchmark = argc == 5 && std::string_view(argv[4]) == "--benchmark";
+  Fixture{}.run(argv[1], argv[2], argv[3], argc == 5 && !benchmark, benchmark);
+}

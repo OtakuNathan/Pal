@@ -1,5 +1,6 @@
 #include "../execution/tool_activity.hpp"
 #include "dialogue.hpp"
+#include "passive_prompt.hpp"
 #include "semantic_compact.hpp"
 #include "opaque_compact.hpp"
 #include "../execution/owner_cell.hpp"
@@ -2764,19 +2765,13 @@ public:
     turn.finalization_only |= finalization;
     if(!re_measure && turn.round == 0) {
       if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
-      auto observed = passive_modules_->checklist_facts();
+      auto observed = PassivePrompt::observe(*passive_modules_);
       if(auto* failed = std::get_if<PassiveModuleFault>(&observed)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*failed)));
-      auto checklist = std::get<std::optional<ChecklistFacts>>(std::move(observed));
       auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
         load_personal_if_ready();
         if(turn.input.epoch.cold() && personal_) personal_semantics::add_author(turn.input.contributions, *personal_);
         pr::EpochInput input{turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders};
-        if(checklist) {
-          auto evidence = state.records->ordinary_checklist_evidence();
-          if(auto* error = std::get_if<h::TableOutcome>(&evidence)) return pr::EpochFailure{pr::EpochCode::history, *error};
-          input.settled = std::get<std::vector<h::TableSelectionPin>>(std::move(evidence));
-          input.checklist.emplace(h::prompt_context::Checklist{checklist->active, std::move(checklist->remaining)});
-        }
+        if(auto error = std::get<PassivePrompt>(std::move(observed)).contribute(*state.records, input)) return *error;
         auto value = pr::prepare_epoch(*state.records, *state.cut, std::move(input), false);
         if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
           if(auto error = pr::validate_epoch(*state.records, *state.cut, accepted->observed, accepted->turn, accepted->active)) {

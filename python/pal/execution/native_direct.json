@@ -1,0 +1,280 @@
+[
+  {
+    "alias": "read_file",
+    "canonical": "op_file_read",
+    "description": "Purpose: Read selected lines or multiple ranges from one UTF-8 file on target (default 0, local). Remote IDs and names use the run_shell resolver and require a compatible worker. When an unchanged marker is returned, reuse the earlier result.\nUse when: Reading local source, configuration, immutable output snapshots, or an artifact's supplied text_file.file_path. Use ranges for multiple blocks of the same file (for example scattered definitions found by rg) instead of several single-range calls; each block renders with its own header and truncation note. Search locates relevant code; before using edit_file, use read_file to deliver the affected ranges. Reuse valid delivered reads. Shell output and reads of output snapshots do not authorize edits to the original file.\nDo not use when: Binary files, images, or raw PDFs/audio. Use their extracted text_file path when supplied. Reading several different files at once (read_file reads one file per call; batch ranges apply within one file). offset and limit here count lines, not characters. Do not re-read an unchanged covered block after read_file returns an unchanged marker; use the earlier result unless the file changed or another range is needed.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `edit_file` (direct) — The affected source-file lines were delivered by read_file and a focused exact replacement is required; an output snapshot is not the source file.\n- `write_file` (direct) — A new text file is needed, or a fully-read existing file must be replaced completely.",
+    "input_schema": {
+      "$defs": {
+        "FileReadRangeItem": {
+          "additionalProperties": false,
+          "properties": {
+            "offset": {
+              "default": 1,
+              "description": "1-based line number to start this block from. Defaults to 1.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "limit": {
+              "default": 2000,
+              "description": "Maximum number of lines to return for this block. Defaults to 2000.",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "default": 0,
+          "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+        },
+        "file_path": {
+          "description": "Path to the file to read.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "1-based line number to start reading from. Defaults to 1. Ignored when ranges is set.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "limit": {
+          "description": "Maximum number of lines to return. Defaults to 2000. Ignored when ranges is set.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ranges": {
+          "description": "Multiple line blocks of the same file to deliver in one call, like sed -n a,bp;c,dp. Each block renders independently with its own header and truncation marker. Prefer this over repeated single-range calls; covered blocks are marked unchanged instead of being re-delivered.",
+          "items": {
+            "$ref": "#/$defs/FileReadRangeItem"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "file_path"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "alias": "edit_file",
+    "canonical": "op_file_edit",
+    "description": "Purpose: Apply valid exact replacements to one target UTF-8 file and report any failed items.\nUse when: Making a focused change to an existing text file whose affected lines were delivered by read_file and remain in the current logical context. Supply edits=[{old_string, new_string, replace_all?}]. All items match the original read snapshot; Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Every affected range must have been delivered and remain valid; reading the entire file is not required. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.\nDo not use when: Creating a file or replacing its complete contents (use write_file).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+    "input_schema": {
+      "$defs": {
+        "FileEditItem": {
+          "additionalProperties": false,
+          "properties": {
+            "old_string": {
+              "description": "Exact text in the original read snapshot.",
+              "type": "string"
+            },
+            "new_string": {
+              "description": "Replacement text; must differ from old_string. Empty deletes the match.",
+              "type": "string"
+            },
+            "replace_all": {
+              "default": false,
+              "description": "Replace every occurrence of this item's old_string.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "old_string",
+            "new_string"
+          ],
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "default": 0,
+          "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+        },
+        "file_path": {
+          "description": "UTF-8 file to edit on the selected target.",
+          "type": "string"
+        },
+        "edits": {
+          "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+          "items": {
+            "$ref": "#/$defs/FileEditItem"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "file_path",
+        "edits"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "alias": "write_file",
+    "canonical": "op_file_write",
+    "description": "Purpose: Write complete UTF-8 text content to a file on the selected target, creating it or replacing all of its contents.\nUse when: Creating a text file, or intentionally replacing an existing file's complete contents after its complete current version has been read. Missing parent directories are created. target=0 is local; remote names and IDs use the same resolver as run_shell. Paths belong to that target.\nDo not use when: Focused changes to an existing file (use edit_file). Do not overwrite an existing file from a partial, retired, or stale read snapshot.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
+    "input_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "default": 0,
+          "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+        },
+        "file_path": {
+          "description": "Path to create or overwrite.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Complete UTF-8 text content for the file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "alias": "run_shell",
+    "canonical": "op_exec_shell",
+    "description": "Purpose: Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.\nUse when: When the task already requires remote execution and the user has not specified a connection method, prefer run_shell(target=...) for configured targets. Use list_targets, when available, if the target mapping is unknown. The task determines the execution location; configured remotes do not change the local default. Honor an explicit request for SSH. If a newly reachable SSH host is not a configured remote target, offer to enroll it after obtaining the user's consent; use search_skills/inject_skill for pal.remote.setup. SSH success alone is neither remote enrollment nor permission to install a worker or edit target configuration. Execute commands, builds or tests. Prefer rg for repository text search and rg --files for file enumeration; use alternatives only when rg is unavailable or unsuitable. Search saved output snapshots with rg. Output snapshot paths are local to the Pal host, including copies of remote output; inspect them locally (target=0 where available). Read the saved file rather than rerunning its producer. Run tests and builds directly to preserve full output. wait_ms controls response waiting (default five minutes, one second for a PTY), not process lifetime; timeout_ms sets an optional hard deadline. Use tty=true for interactive terminal input. A session_id identifies retained execution; use status to distinguish running from terminal output. For finite literal input use stdin with tty=false, for example cmd='python -', stdin=\"print('hello')\\n\". stdin is UTF-8 text followed by EOF, without adding a newline; omit it or use null for no supplied input.  Returning control while waiting does not complete the task. Continue independent work or yield until a relevant event. Completion is delivered separately while the session is watched. This shell is still running in the background. You may continue calling tools. Avoid changing its input files or writing to the same output locations with other operations: results may become inconsistent. If relevant inputs change, the result may need to be verified again. Command success requires status=exited and returncode=0. POSIX commands run through a shell with the command text in its arguments. pkill -f and similar full-command-line matches may also terminate that outer shell. For tracked tasks prefer terminate_shell_session with the returned session_id. kind=complete means a shell result was returned, not that the command succeeded. effect=applied means execution or control took effect; it does not confirm task success. Check status, returncode, signal and error before deciding what happened. Read stdout and stderr before changing or repeating the command: a non-zero exit is the command's reported result, not necessarily a mistake. rg/grep exit 1 means no matches, diff exit 1 means differences, and test runners can report failing tests. Earlier command steps may already have changed state; do not repeat them automatically. Use sudo=true and tty=false for one privileged command, with cmd containing the command itself without a sudo prefix. Each privileged request requires approval from the originating authenticated user and must be allowed by the target. Approval does not guarantee execution success. Ordinary execution never automatically retries with privilege. Inspect the returned status and list_targets for availability.\nDo not use when: A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task. For Pal self-maintenance follow pal.self.maintenance and the active runtime policy. Do not pipe long-running tests/builds through head, tail or grep to shorten output; result budgeting handles it. Do not rerun a command that returned a live session or repeatedly poll it just to wait for completion. read_file, edit_file and write_file accept the same target IDs and exact aliases. Use the target shell only when the worker lacks the corresponding file capability.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+    "input_schema": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stdin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "stdin"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tty": {
+                "const": false
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "cmd": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "stdin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc."
+        },
+        "cwd": {
+          "default": "",
+          "description": "Working directory on the execution target; ~ expands to that account’s home.",
+          "type": "string"
+        },
+        "tty": {
+          "default": false,
+          "type": "boolean"
+        },
+        "wait_ms": {
+          "anyOf": [
+            {
+              "maximum": 300000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "timeout_ms": {
+          "anyOf": [
+            {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "default": 0,
+          "description": "0 selects the local host. Remote targets accept a configured integer ID or an exact name/shortcut, resolved by the remote plugin. Numeric strings are aliases, not integer IDs. Paths belong to the selected target."
+        },
+        "sudo": {
+          "default": false,
+          "description": "Request one privileged command with human approval; requires tty=false. Put the command itself in cmd, without a sudo prefix. Approval does not guarantee execution success.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cmd"
+      ],
+      "type": "object"
+    }
+  }
+]

@@ -407,7 +407,10 @@ def test_catalogue_compact_preparation_matches_portable(native_module, tmp_path,
     mount = host.prepare_endpoint_plan
     monkeypatch.setattr(host, "prepare_endpoint_plan", lambda config: mount(
         replace(config, base_url=f"http://127.0.0.1:{server.server_port}/v1")))
-    source = endpoint("a", model="gpt-6.2-sol", transport="http", **({"context_window": 8192} if force_pending_count else {}))
+    source = endpoint("a", model="gpt-6.2-sol", transport="http",
+                      capabilities_blob={"prompt_cache": {"enabled": False}, "compaction_strategy": "openai_responses",
+                                         "strategy_options": {"count_input": True}},
+                      **({"context_window": 8192} if force_pending_count else {}))
     settings = NativeRuntimeSettingsRepository(host, prepare_database(tmp_path / "settings.sqlite"))
     settings.set_active_llm_endpoint_id("a")
     invoker = ShapeEndpointInvoker(

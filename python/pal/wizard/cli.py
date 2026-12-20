@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from pal.foundation.log_paths import pal_log_root
+from pal.plugins.layout import installed_root
 from pal.foundation.service_logging import service_log_environment, service_log_plan
 from pal.wizard.dependencies import WizardDependencyCheck, collect_dependency_checks
 from pal.wizard.prompts import ask, ask_yes_no, run_interactive_wizard
@@ -504,7 +505,7 @@ def run_setup_wizard(*, runtime_root: Path | None = None) -> int:
     # ------------------------------------------------------------------
     # Provision
     # ------------------------------------------------------------------
-    service.initialize_new_resident(runtime_root, tools=collected.resident_tools)
+    new_roster = service.initialize_new_resident(runtime_root, tools=collected.resident_tools, endpoints=collected.endpoints)
     registration = service.provision_runtime(
         display_name=collected.identity.display_name,
         runtime_root=runtime_root,
@@ -522,7 +523,10 @@ def run_setup_wizard(*, runtime_root: Path | None = None) -> int:
     from pal.bunshin.cutover import cutover_bunshin_runtime
     from pal.bunshin.schema import BUNSHIN_SCHEMA_VERSION
 
-    bunshin_cutover = cutover_bunshin_runtime(runtime_root)
+    if new_roster:
+        from pal.plugins.private_state import split
+        split(runtime_root)
+    bunshin_cutover = cutover_bunshin_runtime(installed_root(runtime_root, "bunshin"))
 
     print(f"\n  Database configured at {db_path}")
     if bunshin_cutover.status == "archived_and_initialized":
@@ -583,7 +587,8 @@ def _run_setup_upgrade_offline(*, runtime_root: Path, embedding_remote_only: boo
     from pal.wizard.endpoint_migration import migrate_runtime_endpoint_ids
     from pal.web_fetch.schema import migrate_web_fetch_schema
 
-    require_bunshin_runtime_stopped(resolved_root)
+    task_root = installed_root(resolved_root, "bunshin")
+    require_bunshin_runtime_stopped(task_root)
     from pal.llm.schema import LLMEndpointSchemaError
     try:
         llm_result = migrate_runtime_endpoint_ids(resolved_root, already_locked=True, keep=keep)
@@ -594,7 +599,7 @@ def _run_setup_upgrade_offline(*, runtime_root: Path, embedding_remote_only: boo
         print(f"  Preview the endpoint cutover with pal llm migrate-ids --dry-run --runtime-root {resolved_root}")
         return 2
     web_fetch_result = migrate_web_fetch_schema(db_path)
-    result = cutover_bunshin_runtime(resolved_root)
+    result = cutover_bunshin_runtime(task_root)
     from pal.bunshin.managed_workspace import migrate_proactive_data
     migrate_proactive_data(resolved_root)
     from pal.memory.embedding_migration import upgrade_legacy_embeddings

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from pal.plugins.layout import installed_root
 from pal.bunshin.catalog import BunshinCatalogService
 from pal.bunshin.ipc import BunshinManagerClient
 from pal.cli_config import add_config_options, configuration_target, emit_error, emit_result, read_object, require_runtime, request_owner
@@ -46,11 +47,12 @@ async def run_bunshin_config_cli_async(args: argparse.Namespace) -> int:
                 params['changes'] = model.model_dump(exclude_unset=True)['changes']
                 if kind == "profile" and "preferred_endpoint_name" in params['changes']:
                     params['changes']['preferred_endpoint_id'] = params['changes'].pop('preferred_endpoint_name')
+        state = installed_root(root, "bunshin")
         with configuration_target(root) as target:
             if target == "live":
-                result = await request_owner(BunshinManagerClient(root, request_timeout_seconds=args.timeout_seconds), method, params)
+                result = await request_owner(BunshinManagerClient(state, request_timeout_seconds=args.timeout_seconds), method, params)
             else:
-                service = BunshinCatalogService(root)
+                service = BunshinCatalogService(state)
                 operations = {
                     "catalog_snapshot": service.snapshot,
                     "catalog_refresh": service.refresh,

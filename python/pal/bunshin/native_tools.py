@@ -26,7 +26,7 @@ from pal.bunshin.contract_submission import CONTRACT_SUBMIT_CAPABILITY, contract
 from pal.bunshin.ipc import ROLE_GATEWAY_TOKEN_ENV
 from pal.bunshin.review_findings import is_review_finding_capability, review_finding_tool_result
 from pal.bunshin.review_submission import REVIEW_SUBMIT_CAPABILITY, review_submit_tool_result
-from pal.bunshin.scoped_execution import _WORKSPACE_TOOL_SPECS, _scoped_workspace_tool_spec
+from pal.bunshin.scoped_execution import _WORKFLOW_EFFECTS, _WORKSPACE_TOOL_SPECS, _scoped_workspace_tool_spec
 from pal.bunshin.swe_verification import is_swe_verification_capability, swe_verification_tool_result
 from pal.bunshin.work_items import UPDATE_CHECKLIST_CAPABILITY, update_checklist_tool_result
 from pal.bunshin.workspace_tools import _workspace_tool_result
@@ -218,11 +218,19 @@ def register_native_tools(
             input_schema=input_model.model_json_schema(mode="validation", union_format="primitive_type_array"),
             mode="direct",
             domain="workflow",
+            namespace="operation", family="workflow", module_id="workflow_scoped",
             summary=purpose,
             provider_id=PROVIDER_ID,
         )
+        effect = _WORKFLOW_EFFECTS[canonical].value
+        mutating = effect in {"local_write", "external_write", "control"}
         search_records[alias] = {
             "domain": "workflow",
+            "use_when": guidance.get("use_when") or purpose,
+            "do_not_use_when": guidance.get("do_not_use_when") or "Only within this role's assigned task.",
+            "execution": {"effect_kind": effect, "retry_policy": spec.get("retry_policy")
+                          or ("reconcile_first" if mutating else "automatic")},
+            "examples": spec.get("examples") or (),
             "purpose": purpose,
             "search_objects": search_objects,
             "search_terms": search_terms,

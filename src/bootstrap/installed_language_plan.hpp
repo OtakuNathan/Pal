@@ -1,5 +1,6 @@
 #pragma once
 #include "physical_language_image.hpp"
+#include "../checklist/installed.hpp"
 #include "runtime_root_lease.hpp"
 #include "installed_review_registry.hpp"
 #include "installed_owner_roster.hpp"
@@ -30,8 +31,7 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
   auto desired = std::get<p::Snapshot>(std::move(preferences));
   // The actual first-party owner uses its first-party preference;
   // a retained third-party bundle cannot override that desired state.
-  const bool explicitly_enabled_checklist =
-      std::ranges::any_of(desired.preferences, [](auto const& entry) { return entry.id == "checklist" && entry.enabled == true; });
+  const bool require_passive = checklist::requested(desired);
   const bool explicitly_enabled_cache =
       std::ranges::any_of(desired.preferences, [](auto const& entry) { return entry.id == "cache_reminder" && entry.enabled == true; });
   auto plugins = p::observe_roster(root, std::move(desired));
@@ -46,17 +46,8 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
       channel_ports.push_back(
           {std::move(declaration.id), std::move(declaration.version), std::move(declaration.native_module), std::move(declaration.channel_types)});
   auto roster = std::get<p::Roster>(std::move(plugins));
-  bool checklist = false;
-  for(auto const& row : roster.rows) {
-    auto const& declaration = row.manifest;
-    if(!row.enabled || row.removal_pending || (declaration.id != "checklist" && declaration.module != "checklist")) continue;
-    if(declaration.source != p::Source::first_party || declaration.id != "checklist" || declaration.module != "checklist" || declaration.version != "1.0.0" ||
-       !declaration.requires_plugins.empty() || !declaration.requires_ports.empty() || !declaration.channel_types.empty() || declaration.native_memory ||
-       checklist)
-      return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
-    checklist = true;
-  }
-  if(explicitly_enabled_checklist && !checklist) return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
+  auto passive = checklist::installed(roster, require_passive);
+  if(!passive) return InstalledLanguageFailure{InstalledLanguageStage::passive_declaration};
   auto cache = CacheControlMount::absent;
   constexpr std::array<std::string_view, 3> required_ports{"core:control", "llm:llm", "llm:settings"};
   for(auto const& row : roster.rows) {
@@ -98,6 +89,6 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     auto* fault = std::get_if<memory::l3_inventory::Fault>(&committed);
     return InstalledLanguageFailure{InstalledLanguageStage::memory_binding, fault ? static_cast<int>(fault->stage) : -1, fault ? fault->system : 0};
   }
-  return InstalledLanguageReady{std::move(result), {{declared_passive_roster(checklist)}, cache, std::move(roster)}, std::move(tool_ports)};
+  return InstalledLanguageReady{std::move(result), {{declared_passive_roster(*passive)}, cache, std::move(roster)}, std::move(tool_ports)};
 }
 }

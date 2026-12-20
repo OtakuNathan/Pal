@@ -21,7 +21,7 @@ PAL_TOOL_FACET_API = 2
 
 def register_service_native_tools(
     register: FacetRegister, runtime_root: Path,
-    set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False,
+    set_approval_policy: Callable[[FacetApprovalPolicy], None], *, enabling: bool = False, send=None,
 ) -> FacetToolSession:
     check_service_root(runtime_root, "emotion", enabling=enabling)
     current: ContextVar[Mapping[str, RendererPublication]] = ContextVar("emotion_renderers")
@@ -51,8 +51,8 @@ def register_service_native_tools(
         return FacetDeliveryHandle(commit=lambda: True, abort=lambda: None)
 
     session = mount_native_tool_provider(
-        register, broadcast_provider(broadcast), module_id="emotion",
+        register, broadcast_provider(send or broadcast), module_id="emotion",
         lifecycle_scope=MODULE_TIER_DETACHABLE, detachable=True, actions=EMOTION_ALIASES,
         custody={"show_emotion": custody},
     )
-    return replace(session, observer=FacetObserver(TOPIC, bind))
+    return session if send else replace(session, observer=FacetObserver(TOPIC, bind))

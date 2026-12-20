@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 from typing import Any, Iterable, Mapping
@@ -10,7 +11,13 @@ from typing import Any, Iterable, Mapping
 
 class BackgroundInbox:
     def __init__(self, runtime_root: Path):
-        self.path = runtime_root / "data" / "background-inbox.sqlite3"
+        port = runtime_root / "sidecars/.inbox"
+        private = os.environ.get("PAL_BACKGROUND_INBOX")
+        if private:
+            port = Path(private)
+        elif not port.exists():
+            port = runtime_root / "data"
+        self.path = port / "background-inbox.sqlite3"
 
     def _connect(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)

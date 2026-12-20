@@ -1,0 +1,1522 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "skill",
+  "tools": [
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "operation",
+      "family": "skill",
+      "tags": [
+        "skill",
+        "candidate",
+        "candidates",
+        "manual",
+        "persist",
+        "save"
+      ],
+      "summary": "Commit a sanitized skill candidate to the searchable manual library.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "commit_skill_candidate",
+      "canonical": "op_skill_commit",
+      "description": "Purpose: Commit a sanitized skill candidate to the searchable manual library.\nUse when: After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.\nDo not use when: Committing unreviewed candidates. Writing a durable fact (use remember_memory).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {
+            "description": "Opaque pending candidate id returned by prepare_skill_candidate. Copy that exact value; no candidate object is needed. Supply a valid candidate_id or inline candidate. A known ID takes precedence; an unknown ID falls back to inline candidate.",
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "candidate": {
+            "additionalProperties": true,
+            "description": "Inline candidate object. Use only when no candidate_id is available.",
+            "title": "Candidate",
+            "type": "object"
+          },
+          "replace": {
+            "default": false,
+            "description": "Exact-ID replacement requires true; replaces the existing version. Prefer update_skill for edits.",
+            "title": "Replace",
+            "type": "boolean"
+          }
+        },
+        "title": "SkillCapabilitiesSkillIntrospectionProviderCommitInput",
+        "type": "object"
+      },
+      "use_when": "After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.",
+      "do_not_use_when": "Committing unreviewed candidates. Writing a durable fact (use remember_memory).",
+      "search_contract": {
+        "use_when": "After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.",
+        "do_not_use_when": "Committing unreviewed candidates. Writing a durable fact (use remember_memory).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "candidate_id": {
+              "description": "Opaque pending candidate id returned by prepare_skill_candidate. Copy that exact value; no candidate object is needed. Supply a valid candidate_id or inline candidate. A known ID takes precedence; an unknown ID falls back to inline candidate.",
+              "type": "string"
+            },
+            "candidate": {
+              "additionalProperties": true,
+              "description": "Inline candidate object. Use only when no candidate_id is available.",
+              "type": "object"
+            },
+            "replace": {
+              "default": false,
+              "description": "Exact-ID replacement requires true; replaces the existing version. Prefer update_skill for edits.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "operation",
+      "family": "skill",
+      "tags": [
+        "skill",
+        "skills",
+        "load",
+        "manual",
+        "manuals"
+      ],
+      "summary": "Inject a skill's manual text into the current context as a reference observation.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "prompt_context",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "inject_skill",
+      "canonical": "op_skill_inject",
+      "description": "Purpose: Inject a skill's manual text into the current context as a reference observation.\nUse when: A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.\nDo not use when: Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Skill name returned by search_skills.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SkillCapabilitiesSkillIntrospectionProviderInjectInput",
+        "type": "object"
+      },
+      "use_when": "A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.",
+      "do_not_use_when": "Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.",
+      "search_contract": {
+        "use_when": "A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.",
+        "do_not_use_when": "Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Skill name returned by search_skills.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "never",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "skill_id": {
+            "title": "Skill Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "use_when": {
+            "title": "Use When",
+            "type": "string"
+          },
+          "avoid_when": {
+            "title": "Avoid When",
+            "type": "string"
+          },
+          "applicability_star": {
+            "additionalProperties": true,
+            "title": "Applicability Star",
+            "type": "object"
+          },
+          "manual_text": {
+            "title": "Manual Text",
+            "type": "string"
+          },
+          "capability_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capability Refs",
+            "type": "array"
+          }
+        },
+        "title": "SkillCapabilitiesSkillIntrospectionProviderInjectOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "introspection",
+      "family": "",
+      "tags": [
+        "skill",
+        "state",
+        "states",
+        "candidate",
+        "candidates",
+        "assimilation",
+        "count",
+        "counts",
+        "get",
+        "health",
+        "pending",
+        "recover",
+        "show",
+        "status",
+        "recover a pending skill candidate after an uncertain preparation"
+      ],
+      "summary": "Inspect skill library counts and bounded pending assimilation candidate summaries.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "inspect_skill_state",
+      "canonical": "intro_module_skill_show",
+      "description": "Purpose: Inspect skill library counts and bounded pending assimilation candidate summaries.\nUse when: Diagnosing skill system health, or recovering a candidate_id after an uncertain prepare_skill_candidate result. If no applicable skill is present, use search_skills to discover active references.\nDo not use when: Searching for a specific skill (use search_skills). Checking memory state (use inspect_memory_state).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "EmptyToolInput",
+        "type": "object"
+      },
+      "use_when": "Diagnosing skill system health, or recovering a candidate_id after an uncertain prepare_skill_candidate result. If no applicable skill is present, use search_skills to discover active references.",
+      "do_not_use_when": "Searching for a specific skill (use search_skills). Checking memory state (use inspect_memory_state).",
+      "search_contract": {
+        "use_when": "Diagnosing skill system health, or recovering a candidate_id after an uncertain prepare_skill_candidate result. If no applicable skill is present, use search_skills to discover active references.",
+        "do_not_use_when": "Searching for a specific skill (use search_skills). Checking memory state (use inspect_memory_state).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "operation",
+      "family": "skill",
+      "tags": [
+        "skill",
+        "candidate",
+        "candidates",
+        "assimilate",
+        "create",
+        "import",
+        "manual",
+        "playbook",
+        "procedure"
+      ],
+      "summary": "Create a sanitized skill candidate from plain text or SKILL.md content without committing.",
+      "examples": [],
+      "next_tool_hints": [
+        {
+          "name": "commit_skill_candidate",
+          "signature": "call_tool(name=\"commit_skill_candidate\", args={candidate?: object, candidate_id?: string, replace?: boolean})",
+          "use_when": "The prepared candidate has been reviewed and should be committed."
+        }
+      ],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "prepare_skill_candidate",
+      "canonical": "op_skill_assimilate",
+      "description": "Purpose: Create a sanitized skill candidate from plain text or SKILL.md content without committing.\nUse when: The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.\nDo not use when: Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nPossible next tools:\n- `commit_skill_candidate` (indirect) — The prepared candidate has been reviewed and should be committed.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "source_text": {
+            "description": "Text or SKILL.md content to turn into an optional Pal operation manual candidate.",
+            "title": "Source Text",
+            "type": "string"
+          },
+          "source_format": {
+            "default": "plain_text",
+            "enum": [
+              "plain_text",
+              "skill_md"
+            ],
+            "title": "Source Format",
+            "type": "string"
+          },
+          "intent": {
+            "default": "learn",
+            "enum": [
+              "learn",
+              "summarize",
+              "sanitize"
+            ],
+            "title": "Intent",
+            "type": "string"
+          },
+          "desired_name": {
+            "description": "Optional human-meaningful skill name.",
+            "title": "Desired Name",
+            "type": "string"
+          },
+          "source_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "source_metadata": {
+            "additionalProperties": true,
+            "title": "Source Metadata",
+            "type": "object"
+          }
+        },
+        "required": [
+          "source_text"
+        ],
+        "title": "SkillCapabilitiesSkillIntrospectionProviderAssimilateInput",
+        "type": "object"
+      },
+      "use_when": "The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.",
+      "do_not_use_when": "Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.",
+      "search_contract": {
+        "use_when": "The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.",
+        "do_not_use_when": "Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "source_text": {
+              "description": "Text or SKILL.md content to turn into an optional Pal operation manual candidate.",
+              "type": "string"
+            },
+            "source_format": {
+              "default": "plain_text",
+              "enum": [
+                "plain_text",
+                "skill_md"
+              ],
+              "type": "string"
+            },
+            "intent": {
+              "default": "learn",
+              "enum": [
+                "learn",
+                "summarize",
+                "sanitize"
+              ],
+              "type": "string"
+            },
+            "desired_name": {
+              "description": "Optional human-meaningful skill name.",
+              "type": "string"
+            },
+            "source_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "source_metadata": {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          },
+          "required": [
+            "source_text"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      },
+      "isolated_transform": {
+        "output_tokens": 1600,
+        "temperature": 0.1
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "operation",
+      "family": "skill",
+      "tags": [
+        "skill",
+        "skills",
+        "get",
+        "inspect",
+        "manual",
+        "manuals",
+        "show"
+      ],
+      "summary": "Read one skill's metadata and optionally its full manual text.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "read_skill",
+      "canonical": "op_skill_read",
+      "description": "Purpose: Read one skill's metadata and optionally its full manual text.\nUse when: Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.\nDo not use when: The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Skill name returned by search_skills.",
+            "title": "Name",
+            "type": "string"
+          },
+          "include_manual": {
+            "default": false,
+            "title": "Include Manual",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SkillCapabilitiesSkillIntrospectionProviderReadInput",
+        "type": "object"
+      },
+      "use_when": "Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.",
+      "do_not_use_when": "The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
+      "search_contract": {
+        "use_when": "Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.",
+        "do_not_use_when": "The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Skill name returned by search_skills.",
+              "type": "string"
+            },
+            "include_manual": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "introspection",
+      "family": "skill",
+      "tags": [
+        "skill",
+        "skills",
+        "find",
+        "lookup",
+        "manual",
+        "manuals",
+        "playbook",
+        "playbooks",
+        "procedure",
+        "procedures"
+      ],
+      "summary": "Search normalized skills by scenario or name. Returns metadata only — does not inject manuals into context.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_read",
+      "retry_policy": "automatic",
+      "alias": "search_skills",
+      "canonical": "op_skill_search",
+      "description": "Purpose: Search normalized skills by scenario or name. Returns metadata only — does not inject manuals into context.\nUse when: Looking for a reusable procedure or domain manual that may help the current task. Checking if a skill exists before creating one. An empty result means no matching skill was found; broaden the query before concluding none exists.\nDo not use when: Recalling durable facts (use recall_memory). You already know the skill name and want its manual (use read_skill or inject_skill).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "description": "Current scenario, user request, or explicit skill name to match.",
+            "title": "Query",
+            "type": "string"
+          },
+          "status": {
+            "default": "active",
+            "title": "Status",
+            "type": "string"
+          },
+          "top_k": {
+            "default": 5,
+            "minimum": 1,
+            "title": "Top K",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SkillCapabilitiesSkillIntrospectionProviderSearchInput",
+        "type": "object"
+      },
+      "use_when": "Looking for a reusable procedure or domain manual that may help the current task. Checking if a skill exists before creating one. An empty result means no matching skill was found; broaden the query before concluding none exists.",
+      "do_not_use_when": "Recalling durable facts (use recall_memory). You already know the skill name and want its manual (use read_skill or inject_skill).",
+      "search_contract": {
+        "use_when": "Looking for a reusable procedure or domain manual that may help the current task. Checking if a skill exists before creating one. An empty result means no matching skill was found; broaden the query before concluding none exists.",
+        "do_not_use_when": "Recalling durable facts (use recall_memory). You already know the skill name and want its manual (use read_skill or inject_skill).",
+        "input_contract": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "description": "Current scenario, user request, or explicit skill name to match.",
+              "type": "string"
+            },
+            "status": {
+              "default": "active",
+              "type": "string"
+            },
+            "top_k": {
+              "default": 5,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_read",
+          "idempotency": "idempotent",
+          "retry_policy": "automatic",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    },
+    {
+      "mode": "indirect",
+      "domain": "skill",
+      "module_id": "skill",
+      "namespace": "operation",
+      "family": "skill",
+      "tags": [
+        "skill",
+        "skills",
+        "deactivate",
+        "disable",
+        "edit",
+        "enable",
+        "manual",
+        "modify",
+        "reactivate",
+        "restore"
+      ],
+      "summary": "Update a normalized skill's content, metadata or availability, including disabling and reactivating it.",
+      "examples": [],
+      "next_tool_hints": [],
+      "requires_approval": false,
+      "consent": "none",
+      "context_purpose": "tool_output",
+      "effect": "local_write",
+      "retry_policy": "reconcile_first",
+      "alias": "update_skill",
+      "canonical": "op_skill_update",
+      "description": "Purpose: Update a normalized skill's content, metadata or availability, including disabling and reactivating it.\nUse when: Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.\nDo not use when: Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+      "input_schema": {
+        "$defs": {
+          "SkillPatch": {
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "title": "Title",
+                "type": "string"
+              },
+              "summary": {
+                "title": "Summary",
+                "type": "string"
+              },
+              "manual_text": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "title": "Manual Text",
+                "type": "string"
+              },
+              "activation_terms": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Activation Terms",
+                "type": "array"
+              },
+              "capability_refs": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Capability Refs",
+                "type": "array"
+              },
+              "enabled": {
+                "description": "Availability requires enabled=true and status=active; set both to reactivate.",
+                "title": "Enabled",
+                "type": "boolean"
+              },
+              "status": {
+                "description": "Availability requires status=active and enabled=true. Omitted patch fields retain their values.",
+                "enum": [
+                  "draft",
+                  "active",
+                  "disabled",
+                  "deprecated",
+                  "needs_review"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "applicability_star": {
+                "$ref": "#/$defs/SkillSTARPatch"
+              },
+              "use_when": {
+                "title": "Use When",
+                "type": "string"
+              },
+              "avoid_when": {
+                "title": "Avoid When",
+                "type": "string"
+              },
+              "sanitization_notes": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Sanitization Notes",
+                "type": "array"
+              }
+            },
+            "title": "SkillPatch",
+            "type": "object"
+          },
+          "SkillSTARPatch": {
+            "additionalProperties": false,
+            "properties": {
+              "situation": {
+                "title": "Situation",
+                "type": "string"
+              },
+              "task": {
+                "title": "Task",
+                "type": "string"
+              },
+              "action": {
+                "title": "Action",
+                "type": "string"
+              },
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "title": "SkillSTARPatch",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "Skill name returned by search_skills.",
+            "title": "Name",
+            "type": "string"
+          },
+          "patch": {
+            "$ref": "#/$defs/SkillPatch",
+            "description": "Only supplied fields change. Disable with status=disabled and enabled=false; reactivate with status=active and enabled=true. Empty strings/lists clear optional content; title and manual_text must remain nonblank."
+          }
+        },
+        "required": [
+          "name",
+          "patch"
+        ],
+        "title": "SkillCapabilitiesSkillIntrospectionProviderUpdateInput",
+        "type": "object"
+      },
+      "use_when": "Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.",
+      "do_not_use_when": "Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).",
+      "search_contract": {
+        "use_when": "Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.",
+        "do_not_use_when": "Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).",
+        "input_contract": {
+          "$defs": {
+            "SkillPatch": {
+              "additionalProperties": false,
+              "properties": {
+                "title": {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "manual_text": {
+                  "minLength": 1,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                "activation_terms": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "capability_refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "enabled": {
+                  "description": "Availability requires enabled=true and status=active; set both to reactivate.",
+                  "type": "boolean"
+                },
+                "status": {
+                  "description": "Availability requires status=active and enabled=true. Omitted patch fields retain their values.",
+                  "enum": [
+                    "draft",
+                    "active",
+                    "disabled",
+                    "deprecated",
+                    "needs_review"
+                  ],
+                  "type": "string"
+                },
+                "applicability_star": {
+                  "$ref": "#/$defs/SkillSTARPatch"
+                },
+                "use_when": {
+                  "type": "string"
+                },
+                "avoid_when": {
+                  "type": "string"
+                },
+                "sanitization_notes": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            },
+            "SkillSTARPatch": {
+              "additionalProperties": false,
+              "properties": {
+                "situation": {
+                  "type": "string"
+                },
+                "task": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "description": "Skill name returned by search_skills.",
+              "type": "string"
+            },
+            "patch": {
+              "$ref": "#/$defs/SkillPatch",
+              "description": "Only supplied fields change. Disable with status=disabled and enabled=false; reactivate with status=active and enabled=true. Empty strings/lists clear optional content; title and manual_text must remain nonblank."
+            }
+          },
+          "required": [
+            "name",
+            "patch"
+          ],
+          "type": "object"
+        },
+        "execution": {
+          "effect_kind": "local_write",
+          "idempotency": "non_idempotent",
+          "retry_policy": "reconcile_first",
+          "paging": "supported",
+          "lifecycle_access": "shared"
+        },
+        "tags": []
+      },
+      "output_schema": {
+        "additionalProperties": true,
+        "description": "Strict top-level object for capabilities without a narrower output model.\n\nThis model validates the handler's real top-level object and does not\ninvent a compatibility wrapper around provider-defined values.",
+        "title": "StructuredToolOutput",
+        "type": "object"
+      }
+    }
+  ],
+  "provides": [
+    "pal.declared-skills.v1",
+    "skill.inject.v1",
+    "skill.role_view.v1"
+  ],
+  "consumes": [
+    "pal.declared-skills.v1"
+  ],
+  "search_rank": [
+    1,
+    [
+      [
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "its",
+        "of",
+        "on",
+        "one",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "with"
+      ],
+      [
+        "archive",
+        "attach",
+        "check",
+        "clear",
+        "click",
+        "connect",
+        "create",
+        "delete",
+        "detach",
+        "disable",
+        "disconnect",
+        "edit",
+        "enable",
+        "execute",
+        "fetch",
+        "find",
+        "forget",
+        "inspect",
+        "install",
+        "list",
+        "pause",
+        "read",
+        "reload",
+        "remove",
+        "rescan",
+        "reset",
+        "restart",
+        "resume",
+        "run",
+        "search",
+        "send",
+        "set",
+        "show",
+        "submit",
+        "switch",
+        "uninstall",
+        "update",
+        "upsert",
+        "write"
+      ],
+      [
+        "current",
+        "exact",
+        "local",
+        "requested",
+        "specific",
+        "valid"
+      ],
+      [
+        "check",
+        "get",
+        "inspect",
+        "observe",
+        "read",
+        "show",
+        "view"
+      ],
+      [
+        "backend",
+        "config",
+        "configuration",
+        "connection",
+        "details",
+        "diagnostic",
+        "diagnostics",
+        "health",
+        "host",
+        "hub",
+        "info",
+        "information",
+        "manager",
+        "module",
+        "runtime",
+        "service",
+        "state",
+        "status",
+        "system",
+        "tool",
+        "tools"
+      ],
+      [
+        "artifact",
+        "browser",
+        "bunshin",
+        "channel",
+        "checklist",
+        "core",
+        "execution",
+        "failure",
+        "file",
+        "identity",
+        "llm",
+        "lsp",
+        "mcp",
+        "memory",
+        "plugin",
+        "proactive",
+        "shell",
+        "skill",
+        "web"
+      ],
+      [
+        "never",
+        "not",
+        "without"
+      ],
+      [
+        [
+          "enumerate",
+          "list"
+        ],
+        [
+          "read",
+          "view"
+        ],
+        [
+          "details",
+          "info",
+          "information",
+          "inspect",
+          "status"
+        ],
+        [
+          "delete",
+          "erase",
+          "forget",
+          "remove"
+        ],
+        [
+          "edit",
+          "modify",
+          "update"
+        ],
+        [
+          "disable",
+          "pause",
+          "suspend"
+        ],
+        [
+          "enable",
+          "resume"
+        ],
+        [
+          "reattach",
+          "reload"
+        ],
+        [
+          "attach",
+          "connect"
+        ],
+        [
+          "detach",
+          "disconnect"
+        ],
+        [
+          "spending",
+          "usage"
+        ],
+        [
+          "content",
+          "contents"
+        ]
+      ]
+    ],
+    [
+      [
+        "commit_skill_candidate",
+        "commit_skill_candidate",
+        "skill",
+        [
+          "candidate",
+          "commit",
+          "skill"
+        ],
+        [
+          "commit"
+        ],
+        [
+          "candidate",
+          "candidates"
+        ],
+        [
+          "candidate",
+          "candidates",
+          "manual",
+          "persist",
+          "save"
+        ],
+        [],
+        [
+          "candidate",
+          "commit",
+          "library",
+          "manual",
+          "sanitized",
+          "searchable",
+          "skill"
+        ],
+        [
+          "commit"
+        ],
+        [
+          "candidate",
+          "commit",
+          "library",
+          "manual",
+          "persist",
+          "sanitized",
+          "save",
+          "searchable",
+          "skill"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "inject_skill",
+        "inject_skill",
+        "skill",
+        [
+          "inject",
+          "skill"
+        ],
+        [
+          "inject"
+        ],
+        [
+          "skill",
+          "skills"
+        ],
+        [
+          "load",
+          "manual",
+          "manuals",
+          "skill",
+          "skills"
+        ],
+        [],
+        [
+          "context",
+          "current",
+          "inject",
+          "manual",
+          "observation",
+          "reference",
+          "s",
+          "skill",
+          "text"
+        ],
+        [
+          "inject"
+        ],
+        [
+          "context",
+          "current",
+          "inject",
+          "load",
+          "manual",
+          "observation",
+          "reference",
+          "s",
+          "skill",
+          "text"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "inspect_skill_state",
+        "inspect_skill_state",
+        "skill",
+        [
+          "inspect",
+          "skill",
+          "state"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "candidate",
+          "candidates",
+          "state",
+          "states"
+        ],
+        [
+          "assimilation",
+          "candidate",
+          "candidates",
+          "count",
+          "counts",
+          "get",
+          "health",
+          "pending",
+          "recover",
+          "show",
+          "state",
+          "states",
+          "status"
+        ],
+        [],
+        [
+          "assimilation",
+          "bounded",
+          "candidate",
+          "counts",
+          "inspect",
+          "library",
+          "pending",
+          "skill",
+          "summaries"
+        ],
+        [
+          "inspect"
+        ],
+        [
+          "after",
+          "assimilation",
+          "bounded",
+          "candidate",
+          "count",
+          "get",
+          "health",
+          "inspect",
+          "library",
+          "pending",
+          "preparation",
+          "recover",
+          "show",
+          "skill",
+          "status",
+          "summary",
+          "uncertain"
+        ],
+        [
+          "after",
+          "candidate",
+          "pending",
+          "preparation",
+          "recover",
+          "skill",
+          "uncertain"
+        ],
+        [],
+        [
+          [
+            [
+              "after",
+              "candidate",
+              "pending",
+              "preparation",
+              "recover",
+              "skill",
+              "uncertain"
+            ],
+            [
+              "recover"
+            ]
+          ]
+        ]
+      ],
+      [
+        "prepare_skill_candidate",
+        "prepare_skill_candidate",
+        "skill",
+        [
+          "candidate",
+          "prepare",
+          "skill"
+        ],
+        [
+          "prepare"
+        ],
+        [
+          "candidate",
+          "candidates"
+        ],
+        [
+          "assimilate",
+          "candidate",
+          "candidates",
+          "create",
+          "import",
+          "manual",
+          "playbook",
+          "procedure"
+        ],
+        [],
+        [
+          "candidate",
+          "content",
+          "create",
+          "md",
+          "plain",
+          "sanitized",
+          "skill",
+          "text"
+        ],
+        [
+          "create"
+        ],
+        [
+          "assimilate",
+          "candidate",
+          "content",
+          "create",
+          "import",
+          "manual",
+          "md",
+          "plain",
+          "playbook",
+          "procedure",
+          "sanitized",
+          "skill",
+          "text"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "read_skill",
+        "read_skill",
+        "skill",
+        [
+          "read",
+          "skill"
+        ],
+        [
+          "read"
+        ],
+        [
+          "skill",
+          "skills"
+        ],
+        [
+          "get",
+          "inspect",
+          "manual",
+          "manuals",
+          "show",
+          "skill",
+          "skills"
+        ],
+        [],
+        [
+          "full",
+          "manual",
+          "metadata",
+          "optionally",
+          "read",
+          "s",
+          "skill",
+          "text"
+        ],
+        [
+          "read"
+        ],
+        [
+          "full",
+          "get",
+          "inspect",
+          "manual",
+          "metadata",
+          "optionally",
+          "read",
+          "s",
+          "show",
+          "skill",
+          "text"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "search_skills",
+        "search_skills",
+        "skill",
+        [
+          "search",
+          "skills"
+        ],
+        [
+          "search"
+        ],
+        [
+          "skill",
+          "skills"
+        ],
+        [
+          "find",
+          "lookup",
+          "manual",
+          "manuals",
+          "playbook",
+          "playbooks",
+          "procedure",
+          "procedures",
+          "skill",
+          "skills"
+        ],
+        [],
+        [
+          "name",
+          "normalized",
+          "scenario",
+          "search",
+          "skills"
+        ],
+        [
+          "search"
+        ],
+        [
+          "find",
+          "lookup",
+          "manual",
+          "name",
+          "normalized",
+          "playbook",
+          "procedure",
+          "scenario",
+          "search",
+          "skill"
+        ],
+        [],
+        [],
+        []
+      ],
+      [
+        "update_skill",
+        "update_skill",
+        "skill",
+        [
+          "skill",
+          "update"
+        ],
+        [
+          "update"
+        ],
+        [
+          "skill",
+          "skills"
+        ],
+        [
+          "deactivate",
+          "disable",
+          "edit",
+          "enable",
+          "manual",
+          "modify",
+          "reactivate",
+          "restore",
+          "skill",
+          "skills"
+        ],
+        [],
+        [
+          "availability",
+          "content",
+          "disabling",
+          "including",
+          "it",
+          "metadata",
+          "normalized",
+          "reactivating",
+          "s",
+          "skill",
+          "update"
+        ],
+        [
+          "update"
+        ],
+        [
+          "availability",
+          "content",
+          "deactivate",
+          "disable",
+          "disabling",
+          "edit",
+          "enable",
+          "including",
+          "it",
+          "manual",
+          "metadata",
+          "modify",
+          "normalized",
+          "reactivate",
+          "reactivating",
+          "restore",
+          "s",
+          "skill",
+          "update"
+        ],
+        [],
+        [],
+        []
+      ]
+    ]
+  ],
+  "developer_guides": [
+    {
+      "section": "skill_guide",
+      "title": "Skill Guide",
+      "text": "Skills are reference manuals for reusable procedures, debugging, review, and platform operations. Reuse applicable loaded manuals. When you need a manual and know its ID, use inject_skill directly. Otherwise use search_skills with a concise scenario, then inject_skill for a useful match. Search results describe manuals; injection loads their contents.\nA name mention alone does not require injection. Resolve relevant runtime or platform constraints before acting; report a concrete blocker if required guidance is unavailable.",
+      "priority": 72
+    }
+  ]
+}

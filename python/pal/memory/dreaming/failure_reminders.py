@@ -22,9 +22,9 @@ class ReminderScheduler(Protocol):
     def ensure_silent_once(self, *, proactive_id: str, goal: str, method: str) -> str | None: ...
 
 
-def schedule_failure_reminder(host: ReminderScheduler, notice: DreamingFailureNotice) -> str | None:
+def reminder_request(notice: DreamingFailureNotice) -> dict[str, str]:
     identity = f"memory-dreaming-failure-{notice.run_id}"
-    receipt = host.ensure_silent_once(
+    return dict(
         proactive_id=identity,
         goal="Record this dreaming failure as a pending user notice in shared L1.",
         method=(
@@ -38,6 +38,12 @@ def schedule_failure_reminder(host: ReminderScheduler, notice: DreamingFailureNo
             + json.dumps(asdict(notice), ensure_ascii=False)
         ),
     )
+
+
+def schedule_failure_reminder(host: ReminderScheduler, notice: DreamingFailureNotice) -> str | None:
+    arguments = reminder_request(notice)
+    identity = arguments["proactive_id"]
+    receipt = host.ensure_silent_once(**arguments)
     if receipt is not None and receipt != identity:
         raise ValueError("Silent task receipt does not match the Dreaming failure")
     return receipt
@@ -63,8 +69,7 @@ def reconcile_failure_reminders(
     deliver_failure_reminders(rows, project, scheduler, service_ready=service_ready)
 
 
-def deliver_failure_reminders(rows: Iterable[Mapping[str, str]], project: Callable[[str, str, str, str], bool],
-                              scheduler: ReminderScheduler, *, service_ready: bool) -> None:
+def pending_reminders(rows: Iterable[Mapping[str, str]], *, service_ready: bool):
     for row in rows:
         report = json.loads(row["report_json"])
         error = str(report.get("background_error") or report.get("post_publish_error")
@@ -75,6 +80,12 @@ def deliver_failure_reminders(rows: Iterable[Mapping[str, str]], project: Callab
             error=summary[:1024], log_path=report["failure_log"],
             published=row["status"] == "completed", service_ready=service_ready,
         )
+        yield row, report, notice
+
+
+def deliver_failure_reminders(rows: Iterable[Mapping[str, str]], project: Callable[[str, str, str, str], bool],
+                              scheduler: ReminderScheduler, *, service_ready: bool) -> None:
+    for row, report, notice in pending_reminders(rows, service_ready=service_ready):
         try:
             task_id = schedule_failure_reminder(scheduler, notice)
         except Exception as exc:

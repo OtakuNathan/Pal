@@ -157,5 +157,9 @@ the file workflow suites. The file scripts compare emitted relations and
 require the expected invariant violation for deliberate faults. The final
 inventory checks committed configuration names against completed safety
 runs and named file checks. A generated mutant sharing the original
-configuration name cannot substitute for its positive check. The result
-is in `summary.json` with per-suite logs and Jacquard reports alongside it.
+configuration name cannot substitute for its positive check. Each enabled
+suite must produce its own verdicts, even when multiple suites cover the
+same configuration. The generated archive admission relation has its TLC
+case in the main memory group. The native checks include the PluginSwitch
+and PluginService phases, guarded models and intentional fault cases. See
+`summary.json` and the accompanying per-suite logs and Jacquard reports.

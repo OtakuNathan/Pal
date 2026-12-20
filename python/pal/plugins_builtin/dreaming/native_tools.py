@@ -29,6 +29,14 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
                                   *, enabling: bool = False) -> FacetToolSession:
     check_service_root(root, "dreaming", enabling=enabling)
 
+    from pal.plugins_builtin.native_service_guard import private_attachment
+    if private_attachment.get() == (root, "dreaming"):
+        import os
+        if "PAL_MEMORY_STORE" in os.environ:
+            workspace = Path(os.environ["PAL_MEMORY_STORE"])
+            if workspace.name != "memory" or not workspace.is_absolute() or workspace.is_symlink():
+                raise ValueError("Invalid Memory workspace grant")
+            root = workspace.parent
     from pal.plugins_builtin.dreaming.image import DreamingImage
     image = DreamingImage()
     catalog = DreamingCatalog(root, attempts=image)
@@ -165,7 +173,11 @@ def register_service_native_tools(register: FacetRegister, root: Path, set_appro
 
     async def reconcile(scheduler: SilentOnceSchedulerPort, routes: FacetDestinations) -> int:
         # Pending failure receipts survive disabled automatic runs and reload.
-        deliver_failure_reminders(catalog.reminders(), catalog.project, scheduler, service_ready=True)
+        from pal.plugins_builtin.dreaming.reminders import ReminderClient
+        if isinstance(scheduler, ReminderClient):
+            await scheduler.deliver(catalog.reminders(), catalog.project)
+        else:
+            deliver_failure_reminders(catalog.reminders(), catalog.project, scheduler, service_ready=True)
         return 0
 
     return FacetToolSession(

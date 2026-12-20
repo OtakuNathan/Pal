@@ -1,0 +1,32 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "android_pairing",
+  "tools": [],
+  "consumes": [
+    "android.pairing.v1"
+  ],
+  "controls": {
+    "owner": "android_pairing",
+    "binding": 1,
+    "commands": [
+      {
+        "confirm": false,
+        "name": "android_pair",
+        "aliases": [],
+        "usage": "/android_pair",
+        "description": "配对一台新的 Android 手机",
+        "public": true,
+        "interaction": "",
+        "label": "配对手机"
+      }
+    ],
+    "actions": [
+      {
+        "kind": "android_pair",
+        "access": "shared",
+        "maintenance": false
+      }
+    ],
+    "interactions": []
+  }
+}

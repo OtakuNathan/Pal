@@ -12,7 +12,7 @@ from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution import native_tool_facet as facet
 from pal.execution.contracts import CapabilityResult
 from pal.execution.result_snapshots import SnapshotFileEffects
-from pal.plugins_builtin.native_service_guard import check_service_root
+from pal.plugins_builtin.native_service_guard import check_service_root, private_attachment
 from pal.plugins_builtin.native_tool_support import FacetRegister, NativeToolMountError, bind_indirect_handler, mount_native_tool_provider
 from pal.shared import IntrospectionCall, RuntimeStatus
 from pal.shared.result_snapshot import ResultSnapshotRef
@@ -53,6 +53,7 @@ class _Browser(WebFetchIntrospectionProvider):
         super().__init__(WebFetchService(BrowserServiceManager(root)))
         self.root = str(root)
         self.captures = _Captures(root)
+        self.published_snapshot_ids = private_attachment.get() == (root, "web_fetch")
         self.artifacts: facet.FacetArtifactPort | None = None
 
     def bind_artifacts(self, port: facet.FacetArtifactPort, descriptor: facet.FacetToolDescriptor) -> facet.FacetToolHandler:
@@ -103,7 +104,7 @@ class _Browser(WebFetchIntrospectionProvider):
             raise NativeToolMountError("unowned browser snapshot")
         return facet.FacetDeliveryHandle(
             commit=lambda: True, abort=lambda: self.captures.discard(refs),
-            acknowledge=lambda: self.captures.pending.difference_update(refs),
+            acknowledge=lambda: self.captures.discard(refs) if self.published_snapshot_ids else self.captures.pending.difference_update(refs),
         )
 
 

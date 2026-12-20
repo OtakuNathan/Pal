@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 from typing import Any, Callable
 
 from pal.foundation import EventEnvelope
-from pal.bunshin.skill_context import normalized_skill_injection
+from pal.bunshin.skill_context import unique_skill_injections
 from pal.shared import (
     ChannelEnvelope,
     EndpointConfig,
@@ -106,14 +106,7 @@ class BunshinPromptFragmentProvider(PromptFragmentProvider):
             metadata={"prompt_target": "developer"},
         )
         role_context = str(self.role_context_factory() or "").strip()
-        seen_skill_ids: set[str] = set()
-        for item in list(scaffold.get("initial_skill_injections") or []):
-            if not isinstance(item, dict):
-                continue
-            injection = normalized_skill_injection(item)
-            if injection is None or injection["skill_id"] in seen_skill_ids:
-                continue
-            seen_skill_ids.add(injection["skill_id"])
+        for injection in unique_skill_injections(scaffold.get("initial_skill_injections") or ()):
             add(
                 "memory",
                 "Startup Skill Manual",

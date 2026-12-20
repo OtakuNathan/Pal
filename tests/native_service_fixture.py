@@ -5,19 +5,77 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
+import tempfile
 
 import pytest
 
+from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 from tests.isolated_demo.developer.test_native_active_tools import _read_ready_event
 from tests.isolated_demo.developer.test_native_bundle_deployment import _seed
+
+
+def confirmed_socket_reset(path: Path) -> None:
+    """Confirm a reset on the same connection that received the offer."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(20)
+        conn.connect(str(path))
+        with conn.makefile("rb") as stream:
+            def send(request_id, command):
+                conn.sendall(pack_sidecar_message({
+                    "type": "user_message", "request_id": request_id, "text": command, "attachments": [],
+                }))
+                frames = []
+                while True:
+                    frame = read_sidecar_message_sync(stream)
+                    assert frame["request_id"] == request_id
+                    frames.append(frame)
+                    if frame["type"] in {"done", "error", "llm_done"}:
+                        assert frame["type"] == "done", frames
+                        return frames
+
+            confirm = send("offer", "/reset")[0]["text"].splitlines()[-1]
+            assert confirm.startswith("/reset confirm ")
+            send("confirm", confirm)
+
+
+def render_probe(root: Path, name: str) -> None:
+    """Build a real attachment in the fixture site without registering against its live state."""
+    prefix = Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"]).absolute()
+    site = root / "fixture-site"
+    folder = site / "pal/plugins_builtin" / name
+    service = "register_service_native_tools" if 'registration = "service.v1"' in (folder / "plugin.toml").read_text() else "register_native_tools"
+    (folder / "sidecar.py").write_text(
+        f"from pal.plugins_builtin.{name}.native_tools import {service} as register\n"
+        "from pal.plugins.tool_sidecar import serve_plugin\n"
+        f"serve_plugin({name!r}, register)\n"
+    )
+    with tempfile.TemporaryDirectory(dir=root) as stage:
+        for flag in ("revision", "custom", "confirm-policy"):
+            if (root / flag).exists():
+                shutil.copyfile(root / flag, Path(stage) / flag)
+        output = subprocess.check_output(
+            [prefix / "bin/python", "-B", folder / "sidecar.py", "--describe"],
+            env={"PAL_PLUGIN_STATE": stage, "PYTHONPATH": os.pathsep.join([str(prefix / "lib/pal-native"), str(site)])},
+        )
+    assert json.loads(output)["provider"] == name
+    (folder / "sidecar.json").write_bytes(output)
+
+
+def checklist_probe(directory: Path) -> Path:
+    folder = directory / "probe_checklist"
+    shutil.copytree(directory / "checklist", folder)
+    manifest = folder / "plugin.toml"
+    manifest.write_text(manifest.read_text().replace("checklist", folder.name))
+    return folder / "native_tools.py"
 
 
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False, execution=False, shell_execution=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
-                       passive_plugins=(), observation_plugins=None, ready_event=None, closed_event=None, memcheck_dir=None):
+                       passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -34,7 +92,12 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
         package_site = root / "fixture-site"
         if not restart:
             shutil.copytree(site / "pal", package_site / "pal")
-            package_fixture(package_site / "pal/plugins_builtin")
+            builtins = package_site / "pal/plugins_builtin"
+            previous = set(builtins.iterdir())
+            package_fixture(builtins)
+            for folder in sorted(set(builtins.iterdir()) - previous):
+                if (folder / "native_tools.py").is_file() and not (folder / "sidecar.py").exists():
+                    render_probe(root, folder.name)
     if not restart:
         with sqlite3.connect(_seed(root, url)) as conn:
             if "web_search" in plugins:
@@ -55,6 +118,11 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
             from tests.isolated_demo.developer.test_native_memory_review_control import _legacy
 
             _legacy(root, SEED, {})
+        if set(plugins) & {"skill", "artifact", "web_search", "proactive"}:
+            from pal.plugins.private_state import split
+            split(root)
+        if state_fixture:
+            state_fixture(root / "sidecars")
         (root / "config").mkdir(exist_ok=True)
         modules = [f"pal.plugins_builtin.{name}.native_tools" for name in plugins]
         if memory:
@@ -65,10 +133,67 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
             modules.append("pal.execution.native_tools")
         if shell_execution:
             modules.append("pal_shell_native.native_tools")
+            # Exercise the same private package root as the installer.
+            bundle = root / "plugins/community/remote"
+            bundle.mkdir(parents=True, exist_ok=True)
+            source = Path(os.environ.get("PAL_TEST_SHELL_PACKAGE", str(site)))
+            if not (bundle / "plugin.toml").exists():
+                shutil.copyfile(source / "plugin.toml", bundle / "plugin.toml")
+            for filename in ("sidecar.json", "sidecar.py"):
+                shutil.copyfile(source / filename, bundle / filename)
+            for component in ("pal_shell_native", "pal_shell_remote", "pal_shell_contracts", "backend"):
+                shutil.copytree(source / component, bundle / component)
         if management:
             modules.append("pal.plugins.native_tools")
-        if modules or observation_plugins:
-            (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules, "observation_plugins": observation_plugins or {}}))
+        if host_plan is not None:
+            (root / "config/native_tool_providers.json").write_text(json.dumps(host_plan))
+        elif modules or observation_plugins:
+            config = {"protocol": "pal.sidecar.v1", "providers": {name: {} for name in plugins}, "management": management}
+            if package_fixture:
+                for name in plugins:
+                    if not (site / "pal/plugins_builtin" / name).exists():
+                        config["providers"][name] = {"residency": "resident"}
+            if execution or shell_execution:
+                config["execution"] = True
+            if role_models:
+                assert "bunshin" in plugins
+                config["role_models"] = {"endpoints": ["fixture-offline"], "environment": ["PAL_SYNTHETIC_HOST_KEY"]}
+            for name in ("mcp", "lsp"):
+                if name in plugins and (root / "plugins" / name).is_dir():
+                    (root / "sidecars").mkdir(mode=0o700, exist_ok=True)
+                    state = root / "sidecars" / name
+                    state.mkdir(mode=0o700, exist_ok=True)
+                    shutil.copytree(root / "plugins" / name, state / "plugins" / name)
+            if "lsp" in plugins and (clangd := shutil.which("clangd")):
+                binaries = root / "lsp-fixture-bin"
+                binaries.mkdir(mode=0o700)
+                (binaries / "clangd").symlink_to(Path(clangd).resolve())
+                config["providers"]["lsp"] = {"executable_directories": [str(binaries)]}
+            if shell_execution:
+                config["providers"]["remote"] = {}
+            for consumer, provider, service in (
+                ("mcp", "artifact", "artifact.read.v1"),
+                ("skill", "mcp", "pal.declared-skills.v1"),
+                ("skill", "lsp", "pal.declared-skills.v1"),
+                ("skill", "web_fetch", "pal.declared-skills.v1"),
+                ("skill", "remote", "pal.declared-skills.v1"),
+                ("emotion", "panel", "emotion.renderers.v1"),
+                ("dreaming", "proactive", "schedule.silent.v1"),
+                ("proactive", "bunshin", "workflows.scheduled.v1"),
+            ):
+                if consumer in plugins and provider in config["providers"]:
+                    config.setdefault("links", []).append({"consumer": consumer, "provider": provider, "service": service})
+            if memory:
+                config["memory"] = True
+            for name, module in (observation_plugins or {}).items():
+                directory = root / "plugins/community" / name
+                if not (directory / "sidecar.py").exists():
+                    (directory / "sidecar.py").write_text("from pal.plugins.observer_sidecar import run\nrun(__file__)\n")
+                    (directory / "sidecar.json").write_text(json.dumps({
+                        "protocol": "pal.sidecar.v1", "provider": name, "tools": [], "observations": True,
+                    }))
+                config["providers"][name] = {}
+            (root / "config/native_tool_providers.json").write_text(json.dumps(config))
         for name in plugins + passive_plugins + (("sqlite_vec_l3",) if memory else ()):
             manifest = root / f"plugins/_builtin/{name}/plugin.toml"
             manifest.parent.mkdir(parents=True)
@@ -110,14 +235,18 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
             proc.kill()
             proc.communicate()
             raise
+        if diagnostics is not None:
+            diagnostics.append(err)
+        if not started and err:
+            print("Failed startup diagnostic", err[-3000:])
     if memcheck_dir is not None:
         closed = [json.loads(line) for line in out.splitlines() if line.strip()]
         assert sum(event.get("event") == "closed" for event in closed) == 1
         raw = report.read_text()
-        totals = memcheck_summary(raw)
+        totals = memcheck_summary(raw, track_fds=True)
         evidence = {"returncode": proc.returncode, "summary": totals, "images": images}
         if any(Path(image).name.startswith("_pydantic_core.") for image in images):
-            evidence["baseline"] = compare_pydantic(memcheck_dir, images, raw)
+            evidence["baseline"] = compare_pydantic(memcheck_dir, images, raw, python=python)
         (memcheck_dir / "evidence.json").write_text(json.dumps(evidence, indent=2))
         assert proc.returncode == 0 and not any(
             value for key, value in totals.items() if key != "still reachable"

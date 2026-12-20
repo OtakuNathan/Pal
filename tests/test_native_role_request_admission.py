@@ -90,7 +90,11 @@ def test_auxiliary_uses_loaded_shape_policy_with_legacy_parity(native_policy):
         endpoint("completion", "fixture", provider="deepseek", wire_shape="openai_completion",
                  base_url="https://example.invalid/v1", thinking_levels_blob=["off"], default_thinking_level="off"),
     ]
+    from tests.declared_endpoint_policy import migrated
     for configured in configs:
+        configured.capabilities_blob = migrated(configured.model_id, configured.wire_shape, configured.base_url,
+            configured.capabilities_blob, auth=configured.auth_kind, transport=getattr(configured, "transport", "http"),
+            window=configured.context_window)
         spec = LLMEndpointSpec.from_value(configured)
         for op, compact_source, target in (("input_tokens", False, 0), ("input_tokens", True, 0),
                                             ("compact", False, 128), ("compact_transaction", False, 0)):
@@ -133,7 +137,9 @@ def test_selected_manager_auxiliary_admission_uses_exact_native_model_policy(nat
     manager = None
     try:
         configured = LLMEndpointRepository().upsert(**LLMEndpointSpec.from_value(
-            endpoint("openai-gpt-6.2-sol", "gpt-6.2-sol", credential_ref="native-role-fixture")).to_payload())
+            endpoint("openai-gpt-6.2-sol", "gpt-6.2-sol", credential_ref="native-role-fixture",
+                     capabilities_blob={"prompt_cache": {"enabled": False}, "strategy_options": {"count_input": True},
+                                        "compaction_strategy": "openai_responses"})).to_payload())
         RuntimeSettingRepository().set_active_llm_endpoint_id(configured.endpoint_id)
         EncryptedFileSecretStore(tmp_path / "secrets.json").set_secret(SecretRef("native-role-fixture"), "synthetic")
         monkeypatch.setattr("pal.core.native_backend.load_native_extension", lambda: native_module)

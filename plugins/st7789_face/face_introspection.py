@@ -121,6 +121,7 @@ def _sidecar_is_alive(socket_path: Path) -> bool:
 class FaceSidecarManager:
     plugin_dir: Path
     process: subprocess.Popen | None = None
+    state_root: Path | None = None
 
     @property
     def sidecar_script(self) -> Path:
@@ -128,7 +129,7 @@ class FaceSidecarManager:
 
     @property
     def sidecar_dir(self) -> Path:
-        return self.plugin_dir.parent.parent.parent / "data" / "face_sidecar"
+        return (self.state_root or self.plugin_dir.parent.parent.parent) / "data" / "face_sidecar"
 
     @property
     def sidecar_socket(self) -> Path:
@@ -440,7 +441,7 @@ class FaceIntrospectionProvider:
 
 
 def register_with_core(context: MainContext, *, plugin_dir: Path) -> ModuleHandle:
-    sidecar_manager = FaceSidecarManager(plugin_dir=plugin_dir)
+    sidecar_manager = FaceSidecarManager(plugin_dir=plugin_dir, state_root=getattr(context, "runtime_root", None))
     provider = FaceIntrospectionProvider(
         sidecar_manager=sidecar_manager,
     )

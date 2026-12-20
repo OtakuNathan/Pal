@@ -1,5 +1,18 @@
 # Resident mapped recovery journal (v2)
 
+The resident owns conversation state. Plugin state transfer uses the
+[offline sidecar migration](../../docs/native_sidecar_migration.md#offline-database-preparation).
+Always restore an active checkpoint with its matching artifact store and
+endpoint configuration. The map keys in `turn_records` and `message_records`
+are indexes. Only the separate order lists define order. Preserve payload
+ordering for model replay.
+
+Archive preparation establishes the current layout before opening the daily
+reader. New daily headers and plans use sorted keys for the portable digest.
+Interrupted version-one native writes retain the header order that produced
+their recorded bytes and digests. Verify the recorded prefix and plan before
+retrying an append.
+
 This is a selected, real resident storage implementation, not the searchable
 dialogue archive or sidecar state store. Select a native resident plus
 `PAL_NATIVE_PERSISTENCE_PILOT=1`. A missing native capability is an error,

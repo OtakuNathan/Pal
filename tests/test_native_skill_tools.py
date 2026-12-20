@@ -293,7 +293,7 @@ def test_installed_skill_commit_update_and_restart():
                     assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
                 assert len(requests) == (5 if restart else 3)
                 assert "Updated release check" in _message_texts(requests[-1]), _message_texts(requests[-1])[-2000:]
-                saved = json.loads((root / "SKILL/demo.check/skill.json").read_text())
+                saved = json.loads((root / "sidecars/skill/SKILL/demo.check/skill.json").read_text())
                 assert saved["title"] == "Updated release check" and saved["version"] == 2
             assert "Check the version first." in _message_texts(requests[-1])
             assert all(r["tools"] == requests[0]["tools"] for r in requests)
@@ -481,7 +481,7 @@ def test_installed_sanitizer_isolated_from_conversation(reply_kind):
             assert "Pal's skill assimilation sanitizer" not in _message_texts(requests[3])
             assert "malformed-sanitizer-832" not in _message_texts(requests[3])
             assert requests[1]["tools"] == requests[3]["tools"]
-            target = root / "SKILL/demo.check/skill.json"
+            target = root / "sidecars/skill/SKILL/demo.check/skill.json"
             assert target.exists() == valid
             if valid:
                 assert json.loads(target.read_text())["manual_text"] == "Check the version first."

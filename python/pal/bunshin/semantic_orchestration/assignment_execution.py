@@ -142,7 +142,7 @@ class AssignmentExecution:
                     # receipt with its business Action; _run_profile will not
                     # invoke the model again for this assignment state.
                     self.role_leases.release_background_business_lease(effect)
-                    await asyncio.sleep(5.0)
+                    await self.background.backoff(5.0)
                     continue
                 if (
                     _assignment_has_durable_submission(assignment)

@@ -11,9 +11,9 @@ from pal.plugins_builtin.native_service_guard import check_service_root
 PAL_TOOL_FACET_API = 2
 
 
-def register_service_native_tools(register, root: Path, set_approval_policy, *, enabling: bool = False) -> FacetToolSession:
+def register_service_native_tools(register, root: Path, set_approval_policy, *, enabling: bool = False, pairing=None) -> FacetToolSession:
     check_service_root(root, "android_pairing", enabling=enabling)
-    client = SidecarRpcClient(SidecarEndpoint(root, "android_companion"), request_timeout_seconds=8, unix_only=True)
+    client = None if pairing else SidecarRpcClient(SidecarEndpoint(root, "android_companion"), request_timeout_seconds=8, unix_only=True)
 
     def parse(invocation: ControlCommandInvocation) -> ControlAction:
         return ControlAction("android_pair", "android_pairing", args={"usage": bool(invocation.argv)})
@@ -23,11 +23,11 @@ def register_service_native_tools(register, root: Path, set_approval_policy, *, 
             await reply(action, "用法 /android_pair，请勿在命令里输入配对码。")
             return
         try:
-            response = await client.request("open_pairing")
+            response = await pairing() if pairing else await client.request("open_pairing")
             message = response.get("message")
             if not isinstance(message, str) or not message or len(message) > 512:
                 message = "手机配对服务响应异常，请检查 Android Companion。"
-        except (OSError, SidecarRpcError, EOFError, ValueError):
+        except (OSError, SidecarRpcError, EOFError, ValueError, LookupError, BufferError, RuntimeError, AttributeError):
             message = "未收到配对回执，请检查 Android Companion 通道是否在线，再重新获取配对码。"
         await reply(action, message)
 

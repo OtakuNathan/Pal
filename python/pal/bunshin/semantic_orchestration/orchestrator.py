@@ -1,4 +1,5 @@
 from __future__ import annotations
+from pal.bunshin.role_reads import SkillView
 from pal.bunshin.semantic_orchestration.composition import SemanticComponents, build_semantic_components
 from pal.bunshin.semantic_orchestration.runtime_settings import RoleRuntimeSettings
 from pal.bunshin.semantic_orchestration.workflow_requests import WorkflowRequests
@@ -32,6 +33,7 @@ class SemanticOrchestrator:
     register_broker_run: BrokerRunRegistrar | None = None
     unregister_broker_run: BrokerRunUnregistrar | None = None
     inject_skill: SkillInjector | None = None
+    skill_view: SkillView | None = None
     capacity_pool: CoroutineRunSemaphore | None = None
     prompt_log_enabled: InitVar[bool] = False
     settings: RoleRuntimeSettings = field(init=False, repr=False)
@@ -42,7 +44,7 @@ class SemanticOrchestrator:
     supervisor: RoleSupervisor = field(init=False, repr=False)
 
     def __post_init__(self, prompt_log_enabled: bool) -> None:
-        self.settings = RoleRuntimeSettings(prompt_log_enabled)
+        self.settings = RoleRuntimeSettings(prompt_log_enabled, skill_view=self.skill_view)
         self.supervisor = RoleSupervisor(max_active_runs=max(1, int(self.max_parallel_workers)), capacity_pool=self.capacity_pool)
         self.requests = WorkflowRequests(self.service.artifacts)
         self.components = build_semantic_components(

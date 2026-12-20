@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-from tests.isolated_demo.developer.audit_legacy_provider import audit as audit_requests
+from tests.isolated_demo.developer.audit_legacy_provider import RECOVERY, audit as audit_requests, recovery_text
 
 
 def exact(expected, actual):
@@ -73,7 +73,23 @@ def check_receipts(old, new, incarnation):
             exact(expected, actual)
 
 
-def check_messages(old, new, identities):
+FAILURE_POSITIONS = {"revoked_tool": (2,), "transport_loss": (2, 3)}
+
+
+def add_expected_recovery(script, index, failure):
+    name, text, hint, fields = RECOVERY[script]
+    assert index in FAILURE_POSITIONS[script]
+    assert failure["kind"] == "tool_result" and failure["name"] == name
+    assert failure["call_id"] == f"call_{index - 1}" and failure["ok"] is False
+    assert failure["effect"] == fields["effect"] and failure["status"] == fields["error_code"]
+    details = failure["structured"]
+    assert details["llm_text"] == text and details["recovery_hint"] == ""
+    exact(fields, {key: details[key] for key in fields})
+    failure["content"] = recovery_text(script, failure["content"])
+    details["recovery_hint"] = hint
+
+
+def check_messages(old, new, identities, *, script=None):
     """Compare the two stored DTOs at every common checkpoint in one scenario."""
     count = 0
     boundaries = (row for row in new["history"] if row[3] != "round")
@@ -112,6 +128,9 @@ def check_messages(old, new, identities):
                     assert "kind" not in part
                     part["kind"] = ("text" if "text" in part else
                                     "tool_call" if "arguments" in part else "tool_result")
+                if left[3] == "close" and index in FAILURE_POSITIONS.get(script, ()):
+                    failure, = expected["parts"]
+                    add_expected_recovery(script, index, failure)
                 exact(expected, actual)
                 count += 1
     return count
@@ -199,7 +218,7 @@ def audit(directory):
                 check_generate(old, False)
                 check_generate(new, row["script"] == "stop_before_accept")
                 check_receipts(old, new, index)
-                totals["messages"] += check_messages(old, new, identities)
+                totals["messages"] += check_messages(old, new, identities, script=row["script"])
                 saved = check_history(old, new, row["script"], saved)
             except (AssertionError, ValueError, KeyError, IndexError) as exc:
                 raise ValueError(f"Unexpected receipt at {row['script']}/{row['wire']} run {index}") from exc

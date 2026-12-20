@@ -54,7 +54,8 @@ def test_native_automatic_cache_matches_portable_and_preserves_scope(native_modu
     host = NativeModelHost(native_module)
     try:
         spec = endpoint("route", model, provider=provider, transport="http", wire_shape=shape.value, base_url=url,
-            capabilities_blob={"prompt_cache": policy}, thinking_levels_blob=["high"], default_thinking_level="high",
+            capabilities_blob={"prompt_cache": policy, **({"strategy_options": {"always_adaptive": True}}
+                               if shape == WireShape.ANTHROPIC_MESSAGES else {})}, thinking_levels_blob=["high"], default_thinking_level="high",
             supports_response_continuation=False)
         binding = DirectEndpointTransport(credential_resolver=lambda _: "offline").bind(spec)
         coordinator = PromptCacheCoordinator()

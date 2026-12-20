@@ -87,7 +87,7 @@ def _role_root(path: Path, url: str, *, endpoint: LLMEndpointSpec | None = None)
         writer.close()
     (root / "config").mkdir(parents=True, exist_ok=True)
     (root / "config" / "native_tool_providers.json").write_text(
-        json.dumps({"modules": ["pal.plugins_builtin.skill.native_tools"]}), encoding="utf-8",
+        json.dumps({"protocol": "pal.sidecar.v1", "providers": {}, "role": ["skill"]}), encoding="utf-8",
     )
     return root, root / "role.sock"
 
@@ -138,6 +138,17 @@ def test_a_role_whose_root_is_not_ready_refuses_with_the_resident_diagnostic(tmp
 
 
 IDENTITY = RoleIdentity(bunshin_id="role-1", run_id="run-1", invocation_id="inv-1", workflow_id="wf", bunshin_profile="implementation")
+
+
+def test_role_echo_is_presentation_only_and_cannot_follow_terminal():
+    echo = {"type": "tool_echo", "text": "private preview", "status": "failed"}
+    reply = [{"type": "text_delta", "text": "ok"}, {"type": "done", "finish_reason": "stop"}]
+    events = role_events([echo, reply[0], echo, reply[1]], IDENTITY)
+    assert [row["event_kind"] for row in events] == ["progress", "terminal"]
+    assert events[0]["payload"]["text"] == events[1]["payload"]["summary"] == "ok"
+    assert events[1]["payload"]["status"] == "completed"
+    with pytest.raises(ValueError, match="frame after the terminal one"):
+        role_events([*reply, echo], IDENTITY)
 
 
 def test_channel_frames_become_the_worker_events_the_manager_already_reads():

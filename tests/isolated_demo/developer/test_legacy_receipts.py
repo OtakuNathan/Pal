@@ -173,3 +173,36 @@ def test_pinned_projection_requires_only_reviewed_prompt_differences(mutation):
     else:
         with pytest.raises(ValueError):
             check_projection(row)
+
+
+@pytest.mark.parametrize("mutation", ["none", "position", "status", "call", "details", "retry", "ok"])
+def test_uncertain_receipt_requires_exact_original_effect_and_call(mutation):
+    from tests.isolated_demo.developer.audit_legacy_receipts import add_expected_recovery
+
+    message = "tool issue lost its confirmation; do not repeat the effect"
+    suffix = ('\n\nTool result metadata: {"effect":"unknown","error_code":"transport",'
+              '"kind":"failed","retry":"reconcile_first"}')
+    receipt = {
+        "kind": "tool_result", "name": "note_read", "call_id": "call_2", "ok": False,
+        "effect": "unknown", "status": "transport", "content": message + suffix,
+        "structured": {"kind": "failed", "effect": "unknown", "error_code": "transport",
+                       "llm_text": message, "retry": "reconcile_first", "recovery_hint": ""},
+    }
+    if mutation == "none":
+        add_expected_recovery("transport_loss", 3, receipt)
+        hint = "Check the operation's actual state before retrying. If it cannot be verified, stop and ask the user."
+        assert receipt["content"] == message + "\n" + hint + suffix
+        assert receipt["structured"]["recovery_hint"] == hint
+        return
+    if mutation == "status":
+        receipt["status"] = "rejected"
+    if mutation == "call":
+        receipt["call_id"] = "call_1"
+    if mutation == "details":
+        receipt["structured"]["effect"] = "applied"
+    if mutation == "retry":
+        receipt["structured"]["retry"] = "safe"
+    if mutation == "ok":
+        receipt["ok"] = True
+    with pytest.raises(AssertionError):
+        add_expected_recovery("transport_loss", 1 if mutation == "position" else 3, receipt)

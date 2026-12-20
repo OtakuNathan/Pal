@@ -36,6 +36,39 @@ def test_management_declaration_requires_resident(tmp_path, monkeypatch, guard):
         assert facet.close_tool_facet(root) == 0
 
 
+def test_installed_domain_alias_follows_the_provider_generation():
+    requests = []
+    search = ("search_tools", {"domain": "avatar"})
+    steps = [search, ("call_tool", {"alias": "manage_plugin", "arguments": {"name": "emotion", "operation": "detach"}}),
+             search, ("call_tool", {"alias": "manage_plugin", "arguments": {"name": "emotion", "operation": "attach"}}), search]
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index < len(steps):
+            name, args = steps[index]
+            return _tool_calls_reply(f"domain{index}", [(f"item{index}", name, args)])
+        return _text_reply("finish", "Checked.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "emotion", management=True):
+                frames = _send_socket_turn(root / "pal.sock", "Check provider discovery.", "domains")
+                assert "Checked." in str(frames), frames
+        assert len(requests) == len(steps) + 1
+        assert all(req["tools"] == requests[0]["tools"] for req in requests)
+        results = [_message_texts({"messages": [next(m for m in req["messages"] if m.get("tool_call_id") == f"item{i}")]})
+                   for i, req in enumerate(requests[1:])]
+        assert "show_emotion" in results[0] and "show_emotion" in results[4], results
+        assert '"attached":false' in results[1] and '"attached":true' in results[3], results
+        assert "show_emotion" not in results[2] and "avatar" in results[2], results
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_installed_management_preserves_or_replaces_the_live_instance():
     requests = []
 
@@ -249,6 +282,10 @@ requires_ports = []
 PAL_TOOL_FACET_API = 2
 
 def register_native_tools(add, root, policy):
+    import sys
+    from pathlib import Path
+    if "--describe" not in sys.argv:
+        root = Path(__file__).resolve().parents[4]
     name = __name__.split(".")[-2]
     def record(action):
         with (root / "order.txt").open("a") as f:
@@ -257,12 +294,15 @@ def register_native_tools(add, root, policy):
         raise ValueError("fixture registration rejected")
     record("+")
     add(FacetToolDescriptor("read_" + name, "op_read_" + name, "Read " + name, {"type":"object"},
-                            mode="indirect", domain="system", module_id=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
+                            mode="indirect", domain="system", module_id=name, namespace="operation", family=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
     def close():
         record("-")
         if (root / ("fail-close-" + name)).exists():
             raise RuntimeError("cleanup refused")
-    return FacetToolSession(close=close, search_records={"read_" + name: {"domain":"system", "purpose":"Read " + name}})
+    return FacetToolSession(close=close, search_records={"read_" + name: {
+        "domain":"system", "purpose":"Read " + name, "use_when":"Inspect the installed service.",
+        "do_not_use_when":"Changing a service.", "input_contract":{"type":"object"}, "tags": [],
+        "execution":{"effect_kind":"local_read", "retry_policy":"automatic"}}})
 ''')
 
 
@@ -378,7 +418,7 @@ def test_installed_dependency_order_and_restore(scenario):
         server.server_close()
 
 
-def _check_installed_images(proc, *, plugins):
+def _check_installed_images(proc):
     process = Path(f"/proc/{proc.pid}")
     if not (process / "maps").is_file():
         return
@@ -388,8 +428,8 @@ def _check_installed_images(proc, *, plugins):
     images = prefix / "lib/pal-native"
     for image in ("libpal_native_model_host.so", "pal_model_openai_completion.so", "libpal_native_ir.so"):
         assert str(images / image) in loaded
-    assert ("libpython" in loaded) == plugins
-    assert (str(images / "libpal_native_python_channel_image.so") in loaded) == plugins
+    assert "libpython" not in loaded
+    assert "libpal_native_python_channel_image.so" not in loaded
     assert "_pal_native_resident" not in loaded
 
 
@@ -408,7 +448,7 @@ def test_installed_composition_without_plugins_restores_native_history():
                 with installed_services(root, url, public_cli=True, restart=index == 2) as proc:
                     frames = _send_socket_turn(root / "pal.sock", f"Check {index}.", f"turn-{index}")
                     assert f"Receipt {index}." in str(frames), frames
-                    _check_installed_images(proc, plugins=False)
+                    _check_installed_images(proc)
         assert len(requests) == 2
         assert "Receipt 1." in _message_texts(requests[1])
     finally:
@@ -457,7 +497,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
                 owner.close()
             for restart in (False, True):
                 with installed_services(root, url, *plugins, management=True, memory=True,
-                                        restart=restart, public_cli=True, channel_fixture=_role_schema,
+                                        restart=restart, public_cli=True, channel_fixture=_role_schema, role_models=True,
                                         passive_plugins=("null_channel", "cache_reminder")) as proc:
                     if not restart:
                         before = _index_rows(root)
@@ -478,7 +518,7 @@ def test_installed_composition_preserves_memory_and_tool_surface_across_reload_a
                     assert not actions
                     status = _send_socket_turn(root / "pal.sock", "/dreaming status", f"status-{restart}")
                     assert "idle" in str(status), status
-                    _check_installed_images(proc, plugins=True)
+                    _check_installed_images(proc)
                     assert _index_rows(root) == before
         assert len(requests) == len(expected) + 2
         assert all(req["tools"] == requests[0]["tools"] for req in requests)
@@ -554,6 +594,10 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
     sys.exit(cli.run_setup_wizard(runtime_root=root))
 """, root, url], cwd=root, check=True, text=True, input=json.dumps(DECLARATION))
             with installed_services(root, url, restart=True, public_cli=True):
+                assert (root / "data/conversation-history").is_dir()
+                assert json.loads((root / "data/core/history-layout.json").read_text()) == {
+                    "schema_version": 1, "phase": "done",
+                }
                 frames = _send_socket_turn(root / "pal.sock", "Check fresh setup.", "first")
                 assert "Ready." in str(frames), frames
                 assert len(requests) == 2
@@ -647,10 +691,8 @@ def test_installed_composition_interrupt_discards_unaccepted_reply_across_restar
 def test_default_native_provider_imports_do_not_load_python_model_or_workflow_owners():
     import subprocess
     import sys
-    from pal.wizard.runtime import DEFAULT_RESIDENT_TOOL_PROVIDERS
-
-    # Importing the provisioning wizard itself loads its configuration models.
-    # The resident consumes only its declaration list in a fresh interpreter.
+    # Host-side planning reads static grants without importing the plugin implementations.
+    # Third-party code and the individual managers run in their own interpreters.
     subprocess.run([sys.executable, "-c", """
 import importlib
 import sys
@@ -665,7 +707,7 @@ for provider in sys.argv[1:]:
                                 "pal.core.native_resident_manifest", "pal.memory.persistence.checkpoint",
                                 "pal.memory.persistence.journal_fence", "pal.memory.persistence.journal_wire"})
     assert not loaded, (provider, loaded)
-""", *DEFAULT_RESIDENT_TOOL_PROVIDERS], cwd=Path(__file__).resolve().parents[1] / "python",
+""", "pal.plugins.layout", "pal.shared.tool_protocol"], cwd=Path(__file__).resolve().parents[1] / "python",
                    check=True, timeout=30)
 
 
@@ -733,7 +775,7 @@ def register_service_native_tools(add, root, policy, *, enabling=False):
             with installed_services(root, url, "panel", "emotion", management=True, package_fixture=package):
                 frames = _send_socket_turn(root / "pal.sock", "Check expressions.", "check-face")
                 assert "Checked." in str(frames), frames
-            assert (root / "display.txt").read_text().splitlines() == [
+            assert (root / "sidecars/panel/display.txt").read_text().splitlines() == [
                 "open", "happy", "close", "open", "happy", "close", "open", "happy", "close",
             ]
         assert len(requests) == len(steps) + 1
@@ -1027,7 +1069,23 @@ def plugin_inspector(tmp_path):
         frames = _send_socket_turn(root / "pal.sock", "Inspect plugin.", f"plugin-{index}")
         assert "Checked." in str(frames), frames
         msg, = [msg for msg in requests[-1]["messages"] if msg.get("tool_call_id") == f"inspect-{index}"]
-        return _message_texts({"messages": [msg]})
+        text = _message_texts({"messages": [msg]})
+        if alias in {"install_package", "prepare_package", "uninstall_plugin"}:
+            # A failed job carries a JSON receipt, recovery instruction and
+            # separate model metadata. Check all three before returning the receipt.
+            body, sep, metadata = text.partition("\n\nTool result metadata: ")
+            if sep:
+                payload, _, guidance = body.partition("\n")
+                receipt = json.loads(payload)
+                meta = json.loads(metadata)
+                expected = "correct the reported input" if meta["retry"] == "correct_input" else "inspect_package_status"
+                assert expected in guidance
+                assert meta["kind"] in {"failed", "rejected"}
+                for field in ("effect", "retry"):
+                    if field in receipt:
+                        assert meta[field] == receipt[field]
+                return payload
+        return text
 
     try:
         yield root, url, invoke, requests
@@ -1218,7 +1276,7 @@ def test_installed_rescan_registers_configured_indirect_services(plugin_inspecto
             src = root / "fixture-site/pal/plugins_builtin" / name / "plugin.toml"
             (folder / "plugin.toml").write_bytes(src.read_bytes())
             if configured:
-                providers["modules"].append(f"pal.plugins_builtin.{name}.native_tools")
+                providers["providers"][name] = {"residency": "resident"}
                 config.write_text(json.dumps(providers))
 
         def change(name, operation):
@@ -1257,6 +1315,8 @@ def test_installed_rescan_registers_configured_indirect_services(plugin_inspecto
         install("directlate")
         direct = root / "fixture-site/pal/plugins_builtin/directlate/native_tools.py"
         direct.write_text(direct.read_text().replace('mode="indirect"', 'mode="direct"'))
+        from tests.native_service_fixture import render_probe
+        render_probe(root, "directlate")
         install("orphan")
         install("good")
         mixed = invoke("rescan_plugins", mode=mode)
@@ -1265,7 +1325,7 @@ def test_installed_rescan_registers_configured_indirect_services(plugin_inspecto
             assert not json.loads(invoke("inspect_plugin", name=name))["attached"]
         log = (root / "order.txt").read_text().splitlines()
         assert "+wrongversion" not in log and "+orphan" not in log
-        assert "-directlate" in log
+        assert "+directlate" not in log  # Frozen surface checked before starting a process.
         assert invoke("read_good") == "good"
         assert all(req["tools"] == requests[0]["tools"] for req in requests)
 
@@ -1487,6 +1547,8 @@ def test_installed_package_prepare_replaces_active_provider_and_restores_on_fail
             )
             payload["host/not_an_importable_fixture_entrypoint.py"] = b"# legacy entrypoint\n"
             payload["host/revision.py"] = revision
+            for name in ("sidecar.json", "channel_host.py"):
+                payload[f"host/{name}"] = (target / name).read_bytes()
             manifest.update(id="fixture-provider", version="1.0.0", hooks=None)
         archive = make_archive(root, provider=True, change=change)
         if operation == "install_package":

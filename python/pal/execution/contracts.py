@@ -87,12 +87,12 @@ class CapabilityDescriptor:
                 and model.model_config.get("extra") != "forbid"
             ):
                 raise ValueError(f"{model.__name__} must set extra='forbid'")
-        input_schema = model_validation_schema(self.InputModel)
+        input_model = cast(type[BaseModel], self.InputModel)
+        input_schema = model_validation_schema(input_model)
         if input_schema.get("properties") and not self.examples:
             raise ValueError(
                 f"non-empty InputModel for {declared[0]!r} requires at least one example"
             )
-        input_model = cast(type[BaseModel], self.InputModel)
         for example in self.examples:
             input_model.model_validate(example, strict=True)
 

@@ -59,7 +59,22 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
         env["PAL_FIXTURE_CONTROL_DIR"] = str(tmp_path)
     if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
         env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
-    args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
+    # Inject the SDK into the isolated test provider, never the host launcher.
+    events = tmp_path / "private-telegram-events.jsonl"
+    stop = tmp_path / "request-resident-stop"
+    env["PAL_FIXTURE_STOP_REQUEST"] = str(stop)
+    if derived:
+        script = installed / "channel_host.py"
+        variables = {k: v for k, v in env.items() if k in {
+            "PAL_NATIVE_TELEGRAM_FIXTURE_MODE", "PAL_NATIVE_PAID_FIXTURE_MARKER", "PAL_FIXTURE_CONTROL_DIR", "PAL_FIXTURE_STOP_REQUEST"}}
+        script.write_text("import sys, os\n"
+                          f"sys.path[:0] = {[str(sdk.parent), str(checkout), str(_build())]!r}\n"
+                          f"os.environ.update({variables!r})\n"
+                          f"sys.stdout = open({str(events)!r}, 'a', buffering=1)\n" + script.read_text())
+    paths = [tmp_path / "fixture-sdk", sdk.parent] if mode.startswith("execution-consent-") else [sdk.parent]
+    args = _installed_language_args(_build(), root, paths) if derived else _native_image_args(_build(), root, registry)
+    if derived and "PAL_NATIVE_RELEASE_TEST_PREFIX" in os.environ:
+        args[args.index("--installed-language-python")+1] = str(Path(os.environ["PAL_NATIVE_RELEASE_TEST_PREFIX"])/"bin/python")
     if mode.startswith("execution-consent-") or mode in ("checklist-echo", "document"):
         args.append("--enable-tools")
     if deployment is not None:
@@ -71,8 +86,27 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
         args = ["valgrind", "--leak-check=full", "--show-leak-kinds=all", "--track-fds=yes",
                 f"--log-file={tmp_path / 'memcheck.log'}", *args]
     try:
-        return subprocess.run(args, capture_output=True, text=True, env=env,
-                              timeout=90 if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1" else 35)
+        timeout = 90 if os.environ.get("PAL_NATIVE_CACHE_OWNER_MEMCHECK") == "1" else 35
+        if mode in ("cache-owner-stop", "cache-owner-early-stop", "cache-owner-unknown"):
+            import time
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as child:
+                try:
+                    deadline = time.monotonic() + timeout
+                    while not stop.exists() and child.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    assert stop.exists(), "fixture did not reach cache notice"
+                    child.terminate()
+                    stdout, stderr = child.communicate(timeout=timeout)
+                    result = subprocess.CompletedProcess(args, child.returncode, stdout, stderr)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate()
+        else:
+            result = subprocess.run(args, capture_output=True, text=True, env=env, timeout=timeout)
+        if events.is_file():
+            result.stdout = events.read_text() + result.stdout
+        return result
     except subprocess.TimeoutExpired as error:
         raise AssertionError((error.stdout, error.stderr)) from error
 
@@ -84,12 +118,16 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     db = _seed(root, url)
     original = _endpoint_row(db)
     if mode == "document":
+        from pal.plugins.layout import roster
+        target = root / "plugins/_builtin/artifact"
+        target.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).resolve().parents[3]/"python/pal/plugins_builtin/artifact/plugin.toml", target/"plugin.toml")
         (root / "config").mkdir()
-        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["pal.plugins_builtin.artifact.native_tools"]}))
+        (root / "config/native_tool_providers.json").write_text(json.dumps(roster({"artifact": {"residency": "on_demand"}})))
     if mode == "image":
         with sqlite3.connect(db) as connection:
             connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
-    result = _installed_run(tmp_path, root, mode, derived=mode == "derived")
+    result = _installed_run(tmp_path, root, mode, derived=mode in ("derived", "document", "image"))
     messages = [json.loads(line) for line in result.stdout.splitlines()]
     menu = [item["commands"] for item in messages if item["event"] == "telegram_command_menu"]
     menu_button = [item for item in messages if item["event"] == "telegram_command_menu_button"]
@@ -100,6 +138,7 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
         assert result.returncode == 1 and not seen, (messages, result.stderr)
         assert not any(item["event"] == "ready" for item in messages)
     else:
+        assert any(item["event"] == "ready" for item in messages), (messages, result.stderr)
         ready = next(item for item in messages if item["event"] == "ready")
         assert ready["channel_endpoints"] == ["telegram-fixture"]
         assert len(menu) == 1
@@ -108,7 +147,7 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
         # unless the actual plugin is installed and enabled.
         expected = ["btw", "status", "interrupt", "log", "compact", "reset", "think", "model",
                     "refresh_llm_endpoint", "memory_review", "control"]
-        if mode != "derived":
+        if mode not in ("derived", "document", "image"):
             expected.append("cache_policy")
         assert [row["command"] for row in menu[0]] == expected
         assert all(row["description"] for row in menu[0])
@@ -1110,23 +1149,9 @@ def test_execution_consent_uses_only_originating_keyboard(tmp_path, allow, polic
         _endpoint_row(db)
         with sqlite3.connect(db) as conn:
             conn.execute("UPDATE llm_endpoints SET supports_streaming=?", (int(allow),))
-        (root / "config").mkdir()
-        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["consent_fixture"]}))
-        (tmp_path / "sdk").mkdir()
-        # A build-tree run has no installed prefix. Stage the actual Portal
-        # image beside the fixture without changing the host interpreter.
-        bootstrap = ""
-        image = _build() / "_pal_execution_approval.so"
-        if image.is_file():
-            folder = tmp_path / "lib/pal-native"
-            folder.mkdir(parents=True)
-            shutil.copy2(image, folder)
-            bootstrap = """
-from pathlib import Path
-from pal.execution import native_approval
-native_approval.installed_executable = lambda: Path(__file__).parents[1] / 'bin/pal-native'
-"""
-        (tmp_path / "sdk/consent_fixture.py").write_text(bootstrap + f"POLICY = {policy!r}\n" + """
+        from tests.isolated_demo.developer.portal_candidate import declare, register_fixture, stage_sdk
+        site = stage_sdk(root)
+        register_fixture(root, _build(), site, "consent_fixture", f"POLICY = {policy!r}\n" + """
 import time
 from pal.execution.native_approval import Decision, Prompt
 from pal.execution.native_tool_facet import FacetReceipt
@@ -1154,10 +1179,11 @@ def register_native_tools(register, root, set_approval_policy):
             out.write(args['value'])
         return FacetToolOutcome(True, 'guarded effect delivered')
     register(FacetToolDescriptor(
-        alias='guarded', canonical='op_demo_guarded', description='Check consent', consent=POLICY,
+        alias='guarded', canonical='op_demo_guarded', description='Check consent', domain='consent', summary='Check consent', consent=POLICY,
         input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}},
     ), handler)
 """)
+        declare(root, "consent_fixture", site=site)
         result = _installed_run(tmp_path, root, "execution-consent-" + ("accept" if allow else "deny"), derived=True)
         messages = [json.loads(line) for line in result.stdout.splitlines()]
         assert result.returncode == 0 and len(requests) == 2, (messages, result.stderr)
@@ -1172,10 +1198,10 @@ def register_native_tools(register, root, set_approval_policy):
         ]
         assert sum(m["event"] == "telegram_keyboard_revoked" for m in messages) == 1
         if allow:
-            assert (root / "calls").read_text() == "demo"
+            assert (root / "sidecars/consent_fixture/calls").read_text() == "demo"
             assert "guarded effect delivered" in _message_texts(requests[-1])
         else:
-            assert not (root / "calls").exists()
+            assert not (root / "sidecars/consent_fixture/calls").exists()
             assert "approval_denied" in _message_texts(requests[-1])
         assert "pal:consent:" not in json.dumps(requests)
     finally:

@@ -1,4 +1,5 @@
 #include "dialogue_host.hpp"
+#include "plugin_storage.hpp"
 #include "../channel/configured_local_endpoint.hpp"
 #include "configuration_directory.hpp"
 #include "../history/l3_inventory_lane.hpp"
@@ -641,6 +642,8 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
     impl.guard = std::get<RuntimeRootLease>(std::move(lease));
   }
   if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
+  auto artifact_state = plugin_storage_root(root, "artifact");
+  if(!artifact_state) return fail(Stage::database);
   auto db = root + "/pal.sqlite3";
   if(!std::filesystem::is_regular_file(db, ec) || ec) return fail(Stage::database);
   std::optional<channel::ConfiguredChannelPlan> configured;
@@ -691,7 +694,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                                 installed  ? ColdRosterUpgrade::declared_passive_v2
                                                                 : manifest ? ColdRosterUpgrade::none
                                                                            : ColdRosterUpgrade::passive_execution_v2,
-                                                                PassiveArtifactDatabase{db}},
+                                                                PassiveArtifactDatabase{(*artifact_state / "pal.sqlite3").string()}},
                                                4);
   auto& owner = *impl.owner;
   auto started = joiner.finish(owner, owner.start());

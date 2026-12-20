@@ -18,6 +18,18 @@ _UNSAFE_COMPONENT = re.compile(r"[^A-Za-z0-9._-]+")
 _UNSAFE_REF_COMPONENT = re.compile(r"[^A-Za-z0-9._-]+")
 
 
+def workflow_memory_base(runtime_root: Path) -> Path:
+    """Address the Memory generation grant, never the Manager's private DB."""
+    root = Path(runtime_root)
+    grant = os.environ.get("PAL_MEMORY_STORE")
+    if not grant or os.environ.get("PAL_PLUGIN_STATE") != str(root):
+        return root
+    memory = Path(grant)
+    if not memory.is_absolute() or memory.name != "memory" or memory.resolve(strict=True) != memory or not memory.is_dir():
+        raise ValueError("Invalid workflow memory grant")
+    return memory.parent
+
+
 class BunshinRuntimeBusy(RuntimeError):
     """Another lifecycle operation owns the Bunshin runtime."""
 
@@ -84,6 +96,10 @@ SOCKET_ADDRESS_LIMIT = 107
 
 
 def role_roots_root(runtime_root: Path) -> Path:
+    # The sidecar's private root already supplies the per-plugin namespace.
+    # Keep the assignment's socket addresses short, even after moving stores.
+    if runtime_root.parent.name == "sidecars" or str(runtime_root) == "/pal/state":
+        return runtime_root / "roles"
     return runtime_spool_root(runtime_root) / "role-roots"
 
 

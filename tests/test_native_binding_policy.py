@@ -10,6 +10,7 @@ from pal.llm.ir import WireShape
 from pal.llm.shapes.base import ShapeContext,request_parameter_declared,request_parameter_supported
 from pal.llm.native_model_service import NativeModelHost
 from pal.llm.transport_contracts import LLMTransportError
+from tests.declared_endpoint_policy import migrated, paid_cache
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
@@ -36,6 +37,7 @@ from tests.test_native_live_bridge import native_module  # noqa: F401
 def test_native_binding_policy_parity(native_module,provider,model,shape,url,cache):
     host=NativeModelHost(native_module)
     caps={"prompt_cache":cache}
+    configured = migrated(model, shape, url, caps)
     try:
         try:
             context=ShapeContext(WireShape(shape),"endpoint",model,provider_id=provider,base_url=url,capabilities=caps)
@@ -47,9 +49,9 @@ def test_native_binding_policy_parity(native_module,provider,model,shape,url,cac
             affinity=(marker.affinity if marker else economic.affinity if economic else native_cache_affinity(context,automatic=True))
         except CacheProfileError:
             with pytest.raises(CacheProfileError):
-                host.binding_policy("default_assembly",provider=provider,model=model,shape=shape,url=url,capabilities=caps,minimum=111,threshold=222)
+                host.binding_policy("default_assembly",provider=provider,model=model,shape=shape,url=url,capabilities=configured,minimum=111,threshold=222)
             return
-        value=host.binding_policy("default_assembly",provider=provider,model=model,shape=shape,url=url,capabilities=caps,minimum=111,threshold=222)
+        value=host.binding_policy("default_assembly",provider=provider,model=model,shape=shape,url=url,capabilities=configured,minimum=111,threshold=222)
         assert value.mode==mode and value.dialect==dialect.value
         assert value.profile_id==(legacy.profile_id if legacy else "")
         assert binding_affinity(value)==affinity
@@ -91,8 +93,8 @@ def test_native_binding_policy_parity(native_module,provider,model,shape,url,cac
 def test_native_binding_policy_uses_selected_assembly_image(native_module):
     host = NativeModelHost(native_module)
     query = dict(provider="openai", model="gpt-6.2-sol", shape="openai_response",
-                 url="https://api.openai.com/v1", capabilities={"prompt_cache": {"mode": "explicit"}},
-                 minimum=1024, threshold=1024)
+                 url="https://api.openai.com/v1", capabilities={"prompt_cache": {"mode": "explicit"},
+                 "strategy_options": {"standard_input": 272000}}, minimum=1024, threshold=1024)
     try:
         original = host.binding_policy("default_assembly", **query)
         replacement = host.binding_policy("fixture_cache_assembly", **query)
@@ -139,7 +141,8 @@ def test_native_auxiliary_route_parity(native_module, model, shape, url, auth, t
     endpoint = SimpleNamespace(model_id=model, wire_shape=shape, base_url=url, auth_kind=auth,
                                transport=transport, context_window=8000, capabilities_blob=caps)
     query = dict(provider="fixture", model=model, shape=shape, url=url, auth=auth, transport=transport,
-                 context_window=endpoint.context_window, capabilities=caps, minimum=1024, threshold=1024)
+                 context_window=endpoint.context_window, minimum=1024, threshold=1024,
+                 capabilities=migrated(model, shape, url, caps, auth=auth, transport=transport, window=8000))
     host = NativeModelHost(native_module)
     try:
         strategy = caps.get("compaction_strategy", "auto")
@@ -235,7 +238,9 @@ def test_current_model_thinking_policy_against_portable_oracle(native_module, pr
         if provider == "chatgpt":
             caps["access_profile"] = "chatgpt_subscription"
         value = host.binding_policy(assembly, provider=provider, model=model, shape=shape, url=url,
-            capabilities=caps, minimum=1024, threshold=1024,
+            capabilities={**caps, "strategy_options": {"effort_allowed_levels": list(levels),
+                          "effort_updates": supports_effort_updates(shape, model, url, caps)}},
+            minimum=1024, threshold=1024,
             auth="oauth" if provider == "chatgpt" else "api_key_ref",
             transport="websocket" if provider == "chatgpt" else "http")
         assert value.effort_allowed_levels is not None and set(levels) <= set(value.effort_allowed_levels)
@@ -305,7 +310,7 @@ def test_instruction_metadata_comes_from_bound_native_flags(native_module, provi
     caps = {"request_instruction_mode": mode}
     try:
         policy = host.binding_policy("default_assembly", provider=provider, model=model, shape=shape,
-                                     url=url, capabilities=caps, minimum=1024, threshold=1024)
+                                     url=url, capabilities=migrated(model, shape, url, caps), minimum=1024, threshold=1024)
         assert policy.instruction_facts(shape) == {
             "supports_request_instructions": supports_request_instructions(shape, model, url, caps),
             "supports_response_instructions": supports_response_instructions(shape, caps),
@@ -548,7 +553,8 @@ def test_strict_mount_consumes_selected_so_options_and_reuses_pin(native_module,
 
     host = NativeModelHost(native_module)
     host.configure_secrets(tmp_path)
-    spec = endpoint("mount", "gpt-6.2-sol", capabilities_blob={"prompt_cache": {"mode": "explicit"}})
+    spec = endpoint("mount", "gpt-6.2-sol", capabilities_blob={"prompt_cache": {"mode": "explicit", **paid_cache()},
+                    "compaction_strategy": "openai_responses"})
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_required=True, native_model_auto=True,
         native_projection_bridge=NativeProjectionBridge(host, direct=True))
@@ -726,8 +732,6 @@ def test_selected_cold_mount_matrix_no_submission(native_module, monkeypatch, tm
      {"sampling_policy": "supported"}, "sampling policy"),
     ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://api.anthropic.com", "default_assembly",
      {"request_instruction_mode": "turn_scoped"}, None),
-    ("anthropic", "claude-opus-5-5", "anthropic_messages", "https://gateway.invalid", "default_assembly",
-     {"request_instruction_mode": "turn_scoped"}, "instruction mode"),
     ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly",
      {"request_instruction_mode": "interaction"}, None),
     ("google", "gemini-4-carbon", "gemini_interactions", "https://generativelanguage.googleapis.com/v1beta", "gemini_assembly",
@@ -763,5 +767,25 @@ def test_strict_image_refuses_invalid_cold_strategy_declarations(native_module,
         else:
             assert LLMEndpointSpec.from_value(spec)._validated
             assert describe().mode == "disabled"
+    finally:
+        host.close()
+
+
+def test_native_explicit_turn_scope_does_not_require_the_legacy_gateway_allowlist(native_module):
+    from pal.llm.endpoint_spec import LLMEndpointSpec, LLMEndpointSpecError
+    from tests.test_model_switch import endpoint
+
+    shape, url, model = "anthropic_messages", "https://gateway.invalid", "claude-opus-5-5"
+    caps = {"prompt_cache": {"enabled": False}, "request_instruction_mode": "turn_scoped"}
+    with pytest.raises(LLMEndpointSpecError):
+        LLMEndpointSpec.from_value(endpoint("declaration", model, provider="anthropic", wire_shape=shape,
+                                            base_url=url, capabilities_blob=caps))
+    host = NativeModelHost(native_module)
+    try:
+        for mode, allowed in (("turn_scoped", True), ("auto", False), ("chronological", False)):
+            policy = host.binding_policy("default_assembly", provider="anthropic", model=model, shape=shape,
+                url=url, capabilities={**caps, "request_instruction_mode": mode}, minimum=1024, threshold=1024,
+                strict_endpoint=True, credential_ref="DECLARATION_FIXTURE")
+            assert policy.instruction_facts(shape)["supports_turn_scoped_instructions"] is allowed
     finally:
         host.close()

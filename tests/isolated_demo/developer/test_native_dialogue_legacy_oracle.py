@@ -331,7 +331,9 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                     numbers = count()
                     session = SocketSession(reader, writer, read_socket_message, lambda: str(next(numbers)))
                     ready_memory = process_memory(proc.pid)
-                    assert ("libpython" in Path(f"/proc/{proc.pid}/maps").read_text()) == installed
+                    mappings = Path(f"/proc/{proc.pid}/maps").read_text()
+                    embedded = any(image in mappings for image in ("libpython", "_pal_native_resident"))
+                    assert not embedded
                     for question, answer in answers.items():
                         start = time.perf_counter_ns()
                         request = await session.send(question)
@@ -343,7 +345,9 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                         assert "".join(frame.get("text", "") for frame in frames if frame["type"] == "text_delta") == answer
                         assert all(frame["request_id"] == request for frame in frames)
                         samples.append({"terminal_ns": terminal - start, **process_memory(proc.pid)})
-                    assert ("libpython" in Path(f"/proc/{proc.pid}/maps").read_text()) == installed
+                    mappings = Path(f"/proc/{proc.pid}/maps").read_text()
+                    embedded = any(image in mappings for image in ("libpython", "_pal_native_resident"))
+                    assert not embedded
                     request = await session.send("/quit")
                     frames = await asyncio.wait_for(collect(), 20)
                     assert frames[-1]["type"] == "done"
@@ -352,7 +356,7 @@ wizard.provision_runtime(display_name="Fixture", runtime_root=root,
                     if common:
                         assert closed["configuration_closed"], closed
                     assert await asyncio.wait_for(proc.wait(), 30) == 0, (await errors).decode()
-                    return {"ready": ready_memory, "turns": samples, "libpython_loaded": installed}
+                    return {"ready": ready_memory, "turns": samples, "libpython_loaded": embedded}
                 finally:
                     if session:
                         await session.aclose()

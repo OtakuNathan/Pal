@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pal.bunshin.ipc import BUNSHIN_RUNTIME_DB_PATH_ENV, bunshin_role_socket_path
+from pal.bunshin.paths import workflow_memory_base
 from pal.bunshin.workspace_paths import path_scope_matches, repository_path_targets_control_plane
 from pal.foundation.bwrap_permissions import DirectoryPermissions, ReadOnlyBind, append_bind_path, append_dir_scaffold
 from pal.foundation.encryption import ensure_runtime_snapshot_key
@@ -218,7 +219,7 @@ def mount_role_runtime(
         path = runtime_root / dir_name
         if path.exists():
             append_bind_path(args, path, read_only=True)
-    memory_root = runtime_root / "memory"
+    memory_root = workflow_memory_base(runtime_root) / "memory"
     if memory_root.is_dir():
         append_bind_path(args, memory_root, read_only=True)
     run_dir_value = str(pack.workspace.get("run_dir") or "").strip()

@@ -63,6 +63,11 @@ class FileAuthority(Protocol):
 
 def execution_image(kind: Literal["logical", "process"]) -> ModuleType:
     language = vars(sys).get("_pal_language_image")
+    if language is None and "PAL_ROLE_SERVICES" in os.environ:
+        # The role launcher binds the approved codec directory read-only. A
+        # development worker and its Python venv need not share a prefix.
+        import _pal_sidecar as codec
+        language = codec.__file__
     directory = (Path(language).parent if language is not None
                  else installed_executable().parent.parent / "lib/pal-native")
     name = f"_pal_execution_{kind}"

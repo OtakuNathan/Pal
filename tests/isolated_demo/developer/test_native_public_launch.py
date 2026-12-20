@@ -103,9 +103,8 @@ def _assert_resident_images(pid, binary):
     assert (Path("/proc") / str(pid) / "exe").samefile(binary)
     images = mapped_images(pid)
     verify_images(images, binary, tools=True)
-    library = binary.resolve().parent.parent / "lib/pal-native"
-    assert str(library / "_pal_execution_logical.so") in images
-    assert str(library / "_pal_execution_process.so") in images
+    # Python Portal clients belong to sidecars, even with local execution enabled.
+    assert not any(Path(image).name.startswith("_pal_") for image in images)
 
 
 def _exercise_installed_tools(tmp_path, binary, source):
@@ -157,10 +156,8 @@ def _exercise_installed_tools(tmp_path, binary, source):
             )
             conn.commit()
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"expose_discovery_builtins": True, "modules": ["pal.execution.native_tools"]}),
-            encoding="utf-8",
-        )
+        from tests.isolated_demo.developer.portal_candidate import declare
+        declare(root, execution=True)
 
         launcher = """
 import sys
@@ -237,7 +234,8 @@ raise SystemExit(main())
                 turns = journal.read()["modules"]["memory"]["payload"]["l1_turns"]
                 receipts = [part for turn in turns for msg in turn["messages"] for part in msg["parts"]
                             if part["kind"] == "tool_result" and part["call_id"] == "call_read_1"]
-                assert len(receipts) == 1 and receipts[0]["effect"] == "applied"
+                assert len(receipts) == 1 and receipts[0]["effect"] == "none"
+                assert "hello from native run" in receipts[0]["content"]
             finally:
                 journal.close()
         finally:
@@ -536,9 +534,8 @@ def test_installed_tools_eval(tmp_path):
 
 
         (root / "config").mkdir(exist_ok=True)
-        (root / "config/native_tool_providers.json").write_text(json.dumps({
-            "expose_discovery_builtins": True, "modules": ["pal.execution.native_tools"],
-        }))
+        from tests.isolated_demo.developer.portal_candidate import declare
+        declare(root, execution=True)
         from pal.eval_tools import DEFAULT_TOOLS_BENCHMARK
 
         manifest = json.loads(DEFAULT_TOOLS_BENCHMARK.read_text())
@@ -580,7 +577,7 @@ raise SystemExit(code)
         # A partial manifest does not satisfy the global acceptance thresholds.
         assert reply.returncode == 2 and not json.loads(reply.stdout)["passed"], reply
         read, repaired, inspected = report["runs"]
-        assert read["calls"][0]["effect"] == "applied" and read["eventual_correct"]
+        assert read["calls"][0]["effect"] == "none" and read["eventual_correct"], requests[1]["messages"][-1]["content"]
         assert repaired["seed_call"]["result_kind"] == "rejected" and repaired["enum_repaired"]
         assert report["actual_endpoint_ids"] == ["openai-resident"]
         assert report["actual_model_ids"] == ["resident"]

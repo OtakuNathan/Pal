@@ -51,7 +51,10 @@ def test_strict_initial_budget_count_settlement(native_module, monkeypatch, tmp_
     host.configure_secrets(tmp_path)
     monkeypatch.setenv("SHARED_TEST_KEY", "synthetic")
     spec = endpoint("budget", "gpt-6.2-sol", transport="http", context_window=256,
-                    max_output_tokens=128, supports_streaming=False)
+                    max_output_tokens=128, supports_streaming=False,
+                    capabilities_blob={"prompt_cache": {"enabled": False}, "strategy_options": {"count_input": True, "max_input": 922000,
+                                                              "standard_input": 272000},
+                                       "physical_context_window": 1050000})
     request = LLMRequestIR((LLMMessageIR(MessageRole.USER, (TextPartIR("hello first budget"),)),), (), GenerationPolicyIR(128))
     if kind == "required_failure":
         seed = LLMMessageIR(MessageRole.ASSISTANT, (), message_id="window", semantic_kind="conversation_continuity",

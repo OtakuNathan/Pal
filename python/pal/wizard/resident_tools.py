@@ -15,7 +15,7 @@ def new_resident_root(root: Path) -> bool:
 
 def can_select_tools(root: Path) -> bool:
     return new_resident_root(root) and not any(
-        os.path.lexists(root / name) for name in ("config", "plugins")
+        os.path.lexists(root / name) for name in ("config", "plugins", "sidecars")
     )
 
 

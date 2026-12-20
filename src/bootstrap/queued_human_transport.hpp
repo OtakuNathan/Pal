@@ -79,6 +79,10 @@ public:
   // Optional mount-owned nonblocking datagram sender. Valid until close.
   virtual bool tool_activity() const noexcept { return false; }
   virtual int echo_fd() const noexcept { return -1; }
+  // A physical sidecar sends a bounded Portal stream on the wake socket.
+  // In-process queues continue to use the one-byte notification pipe.
+  virtual bool framed_ingress() const noexcept { return false; }
+  virtual bool receive_ready() noexcept { return false; }
   virtual int wake_fd() noexcept = 0; // nonblocking pipe, live until close
   virtual QueuedHumanIngress take_input() noexcept = 0;
   // Only the owner of an exact live reply exports private persistence facts.

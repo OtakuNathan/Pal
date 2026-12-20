@@ -1,4 +1,5 @@
 #pragma once
+#include "../model/strategy/paid_terms.hpp"
 namespace portal {
 template <> struct py_backend::converter<::pal::native_v1::model::HostAccessSelection> {
   using Input = ::pal::native_v1::model::HostAccessSelection;
@@ -118,7 +119,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostTypedBindi
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeQuery> {
   using Input = ::pal::native_v1::model::HostCacheLifetimeQuery;
   static optional<Input> from(context_t& ctx, PyObject* value) {
-    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 10) return {};
+    if(!PyTuple_CheckExact(value) || PyTuple_GET_SIZE(value) != 11) return {};
     auto item = [value](int n) { return PyTuple_GET_ITEM(value, n); };
     std::array<std::string, 7> strings;
     for(int n = 0; n < 7; ++n) {
@@ -140,9 +141,15 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifet
       if(!number || !*number) return {};
       override = *number;
     }
+    auto wire = converter<std::string>::from(ctx, item(10));
+    if(!wire) return {};
+    auto cache = ::pal::native_v1::ir::Json::parse(*wire, nullptr, false);
+    if(!cache.is_object()) return {};
+    auto terms = ::pal::native_v1::model::declared_paid_terms(cache);
+    if(!terms) return {};
     return Input{std::move(strings[0]),
                  {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(strings[5]), std::move(strings[6]),
-                  std::move(requested), override, item(9) == Py_True}};
+                  std::move(requested), override, item(9) == Py_True, std::move(*terms)}};
   }
 };
 template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifetimeReply> {

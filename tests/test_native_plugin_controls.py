@@ -97,6 +97,9 @@ def register_native_tools(add, root, policy):
     from pal.execution.tool_facade import LifecycleAccess
     from pal.plugins.native_controls import reply
     assert "pal.control.service" not in sys.modules
+    from pathlib import Path
+    if "--describe" not in sys.argv:
+        root = Path(__file__).resolve().parents[4]
     revision = (root / "revision").read_text()
 
     def parse(invocation):
@@ -162,7 +165,11 @@ def test_installed_human_plugin_controls(custom):
     try:
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
+            from tests.native_service_fixture import render_probe
             revision = root / "revision"
+            def revise(value):
+                revision.write_text(value)
+                render_probe(root, "demo")
             revision.write_text("old")
             if custom:
                 (root / "custom").touch()
@@ -223,22 +230,22 @@ def test_installed_human_plugin_controls(custom):
                 manage("detach")
                 menus(False)
                 assert "Private demo command" not in str(send("/control"))
-                revision.write_text("oversize")
+                revise("oversize")
                 manage("attach", ok=False)
                 menus(False)
                 assert "/demo" not in str(send("/control"))
                 assert sorted((root / "trace").read_text().splitlines()) == ["reply first old", "start first old", "start second old"]
                 manage("reload", "fixture-provider")
                 menus(False, minimum=3)
-                revision.write_text("status")
+                revise("status")
                 manage("attach", ok=False)
                 expect("/status", '"event":"status"')
                 if custom:
                     for invalid in ("reserved", "missing"):
-                        revision.write_text(invalid)
+                        revise(invalid)
                         manage("attach", ok=False)
                         assert "/demo" not in str(send("/control"))
-                revision.write_text("new")
+                revise("new")
                 manage("attach")
                 menus(True)
                 expect("/new changed", "new changed")

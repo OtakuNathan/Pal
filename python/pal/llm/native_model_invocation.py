@@ -360,6 +360,12 @@ def _supports_native_policy(binding: LLMEndpoint, *, shape_policy: bool = False)
     common = _LOCAL_POLICY_FIELDS
     if shape_policy:
         common = common | {"sampling_policy", "supports_temperature", "unsupported_request_parameters"}
+        # The opt-in mixed comparison host consumes this flag when mounting
+        # Messages. Other strategy options still require the native binder.
+        facts = spec.capabilities_blob.get("strategy_options")
+        if (binding.context.wire_shape == WireShape.ANTHROPIC_MESSAGES and isinstance(facts, Mapping)
+                and set(facts) == {"always_adaptive"} and type(facts["always_adaptive"]) is bool):
+            common = common | {"strategy_options"}
     if shape_policy and binding.context.wire_shape == WireShape.GEMINI_INTERACTIONS and spec.capabilities_blob.get("continuation_mode") in {"full", "auto"}:
         common = common | {"continuation_mode"}
     return not (set(spec.request_capabilities) - common)
@@ -1032,7 +1038,8 @@ def native_cache_lifetime(host: NativeModelHost, binding: EndpointCodec, context
     return host.cache_lifetime(_native_model_assembly(binding) or "default_assembly",
         provider=context.provider_id, model=context.model_id, shape=context.wire_shape.value,
         url=spec.base_url, auth=spec.auth_kind, transport=spec.transport, requested_ttls=requested_ttls,
-        reminder_ttl=options.get("reminder_ttl_seconds"), general=options.get("protocol") == "general")
+        reminder_ttl=options.get("reminder_ttl_seconds"), general=options.get("protocol") == "general",
+        cache_options=options)
 
 
 def native_paid_keepalive_supported(host: NativeModelHost, binding: EndpointCodec, ttls: tuple[str, ...]) -> bool:
@@ -1320,6 +1327,12 @@ def _native_config(host: NativeModelHost, bound: LLMEndpoint, request: LLMReques
             options["send_temperature"] = request_parameter_declared(context, "temperature")
             if context.wire_shape in {WireShape.ANTHROPIC_MESSAGES, WireShape.GEMINI_INTERACTIONS}:
                 options["temperature_with_reasoning"] = context.capabilities.get("supports_temperature") is True
+            if context.wire_shape == WireShape.ANTHROPIC_MESSAGES:
+                facts = spec.capabilities_blob.get("strategy_options", {})
+                if not isinstance(facts, Mapping) or type(facts.get("always_adaptive", False)) is not bool:
+                    raise _unsupported("invalid Messages thinking strategy")
+                if facts.get("always_adaptive"):
+                    options["always_adaptive"] = True
             if context.wire_shape == WireShape.GEMINI_INTERACTIONS:
                 options["store"] = context.capabilities.get("continuation_mode") != "full"
     if host.supports_anthropic_scope and bound.context.wire_shape == WireShape.ANTHROPIC_MESSAGES:

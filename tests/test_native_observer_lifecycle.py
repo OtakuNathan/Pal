@@ -160,7 +160,7 @@ def test_resident_observer_reload():
                 for i in range(2):
                     frames = _send_socket_turn(root / "pal.sock", "check", f"user-{i}")
                     assert frames[-1]["type"] == "llm_done", frames
-            assert (root / "audit").read_text().splitlines() == [
+            assert (root / "sidecars/panel/audit").read_text().splitlines() == [
                 "start", "callback turn.start", "close", "start", "callback turn.start", "close"]
     finally:
         server.shutdown()
@@ -214,14 +214,14 @@ def test_observer_preference_survives_restart_without_channel_metadata():
             for i in range(2):
                 with installed_services(root, url, management=True, observation_plugins=config, restart=i > 0):
                     if i:
-                        assert (root / "audit").read_text().splitlines() == ["start", "callback turn.start", "close"]
+                        assert (root / "sidecars/panel/audit").read_text().splitlines() == ["start", "callback turn.start", "close"]
                     frames = _send_socket_turn(root / "pal.sock", "check", f"check-{i}")
                     assert frames[-1]["type"] == "llm_done", frames
                 with sqlite3.connect(root / "pal.sqlite3") as db:
                     assert db.execute(
                         "SELECT enabled,filesystem_path,config_blob FROM plugin_bundles WHERE plugin_id='panel'"
                     ).fetchone() == (i, str(root / "plugins/community/panel"), "{}")
-            assert (root / "audit").read_text().splitlines() == [
+            assert (root / "sidecars/panel/audit").read_text().splitlines() == [
                 "start", "callback turn.start", "close", "start", "close"]
     finally:
         server.shutdown()
@@ -273,7 +273,7 @@ def test_resident_panel_observes_round_usage_and_each_tool():
             with installed_services(root, url, management=True, observation_plugins=config):
                 frames = _send_socket_turn(root / "pal.sock", "private input", "check")
                 assert frames[-1]["type"] == "llm_done", frames
-            rows = [json.loads(line) for line in (root / "audit").read_text().splitlines()
+            rows = [json.loads(line) for line in (root / "sidecars/panel/audit").read_text().splitlines()
                     if line.startswith("[")]
             assert [item[0] for item in rows] == [
                 "runtime.snapshot", "turn.start", "turn.tool_call_before", "turn.tool_call_after",
@@ -662,3 +662,49 @@ def register_native_tools(register, runtime_root, set_approval_policy):
     finally:
         (tmp_path / "release").touch()
         assert facet.close_tool_facet(root) == 0
+
+
+@pytest.mark.parametrize("crash", [False, True])
+def test_installed_observer_early_exit_is_detached_and_repairable(crash):
+    from tests.native_service_fixture import installed_services
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    requests = []
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1:
+            return _tool_calls_reply("attach", [("attach", "call_tool", {"alias": "manage_plugin", "arguments": {
+                "name": "panel", "operation": "attach"}})])
+        return _text_reply(str(len(requests)), "Repaired.")
+
+    def private(stores):
+        stores.mkdir(mode=0o700)
+        path = stores / "panel"
+        path.mkdir(mode=0o700)
+        (path / "refuse").touch()
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(prefix="obs-") as tmp:
+            root = Path(tmp)
+            modules = install(root)
+            if crash:
+                (root / "plugins/community/panel/panel_runtime.py").write_text(
+                    "import os\n" + SOURCE.replace('raise RuntimeError("refused")', "os._exit(42)"))
+            path = root / "sidecars/panel"
+            with installed_services(root, url, management=True, observation_plugins=modules, state_fixture=private) as proc:
+                assert proc.poll() is None
+                assert (path / "audit").read_text().count("start") == 1
+                (path / "refuse").unlink()
+                for i in range(2):
+                    frames = _send_socket_turn(root / "pal.sock", "repair", f"repair-{i}")
+                    assert frames[-1]["type"] == "llm_done", frames
+                receipt, = [m["content"] for m in requests[1]["messages"] if m.get("tool_call_id") == "attach"]
+                assert '"attached":true' in str(receipt), receipt
+                assert all(r["tools"] == requests[0]["tools"] for r in requests)
+            lines = (path / "audit").read_text().splitlines()
+            assert lines.count("start") == 2 and lines[-2:] == ["callback turn.start", "close"], lines
+    finally:
+        server.shutdown()
+        server.server_close()

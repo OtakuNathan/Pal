@@ -219,6 +219,11 @@ def test_private_native_operator_think_and_model_switch(native_module, tmp_path,
             caps = {"prompt_cache": {"enabled": False}}
             if provider == "google":
                 caps["continuation_mode"] = "full"
+            from tests.declared_endpoint_policy import migrated
+            caps = migrated(model, shape, url, caps, window=200_000,
+                            levels=levels if shape in ("openai_response", "anthropic_messages") else None)
+            if shape == "anthropic_messages":
+                caps["strategy_options"]["always_adaptive"] = True
             repository.upsert(endpoint_id=f"{provider}-{model}", provider=provider, model_id=model,
                 display_name=model, wire_shape=shape, transport="http", base_url=url,
                 auth_kind="api_key_ref", credential_ref="PAL_OPERATOR_FIXTURE_KEY", context_window=200_000,

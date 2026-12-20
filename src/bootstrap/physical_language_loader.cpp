@@ -245,15 +245,6 @@ public:
   ~DynamicLanguagePorts() override = default;
 };
 }
-LanguagePortsLoad load_physical_language_ports(LanguageRuntimeOptions options) noexcept {
-  if(!validate_runtime_options(options) || options.search_paths.empty()) return LanguageLoadCode::invalid_registry;
-  auto located = native_bundle_directory();
-  if(std::holds_alternative<BundleFailure>(located)) return LanguageLoadCode::bundle;
-  auto path = fs::path(std::get<std::string>(std::move(located))) / PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
-  auto ports = std::unique_ptr<LanguagePortFactory>(new(std::nothrow) DynamicLanguagePorts(path.string(), std::move(options)));
-  if(!ports) return LanguageLoadCode::allocation;
-  return ports;
-}
 LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
   auto contents = read_descriptor(std::move(descriptor));
   if(!contents) return LanguageLoadCode::descriptor;

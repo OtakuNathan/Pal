@@ -103,13 +103,14 @@ def test_web_search_runs_through_the_facet_session(native_module, tmp_path, loop
 
         # An empty query is refused by the module itself, as its declaration says.
         empty = _invoke(root, tools["search_web"], {"query": "  "})
-        assert empty[1] is False and empty[2] == "error" and "query is required" in empty[3] and f"\n{DECLARED_NEXT_STEPS}" in empty[3]
+        assert empty[1] is False and empty[2] == "error" and "query is required" in empty[3]
+        assert "Supply a non-empty search query." in empty[3] and DECLARED_NEXT_STEPS not in empty[3]
         assert facet.close_tool_facet(str(root)) == 0
     finally:
         facet.close_tool_facet(str(root))
 
 
-def test_a_failed_search_is_a_settled_failure_with_the_module_and_declaration_guidance(native_module, tmp_path, monkeypatch):
+def test_a_failed_search_is_a_settled_failure_with_the_provider_guidance(native_module, tmp_path, monkeypatch):
     # A provider runtime nobody answers: the module's own timeouts and fallback order report it, as a failure.
     monkeypatch.setenv("PAL_WEB_SEARCH_FIXTURE_URL", "http://127.0.0.1:9/")
     root = _root(tmp_path / "dead")
@@ -122,8 +123,9 @@ def test_a_failed_search_is_a_settled_failure_with_the_module_and_declaration_gu
         shown = json.loads(failed[4])
         assert shown["error_code"] == "web_search_failed" and shown["query"] == "deploy checks"
         assert "Connection refused" in shown["error"]
-        # The module wrote its own text for the failure; its declaration's next steps follow it, and nothing is held.
-        assert failed[3].startswith("web search failed:\n") and f"\n{DECLARED_NEXT_STEPS}" in failed[3]
+        # The cause and recovery path are specific to the failing provider.
+        assert failed[3].startswith("web search failed:\n") and DECLARED_NEXT_STEPS not in failed[3]
+        assert failed[3].count("Check inspect_web_search for provider availability") == 1
         assert facet.close_tool_facet(str(root)) == 0
     finally:
         facet.close_tool_facet(str(root))

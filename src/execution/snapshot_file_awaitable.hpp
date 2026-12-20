@@ -1,6 +1,7 @@
 #pragma once
 #include "snapshot_orphan_io.hpp"
 #include "snapshot_stream_io.hpp"
+#include "snapshot_handoff.hpp"
 #if __has_include(<flux_foundry/flow/flow.h>)
 #include <flux_foundry/flow/flow.h>
 #else
@@ -52,7 +53,8 @@ struct PreviewJob {
   Ref ref;
   std::uint64_t budget;
 };
-using Operation = std::variant<OpenRequest, AppendJob, AppendStreamsJob, FinishJob, AbortJob, RemoveJob, RemoveBatch, SweepJob, PreviewJob>;
+using Operation =
+    std::variant<OpenRequest, AppendJob, AppendStreamsJob, FinishJob, AbortJob, RemoveJob, RemoveBatch, SweepJob, PreviewJob, AdoptBatch, RetractBatch>;
 struct Job {
   // The owning FF lane retains its uv_loop_t until all jobs join. Only
   // libuv's required OS handle is borrowed; the business payload is owned.
@@ -69,6 +71,7 @@ struct Completion {
   std::vector<RemovalResult> removals{};
   std::optional<SweepEffect> sweep{};
   std::optional<PreviewChunks> preview{};
+  std::optional<RetractBatch> adopted{};
 };
 inline Completion refused(Operation operation, WorkExtent extent, int status) noexcept {
   return std::visit(
@@ -109,6 +112,13 @@ inline Completion perform(Operation operation) {
           return {WorkExtent::completed, 0, {}, {}, std::move(finished.value)};
         } else if constexpr(std::is_same_v<T, AbortJob>) {
           return {WorkExtent::completed, 0, OpenWriter::abort(std::move(op.writer))};
+        } else if constexpr(std::is_same_v<T, AdoptBatch>) {
+          auto result = adopt_files(std::move(op));
+          Completion out{WorkExtent::completed, 0, result.failure};
+          if(result.failure.ok()) out.adopted = std::move(result.value);
+          return out;
+        } else if constexpr(std::is_same_v<T, RetractBatch>) {
+          return {WorkExtent::completed, 0, retract_files(std::move(op))};
         } else if constexpr(std::is_same_v<T, RemoveJob>) {
           return {WorkExtent::completed, 0, remove_snapshot(std::move(op.root), std::move(op.ref))};
         } else if constexpr(std::is_same_v<T, RemoveBatch>) {

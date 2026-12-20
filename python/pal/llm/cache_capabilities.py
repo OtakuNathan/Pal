@@ -18,6 +18,20 @@ if TYPE_CHECKING:
     from pal.llm.shapes.base import ShapeContext
 
 
+# Only well-known, public policy origins may cross the model relay. A custom
+# gateway can encode private routing information or credentials in its URL.
+_PUBLIC_POLICY_ORIGINS = frozenset({
+    "https://api.openai.com/v1", "https://generativelanguage.googleapis.com/v1beta",
+    "https://api.anthropic.com", "https://api.anthropic.com/v1",
+    "https://openrouter.ai/api", "https://openrouter.ai/api/v1",
+})
+
+
+def public_policy_origin(base_url: str) -> str | None:
+    origin = base_url.rstrip("/")
+    return origin if origin in _PUBLIC_POLICY_ORIGINS else None
+
+
 class CacheProfileError(ValueError):
     """Reject an unsupported cache policy before invoking the provider."""
 

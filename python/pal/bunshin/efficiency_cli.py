@@ -44,9 +44,10 @@ def resolve_db_path(runtime_root: Path) -> Path:
         responsibility.
 
     Errors:
-        Never raises; resolution is a pure path computation.
+        Rejects an incomplete private storage cutover.
     """
-    return bunshin_db_path(Path(runtime_root).expanduser().resolve())
+    from pal.plugins.layout import installed_root
+    return bunshin_db_path(installed_root(Path(runtime_root).expanduser().resolve(), "bunshin"))
 
 
 def register_bunshin_subparser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:

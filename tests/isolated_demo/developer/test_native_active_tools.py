@@ -16,6 +16,7 @@ import time
 
 import pytest
 
+from tests.isolated_demo.developer.portal_candidate import declare, register_fixture, stage_sdk
 from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message_sync
 from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed
 from tests.isolated_demo.developer.test_native_python_channel import _edge_environment, _installed_language_args
@@ -131,7 +132,10 @@ def _read_ready_event(proc: subprocess.Popen[str], *, timeout: float = 20.0) -> 
         if event.get("event") == "ready":
             return event
         if event.get("event") == "error":
-            raise AssertionError(f"pal-native startup error: {event}")
+            error = ""
+            if proc.stderr is not None and select.select([proc.stderr], [], [], 0.15)[0]:
+                error = proc.stderr.readline().strip()
+            raise AssertionError(f"pal-native startup error: {event} {error}")
 
 
 def test_pal_native_has_zero_libpython_linkage():
@@ -300,7 +304,8 @@ def register_native_tools(register, runtime_root, set_approval_policy):
             denied = "delegated-unavailable" if consent == "on_request" else (
                 "approval_unavailable" if plugin_allows else "approval_denied")
             text = _message_texts(req)
-            assert "handler_error" in text and "fixture exception" in text, text
+            assert "handler_error" in text and "fixture exception" not in text, text
+            assert '"effect":"unknown"' in text, text
             assert "invalid_tool_outcome" in text and "reconcile_first" in text, text
             state["saw_denied"] = denied in dumped
             return _tool_calls_reply("c2", [
@@ -328,11 +333,11 @@ def register_native_tools(register, runtime_root, set_approval_policy):
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["fixture_tool_provider", "other_tool_provider"]}), encoding="utf-8"
-        )
-
-        cmd = _installed_language_args(_build(), root) + ["--enable-tools", "--installed-language-path", str(py_tools_dir)]
+        site = stage_sdk(root)
+        for name in ("fixture_tool_provider", "other_tool_provider"):
+            register_fixture(root, _build(), site, name, (py_tools_dir / f"{name}.py").read_text())
+        declare(root, "fixture_tool_provider", "other_tool_provider", site=site)
+        cmd = _installed_language_args(_build(), root, [site]) + ["--enable-tools"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
         try:
             _read_ready_event(proc)
@@ -496,9 +501,7 @@ def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["pal.plugins_builtin.checklist.native_tools"]}), encoding="utf-8"
-        )
+        declare(root, "checklist")
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
@@ -558,7 +561,10 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
             state["read"] = "Skill read:" in text and "Run the deploy checks" in text
             return _tool_calls_reply("s3", [("s-state", "call_tool", {"alias": "inspect_skill_state", "arguments": {}})])
         if round_index == 4:
-            state["state"] = "Skill snapshot" in text and '"skill_count":1' in text and '"active_skill_count":1' in text
+            from pal.skill.builtin_skills import builtin_declared_skills
+            expected = 1 + len(builtin_declared_skills())
+            state["state"] = ("Skill snapshot" in text and f'"skill_count":{expected}' in text
+                              and f'"active_skill_count":{expected}' in text)
             return _tool_calls_reply("s4", [("s-man", "man_tool", {"alias": "read_skill"})])
         state["man"] = "op_skill_read" in text and "Purpose: " in text
         return _text_reply("s5", "Skill tools succeeded.")
@@ -571,7 +577,7 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
         writer.initialize([SkillModel])
         try:
             SkillRepository().upsert_skill(SkillDescriptor(
-                skill_id="deploy-checks", module_id="plugin", title="Deploy checks",
+                skill_id="deploy-checks", module_id="plugin", title="Deploy checks", source_kind="instructed",
                 summary="Run the deploy checks before a release.",
                 manual_text="Run the deploy checks, then read every result.", activation_terms=("deploy", "release"),
             ))
@@ -584,9 +590,7 @@ def test_pal_native_runs_real_builtin_skill_tools(tmp_path):
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["pal.plugins_builtin.skill.native_tools"]}), encoding="utf-8"
-        )
+        declare(root, "skill")
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
@@ -640,7 +644,7 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path, manual
         writer.initialize([SkillModel])
         try:
             SkillRepository().upsert_skill(SkillDescriptor(
-                skill_id="deploy-checks", module_id="plugin", title="Deploy checks",
+                skill_id="deploy-checks", module_id="plugin", title="Deploy checks", source_kind="instructed",
                 summary="Run the deploy checks before a release.",
                 manual_text="Run the deploy checks, then read every result." + "界" * manual_chars, activation_terms=("deploy", "release"),
             ))
@@ -653,9 +657,7 @@ def test_pal_native_inject_skill_delivers_its_manual_as_context(tmp_path, manual
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["pal.plugins_builtin.skill.native_tools"]}), encoding="utf-8"
-        )
+        declare(root, "skill")
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
@@ -733,9 +735,7 @@ def test_pal_native_imports_an_artifact_through_the_facet(tmp_path):
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["pal.plugins_builtin.artifact.native_tools"]}), encoding="utf-8"
-        )
+        declare(root, "artifact")
 
         cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
@@ -764,7 +764,7 @@ def test_pal_native_imports_an_artifact_through_the_facet(tmp_path):
         declared_at = next(i for i, message in enumerate(messages) if "<runtime_context_update>Local file imported" in shown(message))
         assert declared_at == tool_at + 1 and messages[declared_at]["role"] == "user"
         # The delivery was committed by the kernel, not aborted: the record is the plugin's own, in the root, and not a tombstone.
-        with sqlite3.connect(db) as conn:
+        with sqlite3.connect(root / "sidecars/artifact/pal.sqlite3") as conn:
             rows = conn.execute("SELECT artifact_id, status, metadata_blob FROM artifact_records").fetchall()
         assert len(rows) == 1 and rows[0][1] == "ready" and "tool_delivery_aborted" not in rows[0][2], rows
         artifact_id = rows[0][0]
@@ -828,13 +828,16 @@ def test_pal_native_searches_the_web_through_the_facet(tmp_path):
                 ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
             )
         (root / "config").mkdir(parents=True, exist_ok=True)
-        (root / "config" / "native_tool_providers.json").write_text(
-            json.dumps({"modules": ["tests.isolated_demo.developer.web_search_facet_fixture"]}), encoding="utf-8"
-        )
-        environment = {**_edge_environment(), "PAL_WEB_SEARCH_FIXTURE_URL": f"http://127.0.0.1:{loopback.server_address[1]}/"}
-
-        cmd = _installed_language_args(_build(), root) + ["--enable-tools"]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        site = stage_sdk(root)
+        declare(root, "web_search", site=site)
+        script = site / "pal/plugins_builtin/web_search/sidecar.py"
+        url = f"http://127.0.0.1:{loopback.server_address[1]}"
+        script.write_text("from pal.plugins_builtin.web_search import native_tools\n"
+                          "from pal.web_search.service import DuckDuckGoSearchProvider\n"
+                          "native_tools.provider_ports = lambda: {'duckduckgo_search': "
+                          f"DuckDuckGoSearchProvider(base_url={url!r})}}\n" + script.read_text())
+        cmd = _installed_language_args(_build(), root, [site]) + ["--enable-tools"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
         try:
             _read_ready_event(proc)
             frames = _send_socket_turn(root / "pal.sock", "what should run before a release?")
@@ -894,13 +897,18 @@ _VALID_TOOL_ROW = {
     "requires_approval": False, "consent": "none",
     "alias": "sample", "canonical": "op_sample", "mode": "direct", "description": "Sample",
     "domain": "sample", "summary": "Sample", "tags": [], "input_schema": {"type": "object"},
+    "module_id": "sample", "namespace": "operation", "family": "sample", "use_when": "Testing the fixture.",
+    "do_not_use_when": "Other tasks.", "examples": [], "next_tool_hints": [], "effect": "local_read",
+    "retry_policy": "reconcile_first", "context_purpose": "tool_output",
 }
 
 
-@pytest.mark.parametrize(("override", "diagnostic"), [
-    ({"generation": value}, "invalid tool facet generation")
+@pytest.mark.parametrize(("override", "violation"), [
+    ({"generation": value}, "generation belongs to the Hub")
     for value in (None, False, 0, -1, "1", 2**64)
 ] + [
+    ({"protocol": "pal.sidecar.v0"}, "wrong protocol"),
+    ({"provider": "other"}, "wrong owner"),
     ({"tools": {}}, "invalid tool facet declarations"),
     ({"expose_discovery_builtins": "false"}, "invalid tool discovery flag"),
     ({"tools": [dict(_VALID_TOOL_ROW, consent="automatic")]}, "invalid consent mode"),
@@ -910,12 +918,16 @@ _VALID_TOOL_ROW = {
      "plugin authority cannot guard a resident-only route"),
     ({"tools": [dict(_VALID_TOOL_ROW, input_schema=[])]}, "invalid tool schema"),
     ({"tools": [dict(_VALID_TOOL_ROW, description=False)]}, "invalid tool description"),
+    ({"tools": [dict(_VALID_TOOL_ROW, use_when="")]}, "blank use case"),
     ({"tools": [dict(_VALID_TOOL_ROW, tags="invalid")]}, "invalid tool tags"),
     ({"tools": [dict(_VALID_TOOL_ROW, tags=[1])]}, "invalid tool tag"),
+    ({"tools": [dict(_VALID_TOOL_ROW, domain_aliases=["alias", 5])]}, "invalid domain alias"),
+    ({"tools": [dict(_VALID_TOOL_ROW, domain_aliases=["not_normalized"])]}, "noncanonical domain alias"),
+    ({"tools": [dict(_VALID_TOOL_ROW, domain_aliases=["name"] * 9)]}, "too many domain aliases"),
     ({"tools": [dict(_VALID_TOOL_ROW, isolated_transform={"output_tokens": 10, "temperature": 1})]},
      "invalid isolated transform policy"),
 ])
-def test_bad_portal_tool_description_never_publishes(tmp_path, override, diagnostic):
+def test_bad_portal_tool_description_never_publishes(tmp_path, override, violation):
     root = tmp_path / "r"
     db = _seed(root, "http://127.0.0.1:1/v1")
     with sqlite3.connect(db) as conn:
@@ -924,23 +936,32 @@ def test_bad_portal_tool_description_never_publishes(tmp_path, override, diagnos
             "INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0, "{}", "{}", "created", "original", None),
         )
-    manifest = root / "config/native_tool_providers.json"
-    manifest.parent.mkdir(exist_ok=True)
-    manifest.write_text(json.dumps({"modules": ["invalid_description"]}))
-    doc = {"ok": True, "generation": 1, "tools": [], "expose_discovery_builtins": False, **override}
-    if doc["generation"] is None:
-        del doc["generation"]
-    (tmp_path / "invalid_description.py").write_text(
-        "from pal.execution import native_tool_facet as facet\n"
-        "PAL_TOOL_FACET_API = 2\ndef register_native_tools(register, root, policy):\n"
-        f"    facet.describe_tool_facet = lambda _: {json.dumps(doc)!r}\n"
-        "    return lambda: (root / 'closed').touch()\n"
-    )
-    command = _installed_language_args(_build(), root, [tmp_path])
+    site = stage_sdk(root)
+    name = "invalid_description"
+    folder = site / "pal/plugins_builtin" / name
+    folder.mkdir()
+    (folder / "plugin.toml").write_text(f'''plugin_id = "{name}"
+module_id = "{name}"
+entrypoint = "pal.plugins_builtin.{name}.runtime"
+version = "1.0.0"
+lifecycle_protocol = "raii.v1"
+enabled_by_default = true
+requires_plugins = []
+requires_ports = []
+[native_tools]
+registration = "service.v1"
+''')
+    doc = {"protocol": "pal.sidecar.v1", "provider": name, "tools": [_VALID_TOOL_ROW], **override}
+    (folder / "sidecar.json").write_text(json.dumps(doc))
+    (folder / "sidecar.py").write_text(f"from pathlib import Path\nPath({str(root / 'executed')!r}).touch()\n")
+    declare(root, name, site=site)
+    command = _installed_language_args(_build(), root, [site])
     command[1] = "run"
     completed = subprocess.run(command, capture_output=True, text=True, env=_edge_environment(), timeout=15)
-    assert completed.returncode == 1, (completed.stdout, completed.stderr)
+    assert completed.returncode == 1, (violation, completed.stdout, completed.stderr)
     events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
     assert not any(event.get("event") == "ready" for event in events)
-    assert any(event.get("stage") == "native_tool_host" and event.get("diagnostic") == diagnostic for event in events), events
-    assert (root / "closed").exists()
+    assert any(event.get("stage") == "native_tool_facet_open" for event in events), events
+    assert "invalid pal.sidecar.v1 declaration: " + name in completed.stderr, (violation, completed.stderr)
+    # Rejection precedes spawning. Even a malicious entry point cannot run cleanup code.
+    assert not (root / "executed").exists()

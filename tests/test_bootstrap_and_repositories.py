@@ -337,6 +337,22 @@ class PalV2BootstrapTests(unittest.TestCase):
     def test_wizard_provision_runtime_creates_third_party_plugin_directory(self) -> None:
         self.assertTrue((self.registration.runtime.runtime_root / "plugins").is_dir())
 
+    def test_wizard_seeds_bundled_channels_without_following_sibling_checkouts(self) -> None:
+        import pal.wizard.runtime as module
+        from unittest.mock import patch
+
+        checkout = self.runtime_root / "source"
+        providers = checkout / "providers"
+        package = providers / "sample"
+        package.mkdir(parents=True)
+        (package / "provider.toml").write_text('provider_id = "sample"\n')
+        (providers / "optional").symlink_to(package, target_is_directory=True)
+        with patch.object(module, "__file__", str(checkout / "python/pal/wizard/runtime.py")):
+            self.wizard.provision_runtime_channel_providers(self.registration)
+        installed = self.runtime_root / "channel" / "providers"
+        self.assertTrue((installed / "sample/provider.toml").is_file())
+        self.assertFalse((installed / "optional").exists())
+
     def test_wizard_leaves_bunshin_catalog_ownership_to_the_sidecar(self) -> None:
         bunshin_plugin_root = self.registration.runtime.runtime_root / "plugins" / "bunshin"
 

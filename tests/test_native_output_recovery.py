@@ -629,6 +629,7 @@ def test_native_recovery_budget_count_is_pinned_and_physically_joined(native_mod
                     context_window=2048, max_output_tokens=128, supports_streaming=False,
                     supports_response_continuation=False, thinking_levels_blob=["off"], default_thinking_level="off",
                     capabilities_blob={"prompt_cache":{"enabled":False},
+                        "strategy_options":{"count_input":True},
                         "max_output_recovery":{"enabled":True,"upper_limit":128,"max_continuations":1}})
     invoker = ShapeEndpointInvoker(transport=DirectEndpointTransport(credential_resolver=forbidden),
         native_model_host=host, native_model_auto=True, native_model_required=True,

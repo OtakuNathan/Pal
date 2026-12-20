@@ -51,6 +51,12 @@ def metadata(result):
     return json.loads(result.llm_text.rsplit("Tool result metadata: ", 1)[1])
 
 
+def failure_text(result):
+    assert not result.ok
+    assert "recovery" not in metadata(result)
+    return result.llm_text.rsplit("Tool result metadata: ", 1)[0]
+
+
 def read(runtime, path, **args):
     result = invoke(runtime, "read_file", {"file_path": str(path), **args})
     assert result.ok, result.llm_text
@@ -67,7 +73,7 @@ def test_read_failure_has_no_effect(runtime, tmp_path, asynchronous, directory, 
     assert not result.ok
     assert metadata(result)["effect"] == "none"
     assert metadata(result)["error_code"] == code
-    assert "correct the path" in metadata(result)["recovery"].lower()
+    assert "correct the path" in failure_text(result).lower()
 
 
 def test_decode_failure_preserves_actual_error(runtime, tmp_path):
@@ -118,7 +124,7 @@ def test_edit_preconditions_reject_before_effect(runtime, tmp_path, case, code):
     assert (info["kind"], info["effect"], info["retry"], info["error_code"]) == (
         "rejected", "not_started", "correct_input", code)
     assert path.read_bytes() == before
-    assert "WRITE_FAILED" not in info["recovery"]
+    assert "WRITE_FAILED" not in failure_text(result)
 
 
 def test_partial_edit_leads_with_failure_and_recovers_only_failed_items(runtime, tmp_path):
@@ -392,7 +398,7 @@ def test_long_recovery_preserves_final_constraints_outside_output_budget(runtime
     result = runtime.execute_tool(new_tool_call(name="call_tool", args={"name": "long_recovery", "args": {}}),
         turn_id="review", budget=ToolCallBudget(max_output_chars=1500, preview_chars=300))
     assert "Traceback" not in result.llm_text
-    assert metadata(result)["recovery"] == hint
+    assert failure_text(result).count(hint) == 1
 
 
 def test_snapshot_save_failure_keeps_full_storage_diagnostic(runtime, monkeypatch):
@@ -526,5 +532,5 @@ def test_rg_no_match_keeps_exit_status_and_explains_result(runtime, tmp_path):
     assert not result.ok
     assert result.invocation_result.details["returncode"] == 1
     assert metadata(result)["error_code"] == "command_failed"
-    assert "returncode" in metadata(result)["recovery"]
-    assert "deciding whether repetition is safe" in metadata(result)["recovery"]
+    assert "returncode" in failure_text(result)
+    assert "deciding whether repetition is safe" in failure_text(result)

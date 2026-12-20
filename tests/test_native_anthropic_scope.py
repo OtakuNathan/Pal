@@ -83,7 +83,7 @@ def test_anthropic_scoped_and_effort_wire_parity(native_module, split):
     try:
         config = NativeEndpointConfig(ENDPOINT, MODEL, f"http://127.0.0.1:{server.server_port}/v1",
                                       "anthropic_messages", "offline", (("Anthropic-Beta", ANTHROPIC_CLEAR_AT_BETA),) if split else (), options={
-                                          "turn_scoped_instructions": True, "effort_updates": True,
+                                          "turn_scoped_instructions": True, "effort_updates": True, "always_adaptive": True,
                                           "thinking_levels": ["low", "high"],
                                       })
         host.mount(config)
@@ -261,7 +261,7 @@ def test_runtime_scoped_prompt_uses_native_left_and_right_without_materializatio
                     host = NativeModelHost(native_module)
                     try:
                         host.mount(NativeEndpointConfig(ENDPOINT, MODEL, "http://127.0.0.1:1/v1", "anthropic_messages", "offline",
-                            options={"turn_scoped_instructions": True, "effort_updates": True, "thinking_levels": ["low", "high"]}, direct=True))
+                            options={"turn_scoped_instructions": True, "effort_updates": True, "always_adaptive": True, "thinking_levels": ["low", "high"]}, direct=True))
                         bridge = NativeProjectionBridge(host, direct=True)
                         prepared = _admit(binding(), req, None, stream=False, chain=False, split=True,
                                           shape_policy=True, anthropic_scope=True)[1]

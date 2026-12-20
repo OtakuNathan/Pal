@@ -55,7 +55,7 @@ BrowserSnapshotInput = _strict_model(
         "target": (str | None, Field(None, max_length=500, description=TARGET_DESCRIPTION)),
         "depth": (int | None, Field(8, ge=1, le=30)),
         "boxes": (bool, Field(False)),
-        "max_chars": (int, Field(12000, ge=1000, le=100000, description="Inline preview budget; captured output is saved to text_file for rg/read_file.")),
+        "max_chars": (int, Field(12000, ge=1000, le=100000, description="Inline preview budget; captured output is saved to text_file for reading beyond the preview.")),
         "timeout_ms": (int, Field(15000, ge=1000, le=120000, description="Timeout in milliseconds.")),
     },
 )

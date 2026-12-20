@@ -1,8 +1,11 @@
 #pragma once
 #include "native_tool_execution.hpp"
+#include "plugin_override.hpp"
 #include "../persistence/io.hpp"
 #include <openssl/rand.h>
 #include <uv.h>
+#include <sys/wait.h>
+#include "../config/plugin_service.hpp"
 #include "../config/plugin_management.hpp"
 #include "../config/plugin_batch.hpp"
 #include "../config/plugin_data.hpp"
@@ -39,7 +42,7 @@ struct NativeToolExecutionHost::Management {
     // Registry revisions can change while the plugin remains attached.
     std::uint64_t mount_generation{};
     std::optional<DiscoveredService> discovered{};
-    std::string observer_version{};
+    std::string community_version{};
   };
   struct Transaction {
     std::string id, target;
@@ -64,6 +67,8 @@ struct NativeToolExecutionHost::Management {
     std::optional<ToolFacetManifest> staged{};
     std::optional<std::unique_ptr<TaskEventSource>> events{};
     std::uint64_t candidate{};
+    std::optional<std::uint64_t> switch_ticket{};
+    bool idle_confirmed = false;
   };
   struct Join final : jacquard::ControlTextJoinPhase::Machine<Join> {
     struct Rules {
@@ -76,6 +81,31 @@ struct NativeToolExecutionHost::Management {
     PluginControlReply reply{};
     std::optional<ControlTextFault> failure{};
     Join phase{};
+  };
+  // Observe only our direct children, without stealing libuv's waitpid receipt.
+  // The PID is never used to signal a process or authorize an RPC.
+  struct Watch {
+    int pid{};
+    std::vector<std::string> blocked{};
+    config::plugin_service::Lifetime lifetime;
+  };
+  struct Clock : uv_timer_t {
+    std::function<void()> tick, closed;
+    static void fire(uv_timer_t* timer) noexcept {
+      auto invoke = static_cast<Clock*>(timer)->tick;
+      invoke();
+    }
+    struct Close {
+      void operator()(Clock* timer) const noexcept {
+        timer->tick = {};
+        uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_timer_t*>(timer)), [](uv_handle_t* raw) {
+          auto* timer = static_cast<Clock*>(reinterpret_cast<uv_timer_t*>(raw));
+          auto done = std::move(timer->closed);
+          delete timer;
+          if(done) done();
+        });
+      }
+    };
   };
   struct State {
     lease::access::exclusive_access<NativeToolExecutionHost> host;
@@ -102,12 +132,142 @@ struct NativeToolExecutionHost::Management {
     std::map<std::string, ControlReviewBinding> control_reviews{};
     bool review_pending = false, timer_control = false;
     std::optional<ControlReviewReply> review_reply{};
+    std::unique_ptr<Clock, Clock::Close> clock{};
+    std::map<std::string, Watch> watches{};
+    ProviderOverride extension{};
+    // A failed retirement transaction is not consent to switch to
+    // the basic provider. Require successful explicit reconciliation.
+    std::optional<std::uint64_t> failed_withdrawal{};
+    std::unordered_map<std::string, int> managers{};
+    std::unordered_map<std::string, std::vector<std::string>> probes{};
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
   explicit Management(lease::access::exclusive_access<NativeToolExecutionHost> host, std::uint64_t generation)
       : state(new(std::nothrow) State{std::move(host), {}, generation, {}}) {}
 
+  void fence_manager(Watch& watch, std::string id) const;
+  bool fenced(std::string_view alias) const {
+    if(!state->current) return false;
+    if(state->extension.owns(state->current->id) && state->extension.covers(alias)) return true;
+    if(!state->current->retiring) return false;
+    auto it = state->probes.find(state->current->target);
+    return it != state->probes.end() && std::ranges::find(it->second, alias) != it->second.end();
+  }
+  void probe_idle() const {
+    auto& tx = *state->current;
+    auto generation = state->host->generation();
+    auto const& entry = state->entries.find(tx.target)->second;
+    auto prefix = entry.community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
+    auto result = state->host->submit_binding(
+        ToolBindingProbe{generation, prefix + tx.target + ".native_tools"}, [port = continuation, generation](ToolBindingOutcome result) {
+          auto proof = std::get_if<ToolBindingIdle>(&result);
+          if(!proof || proof->generation != generation || generation != port->state->host->generation())
+            return port->idle_refused("Plugin idle check unavailable. Inspect the current attachment before retrying.");
+          if(!proof->idle) return port->idle_refused("Plugin busy. Finish the active sessions and settle outstanding deliveries before switching.");
+          port->state->current->idle_confirmed = true;
+          port->retired(pa::CallbackReceipt{Status::ok, {}});
+        });
+    if(result != Enqueue::queued)
+      idle_refused(result == Enqueue::full ? "Execution busy. Wait for outstanding calls and deliveries to finish."
+                                           : "Plugin idle proof could not be requested.");
+  }
+  void idle_refused(std::string reason) const {
+    state->current->error = reason;
+    retired(pa::CallbackReceipt{Status::error, std::move(reason)});
+  }
+  bool lost_override(std::string_view alias) const { return state->failed_withdrawal && state->extension.covers(alias); }
+  bool unavailable(std::string_view alias) const {
+    for(auto const& [id, watch] : state->watches)
+      if(!watch.blocked.empty() && std::ranges::find(watch.blocked, alias) != watch.blocked.end()) return true;
+    return false;
+  }
+  bool supervise(uv_loop_t* loop) const {
+    auto timer = std::unique_ptr<Clock>(new(std::nothrow) Clock{});
+    if(!timer || uv_timer_init(loop, timer.get())) return false;
+    std::unique_ptr<Clock, Clock::Close> pending(timer.release());
+    pending->tick = [port = continuation] { port->observe_children(); };
+    uv_unref(reinterpret_cast<uv_handle_t*>(static_cast<uv_timer_t*>(pending.get())));
+    if(uv_timer_start(pending.get(), Clock::fire, 250, 250)) return false;
+    state->clock = std::move(pending);
+    return true;
+  }
+  void recovered(std::string id, ToolPluginReceipt receipt) const {
+    namespace service = config::plugin_service;
+    if(!state->clock) return;
+    auto tracked = state->watches.find(id);
+    if(tracked == state->watches.end()) {
+      std::fputs("lost Manager watch ticket\n", stderr);
+      return;
+    }
+    auto& watch = tracked->second;
+    auto& life = watch.lifetime;
+    auto now = uv_now(state->clock->loop);
+    auto const& managers = state->managers;
+    auto found = managers.find(id);
+    if(receipt.ok && receipt.attached && found != managers.end()) {
+      watch.pid = found->second;
+      if(life.authenticated(life.generation(), now).action != service::Action::available)
+        std::fprintf(stderr, "plugin %s recovery confirmation refused\n", id.c_str());
+      else {
+        watch.blocked.clear();
+        std::fprintf(stderr, "plugin %s Manager attachment restored\n", id.c_str());
+      }
+      return;
+    }
+    auto next = life.exited(life.generation(), now);
+    std::fprintf(stderr, "plugin %s Manager recovery failed, retry delay %llu ms\n", id.c_str(), static_cast<unsigned long long>(next.delay_ms));
+  }
+  void observe_children() const {
+    namespace service = config::plugin_service;
+    if(state->current || state->review_pending || state->control_done || !state->replacement_job.empty()) return;
+    auto const& managers = state->managers;
+    auto now = uv_now(state->clock->loop);
+    for(auto const& [id, pid] : managers) {
+      auto it = state->watches.find(id);
+      if(it != state->watches.end() && it->second.pid == pid) continue;
+      state->watches.erase(id);
+      auto& watch = state->watches.try_emplace(id).first->second;
+      watch.pid = pid;
+      auto started = watch.lifetime.launch();
+      if(watch.lifetime.authenticated(started.generation, now).action != service::Action::available)
+        std::fprintf(stderr, "plugin %s Manager watch failed\n", id.c_str());
+    }
+    for(auto& [id, watch] : state->watches) {
+      auto binding = state->entries.find(id);
+      if(binding == state->entries.end()) continue;
+      auto const& entry = binding->second;
+      if(!entry.enabled || !entry.suspended_by.empty() || !entry.cleanup_error.empty() || state->unconfirmed.contains(id)) continue;
+      auto& life = watch.lifetime;
+      if(life.state() == service::S::Ready) {
+        if(!entry.attached || !managers.contains(id)) continue;
+        siginfo_t info{};
+        auto rc = ::waitid(P_PID, static_cast<id_t>(watch.pid), &info, WEXITED | WNOHANG | WNOWAIT);
+        if(rc < 0 && errno != ECHILD) {
+          if(errno != EINTR) std::fprintf(stderr, "plugin %s Manager observation failed (%d)\n", id.c_str(), errno);
+          continue;
+        }
+        if(rc == 0 && !info.si_pid) continue;
+        fence_manager(watch, id);
+        auto next = life.exited(life.generation(), now);
+        std::fprintf(stderr, "plugin %s Manager exited, retry delay %llu ms\n", id.c_str(), static_cast<unsigned long long>(next.delay_ms));
+      }
+      if(life.state() != service::S::Waiting) continue;
+      auto step = life.retry(life.generation(), now);
+      if(step.code == service::Code::early) continue;
+      if(step.action != service::Action::spawn || !state->host->reserve_continuation()) {
+        std::fprintf(stderr, "plugin %s Manager recovery admission refused\n", id.c_str());
+        return;
+      }
+      auto done = [port = continuation, id](ToolPluginReceipt receipt) {
+        port->recovered(id, std::move(receipt));
+        port->state->host->release_continuation();
+      };
+      if(begin(id, entry.attached ? ToolPluginAction::reload : ToolPluginAction::attach, done, {}, true) != Enqueue::queued)
+        done({false, false, false, false, 0, "manager recovery not submitted"});
+      return;
+    }
+  }
   struct ControlWork {
     std::uint64_t generation;
     std::string wire;
@@ -422,7 +582,7 @@ struct NativeToolExecutionHost::Management {
       if(!entry.enabled) continue;
       for(auto const& dependency : entry.dependencies)
         if(!state->entries.find(dependency)->second.attached) entry.suspended_by.insert(dependency);
-      entry.attached = entry.suspended_by.empty();
+      entry.attached = entry.attached && entry.suspended_by.empty();
       if(entry.attached) entry.mount_generation = state->host->generation();
     }
     return true;
@@ -435,6 +595,10 @@ struct NativeToolExecutionHost::Management {
     auto tx = std::move(*state->current);
     state->current.reset();
     auto const& entry = state->entries.find(tx.id)->second;
+    if(state->extension.owns(tx.id)) {
+      if(ok && !tx.reconciliation_only) state->failed_withdrawal.reset();
+      else if(tx.unloaded && !entry.attached) state->failed_withdrawal = state->host->generation();
+    }
     tx.finish({ok, tx.changed, tx.unloaded, entry.attached, entry.channel_version.empty() ? state->host->generation() : entry.channel_revision,
                std::move(tx.error), entry.enabled, tx.write_unknown, tx.reconciliation_only});
   }
@@ -508,8 +672,8 @@ struct NativeToolExecutionHost::Management {
     auto const& entry = state->entries.find(tx.id)->second;
     auto code = state->host->submit_lane<Preference, PreferenceReply>(
         {state->database, tx.id, desired, entry.default_enabled,
-         entry.source == pm::Source::third_party ? (entry.observer_version.empty() ? entry.channel_version : entry.observer_version) : std::string{},
-         entry.observer_version.empty() ? pd::Owner::BundleKind::channel : pd::Owner::BundleKind::observer},
+         entry.source == pm::Source::third_party ? (entry.community_version.empty() ? entry.channel_version : entry.community_version) : std::string{},
+         entry.community_version.empty() ? pd::Owner::BundleKind::channel : pd::Owner::BundleKind::observer},
         [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
     if(code != Enqueue::queued) preference_result({{pd::Code::unavailable}, {}, SQLITE_ABORT});
   }
@@ -675,6 +839,8 @@ struct NativeToolExecutionHost::Management {
     tx.retiring = step;
     switch(step.action) {
     case pr::Action::preflight:
+      if(entry.attached && state->probes.contains(tx.target)) return probe_idle();
+      break;
     case pr::Action::resume:
     case pr::Action::publish_attached_error:
     case pr::Action::publish_cleanup_failed:
@@ -718,12 +884,14 @@ struct NativeToolExecutionHost::Management {
       return staged(attach, Status::error);
     }
     tx.candidate = ++state->issued;
-    auto prefix = state->entries.find(tx.target)->second.observer_version.empty() ? "pal.plugins_builtin." : "pal.community.";
+    auto prefix = state->entries.find(tx.target)->second.community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
     auto code = state->host->submit_binding(
         ToolBindingChange{base, tx.candidate, prefix + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target, tx.refresh,
                           state->entries.find(tx.target)->second.discovered},
         [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
-    if(code != Enqueue::queued) on_stage(attach, base, std::string("plugin staging not submitted"));
+    if(code != Enqueue::queued)
+      on_stage(attach, base,
+               std::string(code == Enqueue::full ? "Execution busy. Settle outstanding calls before switching." : "plugin staging not submitted"));
   }
   void on_stage(bool attach, std::uint64_t base, ToolBindingOutcome result) const {
     auto& tx = *state->current;
@@ -739,6 +907,24 @@ struct NativeToolExecutionHost::Management {
     }
     if(!candidate || (state->task_events.plugin == tx.target && !tx.events) || candidate->generation != tx.candidate || state->host->generation() != base) {
       tx.error = "plugin staging generation mismatch";
+      return release(tx.candidate, attach, true);
+    }
+    if(state->extension.owns(tx.target)) {
+      auto& offer = candidate->extension;
+      if(!offer || offer->id != tx.target || attach != !offer->offered.empty() || (attach && !candidate->idle_probes.contains(tx.target)) ||
+         (!attach && !tx.idle_confirmed)) {
+        tx.error = "Missing execution provider declaration or idle proof";
+        return release(tx.candidate, attach, true);
+      }
+      // The builtin owns no persistent jobs. Its calls and custody have
+      // already drained under the owner-loop admission fence.
+      tx.switch_ticket = state->extension.prepare(tx.candidate, std::move(offer->offered), false);
+      if(!tx.switch_ticket) {
+        tx.error = "Execution provider contract mismatch. Verify the installed package before retrying.";
+        return release(tx.candidate, attach, true);
+      }
+    } else if(candidate->extension) {
+      tx.error = "Unrelated execution provider change";
       return release(tx.candidate, attach, true);
     }
     tx.staged.emplace(std::move(*candidate));
@@ -778,6 +964,8 @@ struct NativeToolExecutionHost::Management {
         std::move(tx.events));
     if(error) {
       tx.error = std::move(error->diagnostic);
+      if(tx.switch_ticket && !state->extension.reject(*tx.switch_ticket)) tx.error += "; provider rollback refused";
+      tx.switch_ticket.reset();
       return release(tx.candidate, attach, true);
     }
   }
@@ -833,12 +1021,13 @@ struct NativeToolExecutionHost::Management {
     stage(true);
   }
   bool manages(std::string id) const { return state->entries.contains(id); }
-  Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job = {}) const {
+  Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job = {}, bool recovering = false) const {
     if(job != state->replacement_job || (!job.empty() && id != state->replacement_id)) return Enqueue::full;
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
     if(state->current || state->review_pending || state->control_done) return Enqueue::full;
     if(found == state->entries.end()) return Enqueue::invalid;
+    if(!recovering && action != ToolPluginAction::attach) state->watches.erase(id);
     bool channel = !found->second.channel_version.empty();
     if(channel) {
       if(!state->host->reserve_continuation()) return Enqueue::closed;
@@ -869,7 +1058,7 @@ struct NativeToolExecutionHost::Management {
            : action == ToolPluginAction::disable ? pm::Mode::disable
                                                  : pm::Mode::reload,
            tx.id,
-           {entry.source, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled, channel || !entry.observer_version.empty()}}));
+           {entry.source, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled, channel || !entry.community_version.empty()}}));
     return Enqueue::queued;
   }
 };

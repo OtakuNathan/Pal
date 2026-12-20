@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import hashlib
 import os
 import signal
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from uuid import uuid4
 
+from pal.foundation.manager_process import ManagerProcess, confirm_manager, launch_manager
 from pal.control import ControlAction
 from pal.core.module_registry import MODULE_TIER_DETACHABLE, ModuleHandle
 from pal.foundation.sidecar import pack_sidecar_message, read_sidecar_message
@@ -59,7 +61,8 @@ class BunshinManagerProvider:
     context: MainContext | None = None
     runtime_db_path: Path | None = None
     native_model_service: bool = False
-    process: subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
+    role_reads_fd: int | None = field(default=None, repr=False)
+    process: ManagerProcess | subprocess.Popen[bytes] | None = field(default=None, init=False, repr=False)
     last_health: dict[str, Any] = field(default_factory=dict)
     last_error: str = ""
     event_notify: Callable[[], None] | None = None
@@ -640,10 +643,11 @@ class BunshinManagerProvider:
         if self.runtime_db_path is not None:
             argv.extend(("--runtime-db-path", str(self.runtime_db_path)))
             child_env[BUNSHIN_RUNTIME_DB_PATH_ENV] = str(self.runtime_db_path)
-        process = subprocess.Popen(
+        process = launch_manager(
             argv,
             env=child_env,
             start_new_session=True,
+            **({"endpoint": ("--role-reads-fd", self.role_reads_fd)} if self.role_reads_fd is not None else {}),
         )
         self.process = process
         for _ in range(150):
@@ -655,6 +659,7 @@ class BunshinManagerProvider:
                 health = self._validate_service(self._lifecycle_client.health_sync())
                 if self._pid_from_health(health) != current[0]:
                     raise RuntimeError("bunshin manager endpoint is not owned by this plugin attachment")
+                confirm_manager(process, current[0])
                 return health
             except Exception:
                 time.sleep(0.2)
@@ -668,6 +673,7 @@ class BunshinManagerProvider:
     def _stop_manager_locked(self) -> None:
         self._event_stop.set()
         process = self.process
+        exited_before_drain = isinstance(process, ManagerProcess) and process.poll() is not None
         if self.exclusive_attachment:
             # The Manager's SIGTERM handler requests its normal graceful drain.
             # Address only the child handle, never the well-known RPC socket:
@@ -695,7 +701,13 @@ class BunshinManagerProvider:
         self._event_thread = None
         if self.exclusive_attachment:
             if process is not None and process.returncode != 0:
-                raise RuntimeError(f"bunshin manager exited with status {process.returncode}")
+                if not exited_before_drain:
+                    raise RuntimeError(f"bunshin manager exited with status {process.returncode}")
+                # A pre-existing crash is a service failure. Once its exit
+                # and subscription join are acknowledged the old attachment
+                # owns no resources and the Hub may publish a replacement.
+                self.last_error = f"bunshin manager exited before drain with status {process.returncode}"
+                logging.getLogger(__name__).error(self.last_error)
         else:
             if self._manager_is_responding():
                 raise RuntimeError("bunshin manager did not stop during detach")

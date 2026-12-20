@@ -22,12 +22,40 @@ reading a README or skill a prerequisite for the user.
 ## Native resident maintenance
 
 First identify the running executable, installation prefix and runtime root.
-On main, pal run hands off to pal-native. The C++ resident owns scheduling,
-history, model binding, execution and control routing. Python hosts plugin
-facades. Keep sidecars separate and use their existing Portal RPC contracts.
-Do not import _pal_native_resident or create Python business owners to
-reach a service. Treat instructions for the legacy Python host below as
-version-specific. Confirm the operation exists on this installation.
+The installed `pal run` hands off to pal-native. The C++ resident owns the
+socket, history, model binding, native tools and execution routing. Plugin
+Hub starts each admitted adapter as a separate process. Keep Python in
+that process. Never import _pal_native_resident from a plugin. The mixed
+physical image is for explicit differential tests only.
+
+For `pal.sidecar.v1`, inspect `config/native_tool_providers.json`,
+the installed package, `plugin.toml` or `provider.toml`, `sidecar.json`
+and the active generation together. Python import lists and
+`observation_plugins` are legacy settings. Preserve the operator's grants.
+A mounted on_demand adapter can be healthy without a running PID. Match
+the live Describe response to the packaged declaration before diagnosing
+model routing. A changed description, domain alias or next-tool signature
+requires regenerating the declaration. Keep direct schemas and descriptions
+byte-stable across an ordinary reload. The launcher binds the installed Pal SDK,
+then resolves the plugin's own imports from its package before interpreter-wide
+wheels. Check module origins inside the new attachment if a stale build appears.
+
+For enhanced Shell, use the selected runtime's `sidecars/remote` for state,
+including `config/remote.toml` and `config/local-worker.toml`. With Skill
+attached, the host may grant Skill the `pal.declared-skills.v1` service
+from `remote`. Verify `pal.remote.setup` is visible only for that active
+grant and generation. A missing manual alone cannot diagnose worker health.
+
+A full cutover requires a stopped offline copy. The candidate interpreter
+runs `python -I -m pal.plugins.migration --runtime-root OLD --candidate-root NEW`
+with absolute, distinct paths. Review `role_model_access` and test the new
+root with isolated credentials and local services. Supply a reviewed
+`--host-plan` for explicit role model and peer grants. Keep the prior
+installer. To rehearse reversal, use the candidate interpreter and the
+same migration command with NEW as source, a fresh destination and
+`--rollback`. Resolve conflicts before activation. Preserve sidecar state,
+the checkpoint, its key and the previous configuration together. Never
+point an old binary at a split root. See docs/native_sidecar_migration.md.
 
 For a new tool, read the Native tool provider section of
 `pal.plugin.development`. For a channel, read the Native physical provider
@@ -92,12 +120,25 @@ Check skipped cases before declaring a path verified.
 
 ### Verify the active file provider
 
-Inspect the selected root's `config/native_tool_providers.json` and the
-loaded package before diagnosing `read_file`. With `pal_shell_native.native_tools`
-the Shell facade owns registration. Its `bind_local_file_tools` binding shares
-one resident authority across local reads, edits and writes. Keep remote
-targets on their worker and preserve approval, delivery and checkpoint hooks.
-Never transfer local edit evidence to a remote target or vice versa.
+The native resident owns local read evidence and local edits. Enhanced
+Shell owns target selection, remote files, workers, PTY and session state.
+`bind_local_file_tools` belongs to the old adapter. Check the execution
+grant and the installed remote package together. Keep approval, delivery
+and checkpoint hooks. Never use local edit evidence for a remote target.
+
+On a host with the installed execution extension grant, inspect the actual
+attachment of community plugin `remote`. The configured module alone does
+not identify the current handler. Use manage_plugin(name="remote",
+operation="reload") to replace an idle generation. Detach restores the
+basic group temporarily. Attach restores the enhanced group. Enable and
+disable change the saved preference too. Preserve the four direct schemas,
+descriptions and order. A new grant requires an external host restart.
+
+If busy, let sessions and pending delivery settle before trying again.
+Inspect attachment, cleanup and publication after failure. A failed reload
+can leave the group unavailable. Reconcile the installed package and
+verify the attachment before issuing new work. Never retry an uncertain
+write or command just because a replacement worker is healthy.
 
 The resident can overlap up to four consecutive direct local file reads.
 Only source observation runs ahead. Results, visibility checks and L1 delivery
@@ -382,11 +423,12 @@ consumers when an interface changes; do not restore removed private helpers,
 guess capabilities with getattr, or add old-signature fallbacks. Host CI alone
 does not establish that separately installed plugins work with the new host.
 
-An execution extension can handle calls for every module. If unrelated shell,
-file, plugin-management and memory tools fail at the same adapter frame, inspect
-that common execution entrypoint first. This does not establish that the memory
-database or every provider is damaged. Verify the actual installed adapter and
-wheel against the loaded host; restarting alone cannot replace an old package.
+Execution dispatches a call to its admitted owner. For a single failing
+plugin, compare its private state, sidecar PID, contract and tool receipt.
+If several owners fail, inspect the shared Hub, native route publication
+and matching installed SDK first. The Shell worker has its own lifecycle.
+Updating it cannot refresh every provider. Compare worker requirements and
+the host ABI before activating a package.
 If the broken entrypoint also blocks repair tools, prepare an external recovery
 handoff instead of repeatedly calling those tools. Offline package installation
 requires the host to be stopped and its runtime lease available. Hand off the
@@ -402,9 +444,10 @@ versions separately, and leave activation explicitly pending until observed.
 
 ### Publish new plugin tools and verify discovery
 
-Adding an alias to an existing plugin uses the same `manage_plugin operation=reload` path as
-changing its implementation, including builtins. For browser tools the owner is
-`web_fetch`, whose manifest declares `reload_modules = ["pal.web_fetch"]`.
+For a granted sidecar, rebuild the cold declaration and replace its
+installed code and declaration as one package. For browser tools the
+owner is `web_fetch`. Confirm a package install has not already activated
+the change. Avoid replacing the same generation twice.
 After updating the actual installed source, discover and call `manage_plugin operation=reload`
 with `name="web_fetch"`; inspect load/cleanup errors and attached state, then
 use `search_tools`, `man_tool`, and a representative `call_tool` to verify the
@@ -433,12 +476,13 @@ resident contracts, include these manuals in that coordinated activation instead
 
 ## Reuse Core's system observation bus
 
-On Native, NativeEndpointAdapter connects on_runtime_state and on_core_event
-through Portal. It already tracks typing_start and working_stop. Independent
-in-process observers may call pal.shared.native_observations.subscribe_core_events
-on their running loop after activation and close the subscription on that loop
-before unload. See docs/pal_core_events.md for snapshot and overflow handling.
-Use emotion.renderers.v1 for show_emotion receivers.
+On Native, the resident forwards observations over Portal to the channel
+or observer process. An endpoint handles on_runtime_state and on_core_event.
+An observer uses the observer sidecar host and subscribes from start(scope).
+The manifest lists topics for discovery. It cannot run callbacks by itself.
+Treat runtime.snapshot as authoritative after attach or queue overflow.
+Use emotion.renderers.v1 for show_emotion receivers. Test reload with a
+real turn and verify one callback per event. See docs/pal_core_events.md.
 
 The following MainContext and scope examples apply to legacy hosts only.
 
@@ -557,30 +601,114 @@ host-wide policy, consult `pal.self.maintenance` for that part.
 
 ## Native event-only plugins
 
-For a trusted local raii.v1 bundle with matching plugin and module IDs,
-an operator can bind its entrypoint in the observation_plugins mapping
-in config/native_tool_providers.json. Preserve other keys. A new binding
-requires a coordinated external restart. Respect disabled preferences.
-Do not import _pal_native_resident. The manifest's subscribed_events
-documents topics. Subscribe in start(scope) with scope.subscribe_core_events
-and stop the worker through scope.defer. The mailbox starts with a
-runtime.snapshot on publication. Short callbacks may use
-scope.context.turn_event_bus with deferred unsubscribe. This scope
-supports an optional emotion:emotion renderer and no other service ports.
-Verify a real turn before and after manage_plugin reload. Check for
-duplicate callbacks and cleanup errors. See docs/pal_core_events.md.
+Package an observer with `plugin.toml`, a Python entrypoint for
+`build_plugin(context)`, `sidecar.py` and `sidecar.json`. In sidecar.py call
+`from pal.plugins.observer_sidecar import run` then `run(__file__)`.
+Grant the bundle by ID in the host's providers map as a resident plugin.
+It receives a private root. Subscribe in start(scope) with
+scope.subscribe_core_events and defer cleanup through scope.defer.
+subscribed_events documents the topics. Test initial runtime.snapshot,
+turn.start, turn.end, resync and detach. Hardware and network work runs
+on the plugin's own loop. Grant emotion.renderers.v1 separately when
+publishing a renderer. Keep _pal_native_resident out of the process.
 
 ## Native tool provider
 
-For pal-native, identify the installed extension contract before using
-the legacy Python examples below. A plugin.toml entrypoint implementing
-activate() alone does not publish native tools. For an operator-selected
-Python tool module, install it in the resident's Python environment and
-add its import name to the modules list in
-`<runtime_root>/config/native_tool_providers.json` on an isolated copy.
-Preserve existing entries. Do not grant additional capabilities. Do not
-assume community directories are import roots or that every provider
-supports hot reload.
+A community tool lives under `plugins/community/<id>/`. Its own process
+serves `pal.sidecar.v1` over Portal. Execution routes admitted calls and
+owns result publication. Plugin Hub owns attachment and replacement.
+The language and implementation of an adapter stay private to its package.
+
+For a read-only example create `plugins/community/demo/plugin.toml` with
+
+```toml
+plugin_id = "demo"
+module_id = "demo"
+version = "1.0.0"
+entrypoint = "demo"
+lifecycle_protocol = "raii.v1"
+enabled_by_default = true
+requires_ports = []
+requires_plugins = []
+```
+
+Put this in `sidecar.py` in the same directory.
+
+```python
+from pal.plugins.sidecar import Plugin, Result
+
+service = Plugin("demo")
+
+
+@service.tool(alias="demo_status", canonical="demo.status",
+              description="Read the local demo version.",
+              use_when="Checking the installed demo.",
+              do_not_use_when="Checking any other provider.",
+              input_schema={"type": "object", "properties": {"section": {"type": "string"}},
+                            "required": ["section"], "additionalProperties": False})
+async def status(args):
+    if args["section"] != "version":
+        return Result("Unknown demo section. Use section=version.", "not_started",
+                      ok=False, retry="correct_input")
+    return Result("Demo version 1.", "none")
+
+
+if __name__ == "__main__":
+    service.run()
+```
+
+Generate `sidecar.json` from `sidecar.py --describe` using the matching
+installed Python, the prefix's lib/pal-native on PYTHONPATH and a disposable
+PAL_PLUGIN_STATE directory. Check the command status and parse the output
+before packaging the three files together. Describe must be deterministic
+and free of business effects. Builtins use scripts/render_plugin_contracts.py
+and scripts/render_sidecar_declarations.py with --check for drift.
+
+On an isolated root, merge the following grant into the installed
+`config/native_tool_providers.json` while preserving the other entries.
+
+```json
+{"protocol":"pal.sidecar.v1","management":true,"providers":{"demo":{"residency":"on_demand","idle_timeout_seconds":60}}}
+```
+
+Use resident mode for continuous observations or schedules. Keep mutable
+state under PAL_PLUGIN_STATE. Additional processes and files must retire
+with their owner. A peer capability needs matching provides and consumes
+plus a host link or on_request grant. Never open another owner's database,
+borrow its runtime key or use inherited host credentials. Verify a missing
+grant is refused and a stale peer cannot reach a replacement generation.
+Use docs/native_sidecar_migration.md for sandbox and process contracts.
+
+Start the candidate through its installed CLI on a private root. Verify
+search_tools, man_tool and call_tool for demo_status. Try section=version,
+a bad section and an extra field. Check detach, attach, reload, an idle
+wake and an unrelated tool. Preserve the direct tool surface. Use
+manage_plugin with operation="reload" to replace an idle generation under
+the current grant. A new host grant needs an external restart.
+
+`Plugin.tool` handlers return one Result per request. Report the actual
+effect and a reason with a concrete next step for each failure. For an
+unknown effect use reconcile_first or do_not_retry. Results may complete
+out of order. Use Delivery(commit, abort, acknowledge) only for state tied
+to publication. Keep pending work until its receipt. Never repeat an
+uncertain side effect. The host checks the cold and live contracts.
+
+The installed Shell extension has a specific exception. A preauthorized
+remote bundle loads from the selected root's plugins/community/remote.
+Its manifest, approved reload modules and packaged native_direct.json
+must match the host contract. Change the implementation behind the frozen
+surface and test detach, attach, reload and busy refusal in an isolated
+root. Other community modules cannot claim these direct aliases.
+
+### Adapter reference for legacy facets
+
+The following is a registration fragment for an existing Python facet.
+Use the runnable sidecar above for new packages. An adapter using
+pal.plugins.tool_sidecar.ToolProcess must return a FacetToolSession with
+compiled search_records for every tool and a close callback. Start it
+inside its own sidecar.py with serve_plugin. The fragment alone is
+suitable for an offline facet check. Never install an import path in the
+resident or add a legacy modules list to a v1 plan.
 
 Example `demo_native.py`:
 
@@ -1247,6 +1375,28 @@ plus the following declaration with the actual endpoint types.
 module = "pal.channel.native_installed_provider"
 endpoint_types = ["example_channel"]
 ```
+
+Add channel_host.py beside provider.toml with this entrypoint.
+
+```python
+from pal.channel.sidecar import run
+
+if __name__ == "__main__":
+    run("example_channel", __file__)
+```
+
+The matching sidecar.json must use the same provider ID.
+
+```json
+{"protocol":"pal.sidecar.v1","provider":"example_channel","tools":[],"continuous":true,"observations":true}
+```
+
+Keep the channel resident. Its private root is sidecars/channel.example_channel.
+The host projects endpoint configuration and authorizes each peer service.
+Keep pairing, remote credentials and SDK lifetimes inside this provider.
+A Telegram-style file handoff requires an explicit artifact.ingest.v1
+grant as well as the matching consumes declaration. Never open pal.sqlite3
+to discover the resident's endpoints.
 
 Supply native_physical.py with native_registration() returning a
 PhysicalRegistration for that identity, version, endpoint types and

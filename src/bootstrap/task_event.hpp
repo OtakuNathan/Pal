@@ -1,6 +1,7 @@
 #pragma once
 #include "../channel/user_route.hpp"
 #include <memory>
+#include <functional>
 #include <string>
 #include <variant>
 
@@ -40,10 +41,22 @@ struct TaskEventBinding {
   int descriptor = -2;
   std::string registration;
 };
+struct TaskQuery {
+  std::string claim;
+  TaskDisposition disposition;
+  std::optional<TaskSelection> selection;
+};
+struct TaskResponse {
+  TaskRead read = TaskPoll::failed;
+  std::optional<TaskDecision> decision;
+};
+using TaskResponsePort = std::function<void(TaskResponse)>;
 class TaskEventSource {
 public:
   virtual ~TaskEventSource() = default;
   virtual int descriptor() const noexcept = 0;
+  virtual bool asynchronous() const noexcept { return false; }
+  virtual bool begin(TaskQuery, TaskResponsePort) noexcept { return false; }
   virtual TaskDecision select(TaskSelection) noexcept = 0;
   virtual TaskRead take() noexcept = 0;
   virtual TaskRead settle(std::string claim, TaskDisposition disposition) noexcept = 0;

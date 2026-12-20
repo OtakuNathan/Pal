@@ -1,11 +1,9 @@
 """Adapt explicitly configured MCP string parameters from scoped artifacts."""
 from __future__ import annotations
 
-import base64
 import json
 from copy import deepcopy
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -19,7 +17,6 @@ class McpArtifactInputError(ValueError):
 
 
 _REPRESENTATIONS = frozenset({'path', 'url', 'data_url', 'base64'})
-_MAX_ENCODED_SOURCE_BYTES = 8 * 1024 * 1024
 _ARTIFACT_REFERENCE = {
     'type': 'object',
     'properties': {'artifact_id': {'type': 'string', 'minLength': 1, 'pattern': r'\S'}},
@@ -108,33 +105,8 @@ def resolve_artifact_input(context, artifact_id: str, representation: str, call:
 
 
 def resolve_local_input(info: Callable[[], dict[str, Any]], representation: str) -> str:
-    """Convert only the representation returned by a scoped Artifact lookup."""
-    if representation not in _REPRESENTATIONS:
-        raise McpArtifactInputError('Unsupported artifact representation')
+    from pal.shared.artifact_representation import represent
     try:
-        artifact = dict(info().get('artifact') or {})
-        local = dict((artifact.get('metadata') or {}).get('local_file') or {})
-        path_text = str(local.get('preferred_path') or '')
-        if not path_text:
-            raise McpArtifactInputError('Artifact has no available local representation')
-        path = Path(path_text)
-        if not path.is_file():
-            raise McpArtifactInputError('Artifact local representation is unavailable')
-        if representation == 'path':
-            return str(path.resolve())
-        # Read a bounded amount even if the file grows after stat().
-        with path.open('rb') as source:
-            raw = source.read(_MAX_ENCODED_SOURCE_BYTES + 1)
-        if len(raw) > _MAX_ENCODED_SOURCE_BYTES:
-            raise McpArtifactInputError('Artifact exceeds the 8 MiB inline conversion limit; use a path-capable tool')
-        encoded = base64.b64encode(raw).decode('ascii')
-        if representation == 'base64':
-            return encoded
-        mime = str(local.get('preferred_mime_type') or artifact.get('mime_type') or 'application/octet-stream')
-        # URL adaptation uses a data URL. No file publishing, HTTP fetching or
-        # forwarding of credential-bearing ingestion URLs is implied.
-        return f'data:{mime};base64,{encoded}'
-    except McpArtifactInputError:
-        raise
-    except (KeyError, ValueError, OSError) as exc:
-        raise McpArtifactInputError('Artifact is unavailable in this conversation or its local file cannot be read') from exc
+        return represent(info, representation)
+    except ValueError as error:
+        raise McpArtifactInputError(str(error)) from error

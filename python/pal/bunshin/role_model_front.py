@@ -12,20 +12,22 @@ sandbox can bind, since an unshared network has no shared loopback.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import hmac
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import stat
 import threading
 import time
-from typing import Any, cast
+from typing import Any, Callable, cast
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pal.llm.endpoint_spec import LLMEndpointSpec
@@ -67,9 +69,10 @@ class Upstream:
     base_url: str
     headers: Mapping[str, str] = field(default_factory=dict)
     timeout_seconds: float = 3900.0
+    socket_path: Path | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class Exchange:
     """What the entry did with one request. The wire itself is not kept."""
 
@@ -146,7 +149,9 @@ class _Entry(BaseHTTPRequestHandler):
 
     def _refuse(self, status: int, message: str) -> None:
         body = json.dumps({"error": {"message": message, "type": "role_model_entry"}}).encode("utf-8")
+        self.close_connection = True
         self.send_response(status)
+        self.send_header("Connection", "close")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -172,11 +177,17 @@ class _Entry(BaseHTTPRequestHandler):
     def _relay(self) -> None:
         front = self.front
         started = time.monotonic()
-        parts = urlsplit(self.path)
+        try:
+            parts = urlsplit(self.path)
+        except ValueError:
+            self._refuse(400, "invalid model request path")
+            return
         peer = self._peer()
 
-        def record(status: int, request_bytes: int, response_bytes: int, failure: str = "") -> None:
-            front.exchanges.append(Exchange(self.command, parts.path, peer, status, request_bytes, response_bytes, time.monotonic() - started, failure))
+        def record(status: int, request_bytes: int, response_bytes: int, failure: str = "") -> Exchange:
+            receipt = Exchange(self.command, parts.path[:256], peer, status, request_bytes, response_bytes, time.monotonic() - started, failure)
+            front._exchanges.append(receipt)
+            return receipt
 
         if front.closing:
             self._refuse(503, "the role's model entry is closing")
@@ -185,19 +196,30 @@ class _Entry(BaseHTTPRequestHandler):
             record(401, 0, 0, "refused credential")
             self._refuse(401, "the role's model entry refused its credential")
             return
-        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+        if "Transfer-Encoding" in self.headers:
             record(411, 0, 0, "chunked request body")
             self._refuse(411, "the role's model entry takes a length with a body")
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        length_header = self.headers.get("Content-Length", "0")
+        if (len(length_header) > 16 or not length_header.isascii() or not length_header.isdecimal()
+                or len(self.headers.get_all("Content-Length", [])) > 1):
+            record(400, 0, 0, "invalid request length")
+            self._refuse(400, "invalid model request length")
+            return
+        length = int(length_header)
         if length > MAX_REQUEST_BYTES:
             record(413, 0, 0, "request too large")
             self._refuse(413, "the role's model entry refuses that large a body")
             return
         body = self.rfile.read(length) if length > 0 else None
+        if len(body or b"") != length or (front.allow and not front.allow(self.command, parts, body)):
+            record(403, 0, 0, "outside model grant")
+            self._refuse(403, "request outside the model grant")
+            return
         headers = {
             name: value for name, value in self.headers.items()
             if name.lower() not in DROPPED_HEADERS and front.token not in value
+            and (front.allow is None or name.lower() in ALLOWED_MODEL_HEADERS)
         }
         headers.update(front.upstream.headers)
         connection = front._connection()
@@ -211,7 +233,7 @@ class _Entry(BaseHTTPRequestHandler):
             return
         received = 0
         failure = ""
-        recorded = False
+        recorded: Exchange | None = None
         try:
             self.send_response(response.status)
             for name, value in response.getheaders():
@@ -227,8 +249,7 @@ class _Entry(BaseHTTPRequestHandler):
                 self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
                 self.wfile.flush()
             # The record exists before the role can have seen the end of its response.
-            record(response.status, length, received)
-            recorded = True
+            recorded = record(response.status, length, received)
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -241,9 +262,76 @@ class _Entry(BaseHTTPRequestHandler):
             response.close()
             connection.close()
             if recorded:
-                front.exchanges[-1] = replace(front.exchanges[-1], failure=failure)
+                recorded.failure = failure
             else:
                 record(response.status, length, received, failure)
+
+
+ALLOWED_MODEL_HEADERS = frozenset({
+    "content-type", "accept", "accept-encoding", "user-agent", "anthropic-version", "anthropic-beta",
+    "openai-beta", "x-goog-api-client", "api-revision", "idempotency-key",
+})
+
+
+_PATHS = {
+    "openai_completion": {"/chat/completions"},
+    "openai_response": {"/responses", "/responses/input_tokens", "/responses/compact"},
+    "anthropic_messages": {"/messages", "/messages/count_tokens"},
+    "gemini_interactions": {"/interactions"},
+}
+
+
+def _object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate request field")
+    return value
+
+
+def model_admission(endpoint: LLMEndpointSpec) -> Callable[[str, SplitResult, bytes | None], bool]:
+    paths = _PATHS[endpoint.wire_shape]
+    # Gemini count carries the bound model in both the URI and a nested
+    # generateContentRequest. Never treat an arbitrary models/* path as a grant.
+    count_model = None
+    if endpoint.wire_shape == "gemini_interactions" and re.fullmatch(r"[A-Za-z0-9.-]+", endpoint.model_id):
+        count_model = f"models/{endpoint.model_id}"
+
+    def check(method: str, url: SplitResult, body: bytes | None) -> bool:
+        if method != "POST" or not body or url.scheme or url.netloc or url.fragment:
+            return False
+        if url.query not in ("", "alt=sse", "beta=true"):
+            return False
+        counting = count_model is not None and not url.query and url.path == f"/{count_model}:countTokens"
+        if not counting and not any(url.path == prefix + path for prefix in ("", "/v1", "/v1beta") for path in paths):
+            return False
+        try:
+            data = json.loads(body, object_pairs_hook=_object)
+            if counting:
+                if type(data) is not dict or set(data) != {"generateContentRequest"}:
+                    return False
+                nested = data["generateContentRequest"]
+                return type(nested) is dict and nested.get("model") == count_model
+            return type(data) is dict and data.get("model") == endpoint.model_id
+        except (ValueError, RecursionError):
+            return False
+
+    return check
+
+
+class _LocalConnection(http.client.HTTPConnection):
+    def __init__(self, path: Path, timeout: float) -> None:
+        super().__init__(SOCKET_HOST, timeout=timeout)
+        self.path = path
+
+    def connect(self) -> None:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(self.timeout)
+            connection.connect(str(self.path))
+        except BaseException:
+            connection.close()
+            raise
+        self.sock = connection
 
 
 class ModelFront:
@@ -251,17 +339,24 @@ class ModelFront:
 
     def __init__(
         self, upstream: Upstream, *, token: str | None = None, host: str = "127.0.0.1", port: int = 0, socket_path: Path | None = None,
+        allow: Callable[[str, SplitResult, bytes | None], bool] | None = None,
     ) -> None:
         parts = urlsplit(upstream.base_url)
         if parts.scheme not in {"http", "https"} or not parts.netloc or parts.query or parts.fragment or "@" in parts.netloc:
             raise ValueError("an upstream base_url is an http(s) origin with an optional path prefix")
         self._upstream = upstream
+        self.allow = allow
         self._token = token if token is not None else secrets.token_urlsafe(32)
         self._prefix = parts.path.rstrip("/")
         self.closing = False
-        self.exchanges: list[Exchange] = []
+        self._exchanges: deque[Exchange] = deque(maxlen=128)
         self._serving = False
         self._server = _Server(self, socket_path if socket_path is not None else (host, port))
+
+    @property
+    def exchanges(self) -> list[Exchange]:
+        """Return a bounded diagnostic snapshot, including concurrent connections."""
+        return list(self._exchanges)
 
     @property
     def token(self) -> str:
@@ -287,7 +382,7 @@ class ModelFront:
 
     def start(self) -> None:
         self._serving = True
-        threading.Thread(target=self._server.serve_forever, name="role-model-entry", daemon=True).start()
+        threading.Thread(target=self._server.serve_forever, args=(0.10,), name="role-model-entry", daemon=True).start()
 
     def close(self) -> None:
         """Stop listening and refuse what arrives after. A relay in flight ends when either side closes."""
@@ -306,6 +401,8 @@ class ModelFront:
     def _connection(self) -> http.client.HTTPConnection:
         parts = urlsplit(self._upstream.base_url)
         timeout = self._upstream.timeout_seconds
+        if self._upstream.socket_path:
+            return _LocalConnection(self._upstream.socket_path, timeout)
         if parts.scheme == "https":
             return http.client.HTTPSConnection(parts.netloc, timeout=timeout)
         return http.client.HTTPConnection(parts.netloc, timeout=timeout)

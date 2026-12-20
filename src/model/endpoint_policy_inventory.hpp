@@ -6,6 +6,7 @@
 #include "pal_native/json_values.hpp"
 #include <openssl/evp.h>
 #include <array>
+#include <cstdlib>
 #include <map>
 
 namespace pal::native_v1::model {
@@ -23,10 +24,25 @@ inline std::optional<std::string> sha256(std::string_view bytes) noexcept {
   }
   return out;
 }
+// A role always connects to its local entry. The issuer can also pass the
+// public policy origin needed by the strategy and assembly images. It can
+// never override the transport URL or affect an ordinary resident endpoint.
+inline std::optional<std::string_view> policy_url(endpoints::Declaration const& declaration) noexcept {
+  auto const& row = declaration.persisted;
+  if(row.base_url != "http://pal-model-entry" || row.credential_ref != "PAL_ROLE_MODEL_TOKEN") return row.base_url;
+  auto const* raw = std::getenv("PAL_NATIVE_MODEL_POLICY_ORIGIN");
+  if(!raw || !*raw) return row.base_url;
+  auto const* socket = std::getenv("PAL_NATIVE_MODEL_ENTRY_SOCKET");
+  std::string_view origin(raw);
+  if(!socket || !*socket || row.transport != "http" || row.auth_kind != "api_key_ref" || !origin.starts_with("https://") || origin.size() <= 8 ||
+     origin.size() > 256 || origin[8] == '/' || origin.substr(8).find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789.-/") != std::string_view::npos)
+    return {};
+  return origin;
+}
 // Preserve existing durable replay identity bytes, including Python's
 // default ASCII escaping and comma-space list separators. No new provider
 // compatibility rule is inferred from this digest.
-inline std::optional<std::string> replay_origin(endpoints::Declaration const& value) {
+inline std::optional<std::string> replay_origin(endpoints::Declaration const& value, std::string_view policy_base) {
   auto const& row = value.persisted;
   auto profile = value.request_capabilities.find("access_profile");
   if(profile != value.request_capabilities.end() && !profile->is_string() && !profile->is_null()) return {};
@@ -38,7 +54,7 @@ inline std::optional<std::string> replay_origin(endpoints::Declaration const& va
     input.fields.push_back(std::move(*decoded));
     return true;
   };
-  if(!append(row.model_id) || !append(row.wire_shape) || !append(row.base_url) || !append(row.auth_kind) || !append(row.credential_ref)) return {};
+  if(!append(row.model_id) || !append(row.wire_shape) || !append(policy_base) || !append(row.auth_kind) || !append(row.credential_ref)) return {};
   if(profile != value.request_capabilities.end() && profile->is_null()) input.fields.emplace_back();
   else if(!append(profile == value.request_capabilities.end() ? std::string{} : profile->get<std::string>())) return {};
   if(value.image && !append(value.image->replay_contract)) return {};
@@ -168,13 +184,15 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
       return refuse(HostEndpointPolicyCode::missing_image, row.endpoint_id, "native endpoint declared image not registered");
     auto const& assembly = registered_assembly->second;
     auto const& strategy = registered_strategy->second;
-    auto origin = replay_origin(declaration);
+    auto policy_base = policy_url(declaration);
+    if(!policy_base) return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "invalid model entry policy origin");
+    auto origin = replay_origin(declaration, *policy_base);
     if(!origin) return refuse(HostEndpointPolicyCode::digest, row.endpoint_id, "native endpoint replay origin unavailable");
     // Actual selected SO performs provider and shape policy admission.
     BindingPolicyQuery input{row.provider,
                              row.model_id,
                              row.wire_shape,
-                             row.base_url,
+                             std::string(*policy_base),
                              declaration.request_capabilities,
                              query.minimum,
                              query.threshold,
@@ -212,11 +230,12 @@ HostEndpointPolicyInventory compile_endpoint_policies(endpoints::DeclarationInve
       return rejected;
     }
     if(!policy.value.cold) return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native model image omitted cold binding policy");
-    auto source_url = row.base_url, plan_url = policy.value.cold->base_url;
+    auto source_url = std::string(*policy_base), plan_url = policy.value.cold->base_url;
     while(source_url.ends_with('/')) source_url.pop_back();
     while(plan_url.ends_with('/')) plan_url.pop_back();
     if(source_url != plan_url || policy.value.cold->history.vision != row.supports_vision)
       return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native cold binding conflicts with stored endpoint");
+    if(*policy_base != row.base_url) policy.value.cold->base_url = row.base_url;
     if(policy.value.route.physical_window && row.max_output_tokens && static_cast<std::uint64_t>(*row.max_output_tokens) > policy.value.route.physical_window)
       return refuse(HostEndpointPolicyCode::policy, row.endpoint_id, "native endpoint output exceeds physical context capacity");
     if(policy.effort_allowed)

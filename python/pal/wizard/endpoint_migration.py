@@ -20,6 +20,7 @@ from pal.memory.persistence.checkpoint import atomic_json, _fsync_directory
 from pal.memory.persistence.journal import ResidentJournalStore
 from pal.memory.storage import MemoryStorage
 from pal.packages.process import runtime_lease
+from pal.plugins.layout import installed_root
 from pal.bunshin.cutover import require_bunshin_runtime_stopped
 from pal.bunshin.checkpoint import open_agent_session_checkpoint
 
@@ -87,13 +88,14 @@ def _check_history(root: Path, incompatible: set[str]) -> None:
     snapshot = ResidentJournalStore(root, read_only=True).read()
     if snapshot and (conflict := _history_bindings(snapshot) & incompatible):
         raise LLMEndpointSchemaError(f"Retained resident history requires semantic handoff on {sorted(conflict)} before changing the route")
-    path = root / "data" / "bunshin" / "bunshin.sqlite3"
+    task_root = installed_root(root, "bunshin")
+    path = task_root / "data" / "bunshin" / "bunshin.sqlite3"
     if not path.exists():
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if _table_columns(db, "bunshin_role_checkpoint_heads"):
             for (envelope,) in db.execute("SELECT envelope_json FROM bunshin_role_checkpoint_heads"):
-                checkpoint = open_agent_session_checkpoint(root, json.loads(envelope), read_only=True)
+                checkpoint = open_agent_session_checkpoint(task_root, json.loads(envelope), read_only=True)
                 refs = _history_bindings(checkpoint["runtime_snapshot"])
                 refs.add(str(checkpoint["coroutine_state"].get("preferred_llm_endpoint_id") or ""))
                 if refs & incompatible:
@@ -109,7 +111,7 @@ def _check_history(root: Path, incompatible: set[str]) -> None:
                                          "JOIN bunshin_role_assignments a ON a.assignment_id=t.assignment_id "
                                          "WHERE a.state NOT IN ('settled','cancelled')"):
                     ref = json.loads(raw)
-                    if ref.get("sha256") and _endpoint_refs(read_typed_artifact_json(root, ref)) & incompatible:
+                    if ref.get("sha256") and _endpoint_refs(read_typed_artifact_json(task_root, ref)) & incompatible:
                         raise LLMEndpointSchemaError("Nonterminal Bunshin invocation pack still uses an incompatible endpoint")
 
 
@@ -134,7 +136,7 @@ def endpoint_replacement_guard(root: Path, existing: Any, payload: dict | None, 
         yield
         return
     with nullcontext() if already_locked else runtime_lease(root):
-        require_bunshin_runtime_stopped(root)
+        require_bunshin_runtime_stopped(installed_root(root, "bunshin"))
         _check_history(root, {source.endpoint_id, *source.capabilities_blob.get("replay_endpoint_aliases", {})})
         yield
 
@@ -150,7 +152,7 @@ def _rewrite_refs(value: Any, mapping: dict[str, str]) -> Any:
 
 def _configuration_changes(root: Path, mapping: dict[str, str]) -> tuple[dict[Path, bytes], tuple[Path, str] | None]:
     files = {}
-    for path in sorted((root / "data/bunshin/catalog/profile_overrides").rglob("*.json")):
+    for path in sorted((installed_root(root, "bunshin") / "data/bunshin/catalog/profile_overrides").rglob("*.json")):
         value = json.loads(path.read_text())
         updated = _rewrite_refs(value, mapping)
         if updated != value:
@@ -235,7 +237,7 @@ def migrate_runtime_endpoint_ids(root: Path, *, dry_run: bool = False, keep: tup
         if dry_run:
             assert_no_pending_endpoint_migration(root)
         else:
-            require_bunshin_runtime_stopped(root)
+            require_bunshin_runtime_stopped(installed_root(root, "bunshin"))
             _rollback(root)
         path = root / "pal.sqlite3"
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:

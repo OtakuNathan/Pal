@@ -130,6 +130,10 @@ public:
     if(::mkdir(request.root.c_str(), 0700) != 0 && errno != EEXIST) return {system_failure(FileStage::directory)};
     Descriptor directory(::open(request.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if(directory.get() < 0) return {system_failure(FileStage::directory)};
+    return open_in(std::move(directory), std::move(request));
+  }
+  static Opened open_in(Descriptor directory, OpenRequest request) {
+    if(directory.get() < 0 || !valid_identity(request.identity) || !root_valid(request.root)) return {{FileCode::invalid, FileStage::open}};
     Digest digest(EVP_MD_CTX_new());
     if(!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) return {crypto_failure()};
     auto pending = request.identity + ".pending";

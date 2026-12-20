@@ -153,10 +153,8 @@ provider.close()
         manifest.parent.mkdir(parents=True, exist_ok=True)
         copyfile(Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
         (root / "config").mkdir(exist_ok=True)
-        modules = ["pal.plugins_builtin.memory.native_tools", "pal.plugins_builtin.checklist.native_tools"]
-        if writes:
-            modules.append("pal.plugins_builtin.memory.native_mutations")
-        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": modules}))
+        from tests.isolated_demo.developer.portal_candidate import declare
+        declare(root, "checklist", memory=True, memory_writes=writes)
         env = _edge_environment()
         if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
             cmd = [str(Path(prefix).resolve() / "bin/pal"), "run", "--runtime-root", str(root)]
@@ -195,7 +193,7 @@ provider.close()
                 "bad_ref": "forget_memory: mem_ref must be a string",
             }.items():
                 assert json.loads(results[call_id]) == {
-                    "ok": False, "error": {"code": "invalid_arguments", "message": message,
+                    "ok": False, "error": {"code": "invalid_arguments", "message": message + " Check the tool contract and correct the reported input before retrying.",
                                             "retry": "correct_input", "effect": "not_started"},
                 }
             assert refs[0] != refs[1]

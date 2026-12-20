@@ -1,4 +1,4 @@
-"""Explain the two requested prompt changes in a pinned demo matrix.
+"""Verify the approved prompt and tool recovery edits in a pinned demo matrix.
 
 This diagnostic only reads provider records. It cannot certify the strict
 trace, the observable projection, or an installed resident.
@@ -20,6 +20,29 @@ GUIDANCE_END = "\n</pal_defaults>\n</operating_guidance>"
 DIRECTORY = "Use read_tool only for directory entries"
 
 
+# Independent expected values for the two failure fixtures. Keep the diagnostic
+# separate from production formatting. These are the only permitted additions.
+RECOVERY = {
+    "revoked_tool": (
+        "metric_record", "tool metric_record was refused at the authority check",
+        "Stop here and report the blocker. Do not retry this operation.",
+        {"effect": "not_started", "error_code": "revoked", "kind": "rejected", "retry": "do_not_retry"},
+    ),
+    "transport_loss": (
+        "note_read", "tool issue lost its confirmation; do not repeat the effect",
+        "Check the operation's actual state before retrying. If it cannot be verified, stop and ask the user.",
+        {"effect": "unknown", "error_code": "transport", "kind": "failed", "retry": "reconcile_first"},
+    ),
+}
+
+
+def recovery_text(script: str, original: str) -> str:
+    _, message, hint, fields = RECOVERY[script]
+    suffix = "\n\nTool result metadata: " + json.dumps(fields, sort_keys=True, separators=(",", ":"))
+    assert original == message + suffix
+    return message + "\n" + hint + suffix
+
+
 def expected_prompt(old: str, root: Path, rule: str) -> str:
     archive = str(root / "reference-root/data/conversation-history")
     assert old.count(archive) == old.count(GUIDANCE_END) == old.count(DIRECTORY) == 1
@@ -29,7 +52,7 @@ def expected_prompt(old: str, root: Path, rule: str) -> str:
             .replace(DIRECTORY, DIRECTORY.replace("read_tool", "man_tool")))
 
 
-def compare_request(old, new, root, rule, seen):
+def compare_request(old, new, root, rule, seen, *, script=None, number=1):
     # Keep the old records intact for the original independent verdict.
     expected = deepcopy(old)
     assert expected[1] is None and type(new[1]) is int and new[1] > 0
@@ -46,6 +69,12 @@ def compare_request(old, new, root, rule, seen):
         prompt, prefix, key = body["messages"][0], expected[4][0], "content"
     assert prompt[key] == prefix[key]
     prompt[key] = prefix[key] = expected_prompt(prompt[key], root, rule)
+    if script == "revoked_tool" and number == 2:
+        failure = body["messages"][3]
+        assert failure["role"] == "tool" and failure["tool_call_id"] == "call_1"
+        text, = failure["content"]
+        assert text["type"] == "text"
+        text["text"] = recovery_text(script, text["text"])
     # JSON encoding distinguishes false, 0 and 0.0, which compare equal in Python.
     assert json.dumps(expected, sort_keys=True, allow_nan=False) == json.dumps(new, sort_keys=True, allow_nan=False)
 
@@ -85,7 +114,7 @@ def audit(directory: Path) -> int:
                 lanes.append(lane)
             for number, (old, new) in enumerate(zip(*lanes, strict=True), 1):
                 try:
-                    compare_request(old, new, root, rule.decode().strip(), seen)
+                    compare_request(old, new, root, rule.decode().strip(), seen, script=script, number=number)
                 except AssertionError as exc:
                     raise ValueError(f"Unexpected provider delta at {script}/{wire} run {index} request {number}") from exc
                 count += 1

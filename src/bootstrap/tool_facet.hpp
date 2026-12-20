@@ -32,6 +32,16 @@ struct ToolFacetManifest {
   bool inspect_registry = false;
   bool resident_management = false;
   std::vector<std::string> manageable{};
+  // Startup facts only. A failed attachment leaves the operator preference
+  // enabled and retains its contract for repair via manage_plugin.
+  std::vector<std::string> unavailable_on_start{};
+  struct Extension {
+    std::string id, host, offered;
+    std::vector<std::string> direct;
+  };
+  std::optional<Extension> extension{};
+  std::unordered_map<std::string, int> manager_pids{};
+  std::unordered_map<std::string, std::vector<std::string>> idle_probes{};
   struct Dormant {
     ir::ToolDefinition tool;
     std::string canonical;
@@ -113,7 +123,15 @@ struct ToolBindingChange {
 struct ToolBindingRelease {
   std::uint64_t generation;
 };
-using ToolBindingWork = std::variant<ToolBindingChange, ToolBindingRelease>;
+struct ToolBindingProbe {
+  std::uint64_t generation;
+  std::string provider;
+};
+struct ToolBindingIdle {
+  std::uint64_t generation;
+  bool idle;
+};
+using ToolBindingWork = std::variant<ToolBindingChange, ToolBindingRelease, ToolBindingProbe>;
 struct ToolBindingReleased {
   std::uint64_t generation;
 };
@@ -121,7 +139,7 @@ struct TaskBinding {
   ToolFacetManifest manifest;
   std::unique_ptr<TaskEventSource> source;
 };
-using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding>;
+using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding, ToolBindingIdle>;
 
 // One completion per admitted invocation. Dropping the capability without
 // a receipt reports an uncertain transport failure to the original job.

@@ -3,6 +3,7 @@ from tests import native_facet_calls as fixture_calls
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 
 import pytest
@@ -183,7 +184,7 @@ def test_installed_manager_recovers_scheduled_submission_after_lost_ack():
                 manager = ProactiveManager(repository=repository)
                 manager.hydrate(task, next_due_at_utc=due, persist=True)
                 with installed_services(root, url, "bunshin"):
-                    port = BunshinManagerProvider(root, native_model_service=True)
+                    port = BunshinManagerProvider(root / "sidecars/bunshin", native_model_service=True)
                     assert port.client.health_sync()["manager_pid"] != os.getpid()
                     occurrence, = manager.enqueue_due_triggers()
                     assert occurrence.metadata["scheduled_for"] == due
@@ -253,6 +254,9 @@ def test_installed_timer_admits_without_a_user_turn(detach):
                                             schedule={"cadence": "once", "run_at_utc": due})
                 repository.upsert_definition(task, next_due_at_utc=due)
                 with installed_services(root, url, "proactive", "bunshin", management=True):
+                    owner.close()
+                    owner = PalV2Database(root / "sidecars/proactive/pal.sqlite3")
+                    repository = ProactiveRepository(owner=owner)
                     assert repository.run_count() == 0 and datetime.now(timezone.utc) < when
                     if detach:
                         assert "Checked." in str(_send_socket_turn(root / "pal.sock", "Detach."))
@@ -388,6 +392,9 @@ def test_installed_deadline_resolves_private_route_and_rejects_missing_channel()
                                                 schedule={"cadence": "once", "run_at_utc": due})
                     repository.upsert_definition(task, next_due_at_utc=due)
                 with installed_services(root, url, "bunshin", "proactive", channel_fixture=_providers):
+                    owner.close()
+                    owner = PalV2Database(root / "sidecars/proactive/pal.sqlite3")
+                    repository = ProactiveRepository(owner=owner)
                     until = time.monotonic() + 10
                     while time.monotonic() < until:
                         run = repository.latest_run("first")
@@ -485,12 +492,21 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
     held = threading.Event()
     release = threading.Event()
     requests = []
+    during_work = []
 
     def respond(req):
+        if held.is_set() and not release.is_set():
+            during_work.append(req)
+            if len(during_work) == 1:
+                return _tool_calls_reply("replace", [("hot", "call_tool", {
+                    "alias": "manage_plugin", "arguments": {"name": "bunshin", "operation": "reload"},
+                })])
+            return _text_reply("busy", "Checked.")
         requests.append(req)
         if len(requests) == 1:
             return _tool_calls_reply("create", [("create", "call_tool", {"alias": "upsert_proactive_task",
-                "arguments": {"name": "timer", "goal": "read notes", "out_channel_name": "null"}})])
+                "arguments": {"name": "timer", "goal": "read notes from conversation-history" if restart is None else "read notes",
+                              "out_channel_name": "null"}})])
         if len(requests) == 2:
             due = (datetime.now(timezone.utc) + timedelta(seconds=2)).isoformat()
             return _tool_calls_reply("update", [("update", "call_tool", {"alias": "update_proactive_schedule",
@@ -498,7 +514,7 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
         if len(requests) == 4:
             if restart == "inflight":
                 held.set()
-                assert release.wait(10)
+                assert release.wait(25)
             return _tool_calls_reply("done", [("candidate", "submit_candidate", {"result_text": "Notes checked."})])
         return _text_reply(f"r{len(requests)}", "Checked.")
 
@@ -510,16 +526,25 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
             try:
                 repo = ProactiveRepository(owner=owner)
                 owner.peewee_db.create_tables([repo.definitions, repo.runs])
-                def install_skills():
-                    with owner.peewee_db.bind_ctx([SkillModel]):
-                        owner.peewee_db.create_tables([SkillModel])
-
-                if restart != "startup_failure":
-                    install_skills()
                 with ExitStack() as stack:
+                    from pal.plugins.layout import roster
+                    plan = roster({"proactive": {}, "bunshin": {}}, management=True)
+                    plan["role_models"] = {"endpoints": ["fixture-offline"], "environment": ["PAL_SYNTHETIC_HOST_KEY"]}
                     proc = stack.enter_context(installed_services(
-                        root, url, "proactive", "bunshin", channel_fixture=_role_schema, passive_plugins=("null_channel",),
+                        root, url, "proactive", "bunshin", management=True, channel_fixture=_role_schema,
+                        host_plan=plan, passive_plugins=("null_channel",),
                     ))
+                    if restart is None:
+                        archive = root / "data/conversation-history/2026-01-01.jsonl"
+                        archive.write_bytes(b'{"text":"fixture"}\n{"incomplete":')
+                        archive.with_name("outside.jsonl").symlink_to(root / "pal.sqlite3")
+                    owner.close()
+                    owner = PalV2Database(root / "sidecars/proactive/pal.sqlite3")
+                    repo = ProactiveRepository(owner=owner)
+                    if restart == "startup_failure":
+                        # Fail the private reader, which no longer borrows the host database.
+                        with closing(sqlite3.connect(root / "sidecars/bunshin/pal.sqlite3")) as state:
+                            state.execute(f'DROP TABLE "{SkillModel._meta.table_name}"')
                     frames = _send_socket_turn(root / "pal.sock", "Schedule a silent task.")
                     assert "Checked." in str(frames), frames
                     assert len(requests) == 3, requests
@@ -531,7 +556,7 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
                         # The Manager admits the workflow but the role cannot mount
                         # its reader. Stop during backoff, then repair and recover.
                         until = time.monotonic() + 15
-                        with closing(sqlite3.connect(root / "data/bunshin/bunshin.sqlite3")) as db:
+                        with closing(sqlite3.connect(root / "sidecars/bunshin/data/bunshin/bunshin.sqlite3")) as db:
                             while not (failed := db.execute(
                                 "SELECT error_text FROM bunshin_role_attempts WHERE error_kind='worker_process_failed'"
                             ).fetchone()):
@@ -541,25 +566,36 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
                         assert len(requests) == 3
                         original = repo.latest_run("timer")
                     if restart == "inflight":
-                        client = BunshinManagerClient(root, request_timeout_seconds=2)
+                        client = BunshinManagerClient(root / "sidecars/bunshin", request_timeout_seconds=2)
                         try:
                             assert held.wait(15)
                             original = repo.latest_run("timer")
+                            pid = client.health_sync()["manager_pid"]
+                            frames = _send_socket_turn(root / "pal.sock", "Try reloading.", "reload")
+                            assert "Checked." in str(frames), frames
+                            assert len(during_work) == 2
+                            message = _message_texts(during_work[-1])
+                            assert '"logical_unload_committed":false' in message and '"attached":true' in message, message[-800:]
+                            assert client.health_sync()["manager_pid"] == pid
                             proc.send_signal(signal.SIGINT)
                             until = time.monotonic() + 5
                             while not (health := client.health_sync())["draining"]:
                                 assert time.monotonic() < until, health
                                 time.sleep(.02)
                             assert health["active_count"] == 1
+                            # The normal plugin kill timer is 4 s. A role that is actively
+                            # producing a durable receipt must retain its shutdown lease.
+                            with pytest.raises(subprocess.TimeoutExpired):
+                                proc.wait(timeout=4.5)
+                            assert client.health_sync()["manager_pid"] == pid
                         finally:
                             release.set()
                         assert proc.wait(timeout=15) == 0
                     if restart:
                         stack.close()
-                        if restart == "startup_failure":
-                            install_skills()
-                        assert not (root / "data/bunshin/manager.sock").exists()
-                        assert not (root / "data/bunshin-role/role.sock").exists()
+                        # Bootstrapping the private owner repairs its missing reader table.
+                        assert not (root / "sidecars/bunshin/data/bunshin/manager.sock").exists()
+                        assert not (root / "sidecars/bunshin/data/bunshin-role/role.sock").exists()
                         stack.enter_context(installed_services(root, url, restart=True))
                     until = time.monotonic() + 20
                     while time.monotonic() < until:
@@ -574,6 +610,11 @@ def test_installed_write_wakes_idle_deadline_and_retains_frozen_surface(restart)
                         assert run.proactive_run_id == original.proactive_run_id
                         assert run.trigger_metadata["workflow_id"] == original.trigger_metadata["workflow_id"]
                     assert run.output_summary == "Notes checked."
+                    if restart is None:
+                        snapshot = (root / "sidecars/bunshin/data/bunshin/scheduled-inputs"
+                                    / run.trigger_metadata["workflow_id"] / "conversation-history")
+                        assert [path.name for path in snapshot.iterdir()] == [archive.name]
+                        assert (snapshot / archive.name).read_bytes() == b'{"text":"fixture"}\n'
                     assert len(requests) == 5
                     assert "submit_candidate" in {tool["function"]["name"] for tool in requests[3]["tools"]}
                     assert "submit_candidate" not in {tool["function"]["name"] for tool in requests[0]["tools"]}
@@ -642,7 +683,7 @@ def test_installed_implicit_destination_is_private_without_a_manager():
                 frames = _send_socket_turn(root / "pal.sock", "Create a task", "private-origin-654")
                 assert "Checked." in str(frames), frames
             assert len(requests) == 3
-            with sqlite3.connect(root / "pal.sqlite3") as db:
+            with sqlite3.connect(root / "sidecars/proactive/pal.sqlite3") as db:
                 row = db.execute("SELECT out_channel_id,out_reply_target_blob FROM proactive_definitions "
                                  "WHERE proactive_id='personal'").fetchone()
                 assert row and row[0] == "fixture-socket" and json.loads(row[1]), row
@@ -753,8 +794,11 @@ def test_installed_deadline_chains_silent_receipt_before_workflow_wake():
                 with owner.peewee_db.bind_ctx([SkillModel]):
                     owner.peewee_db.create_tables([SkillModel])
                 name = "memory-dreaming-failure-demo"
-                with installed_services(root, url, "proactive", "bunshin", "dreaming", memory=True, channel_fixture=_role_schema,
+                with installed_services(root, url, "proactive", "bunshin", "dreaming", memory=True, channel_fixture=_role_schema, role_models=True,
                                         public_cli=True, passive_plugins=("null_channel",)):
+                    owner.close()
+                    owner = PalV2Database(root / "sidecars/proactive/pal.sqlite3")
+                    repo = ProactiveRepository(owner=owner)
                     until = time.monotonic() + 20
                     while not (run := repo.latest_run(name)) or run.status != "completed":
                         assert time.monotonic() < until, run
@@ -787,29 +831,36 @@ def test_installed_deadline_chains_silent_receipt_before_workflow_wake():
 
 
 @pytest.mark.parametrize("interrupt", [None, "SIGINT", "SIGTERM"])
-def test_invalid_tool_after_manager_attachment_rolls_back(interrupt):
+def test_invalid_tool_rolls_back_its_attachment_while_manager_survives(interrupt):
     def broken(folder):
-        _reminder_consumer(folder)
+        from tests.native_service_fixture import render_probe
+        from tests.test_native_plugin_management import _install_dependency_fixture
+        _install_dependency_fixture(folder, (("notice", ["bunshin"]),))
+        # Build a valid static contract first. Only the runtime attachment is faulty.
+        render_probe(folder.parents[2], "notice")
         module = folder / "notice/native_tools.py"
-        source = module.read_text().replace(
-            'search_records={"read_notice": {"domain": "system", "purpose": "Read notice"}}',
-            'search_records={}',
-        )
+        source = module.read_text().replace('search_records={', 'search_records={} if True else {')
         if interrupt:
-            # Raise only inside the isolated resident, while opening its
-            # provider and before the host rejects the broken rank record.
+            # Signal only the test provider process during attachment.
             source = source.replace("    return FacetToolSession(",
                                     f"    import signal\n    signal.raise_signal(signal.{interrupt})\n    return FacetToolSession(")
         module.write_text(source)
 
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
-        with pytest.raises(AssertionError, match="tool has no search rank record: read_notice"):
-            with installed_services(root, "http://127.0.0.1:1", "bunshin", "notice", package_fixture=broken):
-                pytest.fail("accepted an unranked tool")
-        assert (root / "data/bunshin/bunshin.sqlite3").exists()
-        assert not (root / "data/bunshin/manager.sock").exists()
-        assert not (root / "data/bunshin-role/role.sock").exists()
+        diagnostics = []
+        with installed_services(root, "http://127.0.0.1:1", "bunshin", "notice", package_fixture=broken,
+                                diagnostics=diagnostics) as process:
+            assert process.poll() is None
+            assert (root / "sidecars/bunshin/data/bunshin/manager.sock").is_socket()
+            assert _send_socket_turn(root / "pal.sock", "/status", "recovery-control")
+        diagnostic, = diagnostics
+        assert "plugin notice startup handshake failed" in diagnostic and "left detached for repair" in diagnostic, diagnostic
+        if interrupt is None:
+            assert "tool has no search rank record: read_notice" in diagnostic
+        assert (root / "sidecars/bunshin/data/bunshin/bunshin.sqlite3").exists()
+        assert not (root / "sidecars/bunshin/data/bunshin/manager.sock").exists()
+        assert not (root / "sidecars/bunshin/data/bunshin-role/role.sock").exists()
 
 
 @pytest.mark.parametrize("case", ["foreign_owner", "wrong_contract", "cycle", "detach"])

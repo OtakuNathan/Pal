@@ -1509,7 +1509,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             async def no_wait(_seconds):
                 return None
 
-            with patch("asyncio.sleep", new=no_wait):
+            with patch.object(worker.background, "backoff", new=no_wait):
                 result = await worker.components.assignment_execution.background_worker_loop(effect, runner)
 
             self.assertEqual(calls, 2)
@@ -1567,7 +1567,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             async def no_wait(_seconds):
                 return None
 
-            with patch("asyncio.sleep", new=no_wait):
+            with patch.object(worker.background, "backoff", new=no_wait):
                 result = await worker.components.assignment_execution.background_worker_loop(effect, runner)
 
             self.assertEqual(calls, 3)
@@ -1675,7 +1675,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             async def no_wait(_seconds):
                 return None
 
-            with patch("asyncio.sleep", new=no_wait):
+            with patch.object(worker.background, "backoff", new=no_wait):
                 result = await worker.components.assignment_execution.background_worker_loop(effect, runner)
 
             self.assertEqual(calls, 2)

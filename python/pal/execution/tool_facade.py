@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from enum import Enum
-from functools import lru_cache
+from weakref import WeakKeyDictionary
 from typing import Any, Iterable
 
 from pydantic import GetJsonSchemaHandler
@@ -74,11 +74,16 @@ class McpToolOutput(StrictToolModel):
     is_error: bool = False
 
 
-@lru_cache(maxsize=None)
-def model_validation_schema(model: type[BaseModel]) -> dict[str, Any]:
-    """Compile each immutable Pydantic tool contract once per process."""
+_VALIDATION_SCHEMAS: WeakKeyDictionary[type[BaseModel], dict[str, Any]] = WeakKeyDictionary()
 
-    return model.model_json_schema(mode="validation")
+
+def model_validation_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Share compiled JSON only for the lifetime of the declaring model class."""
+
+    cached = _VALIDATION_SCHEMAS.get(model)
+    if cached is not None:
+        return cached
+    return _VALIDATION_SCHEMAS.setdefault(model, model.model_json_schema(mode="validation"))
 
 
 class InvocationMode(str, Enum):

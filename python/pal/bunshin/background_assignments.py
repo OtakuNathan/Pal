@@ -20,21 +20,27 @@ class BackgroundAssignments:
     _tasks: dict[str, asyncio.Task[Effect]] = field(default_factory=dict, init=False)
     _ready: dict[str, asyncio.Event] = field(default_factory=dict, init=False)
     _assignments: dict[str, str] = field(default_factory=dict, init=False)
-    _stopping: bool = field(default=False, init=False)
+    _stopping: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     _retired: set[str] = field(default_factory=set, init=False)
     _lease_identities: dict[str, tuple[str, str, int]] = field(default_factory=dict, init=False)
     _retiring: dict[str, asyncio.Task[Effect]] = field(default_factory=dict, init=False)
 
     @property
     def stopping(self) -> bool:
-        return self._stopping
+        return self._stopping.is_set()
 
     @property
     def active_count(self) -> int:
         return sum(not task.done() for task in self._tasks.values())
 
     def request_stop(self) -> None:
-        self._stopping = True
+        self._stopping.set()
+
+    async def backoff(self, seconds: float) -> None:
+        """The durable retry stays queued. Do not hold up retirement for its timer."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                await self._stopping.wait()
 
     def tasks(self) -> tuple[asyncio.Task[Effect], ...]:
         return tuple(self._tasks.values())

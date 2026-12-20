@@ -16,6 +16,7 @@ from pal.llm.models import LLMEndpointModel, PalRuntimeSettingModel
 from pal.llm.schema import assert_llm_endpoint_schema_current
 from pal.memory import MemoryCaseModel, MemoryEmbeddingModel, MemoryEmbeddingVecModel, MemoryFactModel, MemoryTopicModel
 from pal.plugins.models import PluginBundleModel
+from pal.plugins.layout import first_install
 from pal.proactive import ProactiveDefinitionModel, ProactiveRunModel
 from pal.skill import SkillModel
 from pal.web_search import WebSearchProviderModel, WebSearchProviderRepository
@@ -132,20 +133,6 @@ DEFAULT_WEB_SEARCH_PROVIDERS = (
     },
 )
 
-DEFAULT_RESIDENT_TOOL_PROVIDERS = (
-    # Direct first-party tools are part of a normal resident: local file and
-    # shell execution plus the memory write tools. First-run setup no longer
-    # asks for separate permission to publish them.
-    "pal.execution.native_tools",
-    "pal.plugins_builtin.memory.native_mutations",
-    *(f"pal.plugins_builtin.{name}.native_tools" for name in (
-        "artifact", "bunshin", "checklist", "dreaming", "emotion", "lsp", "mcp",
-        "proactive", "skill", "web_fetch", "web_search", "memory",
-    )),
-    "pal.plugins.native_tools",
-)
-
-
 @dataclass
 class WizardService(WizardServicePort):
     registrations: list[PalRegistration] = field(default_factory=list)
@@ -153,8 +140,8 @@ class WizardService(WizardServicePort):
     def register(self, registration: PalRegistration) -> None:
         self.registrations.append(registration)
 
-    def initialize_new_resident(self, runtime_root: Path, *, tools: ResidentTools | None = None) -> None:
-        """Prepare first-run storage and explicit first-party imports before DB creation."""
+    def initialize_new_resident(self, runtime_root: Path, *, tools: ResidentTools | None = None, endpoints=()) -> bool:
+        """Reserve first-run storage, returning whether this setup owns the new roster."""
         import json
         import os
         from tempfile import TemporaryDirectory
@@ -162,18 +149,20 @@ class WizardService(WizardServicePort):
 
         runtime_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not new_resident_root(runtime_root):
-            return
-        if can_select_tools(runtime_root):
-            modules = tuple(dict.fromkeys(DEFAULT_RESIDENT_TOOL_PROVIDERS + (tools.modules() if tools else ())))
+            return False
+        owns_roster = can_select_tools(runtime_root)
+        if owns_roster:
+            config = first_install(endpoints)
             with TemporaryDirectory(dir=runtime_root) as stage:
                 staged = Path(stage) / "config"
                 staged.mkdir(mode=0o700)
                 with (staged / "native_tool_providers.json").open("x", encoding="utf-8") as stream:
-                    json.dump({"modules": modules}, stream, indent=2)
+                    json.dump(config, stream, indent=2)
                     stream.flush()
                     os.fsync(stream.fileno())
                 staged.rename(runtime_root / "config")
         MemoryStorage(runtime_root).create_initial()
+        return owns_roster
 
     def provision_runtime(
         self,
@@ -280,7 +269,9 @@ class WizardService(WizardServicePort):
         target_root = registration.runtime.runtime_root / "channel" / "providers"
         target_root.mkdir(parents=True, exist_ok=True)
         for source_dir in sorted(source_root.iterdir()):
-            if not source_dir.is_dir() or not (source_dir / "provider.toml").is_file():
+            # An optional sibling checkout linked into a developer's tree
+            # is not a bundled provider. Its own install declares the sidecar.
+            if source_dir.is_symlink() or not source_dir.is_dir() or not (source_dir / "provider.toml").is_file():
                 continue
             target_dir = target_root / source_dir.name
             if target_dir.exists():

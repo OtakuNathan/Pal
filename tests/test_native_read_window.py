@@ -90,7 +90,7 @@ def test_resident_read_edit_read_barrier(tmp_path, provider):
     texts = ["".join(part["text"] for part in result["content"]) for result in results]
     assert "before-edit" in texts[0]
     assert "independent" in texts[1]
-    assert "does not exist" in texts[2]
+    assert "File not found" in texts[2] and "FILE_NOT_FOUND" in texts[2] and "missing" in texts[2]
     assert "+after-edit" in texts[3]
     assert path.read_text() == "after-edit\n"
     assert other.read_text() == "independent\n"

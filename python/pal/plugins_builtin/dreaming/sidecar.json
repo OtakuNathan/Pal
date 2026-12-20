@@ -1,0 +1,35 @@
+{
+  "protocol": "pal.sidecar.v1",
+  "provider": "dreaming",
+  "tools": [],
+  "consumes": [
+    "schedule.silent.v1"
+  ],
+  "controls": {
+    "owner": "dreaming",
+    "binding": 1,
+    "commands": [
+      {
+        "confirm": false,
+        "name": "dreaming",
+        "aliases": [],
+        "usage": "/dreaming status | report [run_id] | start [--dry-run] | resume [run_id] | config | configure <JSON> | enable | disable",
+        "description": "Inspect or configure memory duplicate consolidation.",
+        "public": false,
+        "interaction": "",
+        "label": ""
+      }
+    ],
+    "actions": [
+      {
+        "kind": "memory_dreaming",
+        "access": "shared",
+        "maintenance": true
+      }
+    ],
+    "interactions": []
+  },
+  "deadline": [],
+  "continuous": true,
+  "deadline_peer": "schedule.silent.v1"
+}

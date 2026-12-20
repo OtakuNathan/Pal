@@ -2050,6 +2050,9 @@ def test_common_resident_external_physical_provider(tmp_path, provider, mode):
         assert ready["event"] == "ready" and ready["restored"] == bool(iteration)
         assert ready["channel_endpoints"] == (["fixture-socket", "fixture-sink", "fixture-external"] if mixed else ["fixture-external"])
         assert ready["checkpoint"] == iteration * 3
+        # /status can overtake an active turn. Shutdown fences both replies.
+        assert replies[-1]["request"] == "fixture-private-2"
+        replies = sorted(replies, key=lambda item: item["request"])
         assert [item["request"] for item in replies] == ["fixture-private-0", "fixture-private-1", "fixture-private-2"]
         assert replies[0]["generation"] and not replies[0]["failed"]
         assert all(not item["generation"] and not item["failed"] for item in replies[1:])

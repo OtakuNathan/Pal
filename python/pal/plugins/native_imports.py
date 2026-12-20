@@ -45,17 +45,42 @@ class _RegistrationImports:
                     del vars(owner)[attr]
 
 
+class _ExecutionImports(_RegistrationImports):
+    """Resolve the fixed extension namespaces only in the admitted package."""
+
+    def __init__(self, prefixes: tuple[str, ...], directory: Path):
+        super().__init__(prefixes)
+        if directory.resolve(strict=True) != directory:
+            raise ImportError("invalid extension package path")
+        self.directory = directory
+
+    def find_spec(self, fullname: str, path: Sequence[str] | None = None,
+                  target: ModuleType | None = None) -> ModuleSpec | None:
+        if self.thread != get_ident() or not self.owns(fullname):
+            return None
+        spec = super().find_spec(fullname, path if path is not None else [str(self.directory)], target)
+        if spec is None or not spec.origin or not isinstance(spec.loader, _FreshSource):
+            raise ImportError("missing execution extension source")
+        origin = Path(spec.origin)
+        if origin.resolve(strict=True) != origin or not origin.is_relative_to(self.directory):
+            raise ImportError("execution extension source outside package")
+        return spec
+
+
 @contextmanager
-def registration_imports(entry: str, prefixes: tuple[str, ...]) -> Iterator[None]:
+def registration_imports(entry: str, prefixes: tuple[str, ...], *, directory: Path | None = None) -> Iterator[None]:
     """Resident serializes registration after retirement of the last reader."""
     if not prefixes:
         yield
         return
     package, _, child = entry.rpartition(".")
-    if child != "native_tools" or not package.startswith("pal.plugins_builtin.") or prefixes[0] != package:
+    extension = entry == "pal_shell_native.native_tools" and prefixes == ("pal_shell_native", "pal_shell_remote", "pal_shell_contracts")
+    if extension != (directory is not None):
+        raise ValueError("execution extension requires its installed package directory")
+    if child != "native_tools" or (not extension and not package.startswith("pal.plugins_builtin.")) or prefixes[0] != package:
         raise ValueError("invalid tool facade import scope")
     invalidate_caches()
-    scope = _RegistrationImports(prefixes)
+    scope = _ExecutionImports(prefixes, directory) if directory else _RegistrationImports(prefixes)
     position = sys.meta_path.index(PathFinder)
     scope.evict()
     sys.meta_path.insert(position, scope)

@@ -318,11 +318,16 @@ enum class DeltaScope { complete, history_shell };
 inline void changes(Json const& old, Json const& current, Path& path, Json& result, DeltaScope scope = DeltaScope::complete) {
   // The revision cursor owns the diff for this one indexed map. A replacement
   // of any ancestor is still visible to the caller and forces a base record.
-  if(scope == DeltaScope::history_shell && path.size() == 4 && path[0] == "modules" && path[1] == "memory" && path[2] == "payload" && path[3] == "turn_records")
-    return;
+  const auto turn_index =
+      (path.size() == 4 || path.size() == 6) && path[0] == "modules" && path[1] == "memory" && path[2] == "payload" && path[3] == "turn_records";
+  if(scope == DeltaScope::history_shell && turn_index && path.size() == 4) return;
   // Avoid a whole-tree equality scan before recursively discovering changes.
   if(old.is_object() && current.is_object()) {
-    bool order_compatible = path.empty();
+    // These two private lookup maps have independent order arrays. A
+    // partial capture may retain their insertion order when turns move.
+    // Preserve byte-sensitive key order everywhere in the actual payload.
+    const bool lookup = turn_index && (path.size() == 4 || path[5] == "message_records");
+    bool order_compatible = path.empty() || lookup;
     if(!order_compatible) {
       order_compatible = true;
       auto prior = old.begin();

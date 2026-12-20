@@ -14,7 +14,7 @@ from pal.execution.tool_facade import (
 from pal.shared import RuntimeStatus
 from pal.shared.diagnostics import diagnostic_text
 from pal.shared.tool_protocol import ToolAffordance, new_tool_call
-from tests.test_tool_failure_affordances import runtime, invoke, metadata
+from tests.test_tool_failure_affordances import runtime, invoke, metadata, failure_text
 from tests.test_tool_result_fidelity import mount
 
 
@@ -53,7 +53,7 @@ def test_encoded_diagnostics_redact_whole_credentials_without_eating_evidence(pa
 
 @pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_failure_guidance_is_redacted_in_final_metadata(runtime, direct, asynchronous):
+def test_failure_guidance_is_redacted_in_body_and_affordances(runtime, direct, asynchronous):
     arguments = {"file_path": "/tmp/diagnostic-source.py"}
 
     def fail(_):
@@ -70,8 +70,8 @@ def test_failure_guidance_is_redacted_in_final_metadata(runtime, direct, asynchr
     result = invoke(runtime, "guidance_redaction", {}, asynchronous=asynchronous)
     info = metadata(result)
     assert CANARY not in result.llm_text
-    assert "token=[redacted]" in info["recovery"]
-    assert "keep the source file" in info["recovery"]
+    assert "token=[redacted]" in failure_text(result)
+    assert "keep the source file" in failure_text(result)
     assert info["affordances"][0]["reason"].endswith("password=[redacted]")
     assert info["affordances"][0]["arguments"] == arguments
     assert (info["error_code"], info["effect"], info["retry"]) == (

@@ -154,8 +154,14 @@ def test_installed_lsp_resident(workspace):
                     ("list_lsp_document_symbols", {"workspace_root": str(project), "file": "sample.cpp"}),
                 ])
             with installed_services(root, url, "lsp") as proc:
-                client = LspManagerClient(root, request_timeout_seconds=5)
+                client = LspManagerClient(root / "sidecars/lsp", request_timeout_seconds=5)
                 pid = client.health_sync()["manager_pid"]
+                maps = Path(f"/proc/{proc.pid}/maps")
+                if maps.is_file():
+                    assert "libpython" not in maps.read_text()
+                    parent = int(next(line.split()[1] for line in Path(f"/proc/{pid}/status").read_text().splitlines() if line.startswith("PPid:")))
+                    assert parent != proc.pid and "/lib/pal-native/_pal_plugin_manager.so" in Path(f"/proc/{parent}/maps").read_text()
+                    assert os.getpgid(pid) == pid
                 assert pid != proc.pid
                 frames = _send_socket_turn(root / "pal.sock", "Check and rescan LSP.")
                 assert "LSP complete." in "".join(f.get("text") or "" for f in frames), frames
@@ -179,3 +185,23 @@ def test_installed_lsp_resident(workspace):
     assert "LSP rescan:" in _message_texts(requests[2])
     assert all(req["tools"] == requests[0]["tools"] for req in requests)
     assert not any("lsp" in t["function"]["name"] for t in requests[0]["tools"])
+
+
+def test_lost_lsp_owner_cannot_respawn_from_a_tool(monkeypatch, tmp_path):
+    from pal.plugins_builtin.lsp.native_tools import _ResidentLsp
+    from pal.plugins_builtin.native_tool_support import NativeToolMountError
+
+    provider = _ResidentLsp(tmp_path)
+    provider.start_manager()
+    try:
+        process = provider.process
+        assert process is not None
+        provider.client.shutdown_sync()
+        assert process.wait(timeout=10) == 0
+        monkeypatch.setattr("pal.lsp.plugin.launch_manager", lambda *a, **kw: pytest.fail("stale LSP tool spawned a Manager"))
+        with pytest.raises(NativeToolMountError, match="Manager exited"):
+            provider._ensure_manager_started()
+        assert not provider.client.socket_path.exists()
+    finally:
+        if provider.process is not None:
+            provider.stop_manager()
