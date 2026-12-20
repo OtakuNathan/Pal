@@ -161,6 +161,11 @@ class Bot:
             self.app.cards.put_nowait(("withdraw", message_id, {}))
 
     async def get_file(self, file_id):
+        if file_id == "offline-document":
+            data = b"private-document-content"
+            async def download_document():
+                return bytearray(data)
+            return SimpleNamespace(file_size=len(data), download_as_bytearray=download_document, file_path="private-fixture-path")
         assert file_id == "offline-image"
         async def download():
             return bytearray(b"abc")
@@ -741,6 +746,9 @@ class App:
         if mode in ("image", "image-no-vision"):
             first.text = "/caption is ordinary image text"
             first.photo = [SimpleNamespace(file_id="offline-image", file_size=3)]
+        elif mode == "document":
+            first.caption, first.text = first.text, None
+            first.document = SimpleNamespace(file_id="offline-document", file_name="notes.md", mime_type="text/markdown")
         elif mode == "attachment-refused":
             first.document = SimpleNamespace(file_id="offline-document", mime_type="application/pdf")
         for item in (first, message("/status", 12), message("/quit", 13)):

@@ -5,6 +5,7 @@ socket. The Resident owns turn execution, slash routing and reply routing.
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from pal.channel.contracts import ChannelDeliveryError, EndpointConfig
@@ -15,11 +16,11 @@ from pal.channel.native_physical_provider import (
     PhysicalBinding,
     PhysicalRegistration,
 )
-from pal.channel.native_physical_queue import NativeFrame
+from pal.channel.native_physical_queue import NativeFrame, TaskRouteRefused
 from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 
 from .sidecar import is_deliverable_inbound
-from .runtime import ENDPOINT_TYPE, PROVIDER_ID, WebSocketBridgeEndpoint
+from .runtime import ENDPOINT_TYPE, PROVIDER_ID, SendRefused, WebSocketBridgeEndpoint
 
 _VERSION = "0.2.0"
 _MAX_TEXT = 1024 * 1024
@@ -105,6 +106,26 @@ class WebSocketBridgePhysical(NativeEndpointAdapter):
         frames: tuple[NativeFrame, ...],
         kind: str,
     ) -> None:
+        if kind == "task_notice":
+            if len(frames) != 1 or len(frames[0]) != 4:
+                raise TaskRouteRefused("websocket_bridge_task_notice_invalid")
+            tag, scope, delivery_id, message = frames[0]
+            if (
+                tag != kind or not isinstance(delivery_id, str) or not delivery_id
+                or not isinstance(message, str) or not message
+            ):
+                raise TaskRouteRefused("websocket_bridge_task_notice_invalid")
+            if (
+                handle.endpoint_id != self.binding.endpoint
+                or scope != _task_scope(self)
+                or handle.reply_target != _task_target()
+            ):
+                raise TaskRouteRefused("websocket_bridge_task_route_invalid")
+            try:
+                await self._bridge.send_message(message)
+            except SendRefused as exc:
+                raise TaskRouteRefused(exc.reason) from exc
+            return
         if kind not in ("preview", "terminal"):
             raise _rejected("native_presentation_kind")
 
@@ -163,6 +184,18 @@ class WebSocketBridgePhysical(NativeEndpointAdapter):
         await self._deliver(session, wire_frames)
 
 
+def _task_scope(provider: WebSocketBridgePhysical) -> str:
+    return f"{provider.binding.endpoint}:default"
+
+
+def _task_target() -> dict[str, str]:
+    return {"session_id": "default"}
+
+
+def _task_destination(provider: WebSocketBridgePhysical) -> tuple[str, str]:
+    return _task_scope(provider), json.dumps(_task_target(), separators=(",", ":"))
+
+
 def native_registration() -> PhysicalRegistration:
     return PhysicalRegistration(
         PROVIDER_ID,
@@ -170,6 +203,8 @@ def native_registration() -> PhysicalRegistration:
         (ENDPOINT_TYPE,),
         WebSocketBridgePhysical,
         lifecycle_seconds=15.0,
+        task_notice=True,
+        task_destination=_task_destination,
     )
 
 

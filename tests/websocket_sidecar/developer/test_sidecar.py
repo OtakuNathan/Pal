@@ -292,6 +292,23 @@ class DeliveryAndForwardTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "multiple"):
             await runtime._send_message("hello")
 
+    async def test_send_rpc_classifies_only_preflight_refusals(self) -> None:
+        runtime = self._runtime()
+        request = {"id": "test", "method": "send_message", "params": {"message": "hello"}}
+
+        class FailingPeer:
+            async def send(self, text):
+                raise RuntimeError("websocket peer is not connected")
+
+        runtime.peers["a"] = sidecar._PeerConnection(FailingPeer(), "a")
+        runtime.peers["b"] = sidecar._PeerConnection(_FakeWebSocket(), "b")
+        refused = await runtime._dispatch(request)
+        self.assertEqual(refused["error"]["kind"], "websocket_multiple_peers")
+        del runtime.peers["b"]
+        # Even identical error text from inside send cannot establish non-submission.
+        unknown = await runtime._dispatch(request)
+        self.assertEqual(unknown["error"]["kind"], "sidecar")
+
     async def test_peer_message_delivers_only_final_and_increments_count(self) -> None:
         runtime = self._runtime()
         context = PeerExchangeContext.root()

@@ -81,7 +81,7 @@ without constructing the Python ChannelRuntime or provider manager.
 
 The contribution reuses Telegram's SDK polling, exact configured
 pairing and Markdown renderer. It preserves the update backlog at
-mount, forwards only normalized human text and inline image bytes
+mount, forwards normalized human text, file references and inline image bytes
 (the channel owns identity, message/thread IDs and reply targets),
 uses the existing receipt reaction, and batches ordinary streaming
 text until its terminal physical delivery. The fixed Memory sleep
@@ -91,14 +91,23 @@ plain-text formatting fallback is allowed only after a definite
 Telegram entity-parse rejection. SDK startup and shutdown require
 real receipts.
 
-This is an independent Native **human text/image** contribution, not
-the final production cutover. Non-image artifacts need the remaining
-Native artifact exposure contract and are explicitly refused. The
-legacy interaction/approval store is neither loaded nor consumed;
-old callbacks are explicitly refused in this mode. Native Memory
-review card presentation and the remaining status/UI parity are
-separate follow-up work. Do not activate this as a full legacy
-replacement before the common Resident release gates pass.
+### Incoming files
+
+Photos and image documents use the inline image path. Other files, including
+Markdown, use the mounted Artifact module before the user turn starts. The
+provider checks the paired sender, download size (at most 20 MiB) and byte
+count. The owner stages a private copy and registers a managed original in
+the same scope used by the resident's artifact tools. The user message
+contains the sanitized name, byte count, artifact ID and optional caption.
+It carries no file body, provider URL or Telegram file ID. A caption that
+starts with a slash stays part of the attachment message.
+
+Use `inspect_artifact_info` for managed paths and `read_file` for text.
+The receipt reaction follows local queue acceptance. A rejected queue
+offer retires the staged artifact. An absent Artifact owner, incomplete
+download or failed registration produces a channel error without forwarding
+the caption alone. This requires the paired execution facet and Artifact
+plugin with channel intake support.
 
 ### Native Memory review projection (0.3.7)
 
@@ -122,7 +131,7 @@ messages. These mappings are ephemeral to the current physical mount;
 after restart use `/memory_review` to reopen the durable review.
 
 The legacy interaction/approval store remains untouched. Other
-interaction types, non-image artifact exposure, and remaining general
+interaction types and remaining general
 status/UI parity are still separate cutover gates.
 
 ### Native model-switch confirmation (0.3.8)

@@ -60,7 +60,7 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
     if mode in {"cache-owner-paid-cancel", "cache-owner-hot-cancel"}:
         env["PAL_NATIVE_PAID_FIXTURE_MARKER"] = str(tmp_path / "paid-start")
     args = _installed_language_args(_build(), root, [sdk.parent]) if derived else _native_image_args(_build(), root, registry)
-    if mode.startswith("execution-consent-") or mode == "checklist-echo":
+    if mode.startswith("execution-consent-") or mode in ("checklist-echo", "document"):
         args.append("--enable-tools")
     if deployment is not None:
         args.extend(("--deployment", str(deployment)))
@@ -77,12 +77,15 @@ def _installed_run(tmp_path, root, mode, *, derived=False, deployment=None):
         raise AssertionError((error.stdout, error.stderr)) from error
 
 
-@pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "command-menu-failure", "image", "image-no-vision", "attachment-refused"])
+@pytest.mark.parametrize("mode", ["normal", "derived", "startup-failure", "send-failure", "cleanup-failure", "command-menu-failure", "image", "image-no-vision", "attachment-refused", "document"])
 def test_actual_installed_telegram_physical(tmp_path, provider, mode):
     root = tmp_path / "runtime"
     url, seen = provider
     db = _seed(root, url)
     original = _endpoint_row(db)
+    if mode == "document":
+        (root / "config").mkdir()
+        (root / "config/native_tool_providers.json").write_text(json.dumps({"modules": ["pal.plugins_builtin.artifact.native_tools"]}))
     if mode == "image":
         with sqlite3.connect(db) as connection:
             connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?", (json.dumps(["text", "image"]),))
@@ -123,6 +126,10 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
                     {"type": "text", "text": "/caption is ordinary image text"},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,YWJj"}},
                 ]
+            elif mode == "document":
+                assert "Attachment: notes.md" in wire and "inspect_artifact_info" in wire
+                assert "offline-document" not in wire and "private-document-content" not in wire
+                assert "Native Telegram ordinary fixture" in wire
             else:
                 assert "Native Telegram ordinary fixture" in wire
             for private in ("offline-fixture-bot-token", "telegram-fixture", "old-opaque-callback", "unpaired", "100:11",
@@ -137,7 +144,7 @@ def test_actual_installed_telegram_physical(tmp_path, provider, mode):
             assert response.replace("\\", "") == "Pal could not complete this turn. Pal could not complete the model request. Details are in the diagnostic log."
             assert "selected endpoint does not support image input" in result.stderr
         elif mode == "attachment-refused":
-            assert "could not confirm acceptance" in response
+            assert "Artifact plugin" in response
         else:
             assert "answer 1" in response
         assert all(item["chat_id"] == 100 and item["message_thread_id"] == 7 for item in sends)
@@ -490,7 +497,7 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
         before = endpoint.application.bot.get_file.await_count
         await endpoint._on_update(update("caption must not pass", 2, document=SimpleNamespace(mime_type="application/pdf", file_id="doc")), None)
         assert queue.take_input() is None and endpoint.application.bot.get_file.await_count == before
-        assert "could not confirm acceptance" in endpoint.application.bot.send_message.await_args.kwargs["text"]
+        assert "Artifact plugin" in endpoint.application.bot.send_message.await_args.kwargs["text"]
         assert not endpoint.mailbox.has_pending() and not endpoint.status_outbox
         assert endpoint._interaction_store is None and not endpoint.data_root.exists()
         await physical.stop()

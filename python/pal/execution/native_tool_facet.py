@@ -231,10 +231,19 @@ class FacetTaskEvents:
 
 
 @dataclass(frozen=True)
+class IncomingArtifact:
+    artifact_id: str
+    file_name: str
+    size_bytes: int
+    abort: Callable[[], bool]
+
+
+@dataclass(frozen=True)
 class FacetArtifactPort:
     import_stored: Callable[[StoredArtifact, str, str], Awaitable[CapabilityResult]]
     custody: Callable[[CapabilityResult], FacetDeliveryHandle | None]
     info_for_turn: Callable[[str, str], dict[str, Any]]
+    receive: Callable[[str, str, str, str, bytes], IncomingArtifact] | None = None
 
 
 @dataclass(frozen=True)
@@ -974,7 +983,8 @@ def _mount_provider(session: _RootToolSession, entry: str, fn: Callable[..., Any
             if (entry != _ARTIFACT_PROVIDER or session.artifacts is not None
                     or not isinstance(result.artifacts, FacetArtifactPort)
                     or not callable(result.artifacts.import_stored) or not callable(result.artifacts.custody)
-                    or not callable(result.artifacts.info_for_turn)):
+                    or not callable(result.artifacts.info_for_turn)
+                    or (result.artifacts.receive is not None and not callable(result.artifacts.receive))):
                 raise ValueError("invalid artifact owner attachment")
             session.artifacts = result.artifacts
         if result.deadline_port is not None:
@@ -2040,6 +2050,39 @@ def lifecycle_tool_facet(
     except Exception as error:
         logging.getLogger(__name__).error("Native tool lifecycle failed (%s)", type(error).__name__)
         return 1
+
+
+def channel_artifact_receiver(root: str) -> Callable[[str, str, str, bytes], IncomingArtifact] | None:
+    """Resolve only a stable, mounted owner. Physical input precedes BEGIN_TURN."""
+    key = _canonical_root(root)
+
+    def current() -> tuple[str, FacetArtifactPort | None]:
+        with _LOCK:
+            session = _SESSIONS.get(key)
+            if not session or session.retiring_key or not session.bindings:
+                return "", None
+            tables = iter(session.bindings.values())
+            port = next(tables).artifacts
+            if any(table.artifacts is not port for table in tables):
+                return "", None
+            return session.scope, port
+
+    scope, port = current()
+    if port is None or port.receive is None:
+        return None
+    receive = partial(port.receive, scope)
+
+    def ingest(channel: str, name: str, mime: str, data: bytes) -> IncomingArtifact:
+        if current()[1] is not port:
+            raise RuntimeError("artifact owner detached")
+        result = receive(channel, name, mime, data)
+        if current()[1] is not port:
+            if not result.abort():
+                logging.getLogger(__name__).warning("Detached channel artifact cleanup pending")
+            raise RuntimeError("artifact owner changed")
+        return result
+
+    return ingest
 
 
 def turn_scope(root: str, turn_id: str | None) -> str | None:
