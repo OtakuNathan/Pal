@@ -94,7 +94,7 @@ class AssignmentReplay:
         if not durable_prompt_reused:
             pack_value = pack.to_dict()
             metadata = dict(pack_value.get("metadata") or {})
-            metadata["initial_skill_injections"] = self.role_checkpoints.role_session_skill_injections(
+            metadata["initial_skill_injections"] = await self.role_checkpoints.role_session_skill_injections(
                 request=request,
                 workflow_id=snapshot.workflow_id,
                 session_id=invocation_id,

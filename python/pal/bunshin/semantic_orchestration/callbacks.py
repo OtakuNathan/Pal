@@ -19,4 +19,4 @@ BrokerRunRegistrar = Callable[[str, str, BunshinInvocationPack, WorkerProcessOwn
 BrokerRunUnregistrar = Callable[[str, bool], None]
 
 
-SkillInjector = Callable[[str], Mapping[str, str]]
+SkillInjector = Callable[[str], Awaitable[Mapping[str, str]]]

@@ -233,6 +233,26 @@ Linux bwrap. The installed MCP tests cover live additions, withdrawal,
 quarantine, immutable direct descriptions and post-reload attachment reads.
 The installed LSP tests check that clangd and the plugin-owned manager exit.
 
+### Bunshin Manager reads
+
+The Bunshin attachment gives its Manager a single private Unix stream at
+startup. The Manager awaits Skill content, the optional Skill catalogue and
+Web Search through that stream. The attachment resolves each operation to a
+declared Portal service. The Hub still owns grants and peer links.
+
+Requests and replies use length-prefixed sidecar frames. The Manager assigns
+increasing IDs before yielding its event loop. Up to 16 reads may run at once
+and replies may arrive out of order. Cancelling a caller reserves its ID until
+the matching reply arrives or the stream closes. A malformed sequence or a
+disconnect ends the connection and settles outstanding work without replay.
+An individual provider failure only affects its own request.
+
+Upgrade the attachment and Manager together. Run
+`tests/test_native_bunshin_role_reads.py` to check parallel long reads across
+processes, cancellation, saturation, peer exit and malformed frames. Set
+`PAL_NATIVE_RELEASE_TEST_PREFIX` and `PAL_NATIVE_CATALOGUE_LEGACY_ROOT` for
+the installed workflow and Memory checks.
+
 ## Residency and isolation
 
 A regular tool provider defaults to `on_demand`. It can start on first use and

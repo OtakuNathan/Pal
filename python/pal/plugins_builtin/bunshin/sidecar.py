@@ -62,12 +62,12 @@ class Workflows(ToolProcess):
             return json.dumps(review_source_facet(str(self.root), body.decode())).encode()
         result = await super().operate(method, body)
         if method == rpc.Configure and result is not None and self.reads is not None:
-            self.reads.start(json.loads(body).get("authorized_services", ()))
+            await self.reads.start(json.loads(body).get("authorized_services", ()))
         return result
 
 
 def build(root: Path, *, describe: bool = False) -> ToolProcess:
-    parent, manager = socket.socketpair(type=socket.SOCK_DGRAM)
+    parent, manager = socket.socketpair()
 
     def register(add, state, policy):
         if describe:

@@ -93,7 +93,7 @@ class RoleCheckpoints:
             return result
         return None
 
-    def role_session_skill_injections(
+    async def role_session_skill_injections(
         self,
         *,
         request: Mapping[str, Any],
@@ -106,7 +106,7 @@ class RoleCheckpoints:
         )
         if prior is not None:
             return prior
-        return _workflow_skill_injections(request, self.inject_skill)
+        return await _workflow_skill_injections(request, self.inject_skill)
 
     @staticmethod
     def require_success_receipt(assignment: Mapping[str, Any]) -> None:

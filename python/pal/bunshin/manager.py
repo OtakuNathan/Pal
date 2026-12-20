@@ -267,9 +267,9 @@ class BunshinManager:
                 await cleanup_manager_endpoint(self.runtime_root)
                 await cleanup_role_gateway_endpoint(self.runtime_root)
 
-    def _inject_skill_for_role(self, skill_id: str) -> dict[str, str]:
+    async def _inject_skill_for_role(self, skill_id: str) -> dict[str, str]:
         if self.role_reads is not None:
-            result = self.role_reads.request("inject_skill", {"name": skill_id})
+            result = await self.role_reads.request("inject_skill", {"name": skill_id})
             if (result.get("skill_id") != skill_id or not isinstance(result.get("user_context"), str)
                     or not result["user_context"].strip()):
                 raise ValueError("Invalid Skill injection receipt")
@@ -1341,7 +1341,7 @@ class BunshinManager:
         if not isinstance(arguments, dict):
             raise ValueError("web broker arguments must be an object")
         if alias == "search_web" and self.role_reads is not None:
-            result = await asyncio.to_thread(self.role_reads.request, alias, arguments)
+            result = await self.role_reads.request(alias, arguments)
             return {"ok": True, "result": result}
         bundle = await self._admitted_host_tool_runtime_bundle()
         result = await bundle.invoke(alias, CapabilityCall(
