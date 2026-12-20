@@ -77,8 +77,15 @@ jobs:
             if [[ "$RUNNER_OS" == "macOS" ]]; then
               brew install "${packages[@]}"
             else
-              sudo apt-get update
-              sudo apt-get install -y "${packages[@]}"
+              # Both tools ship in Ubuntu. Unrelated runner feeds can reject
+              # apt updates even when the Ubuntu archive is healthy.
+              sources=()
+              if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
+                sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                         -o Dir::Etc::sourceparts=-)
+              fi
+              sudo apt-get "${sources[@]}" update
+              sudo apt-get "${sources[@]}" install -y "${packages[@]}"
             fi
           fi
 
