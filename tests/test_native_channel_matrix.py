@@ -28,3 +28,11 @@ def test_websocket_bridge_never_promotes_peer_text_to_local_control(text):
     envelope = SimpleNamespace(event=SimpleNamespace(payload={"text": text}))
     with pytest.raises(ChannelDeliveryError):
         WebSocketBridgePhysical._project(None, envelope)
+
+
+def test_websocket_bridge_registers_default_active_message_destination():
+    registration = bridge()
+    assert registration.task_notice is True
+    assert registration.task_destination is not None
+    provider = SimpleNamespace(binding=SimpleNamespace(endpoint="petra"))
+    assert registration.task_destination(provider) == ("petra:default", '{"session_id":"default"}')
