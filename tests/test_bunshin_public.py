@@ -4483,12 +4483,12 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         )
         injected: list[str] = []
 
-        def inject(skill_id: str) -> dict[str, str]:
+        async def inject(skill_id: str) -> dict[str, str]:
             injected.append(skill_id)
             return {"skill_id": skill_id, "user_context": user_context}
 
         self.assertEqual(
-            _workflow_skill_injections(request, inject),
+            asyncio.run(_workflow_skill_injections(request, inject)),
             [
                 {
                     "skill_id": "pal.channel.provider.development",
@@ -4576,7 +4576,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
 
         manager = BunshinManager(self.runtime_root)
         try:
-            injected = manager._inject_skill_for_role("manager.manual")
+            injected = asyncio.run(manager._inject_skill_for_role("manager.manual"))
         finally:
             if manager._skill_database is not None:
                 manager._skill_database.close()
@@ -4606,11 +4606,11 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             'durable_session_skill_injections',
             return_value=[reminder],
         ):
-            resolved = worker.components.role_checkpoints.role_session_skill_injections(
+            resolved = asyncio.run(worker.components.role_checkpoints.role_session_skill_injections(
                 request={"skill_refs": ["manager.manual"]},
                 workflow_id="workflow",
                 session_id="coder-session",
-            )
+            ))
 
         self.assertEqual(resolved, [reminder])
 

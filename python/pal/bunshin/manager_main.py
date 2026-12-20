@@ -41,7 +41,7 @@ async def amain(
     configure_logging(runtime_root)
     with bunshin_runtime_ownership(runtime_root):
         require_bunshin_archive_cutover_complete(runtime_root)
-        reads = RoleReads(role_reads_fd) if role_reads_fd is not None else None
+        reads = await RoleReads.open(role_reads_fd) if role_reads_fd is not None else None
         database = None
         try:
             database = _open_runtime_database(runtime_root, runtime_db_path)
@@ -54,7 +54,7 @@ async def amain(
             await manager.run()
         finally:
             if reads is not None:
-                reads.close()
+                await reads.close()
             if database is not None:
                 database.close()
     return 0

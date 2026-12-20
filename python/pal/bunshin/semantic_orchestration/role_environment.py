@@ -16,7 +16,7 @@ from pal.bunshin.semantic_orchestration.callbacks import SkillInjector
 from pal.bunshin.semantic_orchestration.role_inputs import _allocate_declared_input_references, _attach_bound_input_read_only_overlays, _role_uses_bound_durable_workspace
 
 
-def _workflow_skill_injections(
+async def _workflow_skill_injections(
     request: Mapping[str, Any],
     inject_skill: SkillInjector | None,
 ) -> list[dict[str, str]]:
@@ -34,7 +34,7 @@ def _workflow_skill_injections(
             continue
         seen.add(skill_ref)
         try:
-            injected = dict(inject_skill(skill_ref)) if inject_skill is not None else {}
+            injected = dict(await inject_skill(skill_ref)) if inject_skill is not None else {}
         except Exception as exc:
             raise PermanentEffectError(
                 f"approved skill injection failed: {skill_ref} ({exc})"
