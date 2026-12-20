@@ -22,17 +22,25 @@ class RoleReads:
         self._requests.settimeout(5)
 
     def request(self, operation: str, args: dict[str, Any]) -> dict[str, Any]:
-        # A dedicated reply stream keeps concurrent workers independent. The
-        # shared endpoint transports a fixed one-byte tag and one descriptor.
+        frame = pack_sidecar_message({"operation": operation, "arguments": args})
         local, remote = socket.socketpair()
         with local:
             with remote:
+                # Queue the request before publishing its private stream. A single
+                # timed send can be short. Waiting for the whole frame here could
+                # deadlock on a small socket buffer before the reader has its fd.
+                local.settimeout(60)
+                sent = local.send(frame)
+                if not sent:
+                    raise ConnectionError("Bunshin read request not queued")
                 if socket.send_fds(self._requests, [b"R"], [remote.fileno()]) != 1:
                     raise ConnectionError("Bunshin read request not delivered")
-            local.settimeout(60)
-            local.sendall(pack_sidecar_message({"operation": operation, "arguments": args}))
+            if sent < len(frame):
+                local.sendall(memoryview(frame)[sent:])
             with local.makefile("rb") as stream:
                 receipt = read_sidecar_message_sync(stream)
+        if receipt.get("error") == "incomplete_request":
+            raise ConnectionError(f"{operation} request was incomplete. Check the local Bunshin read channel.")
         if receipt.get("ok") is not True or type(receipt.get("result")) is not dict:
             raise RuntimeError(f"{operation} unavailable. Inspect the provider and its Bunshin grant.")
         return receipt["result"]
