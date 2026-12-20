@@ -54,6 +54,12 @@ def test_manager_private_reads_correlate_and_do_not_offer_arbitrary_tools():
                 results = await asyncio.gather(*(asyncio.to_thread(access.request, "search_web", args)
                                                  for args in requests))
                 assert results == requests
+            for batch in range(4):
+                requests = [{"query": str(i), "body": "中" * (20000 if i % 2 else 1), "batch": batch}
+                            for i in range(8)]
+                results = await asyncio.gather(*(asyncio.to_thread(access.request, "search_web", args)
+                                                 for args in requests))
+                assert results == requests
             with pytest.raises(RuntimeError, match="unavailable"):
                 await asyncio.to_thread(access.request, "manage_plugin", {})
         finally:
@@ -63,24 +69,15 @@ def test_manager_private_reads_correlate_and_do_not_offer_arbitrary_tools():
     asyncio.run(exercise())
 
 
-def test_role_read_publishes_only_framed_requests_and_streams_the_tail(monkeypatch):
+def test_role_read_sends_a_single_datagram_before_streaming_any_tail(monkeypatch):
     send_fds = socket.send_fds
-    socketpair = socket.socketpair
     offered = []
 
-    class ShortWrite(socket.socket):
-        def send(self, data, flags=0):
-            return super().send(data[:128], flags)
-
-    def limited_pair():
-        local, remote = socketpair()
-        return ShortWrite(fileno=local.detach()), remote
-
     def transfer(channel, buffers, fds):
-        # Inspect the instant of handoff, independently of receiver scheduling.
+        # The passed stream must not carry data before the receiver takes it.
         with socket.fromfd(fds[0], socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-            assert select.select([peer], [], [], 0)[0]
-            offered.append(peer.recv(65536, socket.MSG_PEEK))
+            assert not select.select([peer], [], [], 0)[0]
+        offered.append(b"".join(buffers))
         return send_fds(channel, buffers, fds)
 
     class Peers:
@@ -89,23 +86,23 @@ def test_role_read_publishes_only_framed_requests_and_streams_the_tail(monkeypat
             return data
 
     async def exercise():
-        local, remote = socketpair(type=socket.SOCK_DGRAM)
+        local, remote = socket.socketpair(type=socket.SOCK_DGRAM)
         access = RoleReads(remote.detach())
         broker = ManagerReads(local, Peers())
         broker.start(["web.search.v1"])
         monkeypatch.setattr(socket, "send_fds", transfer)
-        monkeypatch.setattr(socket, "socketpair", limited_pair)
         try:
             with pytest.raises(TypeError):
                 await asyncio.to_thread(access.request, "search_web", {"query": object()})
             assert not offered
-            for query in ("short", "x" * 60000):
+            overhead = len(pack_sidecar_message({"operation": "search_web", "arguments": {"query": "x" * 500}})) - 500
+            for length in (5, 1023 - overhead, 1024 - overhead, 1025 - overhead, 60000):
+                query = "x" * length
                 args = {"query": query}
                 assert await asyncio.to_thread(access.request, "search_web", args) == args
                 frame = pack_sidecar_message({"operation": "search_web", "arguments": args})
-                assert offered[-1] and frame.startswith(offered[-1])
-            assert len(offered[-1]) < len(frame)
-            assert len(offered) == 2
+                assert offered[-1] == frame[:1024]
+            assert [len(packet) for packet in offered[1:]] == [1023, 1024, 1024, 1024]
         finally:
             access.close()
             await broker.close()
@@ -114,26 +111,83 @@ def test_role_read_publishes_only_framed_requests_and_streams_the_tail(monkeypat
 
 
 def test_incomplete_manager_read_never_reaches_the_provider():
-    def request(channel):
+    def request(channel, packet, tail=None):
         sender, remote = socket.socketpair()
         with sender, remote:
             sender.settimeout(3)
-            sender.sendall(bytes(2))
-            assert socket.send_fds(channel, [b"R"], [remote.fileno()]) == 1
+            assert socket.send_fds(channel, [packet], [remote.fileno()]) == len(packet)
+            if tail is not None:
+                assert sender.recv(1) == b"+"
+                sender.sendall(tail)
             sender.shutdown(socket.SHUT_WR)
             with sender.makefile("rb") as stream:
                 return read_sidecar_message_sync(stream)
 
+    class Peers:
+        calls = 0
+
+        async def call(self, service, data):
+            self.calls += 1
+            return data
+
+    async def exercise():
+        local, remote = socket.socketpair(type=socket.SOCK_DGRAM)
+        peers = Peers()
+        broker = ManagerReads(local, peers)
+        broker.start(["web.search.v1"])
+        try:
+            with remote:
+                frame = pack_sidecar_message({"operation": "search_web", "arguments": {"query": "abc"}})
+                long_frame = pack_sidecar_message({"operation": "search_web", "arguments": {"query": "x" * 2048}})
+                for packet, tail in [(frame[:2], None), (frame[:-1], None), (long_frame[:1024], long_frame[1024:-1])]:
+                    result = await asyncio.to_thread(request, remote, packet, tail)
+                    assert result == {"ok": False, "error": "incomplete_request"}
+                for packet in (frame + frame, b"\xff" * 1024):
+                    result = await asyncio.to_thread(request, remote, packet)
+                    assert result["ok"] is False
+                assert peers.calls == 0
+        finally:
+            await broker.close()
+
+    asyncio.run(exercise())
+
+
+def test_provider_eof_is_not_reported_as_an_incomplete_request():
+    class Peers:
+        async def call(self, service, data):
+            raise asyncio.IncompleteReadError(b"", 4)
+
+    async def exercise():
+        local, remote = socket.socketpair(type=socket.SOCK_DGRAM)
+        access = RoleReads(remote.detach())
+        broker = ManagerReads(local, Peers())
+        broker.start(["web.search.v1"])
+        try:
+            with pytest.raises(RuntimeError, match="search_web unavailable"):
+                await asyncio.to_thread(access.request, "search_web", {"query": "example"})
+        finally:
+            access.close()
+            await broker.close()
+
+    asyncio.run(exercise())
+
+
+def test_closing_reads_releases_an_accepted_stream_before_the_task_runs():
     async def exercise():
         local, remote = socket.socketpair(type=socket.SOCK_DGRAM)
         broker = ManagerReads(local, None)
         broker.start([])
-        try:
-            with remote:
-                result = await asyncio.to_thread(request, remote)
-            assert result == {"ok": False, "error": "incomplete_request"}
-        finally:
+        sender, peer = socket.socketpair()
+        with sender, remote:
+            with peer:
+                request = pack_sidecar_message({"operation": "role_view", "arguments": {}})
+                assert socket.send_fds(remote, [request], [peer.fileno()]) == len(request)
+            broker._accept()
+            assert len(broker.pending) == 1
             await broker.close()
+            assert not broker.pending
+            assert select.select([sender], [], [], 1)[0]
+            assert sender.recv(1) == b""
 
     asyncio.run(exercise())
 
