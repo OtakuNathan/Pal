@@ -8,335 +8,481 @@
 
 namespace pal::native_v1::bootstrap::sidecar_host {
 namespace {
-std::string key(std::string const& generation) { return "channel:" + generation; }
+std::string key(std::string const& generation) {
+    return "channel:" + generation;
+}
 Json entries(channel::CommandMenu const& value) {
-  Json list = Json::array();
-  for(auto const& item : value.entries) list.push_back(Json::array({item.name, item.description}));
-  return list;
+    Json list = Json::array();
+    for (auto const& item : value.entries)
+        list.push_back(Json::array({item.name, item.description}));
+    return list;
 }
 Json frame(channel::HumanFrame value) {
-  return std::visit(
-      [](auto v) -> Json {
-        using T = decltype(v);
-        if constexpr(std::is_same_v<T, channel::TextDelta>) return Json::array({"text", std::move(v.text)});
-        else if constexpr(std::is_same_v<T, channel::ControlText>) return Json::array({"text", std::move(v.human)});
-        else if constexpr(std::is_same_v<T, channel::Completed>)
-          return Json::array({"complete", v.kind == channel::CompletionKind::generation ? "generation" : "control",
-                              v.reason == channel::FinishReason::stop ? "stop" : "interrupted"});
-        else if constexpr(std::is_same_v<T, channel::PresentationFailure>)
-          return Json::array({"failure", v.kind == channel::FailureKind::terminal ? "terminal" : "generation",
-                              v.human.empty() ? std::move(v.diagnostic) : std::move(v.human)});
-        else if constexpr(std::is_same_v<T, channel::InteractiveCard>)
-          return Json::array({"interaction",
-                              v.mode == channel::InteractionMode::open     ? "open"
-                              : v.mode == channel::InteractionMode::update ? "update"
-                                                                           : "resolve",
-                              std::move(v.projection)});
-        else return Json::array({"message_end"});
-      },
-      std::move(value));
+    return std::visit(
+        [](auto v) -> Json {
+            using T = decltype(v);
+            if constexpr (std::is_same_v<T, channel::TextDelta>)
+                return Json::array({"text", std::move(v.text)});
+            else if constexpr (std::is_same_v<T, channel::ControlText>)
+                return Json::array({"text", std::move(v.human)});
+            else if constexpr (std::is_same_v<T, channel::Completed>)
+                return Json::array(
+                    {"complete",
+                     v.kind == channel::CompletionKind::generation ? "generation" : "control",
+                     v.reason == channel::FinishReason::stop ? "stop" : "interrupted"});
+            else if constexpr (std::is_same_v<T, channel::PresentationFailure>)
+                return Json::array(
+                    {"failure",
+                     v.kind == channel::FailureKind::terminal ? "terminal" : "generation",
+                     v.human.empty() ? std::move(v.diagnostic) : std::move(v.human)});
+            else if constexpr (std::is_same_v<T, channel::InteractiveCard>)
+                return Json::array({"interaction",
+                                    v.mode == channel::InteractionMode::open     ? "open"
+                                    : v.mode == channel::InteractionMode::update ? "update"
+                                                                                 : "resolve",
+                                    std::move(v.projection)});
+            else
+                return Json::array({"message_end"});
+        },
+        std::move(value));
 }
 Json projection(CacheNoticeProjection value) {
-  return std::visit(
-      [](auto v) -> Json {
-        using T = decltype(v);
-        if constexpr(std::is_same_v<T, CacheNoticeCard>)
-          return Json::array(
-              {"show", v.identity, v.compact, v.dismiss, v.disable, v.context_tokens, v.remaining_seconds, std::string(cache_notice_reason(v.fallback))});
-        else if constexpr(std::is_same_v<T, CacheHotResult>)
-          return Json::array(
-              {"result", v.identity, std::string(cache_hot_outcome(v.outcome)), v.proposal ? Json(*v.proposal) : Json(nullptr), v.proposal_unconfirmed});
-        else return Json::array({"withdraw", v.identity});
-      },
-      std::move(value));
+    return std::visit(
+        [](auto v) -> Json {
+            using T = decltype(v);
+            if constexpr (std::is_same_v<T, CacheNoticeCard>)
+                return Json::array({"show", v.identity, v.compact, v.dismiss, v.disable,
+                                    v.context_tokens, v.remaining_seconds,
+                                    std::string(cache_notice_reason(v.fallback))});
+            else if constexpr (std::is_same_v<T, CacheHotResult>)
+                return Json::array({"result", v.identity, std::string(cache_hot_outcome(v.outcome)),
+                                    v.proposal ? Json(*v.proposal) : Json(nullptr),
+                                    v.proposal_unconfirmed});
+            else
+                return Json::array({"withdraw", v.identity});
+        },
+        std::move(value));
 }
 Json content(TaskContent value) {
-  return std::visit(
-      [](auto v) -> Json {
-        using T = decltype(v);
-        if constexpr(std::is_same_v<T, std::string>) return v;
-        else if constexpr(std::is_same_v<T, TaskCard>)
-          return Json::array({v.mode == TaskCardMode::memory ? "memory" : v.mode == TaskCardMode::resolve ? "resolve" : "open", v.projection});
-        else return Json::array({v.path, v.name, v.mime, v.caption, v.sha256});
-      },
-      std::move(value));
+    return std::visit(
+        [](auto v) -> Json {
+            using T = decltype(v);
+            if constexpr (std::is_same_v<T, std::string>)
+                return v;
+            else if constexpr (std::is_same_v<T, TaskCard>)
+                return Json::array({v.mode == TaskCardMode::memory    ? "memory"
+                                    : v.mode == TaskCardMode::resolve ? "resolve"
+                                                                      : "open",
+                                    v.projection});
+            else
+                return Json::array({v.path, v.name, v.mime, v.caption, v.sha256});
+        },
+        std::move(value));
 }
 struct PhysicalRecord {
-  Json row, bindings;
+    Json row, bindings;
 };
-std::optional<PhysicalRecord> record(std::string const& root, channel::ExternalChannelDeclaration const& endpoint) {
-  namespace data = channel::endpoint_data;
-  data::Owner source;
-  if(!source.configure(root + "/pal.sqlite3").ok()) return {};
-  auto reply = source.apply(data::Get{endpoint.endpoint});
-  if(!reply.status.ok() || reply.rows.size() != 1) return {};
-  auto const& row = reply.rows.front();
-  if(row.id != endpoint.endpoint || row.kind != endpoint.kind || !row.enabled || row.detached) return {};
-  auto peers = source.apply(data::List{endpoint.kind, false});
-  if(!peers.status.ok()) return {};
-  auto bindings = Json::array();
-  for(auto const& peer : peers.rows) bindings.push_back(Json::array({peer.id, peer.binding}));
-  return PhysicalRecord{Json::array({row.id, row.kind, row.binding, row.enabled, row.max_chars ? Json(*row.max_chars) : Json(nullptr),
-                                     row.parse_mode ? Json(*row.parse_mode) : Json(nullptr), row.segment, row.preserve, row.typing, row.receipt, row.edit,
-                                     row.metadata, row.policy, row.created, row.updated, nullptr}),
-                        std::move(bindings)};
+std::optional<PhysicalRecord> record(std::string const& root,
+                                     channel::ExternalChannelDeclaration const& endpoint) {
+    namespace data = channel::endpoint_data;
+    data::Owner source;
+    if (!source.configure(root + "/pal.sqlite3").ok())
+        return {};
+    auto reply = source.apply(data::Get{endpoint.endpoint});
+    if (!reply.status.ok() || reply.rows.size() != 1)
+        return {};
+    auto const& row = reply.rows.front();
+    if (row.id != endpoint.endpoint || row.kind != endpoint.kind || !row.enabled || row.detached)
+        return {};
+    auto peers = source.apply(data::List{endpoint.kind, false});
+    if (!peers.status.ok())
+        return {};
+    auto bindings = Json::array();
+    for (auto const& peer : peers.rows)
+        bindings.push_back(Json::array({peer.id, peer.binding}));
+    return PhysicalRecord{
+        Json::array({row.id, row.kind, row.binding, row.enabled,
+                     row.max_chars ? Json(*row.max_chars) : Json(nullptr),
+                     row.parse_mode ? Json(*row.parse_mode) : Json(nullptr), row.segment,
+                     row.preserve, row.typing, row.receipt, row.edit, row.metadata, row.policy,
+                     row.created, row.updated, nullptr}),
+        std::move(bindings)};
 }
 std::optional<QueuedHumanInput> ingress(Json row) {
-  if(!row.is_array() || row.size() != 4 || !row[0].is_string() || !row[1].is_string() || !row[2].is_number_unsigned()) return {};
-  QueuedHumanInput item{row[0].get<std::string>(), row[1].get<std::string>(), row[2].get<Id>(), std::string{}};
-  auto& body = row[3];
-  if(body.is_string()) item.body = std::move(body.get_ref<std::string&>());
-  else if(!body.is_array()) return {};
-  else if(body.size() == 4 && body[0].is_string()) {
-    using K = HumanInteractionKind;
-    constexpr std::pair<std::string_view, K> types[] = {{"interaction", K::memory_review}, {"model_confirmation", K::model_confirmation},
-                                                        {"cache_notice", K::cache_notice}, {"reset_confirmation", K::reset_confirmation},
-                                                        {"model_menu", K::model_menu},     {"control_panel", K::control_panel}};
-    auto found = std::ranges::find_if(types, [&](auto const& choice) { return body[0] == choice.first; });
-    if(found == std::end(types) || !body[1].is_string() || !body[2].is_string() ||
-       (!body[3].is_null() && (!body[3].is_string() || found->second != K::memory_review)))
-      return {};
-    item.interaction = HumanInteractionSelection{body[1].get<std::string>(), body[2].get<std::string>(), {}, found->second};
-    if(body[3].is_string()) item.interaction->input = body[3].get<std::string>();
-  } else {
-    if(body.size() > history::human_part_limit) return {};
-    history::HumanBody rich;
-    for(auto& part : body) {
-      if(!part.is_array() || part.size() < 2 || !part[1].is_string()) return {};
-      auto text = std::move(part[1].get_ref<std::string&>());
-      if(part[0] == "text" && part.size() == 2) rich.parts.emplace_back(history::HumanText{std::move(text)});
-      else if(part[0] == "image" && part.size() == 3 && part[2].is_string())
-        rich.parts.emplace_back(history::HumanInlineImage{std::move(text), part[2].get<std::string>()});
-      else return {};
+    if (!row.is_array() || row.size() != 4 || !row[0].is_string() || !row[1].is_string() ||
+        !row[2].is_number_unsigned())
+        return {};
+    QueuedHumanInput item{row[0].get<std::string>(), row[1].get<std::string>(), row[2].get<Id>(),
+                          std::string{}};
+    auto& body = row[3];
+    if (body.is_string())
+        item.body = std::move(body.get_ref<std::string&>());
+    else if (!body.is_array())
+        return {};
+    else if (body.size() == 4 && body[0].is_string()) {
+        using K = HumanInteractionKind;
+        constexpr std::pair<std::string_view, K> types[] = {
+            {"interaction", K::memory_review}, {"model_confirmation", K::model_confirmation},
+            {"cache_notice", K::cache_notice}, {"reset_confirmation", K::reset_confirmation},
+            {"model_menu", K::model_menu},     {"control_panel", K::control_panel}};
+        auto found = std::ranges::find_if(
+            types, [&](auto const& choice) { return body[0] == choice.first; });
+        if (found == std::end(types) || !body[1].is_string() || !body[2].is_string() ||
+            (!body[3].is_null() && (!body[3].is_string() || found->second != K::memory_review)))
+            return {};
+        item.interaction = HumanInteractionSelection{
+            body[1].get<std::string>(), body[2].get<std::string>(), {}, found->second};
+        if (body[3].is_string())
+            item.interaction->input = body[3].get<std::string>();
+    } else {
+        if (body.size() > history::human_part_limit)
+            return {};
+        history::HumanBody rich;
+        for (auto& part : body) {
+            if (!part.is_array() || part.size() < 2 || !part[1].is_string())
+                return {};
+            auto text = std::move(part[1].get_ref<std::string&>());
+            if (part[0] == "text" && part.size() == 2)
+                rich.parts.emplace_back(history::HumanText{std::move(text)});
+            else if (part[0] == "image" && part.size() == 3 && part[2].is_string())
+                rich.parts.emplace_back(
+                    history::HumanInlineImage{std::move(text), part[2].get<std::string>()});
+            else
+                return {};
+        }
+        item.body = std::move(rich);
     }
-    item.body = std::move(rich);
-  }
-  return item;
+    return item;
 }
 class Queue final : public HumanQueuePort {
-  DevicePost post_;
-  LanguageRuntimeOptions runtime_;
-  std::string ticket_, generation_, name_, auth_;
-  channel::CommandMenu menu_;
-  QueueOpenReceipt opened_;
-  bool activity_{}, attempted_{};
-  transport::Socket stream_, echo_;
-  Id link_{}, last_{};
-  std::deque<QueuedHumanInput> arrivals_;
-  std::deque<QueuedHumanReceipt> receipts_;
-  std::map<std::string, std::pair<Id, std::string>> targets_;
-  sidecar::w::bytes packet_ = sidecar::w::bytes(sidecar::rpc::header_size);
-  std::size_t used_{};
-  std::string fragments_;
-  bool decode(Json row) {
-    if(!row.is_object()) return false;
-    if(row.contains("input") && row.contains("target")) {
-      auto input = ingress(std::move(row["input"]));
-      auto& target = row["target"];
-      if(!input || (!target.is_null() && !target.is_string()) || arrivals_.size() >= 128 || targets_.size() >= 256) return false;
-      if(target.is_string() && !targets_.emplace(input->request, std::pair{input->route_token, target.get<std::string>()}).second) return false;
-      arrivals_.push_back(std::move(*input));
-      return true;
+    DevicePost post_;
+    LanguageRuntimeOptions runtime_;
+    std::string ticket_, generation_, name_, auth_;
+    channel::CommandMenu menu_;
+    QueueOpenReceipt opened_;
+    bool activity_{}, attempted_{};
+    transport::Socket stream_, echo_;
+    Id link_{}, last_{};
+    std::deque<QueuedHumanInput> arrivals_;
+    std::deque<QueuedHumanReceipt> receipts_;
+    std::map<std::string, std::pair<Id, std::string>> targets_;
+    sidecar::w::bytes packet_ = sidecar::w::bytes(sidecar::rpc::header_size);
+    std::size_t used_{};
+    std::string fragments_;
+    bool decode(Json row) {
+        if (!row.is_object())
+            return false;
+        if (row.contains("input") && row.contains("target")) {
+            auto input = ingress(std::move(row["input"]));
+            auto& target = row["target"];
+            if (!input || (!target.is_null() && !target.is_string()) || arrivals_.size() >= 128 ||
+                targets_.size() >= 256)
+                return false;
+            if (target.is_string() &&
+                !targets_
+                     .emplace(input->request,
+                              std::pair{input->route_token, target.get<std::string>()})
+                     .second)
+                return false;
+            arrivals_.push_back(std::move(*input));
+            return true;
+        }
+        if (!row.contains("receipt"))
+            return false;
+        auto const& r = row["receipt"];
+        if (!r.is_array() || r.size() != 3 ||
+            !std::ranges::all_of(r, [](auto const& v) { return v.is_number_unsigned(); }) ||
+            r[1] > 2 || receipts_.size() >= 128)
+            return false;
+        receipts_.push_back({r[0].get<Id>(),
+                             r[1] == 0   ? LocalDeliveryCode::ok
+                             : r[1] == 2 ? LocalDeliveryCode::cleanup
+                                         : LocalDeliveryCode::io,
+                             r[2].get<size_t>()});
+        return true;
     }
-    if(!row.contains("receipt")) return false;
-    auto const& r = row["receipt"];
-    if(!r.is_array() || r.size() != 3 || !std::ranges::all_of(r, [](auto const& v) { return v.is_number_unsigned(); }) || r[1] > 2 || receipts_.size() >= 128)
-      return false;
-    receipts_.push_back({r[0].get<Id>(),
-                         r[1] == 0   ? LocalDeliveryCode::ok
-                         : r[1] == 2 ? LocalDeliveryCode::cleanup
-                                     : LocalDeliveryCode::io,
-                         r[2].get<size_t>()});
-    return true;
-  }
-  bool consume() {
-    auto decoded = sidecar::decode(sidecar::w::view(packet_));
-    if(!decoded || decoded.value.method != sidecar::Peer::id || decoded.value.attachment != link_ || decoded.value.serial != last_ + 1) return false;
-    auto const& bytes = decoded.value.body;
-    if(bytes.empty() || bytes[0] < 0 || bytes[0] > 1 || bytes.size() > 524289 || (!bytes[0] && bytes.size() != 524289) ||
-       fragments_.size() + bytes.size() > 32 * 1024 * 1024 + 1)
-      return false;
-    fragments_.append(bytes.data() + 1, bytes.size() - 1);
-    if(bytes[0] == 0) return true;
-    ++last_;
-    auto packet = Json::parse(fragments_, nullptr, false);
-    std::string{}.swap(fragments_);
-    return decode(std::move(packet));
-  }
-  LocalDeliveryCode send(std::string op, Json data) const noexcept {
-    if(!stream_) return LocalDeliveryCode::wrong_route;
-    auto body = Json{{"ticket", ticket_}, {"op", op}, {"data", std::move(data)}}.dump();
-    if(body.size() > 1048576) return LocalDeliveryCode::frame_limit;
-    bool posted = post_({name_, sidecar::Deliver::id, std::move(body)}, [](Reply reply) {
-      if(!reply || *reply != "0") std::fputs("channel delivery admission not confirmed\n", stderr);
-    });
-    return posted ? LocalDeliveryCode::ok : LocalDeliveryCode::busy;
-  }
-  bool configure(std::string text) {
-    auto info = Json::parse(text, nullptr, false);
-    if(!info.is_object() || !info.contains("flags") || !info.contains("echo") || !info["echo"].is_boolean() || !info.contains("activity") ||
-       !info["activity"].is_boolean() || !info.contains("auth") || !info["auth"].is_string())
-      return false;
-    if(!info["echo"].get<bool>()) echo_.reset();
-    activity_ = info["activity"].get<bool>();
-    auth_ = info["auth"].get<std::string>();
-    auto const& flags = info["flags"];
-    if(!flags.is_array() || flags.size() > 10) return false;
-    bool* fields[] = {&opened_.interactive,        &opened_.sleep_notice, &opened_.model_confirmation, &opened_.cache_notice, &opened_.cache_hot_result,
-                      &opened_.reset_confirmation, &opened_.model_menu,   &opened_.control_panel,      &opened_.task_notice};
-    for(std::size_t i = 0; i < std::min(flags.size(), std::size(fields)); ++i) {
-      if(!flags[i].is_boolean()) return false;
-      *fields[i] = flags[i].get<bool>();
+    bool consume() {
+        auto decoded = sidecar::decode(sidecar::w::view(packet_));
+        if (!decoded || decoded.value.method != sidecar::Peer::id ||
+            decoded.value.attachment != link_ || decoded.value.serial != last_ + 1)
+            return false;
+        auto const& bytes = decoded.value.body;
+        if (bytes.empty() || bytes[0] < 0 || bytes[0] > 1 || bytes.size() > 524289 ||
+            (!bytes[0] && bytes.size() != 524289) ||
+            fragments_.size() + bytes.size() > 32 * 1024 * 1024 + 1)
+            return false;
+        fragments_.append(bytes.data() + 1, bytes.size() - 1);
+        if (bytes[0] == 0)
+            return true;
+        ++last_;
+        auto packet = Json::parse(fragments_, nullptr, false);
+        std::string{}.swap(fragments_);
+        return decode(std::move(packet));
     }
-    if(flags.size() == 10) {
-      auto const& d = flags.back();
-      if(!opened_.task_notice || !d.is_array() || d.size() != 2 || !d[0].is_string() || !d[1].is_string()) return false;
-      auto scope = d[0].get<std::string>(), target = d[1].get<std::string>();
-      if(scope.empty() || target.empty() || scope.size() > 65536 || target.size() > 65536 || scope.find('\0') != scope.npos || target.find('\0') != target.npos)
-        return false;
-      opened_.task_default = HumanRouteFacts{std::move(target), std::move(scope)};
+    LocalDeliveryCode send(std::string op, Json data) const noexcept {
+        if (!stream_)
+            return LocalDeliveryCode::wrong_route;
+        auto body = Json{{"ticket", ticket_}, {"op", op}, {"data", std::move(data)}}.dump();
+        if (body.size() > 1048576)
+            return LocalDeliveryCode::frame_limit;
+        bool posted = post_({name_, sidecar::Deliver::id, std::move(body)}, [](Reply reply) {
+            if (!reply || *reply != "0")
+                std::fputs("channel delivery admission not confirmed\n", stderr);
+        });
+        return posted ? LocalDeliveryCode::ok : LocalDeliveryCode::busy;
     }
-    return (!opened_.cache_hot_result || opened_.cache_notice) &&
-           (opened_.interactive || (!opened_.model_menu && !opened_.reset_confirmation && !opened_.control_panel && !opened_.model_confirmation)) &&
-           (!activity_ || echo_);
-  }
+    bool configure(std::string text) {
+        auto info = Json::parse(text, nullptr, false);
+        if (!info.is_object() || !info.contains("flags") || !info.contains("echo") ||
+            !info["echo"].is_boolean() || !info.contains("activity") ||
+            !info["activity"].is_boolean() || !info.contains("auth") || !info["auth"].is_string())
+            return false;
+        if (!info["echo"].get<bool>())
+            echo_.reset();
+        activity_ = info["activity"].get<bool>();
+        auth_ = info["auth"].get<std::string>();
+        auto const& flags = info["flags"];
+        if (!flags.is_array() || flags.size() > 10)
+            return false;
+        bool* fields[] = {
+            &opened_.interactive,  &opened_.sleep_notice,     &opened_.model_confirmation,
+            &opened_.cache_notice, &opened_.cache_hot_result, &opened_.reset_confirmation,
+            &opened_.model_menu,   &opened_.control_panel,    &opened_.task_notice};
+        for (std::size_t i = 0; i < std::min(flags.size(), std::size(fields)); ++i) {
+            if (!flags[i].is_boolean())
+                return false;
+            *fields[i] = flags[i].get<bool>();
+        }
+        if (flags.size() == 10) {
+            auto const& d = flags.back();
+            if (!opened_.task_notice || !d.is_array() || d.size() != 2 || !d[0].is_string() ||
+                !d[1].is_string())
+                return false;
+            auto scope = d[0].get<std::string>(), target = d[1].get<std::string>();
+            if (scope.empty() || target.empty() || scope.size() > 65536 || target.size() > 65536 ||
+                scope.find('\0') != scope.npos || target.find('\0') != target.npos)
+                return false;
+            opened_.task_default = HumanRouteFacts{std::move(target), std::move(scope)};
+        }
+        return (!opened_.cache_hot_result || opened_.cache_notice) &&
+               (opened_.interactive || (!opened_.model_menu && !opened_.reset_confirmation &&
+                                        !opened_.control_panel && !opened_.model_confirmation)) &&
+               (!activity_ || echo_);
+    }
 
-public:
-  Queue(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket, channel::CommandMenu menu, ChannelGeneration gen)
-      : post_(std::move(post)), runtime_(std::move(runtime)), ticket_(std::move(ticket)), generation_(std::move(gen.first_ticket)), name_(key(generation_)),
-        menu_(std::move(menu)) {}
-  ~Queue() {
-    if(attempted_ && !close()) std::fputs("physical queue release failed\n", stderr);
-  }
-  bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept override {
-    if(attempted_ || !ticket_.starts_with("physical-")) return false;
-    auto end = ticket_.data() + ticket_.size();
-    auto rc = std::from_chars(ticket_.data() + 9, end, link_);
-    if(rc.ec != std::errc{} || rc.ptr != end || !link_) return false;
-    auto row = record(root, endpoint);
-    if(!row) return false;
-    auto launch = channel_launch(root, runtime_, endpoint.provider, endpoint.version);
-    if(auto* error = std::get_if<std::string>(&launch)) {
-      std::fprintf(stderr, "physical channel launch: %s\n", error->c_str());
-      return false;
+  public:
+    Queue(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket,
+          channel::CommandMenu menu, ChannelGeneration gen)
+        : post_(std::move(post)), runtime_(std::move(runtime)), ticket_(std::move(ticket)),
+          generation_(std::move(gen.first_ticket)), name_(key(generation_)),
+          menu_(std::move(menu)) {}
+    ~Queue() {
+        if (attempted_ && !close())
+            std::fputs("physical queue release failed\n", stderr);
     }
-    auto stream = transport::open_pair(), echo = transport::open_pair(SOCK_DGRAM);
-    if(std::holds_alternative<int>(stream) || std::holds_alternative<int>(echo)) return false;
-    auto incoming = std::get<transport::Pair>(std::move(stream)), signals = std::get<transport::Pair>(std::move(echo));
-    Json request = {{"op", "open"},
-                    {"endpoint", endpoint.endpoint},
-                    {"kind", endpoint.kind},
-                    {"version", endpoint.version},
-                    {"generation", generation_},
-                    {"ticket", ticket_},
-                    {"link", link_},
-                    {"menu", entries(menu_)},
-                    {"record", std::move(row->row)},
-                    {"bindings", std::move(row->bindings)}};
-    attempted_ = true;
-    auto result = lifecycle_request(post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(std::move(launch)), std::move(incoming.child),
-                                            std::move(signals.child), link_});
-    if(!result) return false;
-    stream_ = std::move(incoming.host);
-    echo_ = std::move(signals.host);
-    return configure(std::move(*result));
-  }
-  bool framed_ingress() const noexcept override { return true; }
-  bool receive_ready() noexcept override {
-    if(!stream_) return false;
-    for(unsigned i = 0; i < 64; ++i) {
-      auto n = ::read(*stream_, packet_.data() + used_, packet_.size() - used_);
-      if(n < 0) return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
-      if(!n) return false;
-      used_ += static_cast<size_t>(n);
-      if(used_ < packet_.size()) continue;
-      if(used_ == sidecar::rpc::header_size) {
-        auto size = std::uint32_t(packet_[20]) | (std::uint32_t(packet_[21]) << 8) | (std::uint32_t(packet_[22]) << 16) | (std::uint32_t(packet_[23]) << 24);
-        if(!size || size > 1048704) return false;
-        packet_.resize(used_ + size);
-      } else {
-        if(!consume()) return false;
-        packet_.resize(sidecar::rpc::header_size);
-        used_ = 0;
-      }
+    bool open(std::string root, channel::ExternalChannelDeclaration endpoint) noexcept override {
+        if (attempted_ || !ticket_.starts_with("physical-"))
+            return false;
+        auto end = ticket_.data() + ticket_.size();
+        auto rc = std::from_chars(ticket_.data() + 9, end, link_);
+        if (rc.ec != std::errc{} || rc.ptr != end || !link_)
+            return false;
+        auto row = record(root, endpoint);
+        if (!row)
+            return false;
+        auto launch = channel_launch(root, runtime_, endpoint.provider, endpoint.version);
+        if (auto* error = std::get_if<std::string>(&launch)) {
+            std::fprintf(stderr, "physical channel launch: %s\n", error->c_str());
+            return false;
+        }
+        auto stream = transport::open_pair(), echo = transport::open_pair(SOCK_DGRAM);
+        if (std::holds_alternative<int>(stream) || std::holds_alternative<int>(echo))
+            return false;
+        auto incoming = std::get<transport::Pair>(std::move(stream)),
+             signals = std::get<transport::Pair>(std::move(echo));
+        Json request = {{"op", "open"},
+                        {"endpoint", endpoint.endpoint},
+                        {"kind", endpoint.kind},
+                        {"version", endpoint.version},
+                        {"generation", generation_},
+                        {"ticket", ticket_},
+                        {"link", link_},
+                        {"menu", entries(menu_)},
+                        {"record", std::move(row->row)},
+                        {"bindings", std::move(row->bindings)}};
+        attempted_ = true;
+        auto result =
+            lifecycle_request(post_, {name_, sidecar::Configure::id, request.dump(),
+                                      std::get<Declaration>(std::move(launch)),
+                                      std::move(incoming.child), std::move(signals.child), link_});
+        if (!result)
+            return false;
+        stream_ = std::move(incoming.host);
+        echo_ = std::move(signals.host);
+        return configure(std::move(*result));
     }
-    return true;
-  }
-  std::string auth_fields() noexcept override { return auth_; }
-  bool interaction_capable() const noexcept override { return opened_.interactive; }
-  bool model_confirmation_capable() const noexcept override { return opened_.model_confirmation; }
-  bool reset_confirmation_capable() const noexcept override { return opened_.reset_confirmation; }
-  bool model_menu_capable() const noexcept override { return opened_.model_menu; }
-  bool control_panel_capable() const noexcept override { return opened_.control_panel; }
-  bool sleep_notice_capable() const noexcept override { return opened_.sleep_notice; }
-  bool cache_notice_capable() const noexcept override { return opened_.cache_notice; }
-  bool cache_hot_result_capable() const noexcept override { return opened_.cache_hot_result; }
-  bool tool_activity() const noexcept override { return activity_; }
-  int echo_fd() const noexcept override { return echo_ ? *echo_ : -1; }
-  int wake_fd() noexcept override { return stream_ ? *stream_ : -1; }
-  std::optional<HumanRouteFacts> task_default() const noexcept override { return opened_.task_default; }
-  IngressFence fence(bool pause) noexcept override {
-    if(!stream_) return IngressFence::failed;
-    if(pause && (!targets_.empty() || !arrivals_.empty() || !receipts_.empty() || used_ || !fragments_.empty())) return IngressFence::busy;
-    auto value = lifecycle_request(post_, {name_, sidecar::Configure::id, Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()});
-    return !value ? IngressFence::failed : *value == "0" ? IngressFence::ready : *value == "1" ? IngressFence::busy : IngressFence::failed;
-  }
-  QueuedHumanIngress take_input() noexcept override {
-    if(arrivals_.empty()) return QueueRead::empty;
-    auto value = std::move(arrivals_.front());
-    arrivals_.pop_front();
-    return value;
-  }
-  QueuedHumanDelivery take_receipt() noexcept override {
-    if(receipts_.empty()) return QueueRead::empty;
-    auto value = receipts_.front();
-    receipts_.pop_front();
-    return value;
-  }
-  QueueRouteSnapshot route_snapshot(QueueRouteKey query) noexcept override {
-    auto p = targets_.find(query.request);
-    if(p == targets_.end() || p->second.first != query.token) return {};
-    if(query.remember && send("remember", Json::array({query.request, query.token, true})) != LocalDeliveryCode::ok) return {};
-    return {p->second.second};
-  }
-  LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
-    Json frames = Json::array();
-    for(auto& item : value.frames) frames.push_back(frame(std::move(item)));
-    auto result = send("present", Json::array({value.ticket, value.request, value.route_token, std::move(frames), value.extent,
-                                               value.kind == LocalDeliveryKind::terminal ? "terminal" : "preview"}));
-    if(value.kind == LocalDeliveryKind::terminal && result == LocalDeliveryCode::ok) targets_.erase(value.request);
-    return result;
-  }
-  LocalDeliveryCode submit_task_notice(QueuedTaskNotice v) noexcept override {
-    return send("task", Json::array({v.ticket, v.scope, v.reply_target, v.delivery_id, content(std::move(v.content))}));
-  }
-  LocalDeliveryCode submit_cache_notice(QueuedCacheNotice v) noexcept override {
-    return send("cache", Json::array({v.ticket, v.request, v.reply_target, projection(std::move(v.projection))}));
-  }
-  LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept override { return send("sleep", Json::array({v.ticket, v.request, v.reply_target})); }
-  bool close() noexcept override {
-    if(!std::exchange(attempted_, false)) return true;
-    auto value = lifecycle_request(post_, {name_, sidecar::Configure::id, Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
-    stream_.reset();
-    echo_.reset();
-    return value && *value == "0";
-  }
+    bool framed_ingress() const noexcept override {
+        return true;
+    }
+    bool receive_ready() noexcept override {
+        if (!stream_)
+            return false;
+        for (unsigned i = 0; i < 64; ++i) {
+            auto n = ::read(*stream_, packet_.data() + used_, packet_.size() - used_);
+            if (n < 0)
+                return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
+            if (!n)
+                return false;
+            used_ += static_cast<size_t>(n);
+            if (used_ < packet_.size())
+                continue;
+            if (used_ == sidecar::rpc::header_size) {
+                auto size = std::uint32_t(packet_[20]) | (std::uint32_t(packet_[21]) << 8) |
+                            (std::uint32_t(packet_[22]) << 16) | (std::uint32_t(packet_[23]) << 24);
+                if (!size || size > 1048704)
+                    return false;
+                packet_.resize(used_ + size);
+            } else {
+                if (!consume())
+                    return false;
+                packet_.resize(sidecar::rpc::header_size);
+                used_ = 0;
+            }
+        }
+        return true;
+    }
+    std::string auth_fields() noexcept override {
+        return auth_;
+    }
+    bool interaction_capable() const noexcept override {
+        return opened_.interactive;
+    }
+    bool model_confirmation_capable() const noexcept override {
+        return opened_.model_confirmation;
+    }
+    bool reset_confirmation_capable() const noexcept override {
+        return opened_.reset_confirmation;
+    }
+    bool model_menu_capable() const noexcept override {
+        return opened_.model_menu;
+    }
+    bool control_panel_capable() const noexcept override {
+        return opened_.control_panel;
+    }
+    bool sleep_notice_capable() const noexcept override {
+        return opened_.sleep_notice;
+    }
+    bool cache_notice_capable() const noexcept override {
+        return opened_.cache_notice;
+    }
+    bool cache_hot_result_capable() const noexcept override {
+        return opened_.cache_hot_result;
+    }
+    bool tool_activity() const noexcept override {
+        return activity_;
+    }
+    int echo_fd() const noexcept override {
+        return echo_ ? *echo_ : -1;
+    }
+    int wake_fd() noexcept override {
+        return stream_ ? *stream_ : -1;
+    }
+    std::optional<HumanRouteFacts> task_default() const noexcept override {
+        return opened_.task_default;
+    }
+    IngressFence fence(bool pause) noexcept override {
+        if (!stream_)
+            return IngressFence::failed;
+        if (pause && (!targets_.empty() || !arrivals_.empty() || !receipts_.empty() || used_ ||
+                      !fragments_.empty()))
+            return IngressFence::busy;
+        auto value = lifecycle_request(
+            post_, {name_, sidecar::Configure::id,
+                    Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()});
+        return !value          ? IngressFence::failed
+               : *value == "0" ? IngressFence::ready
+               : *value == "1" ? IngressFence::busy
+                               : IngressFence::failed;
+    }
+    QueuedHumanIngress take_input() noexcept override {
+        if (arrivals_.empty())
+            return QueueRead::empty;
+        auto value = std::move(arrivals_.front());
+        arrivals_.pop_front();
+        return value;
+    }
+    QueuedHumanDelivery take_receipt() noexcept override {
+        if (receipts_.empty())
+            return QueueRead::empty;
+        auto value = receipts_.front();
+        receipts_.pop_front();
+        return value;
+    }
+    QueueRouteSnapshot route_snapshot(QueueRouteKey query) noexcept override {
+        auto p = targets_.find(query.request);
+        if (p == targets_.end() || p->second.first != query.token)
+            return {};
+        if (query.remember && send("remember", Json::array({query.request, query.token, true})) !=
+                                  LocalDeliveryCode::ok)
+            return {};
+        return {p->second.second};
+    }
+    LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
+        Json frames = Json::array();
+        for (auto& item : value.frames)
+            frames.push_back(frame(std::move(item)));
+        auto result =
+            send("present",
+                 Json::array({value.ticket, value.request, value.route_token, std::move(frames),
+                              value.extent,
+                              value.kind == LocalDeliveryKind::terminal ? "terminal" : "preview"}));
+        if (value.kind == LocalDeliveryKind::terminal && result == LocalDeliveryCode::ok)
+            targets_.erase(value.request);
+        return result;
+    }
+    LocalDeliveryCode submit_task_notice(QueuedTaskNotice v) noexcept override {
+        return send("task", Json::array({v.ticket, v.scope, v.reply_target, v.delivery_id,
+                                         content(std::move(v.content))}));
+    }
+    LocalDeliveryCode submit_cache_notice(QueuedCacheNotice v) noexcept override {
+        return send("cache", Json::array({v.ticket, v.request, v.reply_target,
+                                          projection(std::move(v.projection))}));
+    }
+    LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept override {
+        return send("sleep", Json::array({v.ticket, v.request, v.reply_target}));
+    }
+    bool close() noexcept override {
+        if (!std::exchange(attempted_, false))
+            return true;
+        auto value = lifecycle_request(post_, {name_, sidecar::Configure::id,
+                                               Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
+        stream_.reset();
+        echo_.reset();
+        return value && *value == "0";
+    }
 };
 }
-std::unique_ptr<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket, channel::CommandMenu menu,
+std::unique_ptr<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime,
+                                             std::string ticket, channel::CommandMenu menu,
                                              ChannelGeneration generation) noexcept {
-  return std::make_unique<Queue>(std::move(post), std::move(runtime), std::move(ticket), std::move(menu), std::move(generation));
+    return std::make_unique<Queue>(std::move(post), std::move(runtime), std::move(ticket),
+                                   std::move(menu), std::move(generation));
 }
-bool channel_menu(DevicePost post, ChannelGeneration generation, channel::CommandMenu menu) noexcept {
-  auto receipt =
-      lifecycle_request(post, {key(generation.first_ticket), sidecar::Menu::id, Json{{"generation", generation.first_ticket}, {"menu", entries(menu)}}.dump()});
-  return receipt && *receipt == "0";
+bool channel_menu(DevicePost post, ChannelGeneration generation,
+                  channel::CommandMenu menu) noexcept {
+    auto receipt = lifecycle_request(
+        post, {key(generation.first_ticket), sidecar::Menu::id,
+               Json{{"generation", generation.first_ticket}, {"menu", entries(menu)}}.dump()});
+    return receipt && *receipt == "0";
 }
 ChannelRelease channel_release(DevicePost post, ChannelGeneration generation) noexcept {
-  auto name = key(generation.first_ticket);
-  auto answer = lifecycle_request(post, {name, sidecar::Configure::id, Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()});
-  if(answer && *answer == "1") return ChannelRelease::busy;
-  auto retired = lifecycle_request(post, {name, 0});
-  return answer && *answer == "0" && retired ? ChannelRelease::released : ChannelRelease::failed;
+    auto name = key(generation.first_ticket);
+    auto answer = lifecycle_request(
+        post, {name, sidecar::Configure::id,
+               Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()});
+    if (answer && *answer == "1")
+        return ChannelRelease::busy;
+    auto retired = lifecycle_request(post, {name, 0});
+    return answer && *answer == "0" && retired ? ChannelRelease::released : ChannelRelease::failed;
 }
 }
