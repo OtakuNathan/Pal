@@ -5,9 +5,15 @@ import socket
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 from pal.channel import EndpointConfig
+from pal.channel.native_physical_provider import PhysicalBinding
+from pal.channel.native_physical_queue import NativePhysicalQueue
+from pal.foundation.sidecar import SidecarRpcError
+from websocket_bridge import native_physical
 from websocket_bridge.protocol import PEER_END_SENTINEL
 from websocket_bridge.runtime import WebSocketBridgeEndpoint
 
@@ -46,6 +52,62 @@ def _endpoint(
 
 
 class TwoPalBridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_notices_require_bound_route_and_distinguish_unknown_sends(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pal_notice_") as raw:
+            root = Path(raw)
+            port = _free_loopback_port()
+            remote = _endpoint(root, "pal", bind_port=port)
+            registration = native_physical.native_registration()
+            binding = PhysicalBinding(root, "petra", "websocket_bridge", registration.provider,
+                                      registration.version, "test")
+            record = SimpleNamespace(
+                endpoint_id="petra", channel_kind=binding.kind, binding_key="lan:petra",
+                send_policy_blob={}, enabled=True, detached_at=None,
+                binding_metadata={"bind_host": "127.0.0.1", "bind_port": 0,
+                                  "peer_url": f"ws://127.0.0.1:{port}",
+                                  "reconnect_initial_delay_seconds": 0.05,
+                                  "reconnect_max_delay_seconds": 0.1},
+            )
+            with patch.object(native_physical, "read_physical_endpoint", return_value=record):
+                provider = native_physical.WebSocketBridgePhysical(binding, lambda *_: False)
+            queue = NativePhysicalQueue("petra", lambda: None, task_notice=registration.task_notice)
+            self.addCleanup(queue.close)
+            await provider.start()
+            self.addAsyncCleanup(provider.stop)
+            assert registration.task_destination is not None
+            scope, target = registration.task_destination(provider)
+
+            async def send(ticket, message, actor=scope, route=target):
+                self.assertEqual(queue.submit_task_notice(ticket, actor, route, str(ticket), message), 0)
+                self.assertTrue(await queue.render_one(provider.render))
+                return queue.take_receipt()
+
+            # No connected peer is a definite refusal, even with a live manager.
+            self.assertEqual(await send(1, "offline"), (1, 1, 0))
+            await remote.start_async()
+            self.addAsyncCleanup(remote.stop_async)
+            await self._wait_for_health(remote, connected=True)
+            await self._wait_for_health(provider.endpoint, connected=True)
+            with patch.object(WebSocketBridgeEndpoint, "send_message", new_callable=AsyncMock) as submit:
+                self.assertEqual(await send(2, "wrong actor", actor="other:default"), (2, 1, 0))
+                self.assertEqual(await send(3, "wrong session", route='{"session_id":"other"}'), (3, 1, 0))
+                self.assertEqual(await send(4, "extra", route='{"session_id":"default","x":1}'), (4, 1, 0))
+                submit.assert_not_awaited()
+            self.assertEqual(await send(5, " /status"), (5, 1, 0))
+            self.assertEqual(await send(6, "hello"), (6, 0, 1))
+            received = await self._wait_for_ingress(remote)
+            self.assertEqual(received.event.payload["text"], "hello\n\n--pal")
+            remote.send_reply(received.response_handle, PEER_END_SENTINEL)
+            await self._wait_for_exchange_idle(remote)
+
+            # Unconfirmed effects must never be classified as safe to resend.
+            rpc = AsyncMock(side_effect=[SidecarRpcError("timeout", kind="timeout"),
+                                        {"message_id": ""}, ConnectionResetError()])
+            with patch.object(WebSocketBridgeEndpoint, "_rpc_client", return_value=SimpleNamespace(request=rpc)):
+                for ticket in (7, 8, 9):
+                    self.assertEqual(await send(ticket, "uncertain"), (ticket, 2, 0))
+            self.assertEqual(rpc.await_count, 3)
+
     async def test_dedicated_channels_tag_identity_and_sentinel_stops_exchange(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pal_ws_a_") as raw_a, tempfile.TemporaryDirectory(
             prefix="pal_ws_b_"

@@ -44,6 +44,9 @@ try:
         REJECTION_REASON_CONTROL_PLANE,
         REJECTION_REASON_PEER_CONTEXT,
         REJECTION_REASON_SLASH,
+        SEND_AMBIGUOUS_PEER,
+        SEND_INVALID,
+        SEND_OFFLINE,
         SLASH_PREFIX,
         parse_peer_context,
     )
@@ -58,6 +61,9 @@ except ImportError:
         REJECTION_REASON_CONTROL_PLANE,
         REJECTION_REASON_PEER_CONTEXT,
         REJECTION_REASON_SLASH,
+        SEND_AMBIGUOUS_PEER,
+        SEND_INVALID,
+        SEND_OFFLINE,
         SLASH_PREFIX,
         parse_peer_context,
     )
@@ -339,6 +345,18 @@ def _transient_exception_types(websockets_module: Any) -> tuple[type[BaseExcepti
     return tuple(collected)
 
 
+class _SendRefused(RuntimeError):
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _rpc_error_kind(error: Exception) -> str:
+    if isinstance(error, _SendRefused):
+        return error.kind
+    return "timeout" if isinstance(error, TimeoutError) else "sidecar"
+
+
 @dataclass
 class _PeerConnection:
     websocket: Any
@@ -403,7 +421,7 @@ class _SidecarRuntime:
         return await dispatch_sidecar_request(
             request,
             self._call_method,
-            error_kind=lambda exc: "timeout" if isinstance(exc, TimeoutError) else "sidecar",
+            error_kind=_rpc_error_kind,
             logger=logger,
         )
 
@@ -411,7 +429,10 @@ class _SidecarRuntime:
         if method in {"health", "status"}:
             return self._health_payload()
         if method == "send_message":
-            return await self._send_message(str(params.get("message") or ""))
+            message = params.get("message")
+            if not isinstance(message, str):
+                raise _SendRefused(SEND_INVALID, "message must be text")
+            return await self._send_message(message)
         if method == "shutdown":
             await self._begin_shutdown()
             return {"ok": True}
@@ -421,15 +442,15 @@ class _SidecarRuntime:
         classification = classify_inbound(message)
         if not classification.deliverable:
             reason = classification.reason or "blank_message_rejected"
-            raise ValueError(reason)
+            raise _SendRefused(SEND_INVALID, reason)
         if message == PEER_END_SENTINEL:
             self._terminate_exchange("sentinel")
-            raise ValueError("peer_end_is_not_a_root_message")
+            raise _SendRefused(SEND_INVALID, "peer_end_is_not_a_root_message")
         active_peers = [peer for peer in self.peers.values() if not peer.closed]
         if not active_peers:
-            raise RuntimeError("websocket peer is not connected")
+            raise _SendRefused(SEND_OFFLINE, "websocket peer is not connected")
         if len(active_peers) != 1:
-            raise RuntimeError("websocket endpoint has multiple connected peers")
+            raise _SendRefused(SEND_AMBIGUOUS_PEER, "websocket endpoint has multiple connected peers")
         peer = active_peers[0]
         request_id = str(uuid4())
         context = PeerExchangeContext.root()

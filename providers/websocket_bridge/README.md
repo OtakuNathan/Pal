@@ -67,6 +67,15 @@ socket while keeping peer semantics endpoint-owned:
 * Calling `send_channel_message` for the same endpoint while handling its current
   peer turn is forbidden. The model replies with its normal final response.
 
+The native adapter accepts active text only for the registered scope
+`<endpoint_id>:default` and exact target `{"session_id":"default"}`. It uses the
+same endpoint `send_message` method as the Python channel. Invalid messages,
+unavailable sidecars detected before the call, and zero or multiple connected
+peers are definite refusals. A timeout, transport failure during submission,
+or missing message ID leaves delivery unconfirmed. Do not automatically resend
+an unconfirmed message. A successful receipt confirms the local WebSocket
+send, not processing by the remote model.
+
 Every peer frame carries an exchange UUID and one-based message count. Messages
 1 through 8 may enter Pal; an attempted ninth message is dropped before ingress.
 An exact entire final of `[[peer_end]]` is also dropped before ingress. Sentinel,

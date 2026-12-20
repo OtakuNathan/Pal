@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
 from uuid import UUID, uuid4
 
+# Private manager RPC kinds. Only refusals before the WebSocket send qualify.
+SEND_INVALID: Final = "websocket_message_invalid"
+SEND_OFFLINE: Final = "websocket_peer_offline"
+SEND_AMBIGUOUS_PEER: Final = "websocket_multiple_peers"
+
 SLASH_PREFIX: Final[str] = "/"
 PEER_END_SENTINEL: Final[str] = "[[peer_end]]"
 PEER_CONTEXT_VERSION: Final[int] = 1

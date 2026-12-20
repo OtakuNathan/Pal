@@ -51,9 +51,13 @@ from pal.foundation.sidecar import (
 from pal.shared import IntrospectionResult, RuntimeStatus
 from pal.shared.result_rendering import render_titled_structured_for_llm
 try:
-    from .protocol import render_peer_input
+    from .protocol import SEND_AMBIGUOUS_PEER, SEND_INVALID, SEND_OFFLINE, render_peer_input
 except ImportError:
-    from protocol import render_peer_input  # type: ignore[no-redef]
+    from protocol import SEND_AMBIGUOUS_PEER, SEND_INVALID, SEND_OFFLINE, render_peer_input  # type: ignore[no-redef]
+
+
+class SendRefused(ChannelDeliveryError):
+    """The local endpoint or sidecar proved that no peer send was attempted."""
 
 
 logger = logging.getLogger(__name__)
@@ -182,7 +186,7 @@ class WebSocketBridgeEndpoint(SocketChannelEndpoint):
         """Accept one ordinary peer message for asynchronous delivery."""
         process = self._process
         if process is None or process.poll() is not None:
-            raise ChannelDeliveryError(
+            raise SendRefused(
                 "websocket bridge sidecar is not running",
                 permanent=False,
                 reason="sidecar_unavailable",
@@ -190,14 +194,26 @@ class WebSocketBridgeEndpoint(SocketChannelEndpoint):
         try:
             result = await self._rpc_client().request("send_message", {"message": message})
         except SidecarRpcError as exc:
+            if exc.kind in (SEND_INVALID, SEND_OFFLINE, SEND_AMBIGUOUS_PEER):
+                raise SendRefused(
+                    "WebSocket bridge refused the message before sending.",
+                    permanent=exc.kind == SEND_INVALID,
+                    reason=exc.kind,
+                ) from exc
             raise ChannelDeliveryError(
-                str(exc),
+                "WebSocket bridge submission unconfirmed.",
                 permanent=False,
                 reason="websocket_send_failed",
             ) from exc
+        message_id = result.get("message_id") if isinstance(result, dict) else None
+        if not isinstance(message_id, str) or not message_id.strip():
+            raise ChannelDeliveryError(
+                "WebSocket bridge did not confirm a message ID.",
+                reason="websocket_send_unconfirmed",
+            )
         return ChannelMessageReceipt(
             endpoint_id=self.endpoint.endpoint_id,
-            message_id=str(result.get("message_id") or ""),
+            message_id=message_id,
             status="accepted",
         )
 

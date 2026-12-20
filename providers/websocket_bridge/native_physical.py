@@ -16,12 +16,11 @@ from pal.channel.native_physical_provider import (
     PhysicalBinding,
     PhysicalRegistration,
 )
-from pal.channel.native_physical_queue import NativeFrame
-from pal.foundation.sidecar import SidecarRpcError
+from pal.channel.native_physical_queue import NativeFrame, TaskRouteRefused
 from pal.shared.agent_io import ChannelEnvelope, ResponseHandle
 
 from .sidecar import is_deliverable_inbound
-from .runtime import ENDPOINT_TYPE, PROVIDER_ID, WebSocketBridgeEndpoint
+from .runtime import ENDPOINT_TYPE, PROVIDER_ID, SendRefused, WebSocketBridgeEndpoint
 
 _VERSION = "0.2.0"
 _MAX_TEXT = 1024 * 1024
@@ -108,30 +107,24 @@ class WebSocketBridgePhysical(NativeEndpointAdapter):
         kind: str,
     ) -> None:
         if kind == "task_notice":
+            if len(frames) != 1 or len(frames[0]) != 4:
+                raise TaskRouteRefused("websocket_bridge_task_notice_invalid")
+            tag, scope, delivery_id, message = frames[0]
             if (
-                len(frames) != 1
-                or len(frames[0]) != 4
-                or frames[0][0] != "task_notice"
-                or not frames[0][2]
-                or not frames[0][3]
+                tag != kind or not isinstance(delivery_id, str) or not delivery_id
+                or not isinstance(message, str) or not message
             ):
-                raise _rejected("websocket_bridge_task_notice_invalid")
+                raise TaskRouteRefused("websocket_bridge_task_notice_invalid")
+            if (
+                handle.endpoint_id != self.binding.endpoint
+                or scope != _task_scope(self)
+                or handle.reply_target != _task_target()
+            ):
+                raise TaskRouteRefused("websocket_bridge_task_route_invalid")
             try:
-                result = await self._bridge._rpc_client().request(
-                    "send_message", {"message": str(frames[0][3])}
-                )
-            except (SidecarRpcError, OSError) as exc:
-                raise ChannelDeliveryError(
-                    "WebSocket bridge send failed.",
-                    permanent=False,
-                    reason="websocket_send_failed",
-                ) from exc
-            if not isinstance(result, dict) or not isinstance(result.get("message_id"), str) or not result["message_id"]:
-                raise ChannelDeliveryError(
-                    "WebSocket bridge send failed.",
-                    permanent=False,
-                    reason="websocket_send_failed",
-                )
+                await self._bridge.send_message(message)
+            except SendRefused as exc:
+                raise TaskRouteRefused(exc.reason) from exc
             return
         if kind not in ("preview", "terminal"):
             raise _rejected("native_presentation_kind")
@@ -191,9 +184,16 @@ class WebSocketBridgePhysical(NativeEndpointAdapter):
         await self._deliver(session, wire_frames)
 
 
+def _task_scope(provider: WebSocketBridgePhysical) -> str:
+    return f"{provider.binding.endpoint}:default"
+
+
+def _task_target() -> dict[str, str]:
+    return {"session_id": "default"}
+
+
 def _task_destination(provider: WebSocketBridgePhysical) -> tuple[str, str]:
-    endpoint_id = provider.binding.endpoint
-    return f"{endpoint_id}:default", json.dumps({"session_id": "default"}, separators=(",", ":"))
+    return _task_scope(provider), json.dumps(_task_target(), separators=(",", ":"))
 
 
 def native_registration() -> PhysicalRegistration:
