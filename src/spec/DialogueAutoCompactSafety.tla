@@ -2,10 +2,10 @@
 EXTENDS DialoguePhase, Naturals
 \* Guard abstraction over the generated ordinary/compact lifecycle.
 \* Successful compact joins are distinct from a fresh ordinary submission.
-VARIABLES budget, needed, profile, right, installed, durable, reconciled, resumed, stopped, submitted, opaque, verified
-vars == <<state,event,budget,needed,profile,right,installed,durable,reconciled,resumed,stopped,submitted,opaque,verified>>
+VARIABLES manual, kept, budget, needed, profile, right, installed, durable, reconciled, resumed, stopped, submitted, opaque, verified
+vars == <<manual,kept,state,event,budget,needed,profile,right,installed,durable,reconciled,resumed,stopped,submitted,opaque,verified>>
 SafetyInit ==
-  /\ Init /\ budget \in BOOLEAN /\ needed=FALSE /\ profile=FALSE /\ right=1
+  /\ Init /\ manual \in BOOLEAN /\ kept=FALSE /\ budget \in BOOLEAN /\ needed=FALSE /\ profile=FALSE /\ right=1
   /\ opaque=FALSE /\ verified=FALSE
   /\ installed=FALSE /\ durable=FALSE /\ reconciled=FALSE /\ resumed=FALSE /\ stopped=FALSE /\ submitted=FALSE
 Keep == UNCHANGED <<budget,needed,profile,right,installed,durable,reconciled,resumed,stopped,submitted,opaque,verified>>
@@ -13,7 +13,7 @@ Opening ==
   /\ Next /\ event' \in {"Restore","Restored","Begin","RecordOpened","SaveOpening","OpeningSaveJoined","PrepareRecord"}
   /\ Keep
 Need ==
-  /\ state="Preparing" /\ budget /\ ~resumed /\ ~stopped
+  /\ state="Preparing" /\ (budget \/ manual) /\ ~kept /\ ~resumed /\ ~stopped
   /\ Next /\ event'="BudgetCompact" /\ needed'=TRUE
   /\ UNCHANGED <<budget,profile,right,installed,durable,reconciled,resumed,stopped,submitted,opaque,verified>>
 Profile ==
@@ -57,10 +57,10 @@ Resume ==
   /\ Next /\ event'="ResumeActive" /\ resumed'=TRUE
   /\ UNCHANGED <<budget,needed,profile,right,installed,durable,reconciled,stopped,submitted,opaque,verified>>
 Prepare ==
-  /\ state="Preparing" /\ (~budget \/ resumed)
+  /\ state="Preparing" /\ ((~budget /\ ~manual) \/ kept \/ resumed)
   /\ Next /\ event'="Prepared" /\ Keep
 Submit ==
-  /\ state="Prepared" /\ (~needed \/ resumed) /\ ~stopped
+  /\ state="Prepared" /\ (~needed \/ kept \/ resumed) /\ ~stopped
   /\ Next /\ event'="Open" /\ submitted'=TRUE
   /\ UNCHANGED <<budget,needed,profile,right,installed,durable,reconciled,resumed,stopped,opaque,verified>>
 Stop ==
@@ -68,9 +68,16 @@ Stop ==
   /\ UNCHANGED <<state,event,budget,needed,profile,right,installed,durable,reconciled,resumed,submitted,opaque,verified>>
 Failure ==
   /\ Next /\ event' \in {"CloseRecord","AbortActive","Fault"} /\ Keep
-SafetyNext == Opening \/ Need \/ Profile \/ Bind \/ Physical \/ OpaquePath \/ OpaquePhysical \/ VerifyOpaque \/ Archive \/ Install \/ Durable \/ Reconcile \/ ArchiveJoin \/ Resume \/ Prepare \/ Submit \/ Stop \/ Failure
+Retain ==
+  /\ manual /\ ~budget /\ needed /\ ~installed /\ ~stopped /\ ~kept
+  /\ Next /\ event'="KeepActive" /\ Keep /\ kept'=TRUE
+Normal == Opening \/ Need \/ Profile \/ Bind \/ Physical \/ OpaquePath \/ OpaquePhysical \/ VerifyOpaque \/ Archive \/ Install \/ Durable \/ Reconcile \/ ArchiveJoin \/ Resume \/ Prepare \/ Submit \/ Stop \/ Failure
+SafetyNext ==
+  /\ UNCHANGED manual
+  /\ (Retain \/ (Normal /\ UNCHANGED kept))
 SafetySpec == SafetyInit /\ [][SafetyNext]_vars
-RealBudget == needed => budget
+RealBudget == needed => (budget \/ manual)
+SafeRetention == kept => manual /\ ~budget /\ ~installed /\ ~resumed
 BoundProfile == state \in {"CompactBinding","CompactPreparing","CompactOpening","CompactObserving","CompactJoining","OpaqueDriving","OpaqueObserving","OpaqueJoining","OpaqueFinishing","CompactArchiving","CompactSaving","CompactReconciling"} => needed /\ profile
 SameRight == right=1
 ResumedAfterArchive == resumed => installed /\ durable /\ reconciled

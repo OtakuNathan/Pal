@@ -640,6 +640,8 @@ class DialogueOwner::Impl {
             bool matched, uncertain, native_window;
         };
         std::optional<BudgetFacts> budget_facts{};
+        bool manual_compact = false;
+        bool optional_compact = false;
         struct PendingCount {
             m::HostCataloguePrepared receipt;
             std::optional<CountOutcome> outcome;
@@ -1478,7 +1480,8 @@ class DialogueOwner::Impl {
                 return std::get<DialogueWait>(std::move(operation));
             }
             if (plan.measured && plan.policy.count == m::budget::CountAction::local &&
-                plan.policy.admission && plan.policy.admission->compact_required) {
+                plan.policy.admission &&
+                (plan.policy.admission->compact_required || turn.manual_compact)) {
                 if (journal_->round_queue_active()) {
                     if (!available_ticket())
                         return fail_before_stream(fault(DialogueCode::exhausted));
@@ -1499,6 +1502,8 @@ class DialogueOwner::Impl {
                     return fail_before_stream(history_fault(current));
                 if (!available_ticket() || !phase_.dispatch<E::BudgetCompact>())
                     return fail_before_stream(fault(DialogueCode::exhausted));
+                turn.optional_compact =
+                    turn.manual_compact && !plan.policy.admission->compact_required;
                 DialogueTicket ticket{session_, next_++, DialogueOperation::auto_compact};
                 turn.completion = ticket;
                 return DialogueNeedsCompact{ticket, plan.policy.admission->basis.generation_target,
@@ -1822,6 +1827,9 @@ class DialogueOwner::Impl {
                 result.ready = false;
                 result.failure = fault(DialogueCode::invariant);
             }
+            if (turn.optional_compact && result.ready && !result.installed && !result.cancelled &&
+                !turn.stop && !turn.report.cleanup)
+                return keep_active(std::move(result));
             turn.report.failure = result.failure ? *result.failure : fault(DialogueCode::history);
             if (result.cancelled || turn.stop)
                 turn.report.cancelled = true;
@@ -1866,8 +1874,9 @@ class DialogueOwner::Impl {
         (void)reconcile_pending_personal();
         if (!input.hot_compact && !handoff_ && selected.compact_route &&
             selected.compact_route->mode == m::HostCompactMode::opaque_window) {
-            auto projection = OpaqueCompactProjection::prepare(
-                current.source, std::move(selected), std::move(policy), input.limits, input.run);
+            auto projection = OpaqueCompactProjection::prepare(current.source, std::move(selected),
+                                                               std::move(policy), input.limits,
+                                                               input.run, input.frozen_tools);
             if (auto* error = std::get_if<h::TableOutcome>(&projection))
                 return finish_compact(true, history_fault(*error));
             auto& owned = current.model_projection.emplace<OpaqueCompactProjection>(
@@ -2344,6 +2353,8 @@ class DialogueOwner::Impl {
         current.report.installed = install.installed;
         if (install.installed) {
             current.run_open = false;
+            if (turn_ && install.active_successor.value)
+                turn_->active = install.active_successor;
             if (current.retirement)
                 passive_modules_ = std::move(current.retirement->modules);
         }
@@ -3188,10 +3199,24 @@ class DialogueOwner::Impl {
         compact_->report.cancelled = true;
         return DialogueHotCancel::accepted;
     }
+    DialogueStep keep_active(DialogueCompactReport report) {
+        if (!available_ticket() || !phase_.dispatch<E::KeepActive>())
+            return fail_before_stream(fault(DialogueCode::invariant));
+        turn_->projection.reset();
+        DialogueTicket ticket{session_, next_++, DialogueOperation::preflight};
+        turn_->completion = ticket;
+        return DialogueActiveCompact{std::move(report), DialogueOpened{ticket}};
+    }
     DialogueStep refuse_active_compact(DialogueTicket ticket, DialogueFault error) {
         if (!on_owner() || !exact_completion(ticket, S::NeedsCompact))
             return fault(DialogueCode::stale);
         turn_->completion.reset();
+        if (turn_->optional_compact && !turn_->stop && !turn_->report.cleanup) {
+            DialogueCompactReport report;
+            report.ready = true;
+            report.failure = std::move(error);
+            return keep_active(std::move(report));
+        }
         return fail_before_stream(std::move(error));
     }
     DialogueStep abandon_active_compact(DialogueTicket ticket) {
@@ -3222,11 +3247,11 @@ class DialogueOwner::Impl {
             return refuse_active_compact(ticket, history_fault(*error));
         if (auto* error = std::get_if<pr::EpochFailure>(&captured))
             return refuse_active_compact(ticket, fault(DialogueCode::prompt, *error));
-        turn.completion.reset();
         auto step =
             start_compact(std::move(input), std::get<pr::CompactProjection>(std::move(captured)));
         if (auto* error = std::get_if<DialogueFault>(&step))
-            return fail_before_stream(std::move(*error));
+            return refuse_active_compact(ticket, std::move(*error));
+        turn.completion.reset();
         return step;
     }
     DialogueStep start_compact(DialogueCompactInput input, pr::CompactProjection source) {
@@ -3234,16 +3259,13 @@ class DialogueOwner::Impl {
             return fault(DialogueCode::invariant);
         if (auto error = bind_turn_captures())
             return std::move(*error);
-        if (input.hot_compact && passive_modules_->has_snapshot_records())
-            return fault(DialogueCode::storage,
-                         MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner});
         // A strong ownership refusal is known locally. Do not spend a model
         // request and stage an archive which cannot legally retire its source.
-        if (source.stamp.intra)
-            return fault(DialogueCode::history);
-        auto plan = memory_->read([&](ColdMemory const& state) {
-            return state.records->logical_result_cut(source.stamp.whole);
-        });
+        // An intra-record cut has only unsampled input on its right. All
+        // logical results and snapshots of that record belong to the source.
+        const auto result_cut = source.source_pin.value->turns.size();
+        auto plan = memory_->read(
+            [&](ColdMemory const& state) { return state.records->logical_result_cut(result_cut); });
         if (auto* failed = std::get_if<h::TableOutcome>(&plan))
             return history_fault(std::move(*failed));
         std::optional<PassiveRetirementCandidate> retirement;
@@ -3253,9 +3275,8 @@ class DialogueOwner::Impl {
         if (passive_modules_->has_snapshot_records()) {
             if (!passive_plan_)
                 return fault(DialogueCode::invariant);
-            auto facts = memory_->read([&](ColdMemory const& state) {
-                return snapshot_compact_cut(state, source.stamp.whole);
-            });
+            auto facts = memory_->read(
+                [&](ColdMemory const& state) { return snapshot_compact_cut(state, result_cut); });
             if (auto* failed = std::get_if<h::TableOutcome>(&facts))
                 return history_fault(std::move(*failed));
             auto prepared = passive_plan_->prepare_snapshot_compact(
@@ -3276,7 +3297,7 @@ class DialogueOwner::Impl {
             proof = retirement->proof;
         }
         auto references = memory_->read([&](ColdMemory const& state) {
-            return reference_retirement_admission(state, source.stamp.whole, proof, snapshots);
+            return reference_retirement_admission(state, result_cut, proof, snapshots);
         });
         if (references.code != MemoryCheckpointCode::ok)
             return fault(DialogueCode::storage, std::move(references));
@@ -3600,7 +3621,7 @@ class DialogueOwner::Impl {
         }
         return std::get<DialogueWait>(std::move(operation));
     }
-    DialogueStep preflight(DialogueTicket ticket, bool finalization) {
+    DialogueStep preflight(DialogueTicket ticket, bool finalization, bool manual_compact) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
         const bool next_round = (exact_completion(ticket, S::RoundSettled) ||
@@ -3611,6 +3632,8 @@ class DialogueOwner::Impl {
             !exact_completion(ticket, S::OpeningSettled) && !next_round && !re_measure)
             return fault(DialogueCode::stale);
         auto& turn = *turn_;
+        turn.manual_compact = manual_compact;
+        turn.optional_compact = false;
         if (re_measure) {
             turn.ready.reset();
             turn.projection.reset();
@@ -4770,8 +4793,9 @@ DialogueStep DialogueOwner::begin(DialogueInput input) {
 DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) {
     return impl_->checkpoint_opening(ticket);
 }
-DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization) {
-    return impl_->preflight(ticket, finalization);
+DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization,
+                                      bool manual_compact) {
+    return impl_->preflight(ticket, finalization, manual_compact);
 }
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) {
     return impl_->submit(ticket);

@@ -24,7 +24,11 @@ def runtime_python(build, root):
         python.parent.mkdir(parents=True)
         python.symlink_to(sys.executable)
         (sdk / "lib").mkdir()
-        (sdk / "lib/pal-native").symlink_to(build.resolve(), target_is_directory=True)
+        # The installed artifact loader rejects symlinked library directories.
+        images = sdk / "lib/pal-native"
+        images.mkdir()
+        for image in build.glob("_pal_*.so"):
+            shutil.copyfile(image, images / image.name)
         cfg = Path(sys.prefix) / "pyvenv.cfg"
         if cfg.exists():
             shutil.copyfile(cfg, sdk / cfg.name)

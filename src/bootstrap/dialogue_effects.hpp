@@ -98,6 +98,11 @@ class DialogueTextSink {
     virtual OpeningContext take_opening_context(std::string_view, std::string_view) noexcept {
         return {};
     }
+    virtual bool compact_pending(std::string_view, std::string_view) const noexcept {
+        return false;
+    }
+    virtual void compact_settled(std::string_view, std::string_view,
+                                 DialogueCompactReport) noexcept {}
     virtual void interject(std::string_view, std::string_view, InterjectionAccess) noexcept {}
     virtual void preview(DialogueTextDelivery) noexcept {}
     virtual bool tool_activity(std::string_view, std::string_view) const noexcept {

@@ -219,12 +219,13 @@ def main() -> int:
         model = SPEC / "DialogueAutoCompactSafety.tla"
         check(model, "dialogue_auto_compact", True)
         for name, before, after, invariant in (
-            ("auto_without_budget", r'/\ state="Preparing" /\ budget /\ ~resumed', r'/\ state="Preparing" /\ ~resumed', "RealBudget"),
+            ("auto_without_budget", r'/\ state="Preparing" /\ (budget \/ manual)', r'/\ state="Preparing"', "RealBudget"),
+            ("manual_bypass_budget", r"/\ manual /\ ~budget /\ needed", r"/\ manual /\ needed", "SafeRetention"),
             ("auto_without_profile", r"/\ needed /\ profile /\ ~stopped", r"/\ needed /\ ~stopped", "BoundProfile"),
             ("auto_unverified_opaque", r"/\ (~opaque \/ verified)", r"/\ TRUE", "OpaqueVerified"),
             ("auto_retire_right", "right'=right", "right'=0", "SameRight"),
             ("auto_early_resume", r'/\ state="CompactReconciling" /\ reconciled /\ durable', r'/\ state="CompactReconciling" /\ durable', "ResumedAfterArchive"),
-            ("auto_submit_after_stop", r"/\ (~needed \/ resumed) /\ ~stopped", r"/\ (~needed \/ resumed)", "NoEarlySubmit"),
+            ("auto_submit_after_stop", r"/\ (~needed \/ kept \/ resumed) /\ ~stopped", r"/\ (~needed \/ kept \/ resumed)", "NoEarlySubmit"),
         ):
             source = model.read_text()
             assert source.count(before) == 1, name
@@ -261,7 +262,10 @@ def main() -> int:
         for name, before, after, invariant in (
             ("active_tail_stale_stage", r"/\ captured#0 /\ captured=right", r"/\ captured#0", "StagedExact"),
             ("active_tail_stale_install", r"/\ captured=staged /\ staged=right", r"/\ captured=staged", "ExactInstall"),
-            ("active_tail_retired_right", "right'=right\n", "right'=0\n", "RightRetained"),
+            ("active_tail_retired_right", "right'=IF closed>0 THEN right+1 ELSE right", "right'=0", "RightRetained"),
+            ("active_tail_stale_token", "THEN right+1 ELSE right", "THEN right ELSE right", "RightRetained"),
+            ("active_tail_replay", "kept'=pending", "kept'=closed+pending", "FenceExact"),
+            ("active_tail_drop_pending", "kept'=pending", "kept'=0", "FenceExact"),
             ("active_tail_early_reconcile", r"/\ installed /\ durable /\ ~reconciled", r"/\ installed /\ ~reconciled", "ReconciledDurable"),
             ("active_tail_early_advance", r"/\ installed /\ reconciled /\ ~advanced", r"/\ installed /\ ~advanced", "AdvanceAfterReconcile"),
         ):

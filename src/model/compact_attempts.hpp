@@ -165,6 +165,9 @@ class Attempts {
         entry.active.reset();
         switch (terms.stage) {
         case CountStage::source:
+            if (entry.opaque_prefix)
+                return CountReceipt{entry.admission.resident_source({count}, {terms.target}),
+                                    count};
             return CountReceipt{entry.admission.source({count}, {terms.target}), count};
         case CountStage::pending:
             return CountReceipt{entry.admission.pending_count({count}), count};
@@ -253,7 +256,8 @@ class Attempts {
         auto& entry = found->second;
         entry.submitting = false;
         if (entry.route) {
-            if (!entry.marker.value || !replay::window_output(proposal.output)) {
+            if (!entry.marker.value ||
+                !replay::window_output(proposal.output, entry.marker.value->shape)) {
                 std::fprintf(
                     stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n",
                     entry.marker.value ? "window" : "marker");

@@ -301,6 +301,21 @@ of registering another protocol variant. Use `provider=chatgpt` for ChatGPT OAut
 3. Verify cache protocol and compaction independently. In the built-in common
    strategy, `auto` uses `semantic_checkpoint`. Only select `openai_responses`
    compaction for a supported official OpenAI HTTP Responses API-key route.
+   Select `anthropic_messages` only for an official Claude Messages HTTP
+   API-key endpoint with verified on-demand compaction support. It requires
+   token counting. Never opt in a gateway by matching a model name. Other
+   endpoints stay on semantic checkpoints. Preserve signed or encrypted
+   replay blocks intact and bound to the original endpoint.
+   A bare `/compact` during work is a request. Wait for the final receipt
+   at a closed round or turn boundary. Repeated requests share the work.
+   A healthy optional failure can leave the original task running. A
+   mandatory budget failure stops generation. Do not replay settled tools.
+   For a failed compact, check submission extent and installation separately.
+   Check endpoint vision support, replay material, tool call/result pairing
+   and input price limits before retrying. Never strip images or delete
+   result snapshots to force admission. An idle `compact_unchanged` means
+   only the summary remains and no model request was sent. Repeating the
+   command cannot free more context until the history changes.
 4. Inspect the refresh receipt or use `/refresh_llm_endpoint` if needed.
    Check `published`, `generation` and the endpoint in `/model`. A rejected
    row blocks publication of the entire candidate catalog. Inspect `refused`

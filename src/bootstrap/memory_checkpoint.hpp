@@ -120,6 +120,7 @@ struct MemoryCompactInstall {
     std::optional<history::Status> abort_cut{};
     std::vector<std::string> retired{};
     bool history_published = false;
+    history::TableNumber active_successor{};
 };
 struct MemoryArchiveReconcileJoin {
     persistence::Failure transport{};

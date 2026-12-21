@@ -800,13 +800,13 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(
                 {},
                 {},
                 selected.status == Status::ok ? Status::candidate_conflict : selected.status};
-    if (*facts.stamp != source.stamp || !source.stamp.whole || source.stamp.intra)
+    if (*facts.stamp != source.stamp)
         return {MemoryCheckpointCode::cut, {}, {}, Status::stale};
-    if (auto valid =
-            memory.records->validate_owned_compact_boundary(source.stamp, source.active_tail);
-        !valid)
-        return {MemoryCheckpointCode::history, {}, valid};
-    auto frozen = memory.records->validate_owned_compact_span(source.pin, source.stamp);
+    auto extent = memory.records->compact_extent(source.stamp, source.active_tail);
+    if (auto* failed = std::get_if<TableOutcome>(&extent))
+        return {MemoryCheckpointCode::history, {}, *failed};
+    auto frozen =
+        memory.records->validate_owned_compact_span(source.pin, std::get<OwnerStamp>(extent));
     if (!frozen.outcome)
         return {MemoryCheckpointCode::history, {}, frozen.outcome};
     if (!frozen.seen)
@@ -935,23 +935,21 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(
                  {},
                  {},
                  selected.status == Status::ok ? Status::candidate_conflict : selected.status}};
-    if (!source.stamp.whole || source.stamp.intra)
-        return {{MemoryCheckpointCode::cut, {}, {}, Status::invalid}};
-    auto span = memory.records->validate_owned_compact_span(source.pin, source.stamp);
+    auto extent = memory.records->compact_extent(source.stamp, source.active_tail);
+    if (auto* failed = std::get_if<TableOutcome>(&extent))
+        return {{MemoryCheckpointCode::history, {}, *failed}};
+    auto prospective = std::get<OwnerStamp>(extent);
+    auto span = memory.records->validate_owned_compact_span(source.pin, prospective);
     if (!span.outcome)
         return {{MemoryCheckpointCode::history, {}, span.outcome}};
     if (!span.seen)
         return {{MemoryCheckpointCode::history,
                  {},
                  {TableCode::stale, "compact install source changed"}}};
-    if (auto valid =
-            memory.records->validate_owned_compact_boundary(source.stamp, source.active_tail);
-        !valid)
-        return {{MemoryCheckpointCode::history, {}, valid}};
     // Revalidate immediately before retirement, even when a preflight was
     // successful. History source and live references remain authoritative.
-    if (auto references =
-            reference_retirement_admission(memory, source.stamp.whole, proof, snapshots);
+    if (auto references = reference_retirement_admission(memory, source.pin.value->turns.size(),
+                                                         proof, snapshots);
         references.code != MemoryCheckpointCode::ok)
         return {std::move(references)};
     constexpr auto max = std::numeric_limits<std::uint64_t>::max();
@@ -1009,7 +1007,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(
     if (auto* error = std::get_if<ir::Error>(&sealed))
         return {{MemoryCheckpointCode::history, {}, table_error(*error)}};
     auto prepared = memory.records->prepare_owned_compact_install(
-        source.pin, source.stamp,
+        source.pin, prospective,
         {"compact-summary", TurnState::settled, 0,
          ir::Json{{"compact_retained_result_refs", ir::Json::array()}},
          std::get<ir::MessageBatch>(std::move(sealed))},
@@ -1086,6 +1084,9 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(
     result.cut = std::move(next);
     result.retired = std::move(prepared.retired);
     if (source.active_tail) {
+        if (prepared.active_successor.value)
+            source.active_tail->token = prepared.active_successor.value;
+        result.active_successor.value = source.active_tail->token;
         auto retained =
             memory.records->validate_owned_compact_boundary(*result.cut, source.active_tail);
         if (!retained) {

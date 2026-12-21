@@ -18,6 +18,7 @@ struct BindingMarker {
 struct BindingRoutePolicy {
     std::string counter, compact = "semantic_checkpoint";
     std::uint64_t physical_window = 0, max_input = 0, standard_input = 0;
+    bool compact_with_tools = false;
 };
 // Value-only result from the selected strategy image. No image-owned code escapes.
 struct BindingStrategyPlan {

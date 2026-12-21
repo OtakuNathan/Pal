@@ -59,7 +59,7 @@ inline Receipt compile(Input input) {
         input.origin.empty() || input.digest.empty() || d.capabilities_document.size() < 2 ||
         d.capabilities_document.front() != '{' || d.capabilities_document.back() != '}' ||
         !d.cache_options.is_object() || (!route.counter.empty() && route.counter != d.shape) ||
-        (route.compact != "semantic_checkpoint" && route.compact != "openai_responses"))
+        route.compact.empty())
         return {};
     replay::Binding target{d.shape, d.endpoint, d.model};
     std::set<replay::Binding> accepted(input.ordered.begin(), input.ordered.end());
@@ -95,7 +95,8 @@ inline Receipt compile(Input input) {
                                                : HostCompactMode::opaque_window,
         compact_target
             ? std::max<std::uint64_t>(1, std::min<std::uint64_t>(20000, compact_target / 2))
-            : 20000};
+            : 20000,
+        route.compact_with_tools};
     facts.supports_vision = d.vision;
     facts.supports_streaming = d.streaming;
     facts.recovery_rules = HostRecoveryRules{

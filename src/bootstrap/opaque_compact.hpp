@@ -22,7 +22,8 @@ class OpaqueCompactProjection {
     [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source,
                                           model::HostCatalogueBindingReceipt selected,
                                           model::HostGenerationPolicyQuery policy,
-                                          model::budget::Limits limits, std::string run) {
+                                          model::budget::Limits limits, std::string run,
+                                          ir::ToolBatch tools = {}) {
         namespace h = history;
         if (selected.code != model::HostCatalogCode::ok || !selected.binding ||
             !selected.compact_route ||
@@ -41,7 +42,7 @@ class OpaqueCompactProjection {
             !source.successor.value->wire ||
             source.successor.value->wire->count != source.successor.value->ids.size() || !layout ||
             *layout != successor->leading ||
-            bool(source.active_tail) != (*layout < successor->ids.size()))
+            (!source.active_tail && *layout < successor->ids.size()))
             return h::TableOutcome{
                 h::TableCode::invalid,
                 "opaque compact requires exact frozen L and admitted successor R"};
@@ -55,6 +56,8 @@ class OpaqueCompactProjection {
             {},
             ""};
         budget.frozen_input = source.source.wire;
+        if (selected.compact_route->retain_tools)
+            budget.frozen_tools = std::move(tools);
         budget.surface = model::budget::Surface{std::move(surface), {}, scope, "", ""};
         limits.compact = true;
         model::HostCataloguePreparation input{
@@ -83,7 +86,10 @@ class OpaqueCompactProjection {
             seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
             seed.opaque_prefix != prefix_ ||
             seed.opaque_successor != preparation_.opaque_successor || seed.semantic_prefix ||
-            seed.active_input || !seed.right || !ir::tool_definitions(seed.right->tools).empty() ||
+            seed.active_input || !seed.right ||
+            (preparation_.budget.request.frozen_tools
+                 ? preparation_.budget.request.frozen_tools != seed.right->tools
+                 : !ir::tool_definitions(seed.right->tools).empty()) ||
             seed.right->policy.tool_choice != "none")
             return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted,
                                    "opaque compact measured binding changed");

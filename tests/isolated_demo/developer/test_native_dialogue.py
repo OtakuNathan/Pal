@@ -2731,7 +2731,8 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
             if prefix:
                 site, = Path(prefix).glob("lib/python*/site-packages")
             else:
-                site = Path(__file__).resolve().parents[3] / "src"
+                import sysconfig
+                site = os.pathsep.join((str(Path(__file__).resolve().parents[3] / "python"), sysconfig.get_path("purelib")))
             env.update(PYTHONHOME=sys.base_prefix, PYTHONPATH=str(site), PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
         result = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env)
         assert result.returncode == 0, (result.stdout, result.stderr)

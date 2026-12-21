@@ -35,6 +35,9 @@ class [[gnu::visibility("default")]] Admission {
     Admission(Admission const&) = delete;
     Admission& operator=(Admission const&) = delete;
     Step source(TokenCount count, TokenCount target) noexcept;
+    // The endpoint policy omits the standard ceiling only for a route
+    // without a tier or with explicit long-context pricing permission.
+    Step resident_source(TokenCount count, TokenCount target) noexcept;
     Step pending(TokenCount estimate, TokenCount target) noexcept;
     Step pending_count(TokenCount count) noexcept;
     bool describing() const noexcept;

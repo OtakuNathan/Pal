@@ -169,6 +169,7 @@ enum class HostCompactMode { semantic_checkpoint, opaque_window };
 struct HostCompactRoute {
     HostCompactMode mode;
     std::uint64_t visible_tokens;
+    bool retain_tools = false;
     bool operator==(HostCompactRoute const&) const = default;
 };
 // Explicit human-approved portable semantic export. The target is a
@@ -1132,10 +1133,12 @@ using DecimalRanges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
 struct MarkerRoute {
     std::string model, origin, adapter;
     std::shared_ptr<const DecimalRanges> decimals;
+    std::string shape = "openai_response";
 };
 struct MarkerFacts {
     std::string endpoint, model, origin, adapter;
     std::optional<std::string> base, effective;
+    std::string shape = "openai_response";
 };
 using MarkerResult = std::variant<replay::CompactMarkerPin, Failure>;
 struct CompleteReplay {

@@ -5,7 +5,7 @@
 VARIABLES state, event
 
 States == {"Open", "Preflight", "Interject", "Generate", "Compact", "Accept", "PresentUpdate", "Invoke", "Seal", "Reply", "Close", "Released"}
-Events == {"Opened", "ReplyReady", "NeedsCompact", "InterjectReady", "GenerateReady", "Interjected", "DraftReady", "CompactInstalled", "UpdateReady", "CallsReady", "SealReady", "NextRound", "Finish", "Release"}
+Events == {"Opened", "ReplyReady", "NeedsCompact", "InterjectReady", "GenerateReady", "Interjected", "DraftReady", "CompactInstalled", "CompactUnchanged", "UpdateReady", "CallsReady", "SealReady", "NextRound", "Finish", "Release"}
 AllowedTerminals == {"Released"}
 
 Init == state = "Open" /\ event = "NONE"
@@ -23,6 +23,7 @@ Next ==
   \/ /\ state = "Compact" /\ state' = "Reply" /\ event' = "ReplyReady"
   \/ /\ state = "Compact" /\ state' = "Interject" /\ event' = "InterjectReady"
   \/ /\ state = "Compact" /\ state' = "Preflight" /\ event' = "CompactInstalled"
+  \/ /\ state = "Compact" /\ state' = "Preflight" /\ event' = "CompactUnchanged"
   \/ /\ state = "Accept" /\ state' = "PresentUpdate" /\ event' = "UpdateReady"
   \/ /\ state = "Accept" /\ state' = "Invoke" /\ event' = "CallsReady"
   \/ /\ state = "Accept" /\ state' = "Seal" /\ event' = "SealReady"

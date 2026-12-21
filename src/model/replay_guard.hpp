@@ -96,7 +96,13 @@ inline bool has_opaque(ir::MessageView message) {
         return contains_opaque(value.payload);
     });
 }
-inline bool window_output(ir::Json const& output) {
+inline bool window_output(ir::Json const& output, std::string_view shape = "openai_response") {
+    if (shape == "anthropic_messages")
+        return output.is_array() && output.size() == 1 && output.front().is_object() &&
+               output.front().contains("type") && output.front().at("type") == "compaction" &&
+               has_text(output.front(), "content") && has_text(output.front(), "signature");
+    if (shape != "openai_response")
+        return false;
     if (!output.is_array() || output.empty())
         return false;
     bool encrypted = false;
@@ -124,46 +130,18 @@ inline bool window_output(ir::Json const& output) {
     }
     return encrypted && pending.empty();
 }
-// Only the paid hot carrier requires a text-only source. A standalone
-// compact window is provider replay data and never grants tool execution.
-inline bool ordinary_window_output(ir::Json const& output) {
-    if (!window_output(output))
-        return false;
-    for (auto const& item : output) {
-        auto kind = text(item, "type");
-        if (kind == "compaction" || kind == "reasoning")
-            continue;
-        if (kind != "message")
-            return false;
-        auto role = text(item, "role");
-        if (role != "user" && role != "assistant")
-            return false;
-        auto content = item.find("content");
-        if (content == item.end())
-            return false;
-        if (content->is_string())
-            continue;
-        if (!content->is_array())
-            return false;
-        for (auto const& part : *content) {
-            auto type = text(part, "type");
-            if (type != "input_text" && type != "output_text" && type != "text" &&
-                type != "refusal")
-                return false;
-        }
-    }
-    return true;
-}
 inline bool window_schema(ir::Replay const& replay) {
     auto marker = replay.payload.find("_pal_compaction"), output = replay.payload.find("output");
-    return replay.shape.value == "openai_response" && marker != replay.payload.end() &&
-           marker->is_object() && marker->contains("version") && marker->at("version") == 1 &&
-           has_text(*marker, "origin") && output != replay.payload.end() && window_output(*output);
+    return marker != replay.payload.end() && marker->is_object() && marker->contains("version") &&
+           marker->at("version") == 1 && has_text(*marker, "origin") &&
+           output != replay.payload.end() && window_output(*output, replay.shape.value);
 }
 // The detached successor consists of a fixed preamble followed by an
 // optional ordinary human R. Return the exact continuity insertion point;
 // this is a wire-layout check, not authority over an active turn.
-inline std::optional<std::size_t> ordinary_successor_layout(ir::FrozenInput const& input) {
+inline std::optional<std::size_t>
+ordinary_successor_layout(ir::FrozenInput const& input,
+                          std::optional<HistoryAdmission> admission = {}) {
     if (!input)
         return {};
     std::size_t fixed = 0;
@@ -187,76 +165,67 @@ inline std::optional<std::size_t> ordinary_successor_layout(ir::FrozenInput cons
                     return {};
                 right = true;
             }
-            for (auto const& part : message.parts)
-                if (!std::holds_alternative<ir::Text>(part))
+            // Only the model host has the pinned endpoint policy. Other callers
+            // check the placement of the seed before splicing the same frozen R.
+            for (auto const& part : message.parts) {
+                if (std::holds_alternative<ir::Text>(part))
+                    continue;
+                if (!right || !std::holds_alternative<ir::Image>(part) ||
+                    (admission && !admission->vision))
                     return {};
+            }
         }
     return fixed;
 }
-inline bool ordinary_compact_source(ir::FrozenInput const& prefix) {
+// A detached compact request replays closed tool exchanges as data. The
+// selected endpoint owns modality admission, including vision support.
+// Hot carriers additionally prove the exact marked prefix at submission.
+inline std::string_view compact_source_issue(ir::FrozenInput const& prefix) {
     if (!prefix || !prefix->count)
-        return false;
-    for (auto slice : prefix->slices())
-        for (auto message : slice.messages()) {
-            if (message.role == ir::Role::tool || message.state != ir::State::complete)
-                return false;
-            for (auto const& part : message.parts)
-                if (!std::holds_alternative<ir::Text>(part) &&
-                    !std::holds_alternative<ir::Reasoning>(part))
-                    return false;
-            if (message.replay && !message.read_replay([](ir::Replay const& value) {
-                    if (!value.payload.contains("_pal_compaction"))
-                        return true;
-                    return window_schema(value) && ordinary_window_output(value.payload["output"]);
-                }))
-                return false;
-        }
-    return true;
-}
-// A detached Compact may summarize settled inline result history as data.
-// Local physical references are custody metadata, never content to read.
-// The resident separately verifies their retirement/retained owners.
-// There is no tool surface or invocation grant. The paid carrier retains its
-// narrower admission. Preserve the complete provider window on re-compaction.
-inline bool closed_inline_compact_source(ir::FrozenInput const& prefix) {
-    if (!prefix || !prefix->count)
-        return false;
+        return "compact source is empty";
     std::map<std::string, std::string, std::less<>> pending;
     for (auto slice : prefix->slices())
         for (auto message : slice.messages()) {
             if (message.state != ir::State::complete)
-                return false;
+                return "compact source contains an incomplete message";
             bool tool_message = message.role == ir::Role::tool;
             if (!tool_message && !pending.empty())
-                return false;
-            bool has_call = false, has_result = false;
+                return "compact tool batch is missing results";
+            if (tool_message && message.parts.empty())
+                return "compact tool message has no result";
             for (auto const& part : message.parts) {
                 if (auto* call = std::get_if<ir::ToolCall>(&part)) {
                     if (message.role != ir::Role::assistant || call->call_id.empty() ||
-                        call->name.empty() || !pending.emplace(call->call_id, call->name).second)
-                        return false;
-                    has_call = true;
+                        call->name.empty())
+                        return "invalid compact tool call identity or role";
+                    if (!pending.emplace(call->call_id, call->name).second)
+                        return "duplicate compact tool call";
                 } else if (auto* result = std::get_if<ir::ToolResult>(&part)) {
                     auto found = pending.find(result->call_id);
-                    if (!tool_message || found == pending.end() || found->second != result->name ||
-                        !result->replay_result_ref.empty())
-                        return false;
+                    if (!tool_message || found == pending.end())
+                        return "compact result has no matching tool call";
+                    if (found->second != result->name)
+                        return "compact result tool name mismatch";
+                    if (!result->replay_result_ref.empty())
+                        return "compact tool result needs external replay material";
                     pending.erase(found);
-                    has_result = true;
-                } else if (tool_message || (!std::holds_alternative<ir::Text>(part) &&
-                                            !std::holds_alternative<ir::Reasoning>(part)))
-                    return false;
+                } else if (tool_message)
+                    return "compact tool message contains non-result data";
+                else if (std::holds_alternative<ir::Image>(part)) {
+                    if (message.role != ir::Role::user)
+                        return "compact image requires a user message";
+                } else if (!std::holds_alternative<ir::Text>(part) &&
+                           !std::holds_alternative<ir::Reasoning>(part))
+                    return "compact source contains an unresolved part";
             }
-            if ((tool_message && !has_result) || (!tool_message && !has_call && !pending.empty()))
-                return false;
             if (message.replay && !message.read_replay([](ir::Replay const& value) {
-                    if (!value.payload.contains("_pal_compaction"))
-                        return true;
-                    return window_schema(value);
+                    return !value.payload.contains("_pal_compaction") || window_schema(value);
                 }))
-                return false;
+                return "invalid compact replay window";
         }
-    return pending.empty();
+    if (!pending.empty())
+        return "compact tool batch is missing results";
+    return {};
 }
 // The shape payload is accepted solely as replay evidence. No historical
 // raw call gets execution authority. Compare its ordered semantic inventory.

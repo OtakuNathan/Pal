@@ -45,7 +45,7 @@ inline constexpr std::array<CodeText, 18> dialogue_code_text{{
     {16, "A Pal module is not in the right state for this operation. Try again."},
     {17, "Pal could not read its usage accounting. Check /status before retrying."},
 }};
-inline constexpr std::array<CodeText, 13> table_code_text{{
+inline constexpr std::array<CodeText, 14> table_code_text{{
     {0, "No history problem was reported."},
     {1,
      "The conversation history entry no longer exists. Start a fresh conversation or retry from the current state."},
@@ -65,6 +65,7 @@ inline constexpr std::array<CodeText, 13> table_code_text{{
     {10, "The conversation history uses an unsupported format."},
     {11, "The current conversation history cannot be used for this operation."},
     {12, "Pal could not apply the plan for the conversation history, so nothing was changed."},
+    {13, "The only closed history is already a summary. There is nothing more to compact."},
 }};
 inline constexpr std::array<CodeText, 3> checkpoint_code_text{{
     {0, "No compaction validation problem was reported."},

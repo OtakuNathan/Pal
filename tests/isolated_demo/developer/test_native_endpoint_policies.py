@@ -117,6 +117,23 @@ database.close()
     assert actual["rows"][0]["cold_options"]["compact"] is True
     assert "cache_affinity" not in actual["rows"][2]["cold_options"]
 
+    # On-demand messages compression is explicit and direct-API only.
+    assert actual["rows"][1]["route"]["compact"] == "semantic_checkpoint"
+    with sqlite3.connect(db) as connection:
+        original, url = connection.execute("SELECT capabilities_blob,base_url FROM llm_endpoints WHERE provider='anthropic'").fetchone()
+        updated = dict(json.loads(original), compaction_strategy="anthropic_messages")
+        connection.execute("UPDATE llm_endpoints SET capabilities_blob=? WHERE provider='anthropic'", (json.dumps(updated),))
+    selected = read()
+    assert selected["code"] == 0, selected
+    assert selected["rows"][1]["route"]["compact"] == "anthropic_messages"
+    assert selected["rows"][1]["cold_options"]["compact"] is True
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET base_url='https://api.anthropic.com.invalid/v1' WHERE provider='anthropic'")
+    assert read()["code"] != 0
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET capabilities_blob=?,base_url=? WHERE provider='anthropic'", (original, url))
+    assert read() == actual
+
     # The new boot mode has one exact authority for logical model image
     # identity. It never guesses one for an older row without a declaration.
     absent = read("declared")

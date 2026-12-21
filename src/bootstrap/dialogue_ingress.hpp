@@ -239,6 +239,32 @@ class DialogueIngress final {
         }
         return result;
     }
+    // Select a complete control behind ordinary frames. Leave the other
+    // bytes in their original order, including any incomplete final frame.
+    template <class Select> bool consume_matching(Select select) {
+        if (format_ != InputFormat::frames || phase_.state() == S::Failed ||
+            phase_.state() == S::Closing || phase_.state() == S::Closed)
+            return false;
+        auto offset = consumed_;
+        while (bytes_.size() - offset >= 4) {
+            std::size_t size = 0;
+            for (std::size_t i = 0; i < 4; ++i)
+                size = (size << 8) | static_cast<unsigned char>(bytes_[offset + i]);
+            if (!size || size > frame_limit || size > bytes_.size() - offset - 4)
+                break;
+            auto match = select(bytes_.substr(offset + 4, size));
+            if (!match)
+                break; // Earlier control or invalid frame is a FIFO barrier.
+            if (*match) {
+                bytes_.erase(offset, size + 4);
+                scanned_ = consumed_;
+                resume();
+                return true;
+            }
+            offset += 4 + size;
+        }
+        return false;
+    }
     // Owner-side readiness observation. A physical close of another
     // peer can run libuv and populate this buffer between listener scans.
     // Do not block on the loop after a complete frame/terminal is buffered.

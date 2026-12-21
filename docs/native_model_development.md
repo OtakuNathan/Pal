@@ -241,6 +241,9 @@ python scripts/native/spec/check_model_registry.py \
 
 - `common_strategies` 根据 provider、shape 和可选的 `prompt_cache.protocol` 解析缓存方式。省略模式时默认隐式缓存，旧 profile 和 dialect 仍按各自声明解析。关闭缓存使用 `enabled: false`。显式策略无需登记型号，配置者应确认服务端支持相应协议。
 - 在官方 OpenAI HTTP Responses API key 路线上，可显式选 `openai_responses`。其他路线仍校验协议、地址、传输与认证条件。`auto` 走 `semantic_checkpoint`。迁移时显式保存旧端点的实际选择。
+- 官方 Claude Messages 的 HTTP API key 端点可显式设置 `compaction_strategy="anthropic_messages"`。仅接受 `https://api.anthropic.com` 和其 `/v1` 路径。先核实模型支持 [on-demand compaction](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand)。策略会启用精确计数，显式关闭 `strategy_options.count_input` 会拒绝装配。网关、Gemini 和 DeepSeek 保持语义摘要。
+- 策略声明是否保留冻结工具目录。Messages 在压缩时保留工具定义和系统提示，禁用强制选工具，携带 `compact-2026-09-04`。只接收单个有签名的压缩块，回放时把原块放在首条消息中。用量按 `usage.iterations` 汇总，失败也可能计费。勿用顶层零值推断未提交。
+- 同步部署模型宿主 ABI 173 和模块 ABI 105 的整套镜像。先在私有目录运行 `test_native_endpoint_policies.py`、`test_native_historical_logical_retirement.py` 和 `test_native_active_tools.py -k manual_compact_at_round_fence`。回环专用 assembly 不得安装到线上。
 - 离线准入与在线刷新共用 `compile_endpoint_policies`。Registry 在策略镜像有效期内调用 `resolve`，返回值为 `BindingStrategyPlan`，不携带跨镜像回调。装配器收到计划再校验访问与挂载条件。独立调用装配器的兼容探针没有目录选择，使用内置解析器。
 - 修改配置后使用 `/refresh_llm_endpoint`。若某行策略解析失败，候选目录不会发布。替换镜像要遵守第 8 节的可信部署和代际规则。刷新数据库不能令未注册的动态库自动获得加载权。
 

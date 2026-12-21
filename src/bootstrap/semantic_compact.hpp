@@ -88,10 +88,6 @@ class SemanticCompactProjection {
             source.source.wire->count != source.source.ids.size())
             return h::TableOutcome{h::TableCode::invalid,
                                    "invalid semantic compact source or policy"};
-        if (hot ? !model::replay::ordinary_compact_source(source.source.raw)
-                : !model::replay::closed_inline_compact_source(source.source.raw))
-            return h::TableOutcome{h::TableCode::unsupported,
-                                   "semantic compact requires closed inline history"};
         std::string instruction =
             "Produce a bounded continuity checkpoint for the preceding closed conversation as JSON only. "
             "Do not call tools or continue any task. Frozen L is the only source; preserve the user's relevant intent, "

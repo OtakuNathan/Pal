@@ -2276,32 +2276,55 @@ domain owner is imported before the handoff. A selected executable
 failure is reported rather than retried through another implementation.
 The rest of the command graph has not been admitted by this handoff.
 
-### Whole-L compact with an exact active right tail
+### Compact at a closed round
 
-The native Prompt/History/Memory compact transaction can now take the
-explicit active turn owner's `TurnKey` in addition to the frozen L
-proof. The admitted extent is nonempty whole-record L followed by
-exactly one active R with no open round; idle control and model handoff
-still require their existing closed-history boundaries. Capture,
-archive staging and installation validate the same right token.
-A changed R requires a new successor capture and a new exact staging
-receipt even if L and the candidate body did not change. There is no
-new result or artifact access authority.
+The published cut stays unchanged while the model is working. The
+History owner computes a prospective cut through the last sealed
+assistant or tool response. The active record must match the exact
+turn ID and token, have no draft and contain no open tool batch.
+Unsampled user input stays on the right. Capture, archive staging and
+installation each verify the cut and active token. A changed record
+invalidates the old stage even if the model returned the same summary.
 
-The existing native compact replacement retains the exact right record,
-including its token, revision and message bytes. The new summary and
-optional fixed preamble publish through the existing cut transaction.
-An active-tail installation must join its actual durable checkpoint
-and archive reconciliation before another checkpoint can advance.
-The Memory owner keeps the exact sequence/cut/right archive debt on
-failure; the existing outbox reconciles only the archived L. If the
-process exits after the durable compact but before reconciliation,
-normal authenticated active-record repair closes the preserved R as
-interrupted and joins its checkpoint before archive recovery. The
-manual compact and handoff controls remain idle-only. The default
-common TurnProgram now uses this transaction for automatic semantic
-compaction at a real context-budget boundary, as described below.
+If the right record contributed messages, the replacement keeps the
+logical turn ID with a new revision and token. If all its messages were
+unsampled it retains the original record. The archive covers the source
+span. Execution retires its result references only after proving the
+remaining suffix owns none. Reconciliation tracks the successor token.
+The owner waits for the durable checkpoint and reconciliation before
+resuming. Recovery closes an interrupted active successor before
+reconciling the staged archive.
 
+The human control registry identifies a bare `/compact`. During a turn
+the channel keeps individual return routes until a common result arrives.
+At the next tool boundary the resident checks that request before
+interjections. A final reply or interrupt can instead leave the request
+for idle processing. A healthy manual failure can continue through a
+fresh preflight only when the budget did not require compaction.
+A failed mandatory reduction or uncertain publication cannot take
+that transition.
+
+### Compact source, visibility and replay
+
+The frozen span pins the original records for archive and retirement.
+`history/frozen_compact_input.hpp` accounts for visibility exclusions
+separately. A hidden message stays in the archive. Every other message
+must occur in the source projection. The model host checks the projected
+tool batches before either semantic or opaque submission. A result must
+match a pending call by ID and name. An unresolved external replay
+reference is an error. A snapshot retained by Execution has its own
+custody proof and does not by itself require external replay material.
+
+An image on a user message goes through the selected endpoint's ordinary
+vision and replay checks. Do not strip images to pass admission. For
+resident opaque compaction, a configured standard input ceiling applies
+to the full source even when the caller has no pending input.
+
+An idle manual request against a summary alone returns
+`compact_unchanged` with `installed=false` and `not_submitted`.
+This is derived from the captured history, including after restart.
+It cannot satisfy a mandatory budget reduction. An empty history,
+unavailable source or failed checkpoint must never use this receipt.
 
 ### Budget-driven native semantic Compact
 
@@ -2309,13 +2332,13 @@ The common TurnProgram consumes the actual native preflight budget
 decision. A measured `compact_required` admission creates a typed
 active compact ticket, not a generation or Python compatibility request.
 The existing identity lane supplies fresh authors for the prospective
-compact epoch. The compact request uses the old frozen L and old fixed
+compact epoch. The compact request uses the closed source and old fixed
 preamble; the new preamble is installed only with a validated candidate.
-The active R is retained exactly. After the new checkpoint and archive
+Only the unsampled suffix remains in R. After the new checkpoint and archive
 join, the generated lifecycle returns to preflight for the same turn.
 The kernel's bounded compact limit remains authoritative.
 
-A profile or candidate failure closes the active turn with the actual
+A mandatory profile or candidate failure closes the active turn with the actual
 failure and submission extent; no ordinary request is sent. An interrupt
 while an already-submitted compact round joins prevents the ensuing
 ordinary request, and the retained right record closes as interrupted.
@@ -2324,10 +2347,13 @@ outstanding evidence. Independent diagnostic dialogue recipes do not
 enable this effect automatically.
 
 The selected opaque-window strategy uses the same active lifecycle.
+The binding specifies whether the model needs the frozen tool definitions.
+This authorizes no tool calls. The image owns the request shape, signed
+or encrypted output validation, and usage normalization.
 Its model-owned detached successor consists of prospective fixed
-instructions and the exact ordinary human R. The model program inserts
+instructions and the exact unsampled suffix, which may be empty. The model program inserts
 the new continuity item at their boundary and measures the resulting
-successor before allowing installation. Only frozen L is sent to
+successor before allowing installation. Only the prospective closed span is sent to
 the provider compact operation. The joined successor count and archive
 are prerequisites for resuming; a refused count does not install or
 submit ordinary generation. The successor marker's existing conservative

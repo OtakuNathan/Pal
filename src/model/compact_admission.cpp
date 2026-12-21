@@ -40,6 +40,13 @@ Admission::Admission(TokenCount window, TokenCount maximum, TokenCount standard,
                      bool tail) noexcept
     : window_(window.value), maximum_(maximum.value), standard_(standard.value),
       has_pending_(pending), includes_tail_(tail) {}
+Step Admission::resident_source(TokenCount count, TokenCount target) noexcept {
+    if (machine_.state() != State::Source)
+        return invalid();
+    if (standard_ && count.value > standard_)
+        return reject("Native compact source exceeds the authorized standard input tier");
+    return source(count, target);
+}
 Step Admission::source(TokenCount count, TokenCount target) noexcept {
     if (machine_.state() != State::Source)
         return invalid();

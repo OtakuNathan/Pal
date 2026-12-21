@@ -112,13 +112,14 @@ struct Generate {
 // Only a closed/unpublished round may compact. The resident decides the
 // logical-turn limit; the Memory owner performs the atomic installation.
 struct CompactionInstalled {};
+struct CompactionUnchanged {};
 struct CompactionRefused {
     TextRef explanation;
 };
 struct Compact {
     NeedsCompaction budget;
     bool limit_reached;
-    using Result = std::variant<CompactionInstalled, CompactionRefused>;
+    using Result = std::variant<CompactionInstalled, CompactionRefused, CompactionUnchanged>;
 };
 struct Batch {
     BatchRef handle;

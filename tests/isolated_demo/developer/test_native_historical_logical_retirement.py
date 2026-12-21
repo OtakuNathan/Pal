@@ -100,6 +100,8 @@ ROUTES = {
 def historical_provider(shape, operation):
     seen = []
 
+    signed = {"type": "compaction", "content": "private compacted left", "signature": "synthetic-signature"}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -108,6 +110,17 @@ def historical_provider(shape, operation):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path.endswith(("/input_tokens", "/count_tokens", ":countTokens")):
                 response = {"input_tokens": 35, "total_tokens": 35, "totalTokens": 35}
+            elif "compaction" in body:
+                assert shape == "anthropic_messages" and self.path == "/v1/messages"
+                assert "compact-2026-09-04" in self.headers.get("anthropic-beta", "")
+                assert body["compaction"] == {"type": "summarize"} and not body.get("stream")
+                seen.append(body)
+                response = {"id": "msg_compact", "type": "message", "model": body["model"], "role": "assistant",
+                            "content": [dict(signed)], "stop_reason": "compaction",
+                            "usage": {"input_tokens": 0, "output_tokens": 0, "iterations": [
+                                {"type": "compaction", "input_tokens": 1800, "output_tokens": 80}]}}
+                if operation == "opaque_failed":
+                    response["content"][0].pop("signature")
             elif self.path.endswith("/responses/compact"):
                 assert (operation.startswith("opaque_") or operation == "custody-opaque-compact") and not body.get("tools")
                 seen.append(body)
@@ -116,6 +129,11 @@ def historical_provider(shape, operation):
                                        {"type": "compaction", "id": "cmp_fixture",
                                         "encrypted_content": "SYNTHETIC_WINDOW_" * 10}],
                             "usage": {"input_tokens": 1800, "output_tokens": 80}}
+                if operation == "opaque_jpeg":
+                    response["output"][0]["content"].append({
+                        "type": "input_image", "detail": "auto",
+                        "image_url": "data:image/jpeg;base64,/9j/2Q==",
+                    })
                 if operation == "opaque_failed":
                     response["output"][1].pop("encrypted_content")
                 if operation == "opaque_retains_inline":
@@ -124,6 +142,9 @@ def historical_provider(shape, operation):
                     response["output"].append({"type": "function_call", "call_id": "inert",
                                                "name": "read_checklist", "arguments": "{}"})
             else:
+                if shape == "anthropic_messages" and operation == "opaque_compact" and len(seen) == 3:
+                    assert "compact-2026-09-04" in self.headers.get("anthropic-beta", "")
+                    assert body["messages"][0] == {"role": "assistant", "content": [signed]}
                 assert self.path == "/v1" + ROUTES[shape], self.path
                 assert not body.get("tools"), body
                 seen.append(body)
@@ -175,9 +196,9 @@ def historical_provider(shape, operation):
 
 
 @pytest.mark.parametrize("shape,operation",
-    [(shape, operation) for shape in ROUTES for operation in ("compact", "reset", "failed", "snapshot")] +
-    [("openai_response", "opaque_compact"), ("openai_response", "opaque_failed"),
-     ("openai_response", "opaque_retains_inline")])
+    [(shape, operation) for shape in ROUTES for operation in ("compact", "jpeg", "reset", "failed", "snapshot")] +
+    [("openai_response", "opaque_jpeg"), ("openai_response", "opaque_compact"), ("openai_response", "opaque_failed"),
+     ("openai_response", "opaque_retains_inline"), ("anthropic_messages", "opaque_compact"), ("anthropic_messages", "opaque_failed")])
 def test_historical_inline_result_retirement_on_actual_resident(tmp_path, historical_provider, shape, operation):
     root = tmp_path / "r"
     url, seen = historical_provider
@@ -189,6 +210,9 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
             capabilities["continuation_mode"] = "full"
         connection.execute("UPDATE llm_endpoints SET supports_tools=1,wire_shape=?,capabilities_blob=?",
                            (shape, json.dumps(capabilities)))
+        if operation in ("jpeg", "opaque_jpeg"):
+            connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?,context_window=65536",
+                               (json.dumps(["text", "image"]),))
     build = _build()
     executable = build / "pal-native"
     opaque = operation.startswith("opaque_")
@@ -199,7 +223,7 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
             return {"identity": identity, "path": str(image), "revision": "opaque-historical-fixture"}
         manifest = root / "opaque.json"
         manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
-            "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_opaque_assembly")],
+            "shapes": [artifact(shape)], "assemblies": [artifact("fixture_opaque_assembly")],
             "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
         capabilities["native_model"]["assembly"] = "fixture_opaque_assembly"
         with sqlite3.connect(db) as connection:
@@ -217,6 +241,9 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
     execution["logical_execution"] = oracle["before"]
     turn = checkpoint["modules"]["memory"]["payload"]["l1_turns"][0]
     original = turn["messages"]
+    if operation in ("jpeg", "opaque_jpeg"):
+        user = next(message for message in original if message["role"] == "user")
+        user["parts"].append({"kind": "image", "source": "data:image/jpeg;base64,/9j/2Q==", "media_type": "image/jpeg"})
     turn["messages"] = [*original[:-1], *oracle["raw"], original[-1]]
     turn["metadata"]["compact_retained_result_refs"] = ["older-retained-result"]
     assert journal.save(checkpoint) and journal.sequence == 2
@@ -237,6 +264,8 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
     field = "messages" if shape in ("openai_completion", "anthropic_messages") else "input"
 
     def assert_historical_wire(body):
+        if operation in ("jpeg", "opaque_jpeg"):
+            assert "/9j/2Q==" in json.dumps(body[field])
         rows, expected = body[field], oracle["wire"]
         assert expected and sum(rows[i:i + len(expected)] == expected for i in range(len(rows))) == 1, (expected, rows)
 
@@ -263,7 +292,7 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
         assert len(seen) == 3 and not list((root / "data/conversation-history").glob("*.jsonl"))
         return
     assert replies[0][-1]["type"] == "done", replies
-    if operation in ("compact", "opaque_compact"):
+    if operation in ("compact", "jpeg", "opaque_compact", "opaque_jpeg"):
         assert len(seen) == 3
         assert_historical_wire(seen[-1])
         assert actual["logical_execution"] == expected_after
@@ -275,10 +304,24 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
     ready, replies = asyncio.run(_resident(root, executable, ["private after logical retirement"], extra=extra))
     assert replies[0][-1]["type"] == "llm_done", replies
     assert "closed-result" not in json.dumps(seen[-1])
-    if operation == "opaque_compact":
+    if shape=="openai_response" and operation in ("opaque_compact", "opaque_jpeg"):
         assert any(row.get("type") == "compaction" and row.get("id") == "cmp_fixture" for row in seen[-1][field])
+    if operation == "opaque_jpeg":
+        assert json.dumps(seen[-1][field]).count("/9j/2Q==") == 1
     assert "private after logical retirement" in json.dumps(seen[-1])
     assert not seen[-1].get("tools")
+    if operation == "opaque_jpeg":
+        # The next compact consumes a prior opaque window, not a fresh
+        # top-level image. Its opaque bytes must survive both restarts.
+        count = len(seen)
+        _, replies = asyncio.run(_resident(root, executable, ["/compact"], extra=extra))
+        assert replies[0][-1]["type"] == "done", replies
+        assert len(seen) == count + 1
+        source = seen[-1][field]
+        assert json.dumps(source).count("/9j/2Q==") == 1
+        assert [item.get("encrypted_content") for item in source if item.get("type") == "compaction"] == [
+            "SYNTHETIC_WINDOW_" * 10
+        ]
 
 
 @pytest.mark.parametrize("shape,operation",
@@ -315,7 +358,7 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
                     "revision": "opaque-historical-snapshot-fixture"}
         manifest = root / "opaque.json"
         manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
-            "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_opaque_assembly")],
+            "shapes": [artifact(shape)], "assemblies": [artifact("fixture_opaque_assembly")],
             "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
         capabilities["native_model"]["assembly"] = "fixture_opaque_assembly"
         with sqlite3.connect(db) as connection:
@@ -624,3 +667,56 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
         assert path.read_bytes() == content
     if unbound:
         assert unbound_path.read_bytes() == b"unbound managed record"
+
+
+@pytest.mark.parametrize("shape,operation", [("anthropic_messages", "jpeg")])
+def test_compact_multimodal_long_history(tmp_path, historical_provider, shape, operation):
+    """Replay the failing history shape with synthetic data and no real model traffic."""
+    root = tmp_path / "r"
+    url, seen = historical_provider
+    db = _seed(root, url)
+    with sqlite3.connect(db) as connection:
+        connection.execute("UPDATE llm_endpoints SET supports_vision=1,supports_tools=1,wire_shape=?,"
+                           "input_modalities_blob=?,context_window=262144", (shape, json.dumps(["text", "image"])))
+    executable = _build() / "pal-native"
+    _run(executable, root, "private seed\n/quit\n")
+    _, replies = asyncio.run(_resident(root, executable, ["/compact", *(f"turn {i}" for i in range(40))]))
+    assert replies[0][-1]["type"] == "done"
+    assert all(reply[-1]["type"] == "llm_done" for reply in replies[1:])
+    journal = open_resident_journal(root)
+    checkpoint = journal.read()
+    turns = checkpoint["modules"]["memory"]["payload"]["l1_turns"]
+    assert len(turns) == 41 and turns[0]["turn_id"] == "compact-summary"
+    execution = checkpoint["modules"]["execution"]["payload"]
+    exchange = _legacy_fixture(tmp_path, execution["logical_execution"], shape)["raw"]
+    for i, turn in enumerate(turns[1:]):
+        messages = turn["messages"]
+        if i == 7:
+            user = next(m for m in messages if m["role"] == "user")
+            user["parts"].append({"kind": "image", "source": "data:image/jpeg;base64,/9j/2Q==", "media_type": "image/jpeg"})
+        for j in range(10 + i % 2):
+            key = f"pair-{i}-{j}"
+            pair = json.loads(json.dumps(exchange).replace("closed-result", key))
+            for message in pair:
+                message["message_id"] += "-" + key
+            messages[-1:-1] = pair
+    assert journal.save(checkpoint)
+    journal.close()
+    seen.clear()
+    _, replies = asyncio.run(_resident(root, executable, ["/compact", "/compact"]))
+    assert replies[0][-1]["type"] == "done", replies[0]
+    assert replies[1][-1]["type"] == "done", replies[1]
+    assert "already compacted" in json.dumps(replies[1])
+    saved = open_resident_journal(root, read_only=True).read()
+    _, replies = asyncio.run(_resident(root, executable, ["/compact"]))
+    assert replies[0][-1]["type"] == "done", replies[0]
+    assert open_resident_journal(root, read_only=True).read()["sequence"] == saved["sequence"]
+    _, replies = asyncio.run(_resident(root, executable, ["continue after compact"]))
+    assert replies[0][-1]["type"] == "llm_done"
+    compact, successor = seen
+    bodies = [block for m in compact["messages"] for block in m["content"] if isinstance(block, dict)]
+    assert sum(b["type"] == "tool_use" for b in bodies) == 420
+    assert sum(b["type"] == "tool_result" for b in bodies) == 420
+    assert sum(b["type"] == "image" for b in bodies) == 1
+    assert "Private left summary." in json.dumps(successor)
+    assert "pair-39-10" not in json.dumps(successor)

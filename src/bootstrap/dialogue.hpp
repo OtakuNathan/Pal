@@ -414,7 +414,8 @@ class DialogueOwner final {
     [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);
     [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
     [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);
-    [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false);
+    [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false,
+                                         bool manual_compact = false);
     [[nodiscard]] DialogueStep submit(DialogueTicket);
     [[nodiscard]] DialogueStep accept(DialogueTicket, bool finalization = false,
                                       std::string fallback_reply = {});

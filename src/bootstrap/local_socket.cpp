@@ -225,7 +225,15 @@ class SocketReplyOutbox {
     }
     LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes,
                                  LocalDeliveryKind kind = LocalDeliveryKind::terminal) {
-        if (!available())
+        if (!terminals_.empty())
+            return {LocalDeliveryCode::busy, route, 0, kind};
+        return start_write(route, std::move(bytes), kind);
+    }
+
+  private:
+    LocalDeliveryAdmission start_write(HumanReplyRoute route, WireBatch bytes,
+                                       LocalDeliveryKind kind) {
+        if (phase_.state() != S::Idle || receipt_)
             return {LocalDeliveryCode::busy, route, 0, kind};
         if (!route.scope || !route.request || bytes.empty())
             return {LocalDeliveryCode::invalid_frame, route, 0, kind};
@@ -252,12 +260,21 @@ class SocketReplyOutbox {
         }
         return {LocalDeliveryCode::ok, route, size, kind};
     }
+
+  public:
     LocalDeliveryAdmission append_terminal(HumanReplyRoute route, WireBatch bytes) {
         // The current preview is part of the same physical byte sequence.
         // It may be sealed with one terminal batch, never a new request.
         if (phase_.state() != S::Writing || kind_ != LocalDeliveryKind::preview ||
             route_ != route || !terminals_.empty()) {
-            if (!pending() || terminals_.size() >= 3 ||
+            // Reserve bounded room for compact receipts without multiplying the
+            // number of full-size terminal batches held for a slow reader.
+            if (!pending() || terminals_.size() >= 35 ||
+                (bytes.size() > max_preview && std::ranges::count_if(terminals_,
+                                                                     [](auto const& t) {
+                                                                         return t.bytes.size() >
+                                                                                max_preview;
+                                                                     }) >= 3) ||
                 (route_ == route && kind_ == LocalDeliveryKind::terminal) ||
                 std::ranges::any_of(terminals_,
                                     [route](auto const& queued) { return queued.route == route; }))
@@ -297,7 +314,8 @@ class SocketReplyOutbox {
                                                       receipt.cleanup});
             } else {
                 auto size = queued.bytes.size();
-                auto admitted = begin(queued.route, std::move(queued.bytes));
+                auto admitted =
+                    start_write(queued.route, std::move(queued.bytes), LocalDeliveryKind::terminal);
                 if (!admitted.accepted())
                     receipt_.emplace(LocalDeliveryReceipt{admitted.code, queued.route, 0, size});
             }
@@ -668,6 +686,10 @@ class LocalFramedSocket {
     bool control_cards_ = false;
     std::optional<HumanReplyRoute> immediate_route_;
     std::string immediate_id_;
+    // A compact request may outlive the main request on the same peer.
+    // Preserve each independent return address without occupying the
+    // interrupt/status slot while waiting for a round boundary.
+    std::map<std::pair<std::uint64_t, std::uint64_t>, std::string> compact_routes_;
     std::optional<HumanReplyRoute> side_route_;
     std::string side_id_;
     template <E event> void move() noexcept {
@@ -944,7 +966,8 @@ class LocalFramedSocket {
         return outstanding_ && control_cards_;
     }
     bool remember_session(HumanReplyRoute route, std::string session) noexcept {
-        if (outstanding_ != route && immediate_route_ != route && side_route_ != route)
+        if (outstanding_ != route && immediate_route_ != route && side_route_ != route &&
+            !compact_routes_.contains({route.scope, route.request}))
             return false;
         for (auto& peer : peers_) {
             if (!peer || peer->scope != route.scope)
@@ -1020,8 +1043,12 @@ class LocalFramedSocket {
         auto* id = outstanding_ && route == *outstanding_ ? &external_id_
                    : side_route_ && route == *side_route_ ? &side_id_
                                                           : nullptr;
-        if (!id)
-            return {LocalDeliveryCode::wrong_route, route, 0, kind};
+        if (!id) {
+            auto pending = compact_routes_.find({route.scope, route.request});
+            if (pending == compact_routes_.end())
+                return {LocalDeliveryCode::wrong_route, route, 0, kind};
+            id = &pending->second;
+        }
         for (auto& peer : peers_) {
             if (!peer || peer->scope != route.scope)
                 continue;
@@ -1061,11 +1088,45 @@ class LocalFramedSocket {
             const bool side_peer = side_route_ && peer->scope == side_route_->scope;
             // This is an eligibility hint only for the fixed immediate command
             // classes. Re-resolve the actual committed route before admission.
-            if (peer->deferred && (!peer->deferred_control || !eligible(*peer->deferred_control)))
-                continue;
+            auto classify = [&](Parsed const& value) -> std::optional<HumanImmediateControl> {
+                auto* request = std::get_if<Request>(&value);
+                if (!request || request->interaction ||
+                    (main_peer && request->id == external_id_) ||
+                    (side_peer && request->id == side_id_))
+                    return {};
+                for (auto const& [key, id] : compact_routes_)
+                    if (key.first == peer->scope && id == request->id)
+                        return {};
+                return resolver ? resolver(request->text)
+                                : human_immediate_candidate(request->text);
+            };
             for (unsigned budget = 0; budget < 16; ++budget) {
-                auto next = std::exchange(peer->deferred, {});
-                peer->deferred_control.reset();
+                std::optional<Parsed> next;
+                std::optional<HumanImmediateControl> command;
+                if (peer->deferred &&
+                    (!peer->deferred_control || !eligible(*peer->deferred_control))) {
+                    auto* first = std::get_if<Request>(&*peer->deferred);
+                    if (!first || first->interaction ||
+                        control::slash_candidate(first->text, false) ||
+                        !peer->ingress.consume_matching(
+                            [&](std::string bytes) -> std::optional<bool> {
+                                auto candidate = parse(std::move(bytes));
+                                auto* queued = std::get_if<Request>(&candidate);
+                                if (!queued || queued->interaction || queued->id == first->id)
+                                    return {};
+                                if (!control::slash_candidate(queued->text, false))
+                                    return false;
+                                command = classify(candidate);
+                                if (!command || !eligible(*command))
+                                    return {};
+                                next.emplace(std::move(candidate));
+                                return true;
+                            }))
+                        break;
+                } else {
+                    next = std::exchange(peer->deferred, {});
+                    peer->deferred_control.reset();
+                }
                 if (!next) {
                     auto frame = peer->ingress.take_frame();
                     if (std::holds_alternative<InputPending>(frame))
@@ -1085,22 +1146,21 @@ class LocalFramedSocket {
                 if (std::holds_alternative<SessionReady>(parsed))
                     continue;
                 auto* request = std::get_if<Request>(&parsed);
-                auto command = request ? (resolver ? resolver(request->text)
-                                                   : human_immediate_candidate(request->text))
-                                       : std::nullopt;
-                if (!request || !command || !eligible(*command) ||
-                    (main_peer && request->id == external_id_) ||
-                    (side_peer && request->id == side_id_)) {
+                if (!command)
+                    command = classify(parsed);
+                if (!request || !command || !eligible(*command)) {
                     peer->deferred.emplace(std::move(parsed));
                     peer->deferred_control = command;
-                    break;
+                    continue;
                 }
                 if (++request_ == 0) {
                     fail();
                     return {};
                 }
                 HumanReplyRoute route{peer->scope, request_};
-                if (*command == HumanImmediateControl::side_question) {
+                if (*command == HumanImmediateControl::compact) {
+                    compact_routes_.emplace(std::pair{route.scope, route.request}, request->id);
+                } else if (*command == HumanImmediateControl::side_question) {
                     side_route_ = route;
                     side_id_ = request->id;
                 } else {
@@ -1230,7 +1290,10 @@ class LocalFramedSocket {
     }
     LocalDeliveryAdmission deliver_immediate(HumanReplyRoute route, std::string id,
                                              std::vector<Json> frames) {
-        if (immediate_route_ && route == *immediate_route_ && id == immediate_id_) {
+        auto pending = compact_routes_.find({route.scope, route.request});
+        if (pending != compact_routes_.end() && pending->second == id) {
+            compact_routes_.erase(pending);
+        } else if (immediate_route_ && route == *immediate_route_ && id == immediate_id_) {
             immediate_route_.reset();
             immediate_id_.clear();
         } else if (side_route_ && route == *side_route_ && id == side_id_) {
@@ -1265,7 +1328,7 @@ class LocalFramedSocket {
         });
     }
     [[nodiscard]] bool reserved() const noexcept {
-        return outstanding_ || immediate_route_ || side_route_;
+        return outstanding_ || immediate_route_ || side_route_ || !compact_routes_.empty();
     }
     SocketInput take() {
         reap();
@@ -1438,7 +1501,7 @@ class LocalFramedSocket {
         reap();
         if (!close_ready())
             return {};
-        close_ok_ = !outstanding_ && !immediate_route_ && !side_route_ && cleanup_ok_;
+        close_ok_ = !reserved() && cleanup_ok_;
         if (fd_ >= 0) {
             if (::close(fd_))
                 close_ok_ = false;

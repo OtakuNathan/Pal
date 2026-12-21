@@ -17,8 +17,9 @@ static_assert(contiguous_codes(dialogue_code_text) && nonempty_text(dialogue_cod
                   dialogue_code_text.back().code == static_cast<int>(DialogueCode::usage),
               "every DialogueCode needs one human sentence");
 static_assert(contiguous_codes(table_code_text) && nonempty_text(table_code_text) &&
-                  table_code_text.size() == 13 &&
-                  table_code_text.back().code == static_cast<int>(history::TableCode::plan),
+                  table_code_text.size() == 14 &&
+                  table_code_text.back().code ==
+                      static_cast<int>(history::TableCode::already_compacted),
               "every history TableCode needs one human sentence");
 static_assert(contiguous_codes(checkpoint_code_text) && nonempty_text(checkpoint_code_text) &&
                   checkpoint_code_text.size() == 3 &&
@@ -88,7 +89,7 @@ Json fault_json(std::optional<DialogueFault> const& fault) {
         if (history->diagnostic == "compact requires nonempty closed left")
             result["diagnostic"] =
                 "No closed history is available to compact. Check context capacity, tool definitions and current input.";
-        if (history->diagnostic == "left is already the compact summary")
+        if (history->code == history::TableCode::already_compacted)
             result["history_reason"] = "summary_only";
         else if (history->diagnostic == "compact requires nonempty closed left")
             result["history_reason"] = "no_closed_history";
@@ -533,6 +534,8 @@ channel::HumanFrame control_text(Json event) {
         }
     } else if (name == "compacted") {
         human = "Context compacted.";
+    } else if (name == "compact_unchanged") {
+        human = "Context is already compacted. No new model request was sent.";
     } else if (name == "reset") {
         human =
             event.value("personal_cleared", false)
@@ -1489,6 +1492,14 @@ DisplayResult present(EventSink const& output, HumanReply value) {
                 output(DisplayKind::failure, std::move(failure));
                 return DisplayResult::failed;
             } else if constexpr (std::is_same_v<T, HumanCompactRefused>) {
+                auto* outcome = std::get_if<history::TableOutcome>(&item.fault.evidence);
+                if (item.fault.code == DialogueCode::history && outcome &&
+                    outcome->code == history::TableCode::already_compacted)
+                    return rendered(
+                        output(DisplayKind::control,
+                               {{"event", "compact_unchanged"},
+                                {"installed", false},
+                                {"extent", static_cast<int>(m::Extent::not_submitted)}}));
                 return rendered(output(DisplayKind::failure, {{"event", "compact_refused"},
                                                               {"fault", fault_json(item.fault)}}));
             } else if constexpr (std::is_same_v<T, HumanResetOffered>) {
@@ -1639,9 +1650,9 @@ void diagnostic_log(Json const& event) {
     std::fflush(stderr);
 }
 bool diagnostic_state_event(std::string const& name) {
-    return name == "compacted" || name == "reset" || name == "reset_cancelled" ||
-           name == "selected" || name == "effort" || name == "model_refreshed" ||
-           name == "log_state";
+    return name == "compacted" || name == "compact_unchanged" || name == "reset" ||
+           name == "reset_cancelled" || name == "selected" || name == "effort" ||
+           name == "model_refreshed" || name == "log_state";
 }
 std::string append_sentence(std::string text, std::string_view sentence) {
     if (sentence.empty())

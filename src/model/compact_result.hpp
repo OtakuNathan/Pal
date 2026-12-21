@@ -11,7 +11,7 @@ namespace pal::native_v1::model::compact {
     if (auto error = replay::attach_compact_payload(payload, *result.output.value, {},
                                                     result.marker, result.endpoint, result.model))
         return *error;
-    return ir::Replay{{"openai_response"},
+    return ir::Replay{{result.marker.value->shape},
                       std::move(result.endpoint),
                       std::move(result.model),
                       std::move(payload),

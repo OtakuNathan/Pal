@@ -15,7 +15,8 @@ enum class TableCode : int {
     limit = 9,
     schema = 10,
     unsupported = 11,
-    plan = 12
+    plan = 12,
+    already_compacted = 13
 };
 struct TableOutcome {
     TableCode code = TableCode::ok;

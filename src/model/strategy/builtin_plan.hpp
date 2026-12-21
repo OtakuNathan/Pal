@@ -199,8 +199,17 @@ inline std::optional<BindingRoutePolicy> route_policy(BindingPolicyQuery query) 
         return {};
     if (strategy == "auto")
         strategy = "semantic_checkpoint";
-    if (strategy != "semantic_checkpoint" && !(strategy == "openai_responses" && native_compact))
+    bool claude = key && query.shape == "anthropic_messages" && query.transport == "http" &&
+                  model_in(url, {"https://api.anthropic.com", "https://api.anthropic.com/v1"});
+    if (strategy != "semantic_checkpoint" && !(strategy == "openai_responses" && native_compact) &&
+        !(strategy == "anthropic_messages" && claude))
         return {};
+    if (strategy == "anthropic_messages") {
+        if (options.contains("count_input") && !truth_field(options, "count_input"))
+            return {};
+        result.counter = query.shape;
+        result.compact_with_tools = true;
+    }
     result.compact = std::move(strategy);
     result.max_input = options.value("max_input", std::uint64_t{0});
     if (!truth_field(query.capabilities, "allow_long_context_pricing"))
