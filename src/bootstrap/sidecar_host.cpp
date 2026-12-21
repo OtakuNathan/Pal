@@ -365,7 +365,7 @@ class Directory final {
     ready_.release();
     close();
   }
-  void present(Call key, std::string operation, std::string prompt, double deadline, Decide done) const noexcept {
+  void present(Call key, std::string operation, std::string prompt, std::optional<double> deadline, Decide done) const noexcept {
     auto turn = turns_.find(key.first);
     if(!live(key)) return done(Consent::cancelled);
     if(turn == turns_.end() || !turn->second.display || prompt.size() > 65536 || prompt.find('\0') != prompt.npos) return done(Consent::unavailable);
@@ -377,10 +377,15 @@ class Directory final {
     auto permit = std::make_unique<execution::Approval>(operation);
     auto issued = permit->issue(prompt, deadline);
     if(issued != execution::Approval::Issue::ready) return done(issued == execution::Approval::Issue::expired ? Consent::expired : Consent::unavailable);
-    auto card = Json{{"op", "present"}, {"ticket", display.ticket},        {"identity", permit->identity()},
-                     {"text", prompt},  {"expires", permit->expires_at()}, {"route", std::move(target)}}
+    auto card = Json{{"op", "present"},
+                     {"ticket", display.ticket},
+                     {"identity", permit->identity()},
+                     {"text", prompt},
+                     {"expires", deadline ? Json(permit->expires_at()) : Json(nullptr)},
+                     {"route", std::move(target)}}
                     .dump();
-    auto timeout = static_cast<Id>(permit->remaining() * 1000) + 3000;
+    transport::Deadline timeout;
+    if(deadline) timeout = static_cast<Id>(permit->remaining() * 1000) + 3000;
     auto serial = owner->second->request<sidecar::Decision>(std::move(card), timeout,
                                                             [self = access_, display, key, permit = std::move(permit), operation = std::move(operation),
                                                              prompt = std::move(prompt), done = std::move(done)](transport::Response response) mutable {
@@ -485,8 +490,10 @@ class Directory final {
             auto resume = [self, key, id = std::move(id), endpoint, done = std::move(done), serial = receipt->serial](Consent answer) mutable {
               self->resume(key, std::move(id), endpoint, std::move(done), serial, answer);
             };
-            if(!request.is_array() || request.size() != 2 || !request[0].is_string() || !request[1].is_number()) return resume(Consent::unavailable);
-            return self->present(key, std::move(binding), request[0].get<std::string>(), request[1].get<double>(), std::move(resume));
+            if(!request.is_array() || request.size() != 2 || !request[0].is_string() || (!request[1].is_number() && !request[1].is_null()))
+              return resume(Consent::unavailable);
+            return self->present(key, std::move(binding), request[0].get<std::string>(),
+                                 request[1].is_null() ? std::nullopt : std::optional{request[1].get<double>()}, std::move(resume));
           }
           self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done), std::move(result));
         });
@@ -504,7 +511,7 @@ class Directory final {
     if(choice != Action::prompt) return dispatch(key, std::move(id), endpoint, body.dump(), choice == Action::delegate, std::move(done));
     auto prompt = "Allow " + body["alias"].get<std::string>() + " once?\n" + body["arguments"].dump(-1, ' ', true);
     auto binding = std::to_string(endpoint->attachment()) + ":" + body.dump();
-    present(key, std::move(binding), std::move(prompt), decision_timeout(),
+    present(key, std::move(binding), std::move(prompt), std::nullopt,
             [self = access_, key, id = std::move(id), endpoint, body = std::move(body), done = std::move(done)](Consent answer) mutable {
               if(answer != Consent::approved) return self->deny(key, std::move(id), std::move(done), answer);
               self->dispatch(key, std::move(id), endpoint, body.dump(), false, std::move(done));

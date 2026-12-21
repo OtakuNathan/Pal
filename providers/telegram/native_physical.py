@@ -574,6 +574,7 @@ class TelegramPhysical(NativeEndpointAdapter):
 
     async def stop(self) -> None:
         self._close_approvals()
+        await self._telegram.approval_cards.drain()
         await super().stop()
         self._partial.clear()
         self._telegram.memory_cards.clear()

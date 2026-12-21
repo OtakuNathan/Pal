@@ -147,8 +147,8 @@ class Channel(Plugin):
         if owner is None or stream is None or owner.loop.is_closed():
             return None
         card = Card(row["identity"], route[3], route[2], row["text"], row["expires"])
-        remaining = card.expires_at - time.time()
-        if remaining <= 0:
+        remaining = None if card.expires_at is None else card.expires_at - time.time()
+        if remaining is not None and remaining <= 0:
             decision = Decision.EXPIRED
         else:
             answer = asyncio.run_coroutine_threadsafe(owner.present(card), owner.loop)

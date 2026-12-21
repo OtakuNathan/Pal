@@ -1,4 +1,5 @@
 #include "resident_bootstrap.hpp"
+#include "resident_debug_dump.hpp"
 #include "native_tool_execution.hpp"
 #include "core_observation.hpp"
 #include "channel_observation.hpp"
@@ -453,8 +454,55 @@ class CommonTextService final : public LoopService {
   std::optional<LocalResidentChannelReport> effect_close_deferred_;
 
   std::function<void()> stop_;
-  std::array<uv_signal_t, 2> signals_{};
-  std::array<bool, 2> signal_initialized_{};
+  debug_dump::Writer dump_;
+  void dump_scene(uv_loop_t* loop) {
+    if(dump_.busy()) return debug_dump::report({"busy", UV_EBUSY});
+    auto status = effects_.status();
+    if(auto* error = std::get_if<DialogueFault>(&status)) return debug_dump::report({"status", static_cast<int>(error->code)});
+    auto value = std::get<DialogueStatus>(std::move(status));
+    auto checkpoint = std::move(value.history);
+    auto scene = status_json(std::move(value));
+    if(checkpoint) {
+      scene["checkpoint"] = {{"code", static_cast<int>(checkpoint->code)},
+                             {"archive_debt", checkpoint->archive_debt},
+                             {"sequence", checkpoint->sequence ? ir::Json(*checkpoint->sequence) : ir::Json(nullptr)}};
+    }
+    scene["captured_at"] = std::time(nullptr);
+    scene["pid"] = ::getpid();
+    if(resident_view_) {
+      auto v = resident_view_();
+      scene["resident"] = {{"serving", v.serving},
+                           {"quiescing", v.quiescing},
+                           {"phase", std::holds_alternative<Idle>(v.phase)      ? "idle"
+                                     : std::holds_alternative<Running>(v.phase) ? "running"
+                                                                                : "finalizing"},
+                           {"pending_users", v.pending_users},
+                           {"pending_owner_events", v.pending_owner_events},
+                           {"owner_work_active", v.owner_work_active},
+                           {"source_scan_pending", v.source_scan_pending},
+                           {"compaction_active", v.compaction_active},
+                           {"barriers", v.barriers}};
+    }
+    auto handles = ir::Json::object();
+    uv_walk(
+        loop,
+        [](uv_handle_t* h, void* arg) {
+          auto* kind = uv_handle_type_name(h->type);
+          auto& count = (*static_cast<ir::Json*>(arg))[kind ? kind : "unknown"];
+          count = count.is_null() ? 1 : count.get<std::size_t>() + 1;
+        },
+        &handles);
+    scene["handles"] = std::move(handles);
+    ir::Json summary{
+        {"event", "resident_debug_scene"}, {"activity", scene.at("activity")}, {"active_turns", scene.at("active_turns")}, {"handles", scene.at("handles")}};
+    if(scene.contains("checkpoint")) summary["checkpoint"] = scene.at("checkpoint");
+    std::fprintf(stderr, "pal-diag %s\n", summary.dump().c_str());
+    auto history = effects_.diagnostic_history();
+    if(!history.outcome) return debug_dump::report({"history", static_cast<int>(history.outcome.code)});
+    dump_.submit(loop, {root_, std::move(scene), std::move(history.pin)});
+  }
+  std::array<uv_signal_t, 3> signals_{};
+  std::array<bool, 3> signal_initialized_{};
   DialogueClose dialogue_{true, {}};
 
   static channel::HumanFrames terminal_frames(DialogueTurn value, std::string prefix) {
@@ -1538,11 +1586,14 @@ public:
       signals_[i].data = this;
       if(uv_signal_start(
              &signals_[i],
-             [](uv_signal_t* h, int) {
+             [](uv_signal_t* h, int kind) {
                auto* service = static_cast<CommonTextService*>(h->data);
+               if(kind == SIGUSR1) return service->dump_scene(h->loop);
                if(service->stop_) service->stop_();
              },
-             i ? SIGTERM : SIGINT))
+             i == 2 ? SIGUSR1
+             : i    ? SIGTERM
+                    : SIGINT))
         return false;
     }
     ColdDialogueJoiner cold;

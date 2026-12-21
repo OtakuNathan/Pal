@@ -3166,6 +3166,18 @@ public:
     }
     return {};
   }
+  // Forensic read only. Include open drafts, never publish or validate as a compact cut.
+  [[nodiscard]] TableFrozenSpan diagnostic_history() const {
+    if(!on_owner()) return {{TableCode::wrong_owner, "foreign diagnostic owner"}};
+    FrozenSpanProof proof{0, {current_.records.size(), 0}, {}};
+    proof.turns.reserve(current_.records.size());
+    for(auto const& record : current_.records) {
+      FrozenTurnSpan turn{record.turn.id, pin_span(record, 0, visible_extent(record)), {}};
+      turn.header.emplace(record.turn.state, record.draft ? record.draft->revision : record.turn.revision, record.turn.metadata, 0, record.turn.conversation);
+      proof.turns.push_back(std::move(turn));
+    }
+    return {{}, {std::make_shared<FrozenSpanProof const>(std::move(proof)), owner_, "diagnostic"}};
+  }
   [[nodiscard]] TableDiagnosticRight capture_diagnostic_right(SubmissionPosition cut) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign diagnostic R owner"}};
     if(cut.whole > current_.records.size() || (cut.intra && cut.whole == current_.records.size()))

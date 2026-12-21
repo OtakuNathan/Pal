@@ -3,6 +3,9 @@ BEGIN_CLASS(pal_live, ExecutionApproval)
     BEGIN_MEMBER_CALLABLE_GROUP(issue)
         DECL_MEMBER_FUNCTION(unsigned, std::string, double)
     END_MEMBER_CALLABLE_GROUP
+    BEGIN_MEMBER_CALLABLE_GROUP(issue_open)
+        DECL_MEMBER_FUNCTION(unsigned, std::string)
+    END_MEMBER_CALLABLE_GROUP
     BEGIN_MEMBER_CALLABLE_GROUP(close)
         DECL_MEMBER_FUNCTION(unsigned)
     END_MEMBER_CALLABLE_GROUP

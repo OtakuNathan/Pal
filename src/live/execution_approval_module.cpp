@@ -6,6 +6,7 @@ class ExecutionApproval {
 public:
   explicit ExecutionApproval(std::string operation) noexcept : permit_(std::move(operation)) {}
   unsigned issue(std::string prompt, double deadline) noexcept { return static_cast<unsigned>(permit_.issue(std::move(prompt), deadline)); }
+  unsigned issue_open(std::string prompt) noexcept { return static_cast<unsigned>(permit_.issue(std::move(prompt), std::nullopt)); }
   unsigned close() noexcept { return permit_.close(); }
   unsigned retired() noexcept { return permit_.retired(); }
   std::string identity() noexcept { return permit_.identity(); }
@@ -36,5 +37,5 @@ PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_execution_approval", null
 }
 PyMODINIT_FUNC PyInit__pal_execution_approval() {
   return portal::image::create<portal::exports::ExecutionApproval>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_APPROVAL_VERSION", 3) == 0; });
+      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_APPROVAL_VERSION", 4) == 0; });
 }

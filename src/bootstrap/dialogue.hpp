@@ -384,6 +384,7 @@ public:
   ~DialogueOwner();
   DialogueOwner(DialogueOwner const&) = delete;
   DialogueOwner& operator=(DialogueOwner const&) = delete;
+  [[nodiscard]] history::TableFrozenSpan diagnostic_history() const;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   [[nodiscard]] std::variant<ModelObservation, DialogueFault> inspect_model(std::uint64_t generation) const;
   [[nodiscard]] DialogueStep start();
@@ -399,7 +400,7 @@ public:
   [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
   [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);
-  [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false, bool manual_compact = false);
+  [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false, bool manual_compact = false, std::uint64_t pending_input_tokens = 0);
   [[nodiscard]] DialogueStep submit(DialogueTicket);
   [[nodiscard]] DialogueStep accept(DialogueTicket, bool finalization = false, std::string fallback_reply = {});
   // ``contexts`` is what the tool declared for the user's side of the conversation. It is published once,

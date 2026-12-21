@@ -24,6 +24,11 @@ def configure(root, connection, variant):
         async def show(card):
             assert self.binding.endpoint == "first"
             assert "private-target" in card.reply_target and card.scope
+            if (self.root / "dated").exists():
+                import time
+                assert card.expires_at > time.time() + 300
+            else:
+                assert card.expires_at is None
             self.trace("card")
             return Decision((self.root / "answer").read_text())
 
@@ -35,6 +40,8 @@ def configure(root, connection, variant):
         '''        if hasattr(self, "detach"):
             self.detach()
         self.trace("stop")'''))
+    if variant == "on_request-dated-approved":
+        (root / "dated").touch()
     if variant != "unavailable":
         (root / "answer").write_text("denied" if variant == "denied" else "approved")
     install(root, {"residency": "on_demand"})
@@ -57,7 +64,9 @@ app = Example("fixture")
           input_schema={"type":"object", "properties":{"value":{"type":"string"}}, "required":["value"]})
 async def run(args):
     if "MODE" == "on_request":
-        expiry = time.time() + (-10 if args["value"] == "expired" else 10)
+        expiry = time.time() - 10 if args["value"] == "expired" else None
+        if args["value"] == "on_request-dated-approved":
+            expiry = time.time() + 600
         result = await request_approval(Prompt("Approve a harmless marker?", expiry))
         if result != Decision.APPROVED:
             return Result("Test refused " + result.value, "not_started", ok=False, retry="do_not_retry")
@@ -74,7 +83,7 @@ app.run()
     (plugin / "sidecar.json").write_bytes(data)
 
 
-@pytest.mark.parametrize("case", ["required-approved", "on_request-approved", "denied", "policy", "unavailable", "expired"])
+@pytest.mark.parametrize("case", ["required-approved", "on_request-approved", "on_request-dated-approved", "denied", "policy", "unavailable", "expired"])
 def test_portal_consent(case):
     seen = []
 

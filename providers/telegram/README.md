@@ -16,7 +16,10 @@ Remote execution approval uses the same execution-owned approval flow as TTY
 and desktop_avatar. The card is delivered only to the channel that requested
 the operation. Telegram callbacks must come from the paired user who owns the
 card, in its original chat; the verified Telegram sender becomes the approval
-actor. Approval is single-use and expires. “Approved once” confirms authorization,
+actor. Approval is single-use. A provider may set an explicit deadline. Otherwise
+the keyboard stays valid until a decision or cancellation of its owning request.
+Telegram removes the local binding immediately and retries keyboard cleanup
+asynchronously. Expired and cancelled cards show that no grant was issued. “Approved once” confirms authorization,
 not successful execution; the operation reports its result separately.
 
 Version 0.3.4 separates interaction details from decisions. Approval requests,

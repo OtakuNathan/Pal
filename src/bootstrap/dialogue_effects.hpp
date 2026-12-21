@@ -235,6 +235,7 @@ public:
   [[nodiscard]] Enqueue isolated_text(IsolatedText, TextOperation, TextRunDone) noexcept;
   [[nodiscard]] Enqueue begin_side(DialogueTextDelivery, DialogueSideDone) noexcept;
   [[nodiscard]] bool stop_side(std::string binding, std::string message) noexcept;
+  [[nodiscard]] history::TableFrozenSpan diagnostic_history() const;
   [[nodiscard]] std::variant<DialogueStatus, DialogueFault> status() const;
   [[nodiscard]] std::optional<channel::UserRoute> invocation_route(std::string turn) const;
   void fire_core_event(std::string, ir::Json);

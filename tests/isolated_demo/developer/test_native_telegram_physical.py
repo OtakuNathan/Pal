@@ -1368,3 +1368,75 @@ def test_same_actor_controls_during_telegram_generation(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_approval_returns_before_slow_keyboard_cleanup_and_retries():
+    from pal.execution.native_approval import Card, Decision
+
+    module = load_runtime_channel_provider_module("telegram", "native_approvals")
+
+    async def exercise():
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def revoke(**kwargs):
+            assert kwargs == dict(chat_id=100, message_id=51, reply_markup=None)
+            if bot.edit_message_reply_markup.await_count == 1:
+                started.set()
+                await release.wait()
+                raise TimeoutError()
+
+        bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=51)),
+                              edit_message_reply_markup=AsyncMock(side_effect=revoke))
+        target = dict(chat_id=100, user_id=200, message_id=12)
+        endpoint = SimpleNamespace(endpoint=SimpleNamespace(endpoint_id="ep"), application=SimpleNamespace(bot=bot),
+                                   _matches_binding=lambda **_: True, _build_reply_target=lambda **_: target)
+        cards = module.ApprovalCards(endpoint)
+        card = Card("one", "ep:100:root:200", json.dumps(target), "Allow once?", None)
+        decision = asyncio.create_task(cards.present(card))
+        await asyncio.sleep(0)
+        button = module.PREFIX + "one:allow"
+        assert cards.select(100, None, 200, 51, button)
+        await asyncio.wait_for(started.wait(), 1)
+        assert decision.done() and decision.result() == Decision.APPROVED
+        assert not cards.select(100, None, 200, 51, button)
+        release.set()
+        await cards.drain()
+        assert bot.edit_message_reply_markup.await_count == 2
+        assert not cards.pending
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("expired", [True, False])
+def test_open_approval_withdrawal_shows_no_grant(expired, monkeypatch):
+    from pal.execution.native_approval import Card, Decision
+
+    module = load_runtime_channel_provider_module("telegram", "native_approvals")
+    now = 100.0
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now))
+
+    async def exercise():
+        nonlocal now
+        bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=51)),
+                              edit_message_text=AsyncMock())
+        target = dict(chat_id=100, user_id=200, message_id=12)
+        endpoint = SimpleNamespace(endpoint=SimpleNamespace(endpoint_id="ep"), application=SimpleNamespace(bot=bot),
+                                   _matches_binding=lambda **_: True, _build_reply_target=lambda **_: target)
+        cards = module.ApprovalCards(endpoint)
+        card = Card("one", "ep:100:root:200", json.dumps(target), "Allow once?", 110.0 if expired else None)
+        task = asyncio.create_task(cards.present(card))
+        await asyncio.sleep(0)
+        now += 3600
+        if expired:
+            assert not cards.select(100, None, 200, 51, module.PREFIX + "one:allow")
+            assert await task == Decision.EXPIRED
+        else:
+            cards.close()
+            assert await task == Decision.CANCELLED
+        await cards.drain()
+        assert not cards.pending
+        assert not cards.select(100, None, 200, 51, module.PREFIX + "one:allow")
+        text = bot.edit_message_text.await_args.kwargs["text"]
+        assert ("expired" if expired else "cancelled") in text
+        assert "No authorization was granted" in text
+    asyncio.run(exercise())

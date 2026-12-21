@@ -121,7 +121,11 @@ The sender admits at most 32 requests, reserving four slots for control and
 settlement. Out-of-order replies are matched by identity and method.
 The provider owns tool timeouts, including execution after approval. Invoke
 and approval resume have no resident deadline. Explicit cancellation remains
-available. Lifecycle and control RPCs retain their own deadlines. A timed-out
+available. Human decisions use a nullable Unix deadline. A null deadline waits
+for an answer or cancellation while the original turn and attachment are live.
+Explicit deadlines constrain settlement even if delivery is delayed. The extra
+transport grace for a dated card cannot extend its validity. Other lifecycle
+and control RPCs retain their own deadlines. A timed-out
 correlated request fails only its callback. Unsent frames are removed. Once
 submission begins, the transport finishes the frame and retains its bounded
 slot until a validated late reply arrives or the connection closes. An

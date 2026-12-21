@@ -35,10 +35,15 @@ def test_installed_permit_binds_operation_and_retires_once(approval_image):
         identity = permit.identity()
         assert len(bytes.fromhex(identity)) == 16 and identity not in ids
         ids.add(identity)
-        assert 0 < permit.remaining() <= 300
-        assert now + 300 <= permit.expires_at() <= time.time() + 300
+        assert 300 < permit.remaining() <= 600
+        assert permit.expires_at() == now + 600
         assert permit.settle(identity, "op", "确认", decision) == decision
         assert permit.settle(identity, "op", "确认", 1) == 0
+    permit = factory("open")
+    assert permit.issue_open("wait") == 0
+    assert permit.remaining() == float("inf")
+    assert permit.settle(permit.identity(), "open", "wait", 1) == 1
+    assert permit.settle(permit.identity(), "open", "wait", 1) == 0
     for operation, prompt, change_id in [("other", "abc", False), ("op", "def", False),
                                           ("opa", "bc", False), ("op", "abc", True)]:
         permit = factory("op")
@@ -204,7 +209,8 @@ def test_duplicate_request_cannot_consume_pending_card(approval_image, tmp_path)
     asyncio.run(exercise())
 
 
-def test_worker_withdrawal_cancels_only_on_owner_loop(tmp_path, approval_image):
+@pytest.mark.parametrize("open_wait", [True, False])
+def test_worker_withdrawal_cancels_only_on_owner_loop(tmp_path, approval_image, open_wait):
     if not approval_image:
         pytest.skip("requires the installed approval image")
 
@@ -223,7 +229,7 @@ def test_worker_withdrawal_cancels_only_on_owner_loop(tmp_path, approval_image):
             route = ("origin", "kind", "reply", "scope")
             root = str(tmp_path.resolve())
             invocation = consent.Invocation(root, route, consent.pin(root, route), lambda: True, ("call",))
-            prompt = consent.Prompt("first", time.time() + 10)
+            prompt = consent.Prompt("first", None if open_wait else time.time() + 10)
             assert await asyncio.to_thread(lambda: asyncio.run(invocation.request(prompt))) is consent.Decision.CANCELLED
             first = asyncio.create_task(invocation.request(prompt))
             await asyncio.wait_for(shown.wait(), 2)
