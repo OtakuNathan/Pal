@@ -3018,9 +3018,6 @@ public:
   template <class Project> [[nodiscard]] TableControlProjection control_projection(TableNumber token, SubmissionPosition cut, Project project) {
     return closed_continuity_projection(token, cut, ClosedContinuityView::idle_control, std::move(project));
   }
-  template <class Project> [[nodiscard]] TableControlProjection borrowed_continuity_projection(TableNumber token, SubmissionPosition cut, Project project) {
-    return closed_continuity_projection(token, cut, ClosedContinuityView::borrowed_ordinary, std::move(project));
-  }
   [[nodiscard]] TablePosition promotable(SubmissionPosition start, bool include_active) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(start.whole >= current_.records.size()) return {{}, start};
@@ -3484,10 +3481,6 @@ private:
   }
 
 public:
-  [[nodiscard]] TableRestoreComparison compare_restored_cut(TurnInputs original, TableNumber whole, TableNumber intra) const {
-    if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
-    return compare_restored_data(current_, std::move(original), whole, intra, false);
-  }
   [[nodiscard]] TableRestoreStamp prepare_restored_stamp(TurnInputs original, OwnerStamp stamp) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     return prepare_restored_stamp_data(current_, std::move(original), std::move(stamp), false);

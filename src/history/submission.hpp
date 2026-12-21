@@ -155,7 +155,6 @@ template <class Equal> inline bool replay_equal_with(ir::Replay const& a, ir::Re
   return a.shape.value == b.shape.value && a.endpoint_id == b.endpoint_id && a.model_id == b.model_id && equal(a.payload, b.payload) &&
          optional_equal(a.source_payload, b.source_payload, equal);
 }
-inline bool replay_equal(ir::Replay const& a, ir::Replay const& b) noexcept { return replay_equal_with(a, b, json_equal); }
 template <class Equal> inline bool part_equal_with(ir::Part const& a, ir::Part const& b, Equal equal) noexcept {
   return std::visit(
       [&b, equal](auto const& x) {
@@ -179,7 +178,6 @@ template <class Equal> inline bool part_equal_with(ir::Part const& a, ir::Part c
       },
       a);
 }
-inline bool part_equal(ir::Part const& a, ir::Part const& b) noexcept { return part_equal_with(a, b, json_equal); }
 template <class Equal> inline bool conversation_equal(ir::ConversationAnnotation const& a, ir::ConversationAnnotation const& b, Equal equal) noexcept {
   if(a.index() != b.index()) return false;
   if(auto* value = std::get_if<std::string>(&a)) return *value == std::get<std::string>(b);

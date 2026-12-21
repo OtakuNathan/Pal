@@ -110,7 +110,7 @@ private:
       stable = {};
     }
     auto sealed = ir::NativeValues::seal_messages({std::move(user)});
-    if(auto* error = std::get_if<ir::Error>(&sealed)) return history::TableOutcome{history::TableCode::schema, "side-question message refused"};
+    if(std::holds_alternative<ir::Error>(sealed)) return history::TableOutcome{history::TableCode::schema, "side-question message refused"};
     auto frozen = ir::NativeValues::compose_input({{std::get<ir::MessageBatch>(std::move(sealed)), 0, 1, ir::Region::active_input}});
     if(!std::holds_alternative<ir::FrozenInput>(frozen)) return history::TableOutcome{history::TableCode::schema, "side-question input refused"};
     auto active = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(std::move(frozen)));
