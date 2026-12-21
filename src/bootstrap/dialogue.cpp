@@ -640,6 +640,7 @@ class DialogueOwner::Impl {
             bool matched, uncertain, native_window;
         };
         std::optional<BudgetFacts> budget_facts{};
+        std::uint64_t pending_input_tokens = 0;
         bool manual_compact = false;
         bool optional_compact = false;
         struct PendingCount {
@@ -1479,9 +1480,16 @@ class DialogueOwner::Impl {
                 turn.count.emplace(Current::PendingCount{std::move(value), {}});
                 return std::get<DialogueWait>(std::move(operation));
             }
+            // Reserve the unconsumed mailbox prefix against the settled budget.
+            // This is only a fence decision. Published input gets a fresh admission.
+            const bool pending_overflow =
+                plan.policy.target && turn.pending_input_tokens &&
+                (plan.measured.estimate >= plan.policy.target ||
+                 turn.pending_input_tokens > plan.policy.target - plan.measured.estimate);
             if (plan.measured && plan.policy.count == m::budget::CountAction::local &&
                 plan.policy.admission &&
-                (plan.policy.admission->compact_required || turn.manual_compact)) {
+                (plan.policy.admission->compact_required || pending_overflow ||
+                 turn.manual_compact)) {
                 if (journal_->round_queue_active()) {
                     if (!available_ticket())
                         return fail_before_stream(fault(DialogueCode::exhausted));
@@ -1502,8 +1510,9 @@ class DialogueOwner::Impl {
                     return fail_before_stream(history_fault(current));
                 if (!available_ticket() || !phase_.dispatch<E::BudgetCompact>())
                     return fail_before_stream(fault(DialogueCode::exhausted));
-                turn.optional_compact =
-                    turn.manual_compact && !plan.policy.admission->compact_required;
+                turn.optional_compact = turn.manual_compact &&
+                                        !plan.policy.admission->compact_required &&
+                                        !pending_overflow;
                 DialogueTicket ticket{session_, next_++, DialogueOperation::auto_compact};
                 turn.completion = ticket;
                 return DialogueNeedsCompact{ticket, plan.policy.admission->basis.generation_target,
@@ -2353,8 +2362,15 @@ class DialogueOwner::Impl {
         current.report.installed = install.installed;
         if (install.installed) {
             current.run_open = false;
-            if (turn_ && install.active_successor.value)
+            if (turn_ && install.active_successor.value) {
+                // A cut before the first sample retains the entire active record,
+                // including any snapshot carried by its opening observation.
                 turn_->active = install.active_successor;
+                if (current.source.source_pin.value->cut.intra)
+                    turn_->captures.clear();
+                turn_->sealed_round_through.clear();
+                turn_->side_round_prefix = {};
+            }
             if (current.retirement)
                 passive_modules_ = std::move(current.retirement->modules);
         }
@@ -2760,6 +2776,14 @@ class DialogueOwner::Impl {
             }
         }
         return result;
+    }
+    history::TableFrozenSpan diagnostic_history() const {
+        if (!on_owner())
+            return {{history::TableCode::wrong_owner, "foreign diagnostic owner"}};
+        if (!memory_)
+            return {{history::TableCode::invalid, "memory not ready"}};
+        return memory_->read(
+            [](ColdMemory const& state) { return state.records->diagnostic_history(); });
     }
     std::variant<DialogueStatus, DialogueFault> status() const {
         if (!on_owner())
@@ -3621,7 +3645,8 @@ class DialogueOwner::Impl {
         }
         return std::get<DialogueWait>(std::move(operation));
     }
-    DialogueStep preflight(DialogueTicket ticket, bool finalization, bool manual_compact) {
+    DialogueStep preflight(DialogueTicket ticket, bool finalization, bool manual_compact,
+                           std::uint64_t pending_input_tokens) {
         if (!on_owner())
             return fault(DialogueCode::wrong_owner);
         const bool next_round = (exact_completion(ticket, S::RoundSettled) ||
@@ -3632,6 +3657,7 @@ class DialogueOwner::Impl {
             !exact_completion(ticket, S::OpeningSettled) && !next_round && !re_measure)
             return fault(DialogueCode::stale);
         auto& turn = *turn_;
+        turn.pending_input_tokens = pending_input_tokens;
         turn.manual_compact = manual_compact;
         turn.optional_compact = false;
         if (re_measure) {
@@ -3875,7 +3901,8 @@ class DialogueOwner::Impl {
             return fault(DialogueCode::busy);
         if (values.empty() || values.size() > 64 || !ir::valid_utf8(timestamp))
             return fault(DialogueCode::invalid);
-        h::InterjectionAppend input{{}, round_settled, std::move(timestamp), turn_->input.turn};
+        const bool at_fence = round_settled || (exact_preparation(ticket) && turn_->round != 0);
+        h::InterjectionAppend input{{}, at_fence, std::move(timestamp), turn_->input.turn};
         input.members.reserve(values.size());
         std::optional<h::ContextAppend> observation;
         for (auto& value : values) {
@@ -3883,7 +3910,7 @@ class DialogueOwner::Impl {
                 !ir::valid_utf8(value.timestamp))
                 return fault(DialogueCode::invalid);
             if (value.observation) {
-                if (!round_settled || values.size() != 1 || value.text.empty())
+                if (!at_fence || values.size() != 1 || value.text.empty())
                     return fault(DialogueCode::invalid);
                 ir::Json payload = {{"role", "user"},
                                     {"parts", ir::Json::array({{{"kind", "text"},
@@ -4723,6 +4750,9 @@ std::variant<ModelObservation, DialogueFault>
 DialogueOwner::inspect_model(std::uint64_t generation) const {
     return impl_->inspect_model(generation);
 }
+history::TableFrozenSpan DialogueOwner::diagnostic_history() const {
+    return impl_->diagnostic_history();
+}
 std::variant<DialogueStatus, DialogueFault> DialogueOwner::status() const {
     return impl_->status();
 }
@@ -4793,9 +4823,9 @@ DialogueStep DialogueOwner::begin(DialogueInput input) {
 DialogueStep DialogueOwner::checkpoint_opening(DialogueTicket ticket) {
     return impl_->checkpoint_opening(ticket);
 }
-DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization,
-                                      bool manual_compact) {
-    return impl_->preflight(ticket, finalization, manual_compact);
+DialogueStep DialogueOwner::preflight(DialogueTicket ticket, bool finalization, bool manual_compact,
+                                      std::uint64_t pending_input_tokens) {
+    return impl_->preflight(ticket, finalization, manual_compact, pending_input_tokens);
 }
 DialogueStep DialogueOwner::submit(DialogueTicket ticket) {
     return impl_->submit(ticket);

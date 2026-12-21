@@ -967,12 +967,161 @@ registration = "service.v1"
     assert not (root / "executed").exists()
 
 
-@pytest.mark.parametrize("mode", ["installed", "invalid", "last", "interrupt", "interject", "first", "claude"])
+def _declare_spill_probe(root, site):
+    register_fixture(root, _build(), site, "spill_probe", """
+from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
+PAL_TOOL_FACET_API = 2
+
+def register_native_tools(register, runtime_root, set_approval_policy):
+    register(FacetToolDescriptor(
+        alias="spill_result", canonical="fixture:spill.result", description="Produce a large result",
+        input_schema={"type": "object", "properties": {"marker": {"type": "string"}}, "required": ["marker"]},
+        mode="direct", domain="fixture", tags=("spill",), provider_id="fixture.py"),
+        lambda args, ctx: FacetToolOutcome(ok=True, content=args["marker"] * 24000))
+""")
+    declare(root, "spill_probe", site=site)
+
+
+@pytest.mark.parametrize("restore_head", [True, False], ids=["head-restored", "head-unavailable"])
+def test_failed_batch_checkpoint_continues_turn(tmp_path, restore_head):
+    root = tmp_path / "runtime"
+    head = root / "data/core/resident_state.v2.head"
+    requests = []
+    dump = root / "data/diagnostics/resident-l1.fernet"
+
+    def capture():
+        from pal.foundation.encryption import EncryptedJsonEnvelopeCodec
+        previous = dump.stat().st_ino if dump.exists() else None
+        proc.send_signal(signal.SIGUSR1)
+        deadline = time.monotonic() + 10
+        while not dump.exists() or dump.stat().st_ino == previous:
+            assert proc.poll() is None and time.monotonic() < deadline, proc.poll()
+            time.sleep(0.02)
+        assert dump.stat().st_mode & 0o777 == 0o600
+        token = dump.read_text("ascii")
+        assert "once-only" not in token
+        result = EncryptedJsonEnvelopeCodec(root, "pal-resident-debug-v1", read_only=True).decrypt(token)
+        assert result["scene"]["pid"] == proc.pid
+        assert result["scene"]["handles"]["signal"] >= 3
+        assert result["format"] == "pal-resident-debug-v1"
+        return result
+
+
+    def model(body):
+        requests.append(body)
+        if len(requests) == 1:
+            # Fail the joined save after a real spill, not the opening checkpoint.
+            head.rename(head.with_suffix(".backup"))
+            head.mkdir()
+            return _tool_calls_reply("first", [("once-only", "spill_result", {"marker": "old"})])
+        if len(requests) == 2:
+            live = capture()
+            assert live["scene"]["active_turns"] == 1
+            assert "once-only" in json.dumps(live["l1_turns"])
+        if restore_head and len(requests) == 2:
+            head.rmdir()
+            head.with_suffix(".backup").rename(head)
+        return _text_reply("final", "Finished after spill.")
+
+    server, url = _start_model_server(model)
+    try:
+        db = _seed(root, url)
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE llm_endpoints SET context_window=65536")
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
+                          "{}", "{}", "created", "original", None))
+        site = stage_sdk(root)
+        _declare_spill_probe(root, site)
+        command = _installed_language_args(_build(), root, [site]) + ["--enable-tools"]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect",
+                       "--log-file=" + str(tmp_path / "memcheck"), *command]
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=_edge_environment())
+        diagnostics = bytearray()
+
+        def wait_for(marker, count=1):
+            deadline = time.monotonic() + 10
+            while diagnostics.count(marker) < count:
+                assert select.select([proc.stderr], [], [], max(0, deadline - time.monotonic()))[0], diagnostics
+                chunk = os.read(proc.stderr.fileno(), 4096)
+                assert chunk, diagnostics
+                diagnostics.extend(chunk)
+
+        try:
+            _read_ready_event(proc)
+            frames = _send_socket_turn(root / "pal.sock", "run once")
+            deadline = time.monotonic() + 5
+            while True:
+                status = _send_socket_turn(root / "pal.sock", "/status", "check")
+                activity = json.loads("".join(f["text"] for f in status if f["type"] == "text_delta"))["activity"]
+                if activity in ("idle", "faulted"):
+                    break
+                assert time.monotonic() < deadline, status
+                time.sleep(0.02)
+            before = head.read_bytes() if restore_head else None
+            fault = capture()
+            assert fault["scene"]["activity"] == "faulted"
+            assert "checkpoint" in fault["scene"]
+            assert "Finished after spill." in json.dumps(fault["l1_turns"])
+            assert (head.read_bytes() == before if restore_head else head.is_dir())
+            wait_for(b'"stage":"published"', 2)
+            key = root / "data/security/runtime_state.key"
+            saved = dump.read_bytes()
+            key.rename(key.with_suffix(".held"))
+            try:
+                proc.send_signal(signal.SIGUSR1)
+                wait_for(b'"stage":"runtime_key"')
+                assert not key.exists()
+                assert dump.read_bytes() == saved
+                assert proc.poll() is None
+            finally:
+                key.with_suffix(".held").rename(key)
+        finally:
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            out, errors = proc.communicate(timeout=25)
+        assert proc.returncode != 99
+        errors = diagnostics.decode() + errors
+        assert "Finished after spill." not in errors
+        assert len(requests) == 2, (frames, errors)
+        assert "once-only" in json.dumps(requests[1]["messages"])
+        assert sum(frame["type"] == "tool_echo" and frame["ok"] for frame in frames) == 1
+        assert "Finished after spill." in "".join(f["text"] for f in frames if f["type"] == "text_delta")
+        # A failed physical write invalidates the journal cursor. Even restoring
+        # the file cannot authorize further writes without a verified read.
+        assert activity == "faulted", (frames, out, errors)
+        if restore_head:
+            assert head.is_file()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("mode", ["installed", "invalid", "last", "interrupt", "interject", "first", "claude",
+                                   "spill", "spill_invalid", "spill_auto"])
 def test_manual_compact_at_round_fence(tmp_path, mode):
     """A busy socket keeps control receipts independent from its live turn."""
     from pal.memory.persistence.journal import open_resident_journal
 
+    automatic = mode == "spill_auto"
+    spill = mode.startswith("spill")
+    mode = {"spill": "installed", "spill_invalid": "invalid", "spill_auto": "interject"}.get(mode, mode)
+    # Only the unsampled interjection takes generation over budget. The
+    # closed source plus summary instructions still fits in the same window.
+    extra_text = "interject after this fence" + (" beta" * 1600 if automatic else "")
     root = tmp_path / "runtime"
+    resumed_points = []
+
+    def read_checkpoint():
+        journal = open_resident_journal(root, read_only=True)
+        try:
+            return journal.read()
+        finally:
+            journal.close()
+
     entered, release = threading.Event(), threading.Event()
     ordinary, compact = [], []
 
@@ -998,6 +1147,8 @@ def test_manual_compact_at_round_fence(tmp_path, mode):
             return dict(reply, content=[{"type": "text", "text": "Finished."}], stop_reason="end_turn")
 
         if "Produce a bounded continuity checkpoint" in json.dumps(body):
+            if spill:
+                assert len(list((root / "data/result-snapshots").glob("*.txt"))) == 1
             compact.append(body)
             summary = {"schema": "pal.compaction.continuity.v1", "kind": "pal",
                        "summary": {"summary": "Completed the tool round."},
@@ -1010,14 +1161,21 @@ def test_manual_compact_at_round_fence(tmp_path, mode):
         if len(ordinary) == (1 if mode == "first" else 2):
             entered.set()
             assert release.wait(20)
+            if spill:
+                return _tool_calls_reply("first", [("once-only", "spill_result", {"marker": "old"})])
             if mode != "last":
                 return _tool_calls_reply("first", [("once-only", "search_tools", {"query": "checklist"})])
+        if spill and len(ordinary) >= 3:
+            resumed_points.append(read_checkpoint())
+        if spill and not automatic and len(ordinary) == 3:
+            return _tool_calls_reply("second", [("fresh-call", "spill_result", {"marker": "new"})])
         return _text_reply("final", "The turn finished.")
 
     server, url = _start_model_server(model)
     try:
         db = _seed(root, url)
-        command = _installed_language_args(_build(), root) + ["--enable-tools"]
+        site = stage_sdk(root) if spill else None
+        command = _installed_language_args(_build(), root, [site] if site else []) + ["--enable-tools"]
         if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
             command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect",
                        "--log-file=" + str(tmp_path / "memcheck"), *command]
@@ -1036,13 +1194,16 @@ def test_manual_compact_at_round_fence(tmp_path, mode):
                 caps["prompt_cache"] = {"enabled": False}
                 conn.execute("UPDATE llm_endpoints SET wire_shape='anthropic_messages',supports_tools=1,capabilities_blob=?",
                              (json.dumps(caps),))
-            conn.execute("UPDATE llm_endpoints SET context_window=65536")
+            conn.execute("UPDATE llm_endpoints SET context_window=?", (5100 if automatic else 65536,))
             conn.execute("DELETE FROM channel_endpoints")
             conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
                           "{}", "{}", "created", "original", None))
         (root / "config").mkdir(parents=True, exist_ok=True)
-        declare(root, "checklist")
+        if spill:
+            _declare_spill_probe(root, site)
+        else:
+            declare(root, "checklist")
         proc = subprocess.Popen(command,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
         try:
@@ -1064,11 +1225,11 @@ def test_manual_compact_at_round_fence(tmp_path, mode):
                         frames.setdefault(event["request_id"], []).append(event)
                         return event
 
-                    keys = [f"compact-{i}" for i in range(8 if mode == "installed" else 2)]
+                    keys = [] if automatic else [f"compact-{i}" for i in range(8 if mode == "installed" else 2)]
                     send("turn", "sampled question")
                     assert entered.wait(10)
                     if mode == "interject":
-                        send("extra", "interject after this fence")
+                        send("extra", extra_text)
                     for key in keys:
                         send(key, "/compact")
                         ack = read()
@@ -1109,16 +1270,33 @@ def test_manual_compact_at_round_fence(tmp_path, mode):
                 assert ordinary[2]["messages"][0]["content"] == [signed]
             else:
                 assert any(row["role"] == "tool" for row in compact[0]["messages"])
-            assert len(ordinary) == (2 if mode == "first" else 3)
+            assert len(ordinary) == (2 if mode == "first" else 3) + int(spill and not automatic)
             resumed = json.dumps(ordinary[-1]["messages"])
             assert ("once-only" in resumed) == (mode == "invalid")
             assert ("Completed the tool round." in resumed) == (mode != "invalid")
             assert "/compact" not in resumed.replace("</compact_context>", "")
-            journal = open_resident_journal(root, read_only=True)
-            history = journal.read()["modules"]["memory"]["payload"]["l1_turns"]
-            journal.close()
+            state = read_checkpoint()
+            history = state["modules"]["memory"]["payload"]["l1_turns"]
             parts = [part for turn in history for message in turn["messages"] for part in message["parts"]]
             assert ("once-only" in json.dumps(parts)) == (mode == "invalid")
+            if spill:
+                # llm_done can precede terminal persistence. Verify the actual durable successor.
+                assert "The turn finished." in json.dumps(history[-1])
+                assert ("fresh-call" in json.dumps(history[-1])) == (not automatic)
+                refs = state["modules"]["execution"]["payload"]["result_snapshots"]["refs"]
+                assert len(refs) == (0 if automatic else 2 if mode == "invalid" else 1)
+                assert len(list((root / "data/result-snapshots").glob("*.txt"))) == len(refs)
+                prior = resumed_points[0]
+                if automatic:
+                    # The compact checkpoint precedes publication of the waiting input.
+                    assert extra_text not in json.dumps(prior["modules"]["memory"]["payload"]["l1_turns"])
+                    assert extra_text in json.dumps(history[-1])
+                old_refs = prior["modules"]["execution"]["payload"]["result_snapshots"]["refs"]
+                assert len(old_refs) == int(mode == "invalid")
+                assert state["sequence"] > resumed_points[-1]["sequence"]
+                if not automatic:
+                    assert resumed_points[1]["sequence"] > prior["sequence"]
+                    assert "fresh-call" in json.dumps(resumed_points[1]["modules"]["memory"]["payload"]["l1_turns"])
             if mode == "interject":
                 assert "interject after this fence" not in source
                 assert resumed.count("interject after this fence") == 1

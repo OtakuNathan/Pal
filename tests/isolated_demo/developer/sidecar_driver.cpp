@@ -4,6 +4,7 @@ namespace launch = pal::native_v1::bootstrap::sidecar_launch;
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <numeric>
 namespace transport = pal::native_v1::bootstrap::plugin_transport;
 namespace child = pal::native_v1::bootstrap::plugin_child;
@@ -16,8 +17,8 @@ struct Fixture {
     Channel port;
     bool exited{};
     std::vector<api::Receipt> results;
-    template <class M> void start(std::string payload = {}) {
-        assert(!port.request<M>(std::move(payload), 6000, [this](Reply reply) {
+    template <class M> void start(std::string payload = {}, transport::Deadline timeout = 6000) {
+        assert(!port.request<M>(std::move(payload), timeout, [this](Reply reply) {
             assert(std::holds_alternative<Bytes>(reply));
             auto result = rpc::decode_response<M>(wire::view(std::get<Bytes>(reply)), limits);
             assert(result && result.value.attachment == process.generation());
@@ -114,7 +115,15 @@ struct Fixture {
             return R"({"alias":"echo","canonical":"fixture.echo","arguments":{"value":")" + value +
                    R"("}})";
         };
-        start<api::Invoke>(invoke("first"));
+        start<api::Invoke>(invoke("first"), std::nullopt);
+        if (std::getenv("PAL_TEST_LONG_SIDECAR")) {
+            const auto until = uv_now(&loop) + 122000;
+            while (uv_now(&loop) < until) {
+                assert(uv_run(&loop, UV_RUN_NOWAIT));
+                assert(port.connected() && port.pending() == 1);
+                uv_sleep(10);
+            }
+        }
         start<api::Invoke>(invoke("second"));
         while (results.size() < 4)
             assert(uv_run(&loop, UV_RUN_ONCE));
@@ -133,7 +142,7 @@ struct Fixture {
         assert(call<api::ProbeIdle>().body == "true");
         auto previous = results.size();
         auto cancelled = results.back().serial + 1;
-        start<api::Invoke>(invoke("wait"));
+        start<api::Invoke>(invoke("wait"), std::nullopt);
         start<api::Cancel>(std::to_string(cancelled));
         while (results.size() < previous + 2)
             assert(uv_run(&loop, UV_RUN_ONCE));
@@ -182,7 +191,7 @@ struct Fixture {
             auto first = session.attachment();
             assert(session.active() && first == 1);
             bool notified = false;
-            session.request<api::Invoke>(invoke("quick"), 1000, [&](Response response) {
+            session.request<api::Invoke>(invoke("quick"), std::nullopt, [&](Response response) {
                 assert(std::get<api::Receipt>(response).accepted);
                 notified = true;
             });
@@ -258,8 +267,45 @@ void reject_bad_correlation(bool stale) {
            wire::errc::ok);
     assert(::write(*pair.child, bad.data(), bad.size()) == ssize_t(bad.size()));
     uv_run(&loop, UV_RUN_DEFAULT);
-    assert(failed == 2);
+    assert(failed == 2 && port.disconnect_code() == UV_EPROTO);
     assert(port.request<api::Invoke>("", 1000, done) == UV_ENOTCONN);
+    port.close();
+    uv_run(&loop, UV_RUN_DEFAULT);
+    assert(!uv_loop_close(&loop));
+}
+void isolated_deadline() {
+    uv_loop_t loop{};
+    assert(!uv_loop_init(&loop));
+    auto pair = std::get<Pair>(open_pair());
+    Channel port;
+    assert(!port.bind(&loop, std::move(pair.host), 7));
+    int completed = 0, expired = 0;
+    auto done = [&](Response reply) {
+        assert(std::get<api::Receipt>(reply).accepted);
+        ++completed;
+    };
+    assert(port.exchange<api::Invoke>("slow", std::nullopt, done) == 1);
+    assert(port.exchange<api::ProbeIdle>("", 100, [&](Response reply) {
+        auto error = std::get<Trouble>(reply);
+        assert(error.submitted && error.system == UV_ETIMEDOUT);
+        ++expired;
+        assert(port.exchange<api::Decision>("resume", std::nullopt, done) == 3);
+    }) == 2);
+    while (!expired)
+        assert(uv_run(&loop, UV_RUN_ONCE));
+    assert(port.connected() && !port.disconnect_code() && !completed);
+    assert(uv_run(&loop, UV_RUN_ONCE));
+    auto reply = [&](auto method, std::uint64_t serial) {
+        Bytes bytes;
+        assert(api::respond(bytes, method, {7, serial, true, "ok"}) == wire::errc::ok);
+        assert(::write(*pair.child, bytes.data(), bytes.size()) == ssize_t(bytes.size()));
+    };
+    reply(api::ProbeIdle::id, 2);
+    reply(api::Decision::id, 3);
+    reply(api::Invoke::id, 1);
+    while (port.pending())
+        uv_run(&loop, UV_RUN_ONCE);
+    assert(port.connected() && expired == 1 && completed == 2);
     port.close();
     uv_run(&loop, UV_RUN_DEFAULT);
     assert(!uv_loop_close(&loop));
@@ -318,6 +364,7 @@ int main(int argc, char** argv) {
     auto spec = nlohmann::json::parse(host.arguments.back(), nullptr, false);
     assert(spec["image"] == digest && spec["network"] == false &&
            spec["command"][0] == "/pal/plugin/sidecar");
+    isolated_deadline();
     pressure();
     reject_bad_correlation(true);
     reject_bad_correlation(false);

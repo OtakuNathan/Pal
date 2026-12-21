@@ -461,8 +461,8 @@ class Directory final {
         ready_.release();
         close();
     }
-    void present(Call key, std::string operation, std::string prompt, double deadline,
-                 Decide done) const noexcept {
+    void present(Call key, std::string operation, std::string prompt,
+                 std::optional<double> deadline, Decide done) const noexcept {
         auto turn = turns_.find(key.first);
         if (!live(key))
             return done(Consent::cancelled);
@@ -486,10 +486,12 @@ class Directory final {
                          {"ticket", display.ticket},
                          {"identity", permit->identity()},
                          {"text", prompt},
-                         {"expires", permit->expires_at()},
+                         {"expires", deadline ? Json(permit->expires_at()) : Json(nullptr)},
                          {"route", std::move(target)}}
                         .dump();
-        auto timeout = static_cast<Id>(permit->remaining() * 1000) + 3000;
+        transport::Deadline timeout;
+        if (deadline)
+            timeout = static_cast<Id>(permit->remaining() * 1000) + 3000;
         auto serial = owner->second->request<sidecar::Decision>(
             std::move(card), timeout,
             [self = access_, display, key, permit = std::move(permit),
@@ -614,7 +616,7 @@ class Directory final {
         auto payload =
             Json{{"op", "resume"}, {"serial", serial}, {"decision", decision_text(answer)}}.dump();
         endpoint->request<sidecar::Decision>(
-            std::move(payload), 120000,
+            std::move(payload), std::nullopt,
             [self = access_, key, id = std::move(id), endpoint,
              done = std::move(done)](transport::Response result) mutable {
                 self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done),
@@ -627,8 +629,10 @@ class Directory final {
             return deny(key, std::move(id), std::move(done), Consent::cancelled);
         auto binding =
             delegated ? std::to_string(endpoint->attachment()) + ":" + body : std::string{};
+        // Invoke and post-approval resume await tool completion. Only the provider
+        // knows its execution budget. Cancellation travels on its own serial.
         auto serial = endpoint->request<sidecar::Invoke>(
-            std::move(body), 120000,
+            std::move(body), std::nullopt,
             [self = access_, key, id = std::move(id), endpoint, done = std::move(done),
              binding = std::move(binding)](transport::Response result) mutable {
                 auto* receipt = std::get_if<sidecar::Receipt>(&result);
@@ -640,10 +644,13 @@ class Directory final {
                         self->resume(key, std::move(id), endpoint, std::move(done), serial, answer);
                     };
                     if (!request.is_array() || request.size() != 2 || !request[0].is_string() ||
-                        !request[1].is_number())
+                        (!request[1].is_number() && !request[1].is_null()))
                         return resume(Consent::unavailable);
                     return self->present(key, std::move(binding), request[0].get<std::string>(),
-                                         request[1].get<double>(), std::move(resume));
+                                         request[1].is_null()
+                                             ? std::nullopt
+                                             : std::optional{request[1].get<double>()},
+                                         std::move(resume));
                 }
                 self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done),
                                         std::move(result));
@@ -669,7 +676,7 @@ class Directory final {
         auto prompt = "Allow " + body["alias"].get<std::string>() + " once?\n" +
                       body["arguments"].dump(-1, ' ', true);
         auto binding = std::to_string(endpoint->attachment()) + ":" + body.dump();
-        present(key, std::move(binding), std::move(prompt), decision_timeout(),
+        present(key, std::move(binding), std::move(prompt), std::nullopt,
                 [self = access_, key, id = std::move(id), endpoint, body = std::move(body),
                  done = std::move(done)](Consent answer) mutable {
                     if (answer != Consent::approved)

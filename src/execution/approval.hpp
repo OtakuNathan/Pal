@@ -7,6 +7,8 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <utility>
 
 namespace pal::native_v1::execution {
@@ -64,16 +66,18 @@ class Approval final {
         id_.clear();
         return true;
     }
-    [[nodiscard]] Issue issue(std::string prompt, double requested) noexcept {
+    [[nodiscard]] Issue issue(std::string prompt, std::optional<double> requested) noexcept {
         // An invalid second request must not disturb the first outstanding card.
         if (machine_.state() != State::Prepared)
             return Issue::cancelled;
         auto refuse = [this](Issue reason) { return close() ? reason : Issue::unavailable; };
-        if (!std::isfinite(requested) || operation_.empty() || text::strip(prompt).empty())
+        // Keep absolute dates within the range representable by channel datetime APIs.
+        if ((requested && (!std::isfinite(*requested) || *requested > 253402300799.0)) ||
+            operation_.empty() || text::strip(prompt).empty())
             return refuse(Issue::unavailable);
         auto start = Clock::now();
         double epoch = wall();
-        auto duration = std::min(300.0, requested - epoch);
+        auto duration = requested ? *requested - epoch : std::numeric_limits<double>::infinity();
         if (duration <= 0)
             return refuse(Issue::expired);
         auto binding = digest(std::move(operation_), std::move(prompt));
@@ -83,7 +87,7 @@ class Approval final {
         auto id = hex(nonce);
         if (!machine_.dispatch<Event::PublishWaiting>())
             return refuse(Issue::unavailable);
-        expires_ = std::min(requested, epoch + duration);
+        expires_ = requested.value_or(std::numeric_limits<double>::infinity());
         stop_ = start + Seconds(duration);
         binding_ = std::move(binding);
         id_ = std::move(id);

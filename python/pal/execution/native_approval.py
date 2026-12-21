@@ -34,7 +34,7 @@ class Decision(Enum):
 @dataclass(frozen=True, slots=True)
 class Prompt:
     text: str
-    expires_at: float
+    expires_at: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +43,7 @@ class Card:
     scope: str
     reply_target: str
     text: str
-    expires_at: float
+    expires_at: float | None = None
 
 
 Request = Callable[[Prompt], Awaitable[Decision]]
@@ -87,6 +87,7 @@ class _Issue(Enum):
 
 
 class Permit(Protocol):
+    def issue_open(self, prompt: str, /) -> int: ...
     def issue(self, prompt: str, deadline: float, /) -> int: ...
     def close(self) -> int: ...
     def retired(self) -> int: ...
@@ -107,7 +108,7 @@ def installed_permit() -> Callable[[str], Permit]:
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return bind_native_factory(lambda: ((module.EXECUTION_APPROVAL_VERSION,), module.ExecutionApproval),
-                               (3,), "Incompatible execution approval image")
+                               (4,), "Incompatible execution approval image")
 
 
 _WIRE = (Decision.UNAVAILABLE, Decision.APPROVED, Decision.DENIED, Decision.EXPIRED, Decision.CANCELLED)
@@ -164,18 +165,19 @@ class Invocation:
             self.close()
             return Decision.UNAVAILABLE
         try:
-            issued = _Issue(permit.issue(prompt.text, float(prompt.expires_at)))
+            issued = _Issue(permit.issue_open(prompt.text) if prompt.expires_at is None
+                            else permit.issue(prompt.text, float(prompt.expires_at)))
             if issued is _Issue.CANCELLED:
                 return Decision.CANCELLED
             if issued is _Issue.EXPIRED:
                 return Decision.EXPIRED
             if issued is not _Issue.READY:
                 return Decision.UNAVAILABLE
-            remaining = permit.remaining()
-            if remaining <= 0:
+            remaining = None if prompt.expires_at is None else permit.remaining()
+            if remaining is not None and remaining <= 0:
                 self.close()
                 return Decision.EXPIRED if remaining == 0 else Decision.CANCELLED
-            card = Card(permit.identity(), self.route[3], self.route[2], prompt.text, permit.expires_at())
+            card = Card(permit.identity(), self.route[3], self.route[2], prompt.text, prompt.expires_at)
         except (RuntimeError, OSError, OverflowError, ValueError, TypeError) as exc:
             self.close()
             _LOG.error("Execution approval issue failed (%s)", type(exc).__name__)

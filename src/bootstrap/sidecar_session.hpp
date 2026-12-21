@@ -460,7 +460,7 @@ class Session final {
             return terminate();
         }
         if (child_.state() == S::Ready && !channel_.connected()) {
-            trace("connection lost", UV_ECONNRESET);
+            trace("connection lost", channel_.disconnect_code());
             auto rc = child_.disconnect(child_.generation());
             if (rc && rc != UV_ESRCH)
                 trace("disconnected child reap failed", rc);
@@ -534,7 +534,8 @@ class Session final {
         deliveries_.erase(token);
     }
     template <class M>
-    Id request(std::string body, Id timeout, transport::ResponsePort done) const noexcept {
+    Id request(std::string body, transport::Deadline timeout,
+               transport::ResponsePort done) const noexcept {
         if (!active()) {
             done(transport::Trouble{UV_ENOTCONN, transport::wire::errc::transport_failed, false});
             return 0;

@@ -24,7 +24,6 @@ from pathlib import Path
 import stat
 import sys
 import threading
-import time
 import tomllib
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -2059,7 +2058,6 @@ async def _invoke(session: _RootToolSession, table: _ToolBindings, generation: i
             if consent == "required":
                 prompt = native_approval.Prompt(
                     f"Allow {alias} once?\n{json.dumps(parsed_args, ensure_ascii=True, sort_keys=True)}",
-                    time.time() + 120,
                 )
                 decision = await invocation.request(prompt)
                 if decision is not native_approval.Decision.APPROVED:

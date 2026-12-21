@@ -57,6 +57,13 @@ same migration command with NEW as source, a fresh destination and
 the checkpoint, its key and the previous configuration together. Never
 point an old binary at a split root. See docs/native_sidecar_migration.md.
 
+On checkpoint failure preserve the running process. A host operator can
+capture the scene and visible L1 with SIGUSR1 only after verifying support
+in the loaded, ready resident. Older binaries may terminate. Check the
+resident_debug_dump publication receipt and preserve the encrypted
+data/diagnostics/resident-l1.fernet with its matching key. This is private
+evidence, never a replacement checkpoint. See src/bootstrap/README.md.
+
 For a new tool, read the Native tool provider section of
 `pal.plugin.development`. For a channel, read the Native physical provider
 section of `pal.channel.provider.development`. A legacy manifest or a
@@ -810,8 +817,10 @@ Set consent="required" on FacetToolDescriptor for human approval before
 dispatch. Use consent="on_request" only if the plugin must first prepare
 an operation without effects. Import Prompt and Decision from
 pal.execution.native_approval, await context["request_approval"] with
-Prompt(exact_operation_text, expiry_unix_seconds) and proceed only on
-Decision.APPROVED for the unchanged operation. Never reuse a decision.
+Prompt(exact_operation_text) for an open wait, or supply expiry_unix_seconds
+as the second argument when the operation already has a deadline. Proceed
+only on Decision.APPROVED. Revalidate the target, generation and exact
+operation before issuing a short-lived grant. Never reuse a decision.
 The channel owns delivery. A missing human route cannot grant consent.
 Return
 explicit failures and preserve effect certainty. Keep resources in a

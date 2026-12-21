@@ -43,9 +43,4 @@ inline Consent decision_body(std::string identity, transport::Response response)
     }
     return Consent::unavailable;
 }
-inline double decision_timeout() noexcept {
-    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
-               .count() +
-           120;
-}
 }

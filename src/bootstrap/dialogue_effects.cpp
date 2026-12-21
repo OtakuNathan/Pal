@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "../model/budget_values.hpp"
 #include "../execution/tool_activity.hpp"
 #include "core_events.hpp"
 #include "../prompt/core_guidance.hpp"
@@ -290,10 +291,46 @@ class DialogueTextEffects::Impl {
     using Boundary = std::variant<std::monostate, NoRecord, DialogueOpened, DialoguePrepared,
                                   DialogueDraft, DialogueAcceptedBatch, DialogueToolRecorded,
                                   DialogueCloseReady, DialogueTurn, DialogueNeedsCompact>;
+    struct InputAllowance {
+        std::size_t observation = 0, messages = 0, bytes = 0;
+    };
+    // Returning false keeps the frames, reply handles and snapshot ownership
+    // in their original mailbox. Only the estimate survives preflight.
+    struct RoundPreview final : HumanInterjection {
+        InputAllowance allowance;
+        model::budget::Size size{};
+        bool invalid = false;
+        void measure(ir::Message message) noexcept {
+            auto measured = model::budget::measure_message(message);
+            auto* value = std::get_if<model::budget::Size>(&measured);
+            if (!value || model::budget::sum(size, *value))
+                invalid = true;
+        }
+        bool observe(std::string body, std::optional<ir::SnapshotRef>) noexcept override {
+            allowance.observation = body.size();
+            ir::Message notice{};
+            notice.parts.emplace_back(ir::Text{std::move(body)});
+            measure(std::move(notice));
+            return false;
+        }
+        bool publish(std::vector<std::string> messages) noexcept override {
+            ir::Message merged{};
+            allowance.messages = messages.size();
+            for (auto& text : messages) {
+                allowance.bytes += text.size();
+                if (!merged.parts.empty())
+                    merged.parts.emplace_back(ir::Text{"\n\n"});
+                merged.parts.emplace_back(ir::Text{std::move(text)});
+            }
+            measure(std::move(merged));
+            return false;
+        }
+    };
     struct RoundInput final : HumanInterjection {
         lease::access::exclusive_access<DialogueOwner> owner;
         DialogueTicket ticket;
         std::string prefix;
+        InputAllowance allowance;
         std::optional<Fault> refusal;
         std::optional<DialogueFault> evidence;
         std::vector<std::string> admissions;
@@ -301,11 +338,11 @@ class DialogueTextEffects::Impl {
             admissions.push_back(std::move(id));
         }
         RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point,
-                   std::string key)
-            : owner(std::move(access)), ticket(point), prefix(std::move(key)) {}
+                   std::string key, InputAllowance limit)
+            : owner(std::move(access)), ticket(point), prefix(std::move(key)), allowance(limit) {}
         bool observe(std::string body, std::optional<ir::SnapshotRef> capture) noexcept override {
             auto now = dialogue_timestamp();
-            if (!now || body.empty())
+            if (!now || body.empty() || body.size() > allowance.observation)
                 return false;
             auto outcome = owner->clarify(
                 ticket, {{prefix + "observation", std::move(body), *now, true, std::move(capture)}},
@@ -322,6 +359,15 @@ class DialogueTextEffects::Impl {
                 refusal = Fault{FaultKind::schema, Extent::not_applied,
                                 "invalid native interjection batch"};
                 return false;
+            }
+            // New arrivals during count must wait for their own budget.
+            if (messages.size() > allowance.messages)
+                return false;
+            auto remaining = allowance.bytes;
+            for (auto const& text : messages) {
+                if (text.size() > remaining)
+                    return false;
+                remaining -= text.size();
             }
             std::vector<DialogueClarification> values;
             values.reserve(messages.size());
@@ -357,6 +403,7 @@ class DialogueTextEffects::Impl {
         std::string last_tool_name, last_tool_summary;
         std::optional<channel::UserRoute> opening_route{};
         bool tools_admitted{};
+        std::optional<InputAllowance> pending_input{};
     };
     struct Watch {
         uv_poll_t handle{};
@@ -1036,6 +1083,37 @@ class DialogueTextEffects::Impl {
                                   std::move(delivered));
         }
     }
+    void preflight_fence(DialogueTicket ticket, bool finalizing, bool manual) {
+        active_->pending_input.reset();
+        std::uint64_t reserve = 0;
+        if (!manual && active_->round_index && active_->lease.kind == TurnKind::chat &&
+            !active_->stop_latched && !finalizing) {
+            RoundPreview probe;
+            sink_->interject(active_->binding, active_->message,
+                             lease::access::make_rw(static_cast<HumanInterjection&>(probe)));
+            auto estimate = model::budget::token_count(probe.size, probe.size.chars != 0);
+            if (probe.invalid || std::holds_alternative<ir::Error>(estimate))
+                return fault_pending(
+                    {FaultKind::schema, Extent::not_applied, "invalid pending input budget"});
+            reserve = std::get<0>(estimate);
+            if (reserve)
+                active_->pending_input = probe.allowance;
+        }
+        consume(owner_->preflight(ticket, finalizing, manual, reserve));
+    }
+    std::optional<Fault> admit_fence_input(DialogueTicket ticket, InputAllowance allowance) {
+        RoundInput input(lease::access::make_rw(*owner_), ticket,
+                         active_->message + "-interject-" + std::to_string(active_->round_index) +
+                             "-",
+                         allowance);
+        sink_->interject(active_->binding, active_->message,
+                         lease::access::make_rw(static_cast<HumanInterjection&>(input)));
+        for (auto& id : input.admissions)
+            input_admitted(std::move(id));
+        if (input.evidence)
+            diagnose(*input.evidence);
+        return std::move(input.refusal);
+    }
     void complete_active_compact(DialogueActiveCompact value) {
         auto observed = extent(value.report.extent);
         const bool installed = value.report.installed;
@@ -1125,6 +1203,12 @@ class DialogueTextEffects::Impl {
             }
             if (auto* prepared = std::get_if<DialoguePrepared>(&step)) {
                 active_->boundary = *prepared;
+                if (auto allowance = std::exchange(active_->pending_input, {});
+                    allowance && !active_->stop_latched) {
+                    if (auto error = admit_fence_input(prepared->ticket, *allowance))
+                        return fault_pending(std::move(*error));
+                    return consume(owner_->preflight(prepared->ticket));
+                }
                 return complete<Preflight>(Preflight::Result{Prepared{}});
             }
             return fail_step<Preflight>(std::move(step), Extent::not_applied);
@@ -1929,6 +2013,11 @@ class DialogueTextEffects::Impl {
             return DialogueFault{DialogueCode::settings_unobserved};
         return owner_->inspect_model(catalogue_generation_);
     }
+    history::TableFrozenSpan diagnostic_history() const {
+        if (!on_owner())
+            return {{history::TableCode::wrong_owner, "diagnostic owner unavailable"}};
+        return owner_->diagnostic_history();
+    }
     std::variant<DialogueStatus, DialogueFault> status() const {
         if (!on_owner())
             return DialogueFault{DialogueCode::wrong_owner};
@@ -2199,22 +2288,7 @@ class DialogueTextEffects::Impl {
         else if (auto* preflight = std::get_if<Request<Preflight>>(&*pending_)) {
             const bool finalizing = preflight->input.mode == RoundMode::finalization;
             if (auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) {
-                if (active_->round_index && active_->lease.kind == TurnKind::chat &&
-                    !active_->stop_latched && !finalizing) {
-                    RoundInput input(lease::access::make_rw(*owner_), opened->ticket,
-                                     active_->message + "-after-compact-" +
-                                         std::to_string(active_->round_index) + "-");
-                    sink_->interject(
-                        active_->binding, active_->message,
-                        lease::access::make_rw(static_cast<HumanInterjection&>(input)));
-                    for (auto& id : input.admissions)
-                        input_admitted(std::move(id));
-                    if (input.evidence)
-                        diagnose(*input.evidence);
-                    if (input.refusal)
-                        return fault_pending(std::move(*input.refusal)), Enqueue::queued;
-                }
-                consume(owner_->preflight(opened->ticket, finalizing));
+                preflight_fence(opened->ticket, finalizing, false);
             } else if (auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary))
                 consume(owner_->preflight(prepared->ticket, finalizing));
             else if (auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary);
@@ -2222,23 +2296,8 @@ class DialogueTextEffects::Impl {
                 const bool manual = active_->lease.kind == TurnKind::chat &&
                                     !active_->stop_latched &&
                                     sink_->compact_pending(active_->binding, active_->message);
-                if (!manual && active_->lease.kind == TurnKind::chat && !active_->stop_latched &&
-                    !finalizing) {
-                    RoundInput input(lease::access::make_rw(*owner_), settled->ticket,
-                                     active_->message + "-interject-" +
-                                         std::to_string(active_->round_index) + "-");
-                    sink_->interject(
-                        active_->binding, active_->message,
-                        lease::access::make_rw(static_cast<HumanInterjection&>(input)));
-                    for (auto& id : input.admissions)
-                        input_admitted(std::move(id));
-                    if (input.evidence)
-                        diagnose(*input.evidence);
-                    if (input.refusal)
-                        return fault_pending(std::move(*input.refusal)), Enqueue::queued;
-                }
                 ++active_->round_index;
-                consume(owner_->preflight(settled->ticket, finalizing, manual));
+                preflight_fence(settled->ticket, finalizing, manual);
             } else
                 fault_pending({FaultKind::stale, Extent::not_applied,
                                "no exact native opening or sealed batch"});
@@ -2489,6 +2548,9 @@ std::optional<channel::UserRoute> DialogueTextEffects::invocation_route(std::str
 }
 std::variant<ModelObservation, DialogueFault> DialogueTextEffects::inspect_model() const {
     return impl_->inspect_model();
+}
+history::TableFrozenSpan DialogueTextEffects::diagnostic_history() const {
+    return impl_->diagnostic_history();
 }
 std::variant<DialogueStatus, DialogueFault> DialogueTextEffects::status() const {
     return impl_->status();

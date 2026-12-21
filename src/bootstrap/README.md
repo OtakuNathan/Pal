@@ -2304,6 +2304,16 @@ fresh preflight only when the budget did not require compaction.
 A failed mandatory reduction or uncertain publication cannot take
 that transition.
 
+At a chat round fence the resident probes eligible channel messages and
+tool observations without acknowledging them. It reserves their estimated
+cost against the measured input and the current generation target. A manual
+compact takes priority over the probe. When compaction is needed, queued
+input and its snapshots stay with the channel until the new history is
+durable. Preflight then probes again. Only an admitted prefix is published
+to R, followed by a fresh budget check before generation. An observation
+that opens a background turn already belongs to R and keeps its snapshot
+when compaction replaces only the preceding closed history.
+
 ### Compact source, visibility and replay
 
 The frozen span pins the original records for archive and retirement.
@@ -2337,6 +2347,19 @@ preamble; the new preamble is installed only with a validated candidate.
 Only the unsampled suffix remains in R. After the new checkpoint and archive
 join, the generated lifecycle returns to preflight for the same turn.
 The kernel's bounded compact limit remains authoritative.
+
+Both manual and budget compaction replace the active record at installation.
+The successor can reuse its turn ID, but the sealed prefix, cache boundary
+and per-turn snapshot captures belong to the old record. Drop those handles
+only when the successor is installed. Execution owns any retained snapshot
+references through the installed ledger. Rejected candidates leave the old
+record and its captures intact.
+
+Round checkpoints are best effort. A refused save emits a diagnostic and
+the turn continues from the accepted in-memory history without replaying
+tool effects. A local refusal leaves the durable cursor intact. Failed
+physical writes invalidate it until verified again. A failed terminal save
+still faults the resident.
 
 A mandatory profile or candidate failure closes the active turn with the actual
 failure and submission extent; no ordinary request is sent. An interrupt
@@ -4220,3 +4243,36 @@ Core was mapped, the same interpreter runs an independent import and schema
 probe, with a second log. The comparison reuses the stack matching rules
 in the [benchmark guide](../live/README.md). Matching third-party losses
 remain failures. No process is started against an existing Pal runtime.
+
+### Resident diagnostics and L1 salvage
+
+Only a **ready, confirmed SIGUSR1-capable** resident running the common
+text service accepts SIGUSR1. Older releases and unrelated commands may
+exit on this signal. Target the resident PID only, never its process group.
+Verify the loaded build before sending anything.
+
+On the owner loop the callback emits a redacted `resident_debug_scene`
+via `pal-diag` and pins the currently visible L1, including drafts. A
+libuv worker encodes the turns and seals the scene and history using
+the existing runtime key and purpose `pal-resident-debug-v1`. Check for
+`resident_debug_dump` with stage `published` before using the result.
+Signals can coalesce. Busy requests are refused. A blocked owner loop
+cannot service the signal. A failed write before rename leaves the prior
+dump intact. Check the PID and capture time to exclude stale evidence.
+
+The latest successful dump replaces `data/diagnostics/resident-l1.fernet`
+atomically. Keep a private copy together with the matching runtime key
+before another capture. To inspect an offline copy from the checkout:
+
+```sh
+PYTHONPATH=python .venv/bin/python scripts/native/persistence/read_resident_dump.py \
+  --runtime-root "$COPY" --output "$PRIVATE/new-scene.json"
+```
+
+The new file contains **plaintext** and is created with mode 0600.
+Keep it out of logs and delete it after inspection. This is forensic
+evidence only. It can include unfinished protocol items and references
+to separate snapshots. It does not contain external file bodies, plugin
+state or unaccepted model output. Never install it as a checkpoint or
+replay side effects from it. Capture does not advance the journal,
+repair a fault, cancel a turn or call a model.

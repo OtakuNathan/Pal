@@ -190,16 +190,30 @@ def test_workspace_file_and_background_session(tmp_path):
 
 
 @pytest.mark.skipif(os.environ.get("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed native Shell")
-@pytest.mark.parametrize("active", [True, False], ids=["active", "idle"])
-def test_observation_snapshot_survives_restart(tmp_path, active):
+@pytest.mark.parametrize(("active", "compact"), [(True, False), (False, False), (True, True), (False, True)],
+                         ids=["active", "idle", "active-compact", "idle-compact"])
+def test_observation_snapshot_survives_restart(tmp_path, active, compact):
     from pal.memory.persistence.journal import open_resident_journal
 
     seen = []
     observed = threading.Event()
     snapshot = None
+    summaries = []
+
+    def endpoint(conn):
+        if compact:
+            conn.execute("UPDATE llm_endpoints SET context_window=9200")
 
     def model(req):
         messages = req["messages"]
+        if "Produce a bounded continuity checkpoint" in json.dumps(messages):
+            summaries.append(messages)
+            return _text_reply("summary", json.dumps({
+                "schema": "pal.compaction.continuity.v1", "kind": "pal",
+                "summary": {"summary": "Shell started."},
+                "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                "retained_result_refs": [],
+            }))
         seen.append(messages)
         if snapshot:
             if messages[-1]["role"] == "tool":
@@ -220,14 +234,21 @@ def test_observation_snapshot_survives_restart(tmp_path, active):
 
     server, url = _start_model_server(model)
     try:
-        with installed_services(tmp_path, url, shell_execution=True):
-            _send_socket_turn(tmp_path / "pal.sock", "exercise")
-            assert observed.wait(8), len(seen)
+        with installed_services(tmp_path, url, shell_execution=True, endpoint_fixture=endpoint):
+            # The closed source fits, the large asynchronous notice crosses the window.
+            question = "exercise" + (" beta" * 2200 if compact else "")
+            frames = _send_socket_turn(tmp_path / "pal.sock", question)
+            assert observed.wait(8), (len(seen), frames[-1])
+            assert len(summaries) == int(compact)
+            if compact:
+                assert "Shell completion" not in str(summaries[0])
+                assert "Shell started." in str(seen[-1])
             previews = [str(m["content"]) for m in seen[-1] if "Shell completion" in str(m["content"])]
             preview, = previews
             assert "start-ZZZ" in preview and "ZZZ-end" in preview
             assert preview.count("Z") <= 5000 and len(preview) < 6000 and "read_result_snapshot" in preview
-            assert any("done" in str(m["content"]) for m in seen[-1] if m["role"] == "assistant") != active
+            if not compact:
+                assert any("done" in str(m["content"]) for m in seen[-1] if m["role"] == "assistant") != active
             time.sleep(0.3)
         state = open_resident_journal(tmp_path, read_only=True).read()
         turns = state["modules"]["memory"]["payload"]["l1_turns"]
