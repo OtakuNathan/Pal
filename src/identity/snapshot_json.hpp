@@ -5,57 +5,68 @@
 namespace pal::native_v1::identity {
 namespace snapshot_json_detail {
 using Json = nlohmann::ordered_json;
-inline bool valid(std::optional<std::string> const& text) { return !text || ir::valid_utf8(*text); }
+inline bool valid(std::optional<std::string> const& text) {
+    return !text || ir::valid_utf8(*text);
+}
 inline std::optional<std::string> persona_json(std::optional<Persona> value) {
-  if(!value) return "null";
-  auto& p = *value;
-  if(!ir::valid_utf8(p.id) || !ir::valid_utf8(p.name) || !ir::valid_utf8(p.language) || !valid(p.vibe) || !valid(p.tone)) return {};
-  for(auto const& policy : p.policies)
-    if(!ir::valid_utf8(policy)) return {};
-  return Json{{"persona_id", std::move(p.id)},
-              {"display_name", std::move(p.name)},
-              {"language", std::move(p.language)},
-              {"vibe", p.vibe ? Json(std::move(*p.vibe)) : Json(nullptr)},
-              {"tone", p.tone ? Json(std::move(*p.tone)) : Json(nullptr)},
-              {"core_policy", std::move(p.policies)}}
-      .dump();
+    if (!value)
+        return "null";
+    auto& p = *value;
+    if (!ir::valid_utf8(p.id) || !ir::valid_utf8(p.name) || !ir::valid_utf8(p.language) ||
+        !valid(p.vibe) || !valid(p.tone))
+        return {};
+    for (auto const& policy : p.policies)
+        if (!ir::valid_utf8(policy))
+            return {};
+    return Json{{"persona_id", std::move(p.id)},
+                {"display_name", std::move(p.name)},
+                {"language", std::move(p.language)},
+                {"vibe", p.vibe ? Json(std::move(*p.vibe)) : Json(nullptr)},
+                {"tone", p.tone ? Json(std::move(*p.tone)) : Json(nullptr)},
+                {"core_policy", std::move(p.policies)}}
+        .dump();
 }
 inline std::optional<std::string> preferences_json(std::optional<Preferences> value) {
-  if(!value) return "null";
-  auto& p = *value;
-  if(!ir::valid_utf8(p.id) || !valid(p.style) || !valid(p.timezone)) return {};
-  auto out = Json{{"preference_id", std::move(p.id)},
-                  {"style_preference", p.style ? Json(std::move(*p.style)) : Json(nullptr)},
-                  {"timezone", p.timezone ? Json(std::move(*p.timezone)) : Json(nullptr)}}
-                 .dump();
-  out.pop_back();
-  out += ",\"preferences_blob\":{";
-  bool first = true;
-  // The profile codec already validated these legacy JSON spans, including
-  // integer spellings beyond uint64. Do not round them through a double or
-  // substitute their human prompt display strings for the actual values.
-  for(auto& entry : p.entries) {
-    if(!ir::valid_utf8(entry.key)) return {};
-    if(!first) out += ',';
-    first = false;
-    out += Json(std::move(entry.key)).dump();
-    out += ':';
-    out += entry.encoded_value;
-  }
-  out += "}}";
-  return out;
+    if (!value)
+        return "null";
+    auto& p = *value;
+    if (!ir::valid_utf8(p.id) || !valid(p.style) || !valid(p.timezone))
+        return {};
+    auto out = Json{{"preference_id", std::move(p.id)},
+                    {"style_preference", p.style ? Json(std::move(*p.style)) : Json(nullptr)},
+                    {"timezone", p.timezone ? Json(std::move(*p.timezone)) : Json(nullptr)}}
+                   .dump();
+    out.pop_back();
+    out += ",\"preferences_blob\":{";
+    bool first = true;
+    // The profile codec already validated these legacy JSON spans, including
+    // integer spellings beyond uint64. Do not round them through a double or
+    // substitute their human prompt display strings for the actual values.
+    for (auto& entry : p.entries) {
+        if (!ir::valid_utf8(entry.key))
+            return {};
+        if (!first)
+            out += ',';
+        first = false;
+        out += Json(std::move(entry.key)).dump();
+        out += ':';
+        out += entry.encoded_value;
+    }
+    out += "}}";
+    return out;
 }
 }
 inline std::optional<std::string> snapshot_json(Snapshot snapshot) {
-  bool has_persona = bool(snapshot.persona), has_preferences = bool(snapshot.preferences);
-  auto persona = snapshot_json_detail::persona_json(std::move(snapshot.persona));
-  auto preferences = snapshot_json_detail::preferences_json(std::move(snapshot.preferences));
-  if(!persona || !preferences) return {};
-  std::string output = "{\"has_persona\":";
-  output += has_persona ? "true" : "false";
-  output += ",\"has_preferences\":";
-  output += has_preferences ? "true" : "false";
-  output += ",\"persona\":" + *persona + ",\"preferences\":" + *preferences + "}";
-  return output;
+    bool has_persona = bool(snapshot.persona), has_preferences = bool(snapshot.preferences);
+    auto persona = snapshot_json_detail::persona_json(std::move(snapshot.persona));
+    auto preferences = snapshot_json_detail::preferences_json(std::move(snapshot.preferences));
+    if (!persona || !preferences)
+        return {};
+    std::string output = "{\"has_persona\":";
+    output += has_persona ? "true" : "false";
+    output += ",\"has_preferences\":";
+    output += has_preferences ? "true" : "false";
+    output += ",\"persona\":" + *persona + ",\"preferences\":" + *preferences + "}";
+    return output;
 }
 }

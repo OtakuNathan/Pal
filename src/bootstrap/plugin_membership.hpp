@@ -6,11 +6,11 @@
 
 namespace pal::native_v1::bootstrap {
 struct PluginMembership {
-  bool enabled, attached, preference_unknown, cleanup_failed;
-  std::uint64_t generation;
-  std::vector<std::string> suspended_by;
-  std::string channel_version;
-  bool third_party;
+    bool enabled, attached, preference_unknown, cleanup_failed;
+    std::uint64_t generation;
+    std::vector<std::string> suspended_by;
+    std::string channel_version;
+    bool third_party;
 };
 using PluginMemberships = std::map<std::string, PluginMembership>;
 }
