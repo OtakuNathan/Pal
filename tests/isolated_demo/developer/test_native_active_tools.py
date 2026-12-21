@@ -965,3 +965,166 @@ registration = "service.v1"
     assert "invalid pal.sidecar.v1 declaration: " + name in completed.stderr, (violation, completed.stderr)
     # Rejection precedes spawning. Even a malicious entry point cannot run cleanup code.
     assert not (root / "executed").exists()
+
+
+@pytest.mark.parametrize("mode", ["installed", "invalid", "last", "interrupt", "interject", "first", "claude"])
+def test_manual_compact_at_round_fence(tmp_path, mode):
+    """A busy socket keeps control receipts independent from its live turn."""
+    from pal.memory.persistence.journal import open_resident_journal
+
+    root = tmp_path / "runtime"
+    entered, release = threading.Event(), threading.Event()
+    ordinary, compact = [], []
+
+    signed = {"type": "compaction", "content": "Completed the tool round.", "signature": "signed-fixture"}
+
+    def model(body):
+        if mode == "claude":
+            if "max_tokens" not in body:
+                return {"input_tokens": 128}
+            reply = {"type": "message", "id": f"msg_{len(ordinary)}", "role": "assistant",
+                     "model": body["model"], "usage": {"input_tokens": 24, "output_tokens": 10}}
+            if "compaction" in body:
+                compact.append(body)
+                return dict(reply, content=[signed], stop_reason="compaction", usage={
+                    "input_tokens": 0, "output_tokens": 0, "iterations": [
+                        {"type": "compaction", "input_tokens": 123, "output_tokens": 14}]})
+            ordinary.append(body)
+            if len(ordinary) == 2:
+                entered.set()
+                assert release.wait(20)
+                return dict(reply, content=[{"type": "tool_use", "id": "once-only", "name": "search_tools",
+                                             "input": {"query": "checklist"}}], stop_reason="tool_use")
+            return dict(reply, content=[{"type": "text", "text": "Finished."}], stop_reason="end_turn")
+
+        if "Produce a bounded continuity checkpoint" in json.dumps(body):
+            compact.append(body)
+            summary = {"schema": "pal.compaction.continuity.v1", "kind": "pal",
+                       "summary": {"summary": "Completed the tool round."},
+                       "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
+                       "retained_result_refs": []}
+            return _text_reply("summary", "invalid document" if mode == "invalid" else json.dumps(summary))
+        ordinary.append(body)
+        if len(ordinary) == 1 and mode != "first":
+            return _text_reply("left", "A closed conversation.")
+        if len(ordinary) == (1 if mode == "first" else 2):
+            entered.set()
+            assert release.wait(20)
+            if mode != "last":
+                return _tool_calls_reply("first", [("once-only", "search_tools", {"query": "checklist"})])
+        return _text_reply("final", "The turn finished.")
+
+    server, url = _start_model_server(model)
+    try:
+        db = _seed(root, url)
+        command = _installed_language_args(_build(), root) + ["--enable-tools"]
+        if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
+            command = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--errors-for-leak-kinds=definite,indirect",
+                       "--log-file=" + str(tmp_path / "memcheck"), *command]
+        with sqlite3.connect(db) as conn:
+            if mode == "claude":
+                def artifact(identity):
+                    return {"identity": identity, "path": str(next(_build().glob(f"pal_model_{identity}.*"))),
+                            "revision": "signed-fixture"}
+                manifest = root / "opaque.json"
+                manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
+                    "shapes": [artifact("anthropic_messages")], "assemblies": [artifact("fixture_opaque_assembly")],
+                    "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
+                command.extend(["--deployment", str(manifest)])
+                caps = json.loads(conn.execute("SELECT capabilities_blob FROM llm_endpoints").fetchone()[0])
+                caps["native_model"]["assembly"] = "fixture_opaque_assembly"
+                caps["prompt_cache"] = {"enabled": False}
+                conn.execute("UPDATE llm_endpoints SET wire_shape='anthropic_messages',supports_tools=1,capabilities_blob=?",
+                             (json.dumps(caps),))
+            conn.execute("UPDATE llm_endpoints SET context_window=65536")
+            conn.execute("DELETE FROM channel_endpoints")
+            conn.execute("INSERT INTO channel_endpoints VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("fixture-socket", "socket", str(root / "pal.sock"), 1, None, None, 0, 1, 0, 0, 0,
+                          "{}", "{}", "created", "original", None))
+        (root / "config").mkdir(parents=True, exist_ok=True)
+        declare(root, "checklist")
+        proc = subprocess.Popen(command,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=_edge_environment())
+        try:
+            _read_ready_event(proc)
+            if mode != "first":
+                assert _send_socket_turn(root / "pal.sock", "left history")[-1]["type"] == "llm_done"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(10)
+                peer.connect(str(root / "pal.sock"))
+                with peer.makefile("rb") as stream:
+                    def send(key, text):
+                        peer.sendall(pack_sidecar_message({"type": "user_message", "request_id": key,
+                                                          "text": text, "attachments": []}))
+
+                    frames = {}
+                    def read():
+                        event = read_sidecar_message_sync(stream)
+                        assert event, frames
+                        frames.setdefault(event["request_id"], []).append(event)
+                        return event
+
+                    keys = [f"compact-{i}" for i in range(8 if mode == "installed" else 2)]
+                    send("turn", "sampled question")
+                    assert entered.wait(10)
+                    if mode == "interject":
+                        send("extra", "interject after this fence")
+                    for key in keys:
+                        send(key, "/compact")
+                        ack = read()
+                        assert ack["request_id"] == key and "boundary" in ack.get("text", ""), ack
+                    send("status", "/status")
+                    while read()["type"] not in ("done", "error"):
+                        pass
+                    assert frames["status"][-1]["type"] == "done"
+                    assert not compact
+                    if mode == "interrupt":
+                        send("stop", "/interrupt")
+                        while read()["type"] not in ("done", "error"):
+                            pass
+                    release.set()
+                    def finished(key):
+                        return any(frame["type"] in ("llm_done", "done", "error") and
+                                   frame.get("finish_reason") != "tool_calls" for frame in frames.get(key, []))
+                    while not all(finished(k) for k in (*keys, "turn")):
+                        read()
+                    for key in keys:
+                        assert frames[key][-1]["type"] == ("error" if mode == "invalid" else "done"), frames
+                    if mode != "interrupt":
+                        assert frames["turn"][-1]["type"] == "llm_done", frames
+        finally:
+            release.set()
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            out, errors = proc.communicate(timeout=25)
+            assert proc.returncode == 0, (out, errors)
+        assert len(compact) == 1
+        source = json.dumps(compact[0]["messages"])
+        assert ("left history" in source) == (mode != "first")
+        if mode in ("installed", "invalid", "interject", "first", "claude"):
+            assert "sampled question" in source and "once-only" in source
+            if mode == "claude":
+                assert "tool_result" in source
+                assert compact[0]["tools"] == ordinary[1]["tools"] == ordinary[2]["tools"]
+                assert ordinary[2]["messages"][0]["content"] == [signed]
+            else:
+                assert any(row["role"] == "tool" for row in compact[0]["messages"])
+            assert len(ordinary) == (2 if mode == "first" else 3)
+            resumed = json.dumps(ordinary[-1]["messages"])
+            assert ("once-only" in resumed) == (mode == "invalid")
+            assert ("Completed the tool round." in resumed) == (mode != "invalid")
+            assert "/compact" not in resumed.replace("</compact_context>", "")
+            journal = open_resident_journal(root, read_only=True)
+            history = journal.read()["modules"]["memory"]["payload"]["l1_turns"]
+            journal.close()
+            parts = [part for turn in history for message in turn["messages"] for part in message["parts"]]
+            assert ("once-only" in json.dumps(parts)) == (mode == "invalid")
+            if mode == "interject":
+                assert "interject after this fence" not in source
+                assert resumed.count("interject after this fence") == 1
+                assert frames["extra"][-1]["type"] == "done"
+        else:
+            assert len(ordinary) == 2
+    finally:
+        server.shutdown()
+        server.server_close()

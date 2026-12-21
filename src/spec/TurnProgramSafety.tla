@@ -52,7 +52,7 @@ Advance ==
        (event' = "NextRound" => ~stopLatched /\ ~answer /\ round < MaxRound) /\
        (event' = "ReplyReady" => ~stopLatched /\ answer))
   /\ (state = "Generate" /\ event' = "NeedsCompact" => round < MaxRound)
-  /\ (state = "Compact" /\ event' # "ReplyReady" => compacts < MaxCompacts)
+  /\ (state = "Compact" /\ event' \notin {"ReplyReady","CompactUnchanged"} => compacts < MaxCompacts)
   /\ outstanding' = "NONE"
   /\ published' = IF state = "Accept" THEN TRUE ELSE IF event' = "NextRound" THEN FALSE ELSE published
   /\ draft' = IF event' = "DraftReady" THEN TRUE ELSE IF state = "Accept" THEN FALSE ELSE draft
@@ -74,7 +74,7 @@ Advance ==
   /\ toolSequence' = IF state = "Invoke" THEN toolSequence + 1 ELSE toolSequence
   /\ badJoinPosition' = (state = "Invoke" /\ (offeredIndex # nextIndex \/ offeredSequence # completedCalls))
   /\ round' = IF event' = "NextRound" \/ (state = "Generate" /\ event' = "NeedsCompact") THEN round + 1 ELSE round
-  /\ compacts' = IF state = "Compact" /\ event' # "ReplyReady" THEN compacts + 1 ELSE compacts
+  /\ compacts' = IF state = "Compact" /\ event' \notin {"ReplyReady","CompactUnchanged"} THEN compacts + 1 ELSE compacts
   /\ previous' = state
   /\ badAdvance' = (outstanding # state)
   /\ badSealReply' = (state = "Seal" /\ event' = "ReplyReady" /\ stopLatched)

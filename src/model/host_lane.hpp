@@ -2606,8 +2606,8 @@ public:
     std::optional<HumanUsageEvidence> accounting;
     if(account_human) {
       auto identity = opening.seed.catalog ? human_identity(*opening.seed.catalog) : std::nullopt;
-      if(operation != compact::OwnedOp::submit || !identity || !ir::tool_definitions(opening.seed.right->tools).empty() ||
-         opening.seed.right->policy.tool_choice != "none") {
+      if(operation != compact::OwnedOp::submit || !identity ||
+         !valid_semantic_compact_tools(opening.seed.right->tools, opening.seed.right->policy.tool_choice) || opening.seed.right->policy.tool_choice != "none") {
         done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human compact accounting binding"));
         return;
       }
@@ -2821,7 +2821,7 @@ public:
     if(!id.value || input.submit || !seed.catalog || seed.semantic_prefix || !seed.opaque_prefix || !seed.opaque_successor || !seed.right ||
        seed.active_input || seed.endpoint != seed.catalog->endpoint || layout.detached != seed.opaque_prefix || layout.active || layout.active_input ||
        layout.skip || !layout.leading.empty() || !layout.preamble.empty() || !opening.timeout_ms || opening.poll ||
-       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none") {
+       !valid_semantic_compact_tools(seed.right->tools, seed.right->policy.tool_choice) || seed.right->policy.tool_choice != "none") {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native opaque compact source binding changed"));
       return;
     }
@@ -4529,6 +4529,13 @@ private:
       done(HostCataloguePrepared{{HostCatalogCode::invalid}});
       return;
     }
+    if(input.semantic_checkpoint || input.opaque_checkpoint) {
+      auto issue = replay::compact_source_issue(request.frozen_input);
+      if(!issue.empty()) {
+        done(HostCataloguePrepared{{HostCatalogCode::invalid}, {}, {0}, host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(issue))});
+        return;
+      }
+    }
     ir::FrozenInput semantic_prefix;
     if(input.semantic_checkpoint) {
       auto const& policy = admission.replay_pin->policy();
@@ -4547,8 +4554,7 @@ private:
          !request.right.empty() || request.preamble != "[]" || !request.surface ||
          !valid_semantic_compact_tools(request.frozen_tools, request.surface->policy.tool_choice) ||
          (input.hot_compact ? request.key.scope != "pal:resident" : !request.key.scope.starts_with("compact:")) ||
-         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() ||
-         (input.hot_compact ? !replay::ordinary_compact_source(request.frozen_input) : !replay::closed_inline_compact_source(request.frozen_input))) {
+         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty()) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }
@@ -4560,20 +4566,20 @@ private:
       auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
       if(!route || route->mode != HostCompactMode::opaque_window || !input.require_active_route || !input.retain_input || input.retain_usage ||
          !input.check_route || !input.check_history || input.compact || input.generation_call.value || !request.frozen_input || request.active_input ||
-         request.right_batch || request.frozen_tools || !request.stable.empty() || !request.right.empty() || request.preamble != "[]" || !request.surface ||
-         request.surface->policy.tool_choice != "none" || !request.key.scope.starts_with("compact:") ||
-         request.surface->logical_scope_id != request.key.scope || !request.surface->request_instructions.empty() || !request.surface->suffix.empty() ||
-         input.budget.limits.verify || !input.budget.limits.compact || !replay::closed_inline_compact_source(request.frozen_input) ||
-         !replay::ordinary_successor_layout(input.opaque_successor)) {
+         request.right_batch || (request.frozen_tools && (!route->retain_tools || !request.frozen_tools->unique_names)) || !request.stable.empty() ||
+         !request.right.empty() || request.preamble != "[]" || !request.surface || request.surface->policy.tool_choice != "none" ||
+         !request.key.scope.starts_with("compact:") || request.surface->logical_scope_id != request.key.scope ||
+         !request.surface->request_instructions.empty() || !request.surface->suffix.empty() || input.budget.limits.verify || !input.budget.limits.compact ||
+         !replay::ordinary_successor_layout(input.opaque_successor, policy.history)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }
       opaque_prefix = request.frozen_input;
       // The committed configuration digest includes assembly/strategy
       // image revisions. It replaces the former Python adapter identity.
-      input.compact.emplace(CatalogueCompactIntent{
-          false, false,
-          compact::MarkerRoute{policy.target.model, policy.origin, "native-assembly.v1:" + policy.catalog->digest, compact::native_decimal_ranges()}});
+      input.compact.emplace(CatalogueCompactIntent{false, false,
+                                                   compact::MarkerRoute{policy.target.model, policy.origin, "native-assembly.v1:" + policy.catalog->digest,
+                                                                        compact::native_decimal_ranges(), policy.target.shape}});
     }
     auto resolved = *admission.result.resolved;
     request.replay_policy =

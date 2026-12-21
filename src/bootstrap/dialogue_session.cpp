@@ -436,7 +436,7 @@ HumanControlPlan command_plan(control::CommandLexeme command, std::optional<Comm
     return {route, command.arguments.empty() ? std::string{} : std::move(command.arguments.front())};
   }
   if(!command.arguments.empty()) route = HumanControlRoute::catalogue;
-  return {route, std::move(command.raw), {}, kind == Command::control && command.arguments.empty()};
+  return {route, std::move(command.raw), {}, kind == Command::control && command.arguments.empty(), kind == Command::compact && command.arguments.empty()};
 }
 template <class T> T* receipt(HumanControlEvidence& result) { return result.receipt ? std::get_if<T>(&result.receipt->value) : nullptr; }
 HumanControlEvidence evidence(std::optional<DialogueStep> step) {
@@ -541,7 +541,9 @@ std::optional<HumanImmediateControl> human_immediate_candidate(std::string text)
   if(!valid_human_text(text) || !control::slash_candidate(text, false)) return {};
   auto command = control::lex_command(std::move(text));
   auto kind = declared_command(command.name);
-  return immediate_control(command_plan(std::move(command), kind).route);
+  auto plan = command_plan(std::move(command), kind);
+  if(plan.compact) return HumanImmediateControl::compact;
+  return immediate_control(plan.route);
 }
 
 HumanReply human_text_result(std::optional<DialogueStep> step) {

@@ -440,6 +440,7 @@ struct TableCompactPrepared {
   TableNumber ticket{}, seed_token{};
   std::vector<ToolReferencePin> successors{};
   std::vector<std::string> retired{};
+  TableNumber active_successor{};
 };
 struct TableContextPrepared {
   TableOutcome outcome{};
@@ -3696,6 +3697,43 @@ public:
     if(stamp.whole != closed.position.whole || extent.total - stamp.whole != 1) return {TableCode::stale, "compact requires exactly one active right record"};
     return validate_active_tail(std::move(*active));
   }
+  // The published stamp remains the CAS authority until install. Only the
+  // pinned source and its successor use this prospective round boundary.
+  [[nodiscard]] std::variant<OwnerStamp, TableOutcome> compact_extent(OwnerStamp stamp, std::optional<TurnKey> active) const {
+    if(!active) {
+      if(auto valid = validate_owned_compact_boundary(stamp); !valid) return valid;
+      return stamp;
+    }
+    if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign compact extent owner"};
+    if(auto valid = validate_active_tail(*active); !valid) return valid;
+    auto closed = promotable({}, false);
+    if(!closed.outcome) return closed.outcome;
+    if(stamp.whole != closed.position.whole || stamp.whole + 1 != current_.records.size())
+      return TableOutcome{TableCode::stale, "compact requires exactly one active right record"};
+    auto const& record = current_.records.back();
+    auto extent = visible_extent(record);
+    if(complete_extent(record) != extent || !closed_at(record, extent)) return TableOutcome{TableCode::stale, "compact requires a sealed round"};
+    // Never include user input or context appended after the last reply.
+    // Only a fully settled protocol boundary can own the tool references.
+    auto end = extent;
+    while(end) {
+      auto role = visible_at(record, end - 1).role;
+      if(role == ir::Role::assistant || role == ir::Role::tool) break;
+      --end;
+    }
+    if(end < stamp.intra || !closed_at(record, end)) return TableOutcome{TableCode::stale, "compact round boundary changed"};
+    if(!stamp.whole && !end) return TableOutcome{TableCode::invalid, "compact requires nonempty closed left"};
+    if(end) {
+      for(auto i = end; i < extent; ++i) {
+        auto const& pending = visible_at(record, i);
+        if(pending.metadata.contains("result_snapshots") || pending.metadata.contains("_pal_result_state") ||
+           std::any_of(pending.parts.begin(), pending.parts.end(), [](auto const& part) { return std::holds_alternative<ir::ToolResult>(part); }))
+          return TableOutcome{TableCode::schema, "unsettled compact suffix owns a result"};
+      }
+    }
+    stamp.intra = end;
+    return stamp;
+  }
   [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const& observed, std::optional<TurnKey> active = {}) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign archive membership owner"}};
     if(!observed.table || observed.table != table_id_) return {{TableCode::stale, "foreign archive checkpoint table"}};
@@ -5101,6 +5139,7 @@ private:
       }
       return {};
     };
+    TableNumber active_successor{};
     if(auto result = add_new(std::move(seed)); !result) return {result};
     auto it = current_.records.cbegin();
     for(std::size_t i = 0; i < cut.whole; ++i, ++it)
@@ -5120,16 +5159,22 @@ private:
       if(auto* error = std::get_if<TableOutcome>(&visible)) return {*error};
       auto sealed = std::get<MessageSeries>(visible).slice(begin, extent);
       if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
+      auto metadata = it->turn.metadata;
+      if(boundary && it->turn.state == TurnState::active) {
+        metadata.erase("compact_retained_result_refs");
+        metadata.erase("prompt_context_state");
+      }
       auto value =
-          validate_turn({it->turn.id, it->turn.state, revision + 1, it->turn.metadata, std::get<MessageSeries>(std::move(sealed)), it->turn.conversation});
+          validate_turn({it->turn.id, it->turn.state, revision + 1, std::move(metadata), std::get<MessageSeries>(std::move(sealed)), it->turn.conversation});
       if(auto* error = std::get_if<TableOutcome>(&value)) return {*error};
       if(auto result = add_new(std::get<DecodedTurn>(std::move(value))); !result) return {result};
+      if(it->turn.state == TurnState::active) active_successor.value = data.records.back().token;
     }
     auto seed_token = next_token_;
     auto ticket = next_ticket_++;
     next_token_ += new_count;
     pending_.try_emplace(ticket, Candidate{TableChange::compact_replace, epoch_, std::move(data), {}, std::move(order), std::move(retained)});
-    return {{}, {ticket}, {seed_token}, std::move(refs), std::move(retired)};
+    return {{}, {ticket}, {seed_token}, std::move(refs), std::move(retired), active_successor};
   }
 
 public:

@@ -58,7 +58,8 @@ std::string human_of(const c::HumanFrame& frame) {
 
 int main() {
   for(int code = 0; code <= static_cast<int>(b::DialogueCode::usage); ++code) check(p::code_text(p::dialogue_code_text, code).size() > 20);
-  for(int code = 0; code <= static_cast<int>(pal::native_v1::history::TableCode::plan); ++code) check(p::code_text(p::table_code_text, code).size() > 20);
+  for(int code = 0; code <= static_cast<int>(pal::native_v1::history::TableCode::already_compacted); ++code)
+    check(p::code_text(p::table_code_text, code).size() > 20);
   for(int code = 0; code <= static_cast<int>(pal::native_v1::history::checkpoint::Code::capture); ++code)
     check(p::code_text(p::checkpoint_code_text, code).size() > 20);
   for(int code = 0; code <= static_cast<int>(m::FailureKind::protocol); ++code) check(p::code_text(p::model_failure_kind_text, code).size() > 20);
@@ -90,7 +91,7 @@ int main() {
   check(history.human.find("conversation history cannot be used") != std::string::npos);
   check(history.human.find("history_code") == std::string::npos);
   namespace h = pal::native_v1::history;
-  auto summary = p::fault_json(b::DialogueFault{b::DialogueCode::history, h::TableOutcome{h::TableCode::missing, "left is already the compact summary"}});
+  auto summary = p::fault_json(b::DialogueFault{b::DialogueCode::history, h::TableOutcome{h::TableCode::already_compacted, "summary text may change"}});
   auto exhausted = failure_of({{p::DisplayKind::failure, {{"event", "turn_failed"}, {"failure", summary}, {"extent", 0}}}});
   check(exhausted.human.find("context budget") != std::string::npos && exhausted.human.find("no longer exists") == std::string::npos);
   check(exhausted.diagnostic.find("summary_only") != std::string::npos);

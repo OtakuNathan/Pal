@@ -79,9 +79,7 @@ inline HostTypedBindingPolicyReply validate_binding_descriptor(HostBindingPolicy
     }
   }
   auto const& route = policy.route;
-  if((!route.counter.empty() && route.counter != shape) || (route.compact != "semantic_checkpoint" && route.compact != "openai_responses")) {
-    return refuse("invalid native auxiliary route descriptor");
-  }
+  if((!route.counter.empty() && route.counter != shape) || route.compact.empty()) { return refuse("invalid native auxiliary route descriptor"); }
   if(policy.cold) {
     auto const& cold = *policy.cold;
     if(cold.base_url.empty() || !ir::valid_utf8(cold.base_url) || !ir::valid_utf8(cold.access_profile) || !ir::valid_utf8(cold.replay_family) ||

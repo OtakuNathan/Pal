@@ -51,7 +51,7 @@ inline Receipt compile(Input input) {
   auto& cold = input.cold;
   if(!input.valid || d.endpoint.empty() || d.model.empty() || d.shape.empty() || input.origin.empty() || input.digest.empty() ||
      d.capabilities_document.size() < 2 || d.capabilities_document.front() != '{' || d.capabilities_document.back() != '}' || !d.cache_options.is_object() ||
-     (!route.counter.empty() && route.counter != d.shape) || (route.compact != "semantic_checkpoint" && route.compact != "openai_responses"))
+     (!route.counter.empty() && route.counter != d.shape) || route.compact.empty())
     return {};
   replay::Binding target{d.shape, d.endpoint, d.model};
   std::set<replay::Binding> accepted(input.ordered.begin(), input.ordered.end());
@@ -71,8 +71,9 @@ inline Receipt compile(Input input) {
   auto compact_target = route.physical_window;
   for(auto bound : {route.max_input, route.standard_input, d.context})
     if(bound) compact_target = compact_target ? std::min(compact_target, bound) : bound;
-  facts.compact_route = HostCompactRoute{route.compact == "semantic_checkpoint" ? HostCompactMode::semantic_checkpoint : HostCompactMode::opaque_window,
-                                         compact_target ? std::max<std::uint64_t>(1, std::min<std::uint64_t>(20000, compact_target / 2)) : 20000};
+  facts.compact_route =
+      HostCompactRoute{route.compact == "semantic_checkpoint" ? HostCompactMode::semantic_checkpoint : HostCompactMode::opaque_window,
+                       compact_target ? std::max<std::uint64_t>(1, std::min<std::uint64_t>(20000, compact_target / 2)) : 20000, route.compact_with_tools};
   facts.supports_vision = d.vision;
   facts.supports_streaming = d.streaming;
   facts.recovery_rules = HostRecoveryRules{cold.recovery_enabled, std::min(d.output, policy::maximum_output_tokens),

@@ -1454,6 +1454,8 @@ private:
       if(auto const* refusal = std::get_if<CompactionRefused>(&result)) {
         program_->final_text = refusal->explanation;
         program_->advance<ProgramEvent::ReplyReady>();
+      } else if(std::holds_alternative<CompactionUnchanged>(result)) {
+        program_->advance<ProgramEvent::CompactUnchanged>();
       } else if(program_->compaction_generations >= 3) {
         unresolved_.push_back({FaultKind::schema, Extent::uncertain, "compaction installed after resident limit"});
         emit_failure(TraceEffect{ticket, op}, FaultKind::schema, Extent::uncertain, round_for(op), "compaction installed after resident limit");

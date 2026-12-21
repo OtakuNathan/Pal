@@ -131,6 +131,8 @@ public:
   [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) const noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
+  bool compact_pending(std::string_view, std::string_view) const noexcept override;
+  void compact_settled(std::string_view, std::string_view, DialogueCompactReport) noexcept override;
   void interject(std::string_view, std::string_view, InterjectionAccess) noexcept override;
   void preview(DialogueTextDelivery) noexcept override;
   bool tool_activity(std::string_view, std::string_view) const noexcept override;

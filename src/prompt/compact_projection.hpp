@@ -32,7 +32,8 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   // right token; ordinary idle control keeps the closed-history guard.
   if(hot && (handoff || active_tail)) return h::TableOutcome{h::TableCode::invalid, "hot compact requires idle resident history"};
   if(handoff && active_tail) return h::TableOutcome{h::TableCode::invalid, "handoff requires idle history"};
-  if(auto valid = table.validate_owned_compact_boundary(stamp, active_tail); !valid) return valid;
+  auto extent = table.compact_extent(stamp, active_tail);
+  if(auto* failure = std::get_if<h::TableOutcome>(&extent)) return *failure;
   auto observed = observe_epoch(table, cut);
   if(auto* failure = std::get_if<EpochFailure>(&observed)) return *failure;
   auto epoch = std::get<EpochObservation>(std::move(observed));
@@ -48,9 +49,9 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
     preamble = std::move(observed_preamble.messages);
   }
   if(!preamble) return h::TableOutcome{h::TableCode::missing, "compact preamble missing"};
-  auto captured = table.capture_owned_compact_source(stamp);
+  auto captured = table.capture_owned_compact_source(std::get<h::OwnerStamp>(extent));
   if(!captured.outcome) return captured.outcome;
-  if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::missing, "left is already the compact summary"};
+  if(captured.summary_only && !handoff) return h::TableOutcome{h::TableCode::already_compacted, "left is already the compact summary"};
   auto source = h::project_owned_frozen_compact(captured.pin, preamble, true, model::replay::window_schema, true, table.artifact_projection());
   if(!source.outcome) return source.outcome;
   std::optional<h::FixedPreambleCommit> next_preamble;
@@ -73,8 +74,9 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   auto observed = observe_epoch(table, cut);
   auto* epoch = std::get_if<EpochObservation>(&observed);
   if(!epoch || !epoch->same(projection.epoch)) return history::TableOutcome{history::TableCode::stale, "compact epoch changed"};
-  if(auto valid = table.validate_owned_compact_boundary(projection.stamp, projection.active_tail); !valid) return valid;
-  auto frozen = table.validate_owned_compact_span(projection.source_pin, projection.stamp);
+  auto extent = table.compact_extent(projection.stamp, projection.active_tail);
+  if(auto* failure = std::get_if<history::TableOutcome>(&extent)) return *failure;
+  auto frozen = table.validate_owned_compact_span(projection.source_pin, std::get<history::OwnerStamp>(extent));
   if(!frozen.outcome) return frozen.outcome;
   if(!frozen.seen) return history::TableOutcome{history::TableCode::stale, "compact frozen source changed"};
   return {};

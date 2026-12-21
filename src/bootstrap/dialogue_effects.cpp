@@ -831,11 +831,15 @@ class DialogueTextEffects::Impl {
     }
   }
   void complete_active_compact(DialogueActiveCompact value) {
+    auto observed = extent(value.report.extent);
+    const bool installed = value.report.installed;
+    if(!value.report.cancelled || value.report.installed || value.report.extent != model::Extent::not_submitted)
+      sink_->compact_settled(active_->binding, active_->message, std::move(value.report));
     if(auto* opened = std::get_if<DialogueOpened>(&value.next)) {
       active_->boundary = *opened;
+      if(!installed) return complete<Compact>(Compact::Result{CompactionUnchanged{}});
       return complete<Compact>(Compact::Result{CompactionInstalled{}});
     }
-    auto observed = extent(value.report.extent);
     auto terminal = std::visit([](auto item) -> DialogueStep { return std::move(item); }, std::move(value.next));
     return fail_step<Compact>(std::move(terminal), observed);
   }
@@ -916,6 +920,15 @@ class DialogueTextEffects::Impl {
           return finish_compact_stage(ticket);
         }
         return complete_active_compact(std::move(*compacted));
+      }
+      // Pre-submission refusal may arrive before a compact run exists.
+      // Settle that request now, so idle dispatch cannot resubmit it.
+      if(sink_->compact_pending(active_->binding, active_->message)) {
+        DialogueCompactReport report;
+        if(auto* fault = std::get_if<DialogueFault>(&step)) report.failure = *fault;
+        if(auto* close = std::get_if<DialogueCloseReady>(&step); close && !close->cancelled) report.failure = close->failure;
+        if(auto* turn = std::get_if<DialogueTurn>(&step); turn && !turn->cancelled) report.failure = turn->failure;
+        if(report.failure) sink_->compact_settled(active_->binding, active_->message, std::move(report));
       }
       return fail_step<Compact>(std::move(step), Extent::not_applied);
     }
@@ -1691,10 +1704,19 @@ public:
     } else if(!active_) fault_pending({FaultKind::stale, Extent::not_applied, "no native record"});
     else if(auto* preflight = std::get_if<Request<Preflight>>(&*pending_)) {
       const bool finalizing = preflight->input.mode == RoundMode::finalization;
-      if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) consume(owner_->preflight(opened->ticket, finalizing));
-      else if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) consume(owner_->preflight(prepared->ticket, finalizing));
+      if(auto* opened = std::get_if<DialogueOpened>(&active_->boundary)) {
+        if(active_->round_index && active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
+          RoundInput input(lease::access::make_rw(*owner_), opened->ticket, active_->message + "-after-compact-" + std::to_string(active_->round_index) + "-");
+          sink_->interject(active_->binding, active_->message, lease::access::make_rw(static_cast<HumanInterjection&>(input)));
+          for(auto& id : input.admissions) input_admitted(std::move(id));
+          if(input.evidence) diagnose(*input.evidence);
+          if(input.refusal) return fault_pending(std::move(*input.refusal)), Enqueue::queued;
+        }
+        consume(owner_->preflight(opened->ticket, finalizing));
+      } else if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) consume(owner_->preflight(prepared->ticket, finalizing));
       else if(auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary); settled && settled->batch_round && settled->round_point) {
-        if(active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
+        const bool manual = active_->lease.kind == TurnKind::chat && !active_->stop_latched && sink_->compact_pending(active_->binding, active_->message);
+        if(!manual && active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
           RoundInput input(lease::access::make_rw(*owner_), settled->ticket, active_->message + "-interject-" + std::to_string(active_->round_index) + "-");
           sink_->interject(active_->binding, active_->message, lease::access::make_rw(static_cast<HumanInterjection&>(input)));
           for(auto& id : input.admissions) input_admitted(std::move(id));
@@ -1702,7 +1724,7 @@ public:
           if(input.refusal) return fault_pending(std::move(*input.refusal)), Enqueue::queued;
         }
         ++active_->round_index;
-        consume(owner_->preflight(settled->ticket, finalizing));
+        consume(owner_->preflight(settled->ticket, finalizing, manual));
       } else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening or sealed batch"});
     } else if(auto* interject = std::get_if<Request<Interject>>(&*pending_)) {
       auto ticket_opt = [&]() -> std::optional<DialogueTicket> {

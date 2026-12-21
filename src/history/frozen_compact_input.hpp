@@ -36,10 +36,12 @@ class CompactInputBuilder {
   FrozenCompactInput out;
   std::vector<ir::MessageSlice> ranges;
   bool filter_metadata = false;
+  std::size_t hidden = 0;
   const HistoricalArtifactProjection artifacts_;
 
 public:
   explicit CompactInputBuilder(HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) noexcept : artifacts_(artifacts) {}
+  std::size_t hidden_count() const noexcept { return hidden; }
   void reserve(std::size_t count) { out.ids.reserve(count); }
   TableOutcome append(ir::MessageBatch const& owner, std::size_t index, bool closed = true) {
     if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
@@ -84,13 +86,22 @@ public:
     }
     for(std::size_t i = 0; i < messages.size(); ++i) {
       auto const& message = messages.at(i);
-      if(excluded.contains(message.message_id) || message.instruction_scope == ir::Scope::next_user_message) continue;
+      if(excluded.contains(message.message_id) || message.instruction_scope == ir::Scope::next_user_message) {
+        ++hidden;
+        continue;
+      }
       auto const& context = message.owner.context;
       if(message.semantic_kind == "pal_prompt_context" && context.truthy(ir::ContextField::authored)) {
         auto key = context.text(ir::ContextField::key);
-        if(key && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") continue;
+        if(key && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") {
+          ++hidden;
+          continue;
+        }
         auto scope = context.text(ir::ContextField::scope_turn);
-        if(message.role == ir::Role::developer && (!scope || *scope != "")) continue;
+        if(message.role == ir::Role::developer && (!scope || *scope != "")) {
+          ++hidden;
+          continue;
+        }
       }
       if((side == CompactSide::source && message.semantic_kind == "runtime_context_summary") || i >= messages.end - messages.begin) {
         std::variant<ir::Message, TableOutcome> projected = side == CompactSide::source && message.semantic_kind == "runtime_context_summary"
@@ -143,8 +154,12 @@ inline FrozenCompactInput project_owned_frozen_compact(FrozenSpanPin pin, ir::Me
     if(auto status = builder.append_turn(turn.header->metadata, turn.messages, CompactSide::source, check_window, turn.header->state != TurnState::active);
        !status)
       return {status};
+  // The archive proof covers the physical span. The model projection
+  // accounts separately for messages suppressed by existing visibility rules.
+  auto hidden = builder.hidden_count();
   auto out = std::move(builder).finish();
-  if(out.outcome && require_full_cut && out.ids.size() != count) return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
+  if(out.outcome && require_full_cut && (hidden > count || out.ids.size() != count - hidden))
+    return {{TableCode::unsupported, "semantic compact requires complete frozen source"}};
   // Hot compact must describe the same preamble and closed-history ranges
   // as ordinary generation. Overlay the model view only; keep raw archive
   // messages and their immutable backing batches intact.

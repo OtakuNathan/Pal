@@ -18,7 +18,7 @@ class OpaqueCompactProjection {
 public:
   using Prepared = std::variant<OpaqueCompactProjection, history::TableOutcome>;
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source, model::HostCatalogueBindingReceipt selected,
-                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run) {
+                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run, ir::ToolBatch tools = {}) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        selected.compact_route->mode != model::HostCompactMode::opaque_window)
@@ -30,13 +30,14 @@ public:
        !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source.source.wire ||
        !source.source.raw || source.source.wire->count != source.source.ids.size() || !source.successor.value || !source.successor.value->wire ||
        source.successor.value->wire->count != source.successor.value->ids.size() || !layout || *layout != successor->leading ||
-       bool(source.active_tail) != (*layout < successor->ids.size()))
+       (!source.active_tail && *layout < successor->ids.size()))
       return h::TableOutcome{h::TableCode::invalid, "opaque compact requires exact frozen L and admitted successor R"};
     auto scope = "compact:" + run;
     ir::Policy surface;
     surface.tool_choice = "none";
     model::budget::Input budget{{binding.endpoint, scope}, model::budget::BoundaryProfile{binding.generation, binding.digest}, "[]", {}, ""};
     budget.frozen_input = source.source.wire;
+    if(selected.compact_route->retain_tools) budget.frozen_tools = std::move(tools);
     budget.surface = model::budget::Surface{std::move(surface), {}, scope, "", ""};
     limits.compact = true;
     model::HostCataloguePreparation input{std::move(policy), {std::move(budget), limits}, false, true, true, true};
@@ -56,7 +57,9 @@ public:
     if(!timeout || !seed.catalog || seed.catalog->owner != binding_.owner || seed.catalog->generation != binding_.generation ||
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
        seed.opaque_prefix != prefix_ || seed.opaque_successor != preparation_.opaque_successor || seed.semantic_prefix || seed.active_input || !seed.right ||
-       !ir::tool_definitions(seed.right->tools).empty() || seed.right->policy.tool_choice != "none")
+       (preparation_.budget.request.frozen_tools ? preparation_.budget.request.frozen_tools != seed.right->tools
+                                                 : !ir::tool_definitions(seed.right->tools).empty()) ||
+       seed.right->policy.tool_choice != "none")
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "opaque compact measured binding changed");
     m::CountProjection layout{0, "", {}};
     layout.detached = prefix_;

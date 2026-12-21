@@ -4,6 +4,7 @@
 #include "text_exchange.hpp"
 #endif
 #include "../../../src/bootstrap/dialogue.hpp"
+#include "../../../src/model/compact_admission.hpp"
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
 #include "../../../src/bootstrap/dialogue_effects.hpp"
 #endif
@@ -2199,6 +2200,17 @@ void composed_human_host(std::string root, std::string manifest) {
 // A detached closed history exchange is data only. Reject orphaned,
 // mismatched or unresolved result sequences before provider preparation.
 void inline_history_compact_source() {
+  using m::compact::Admission;
+  using m::compact::Action;
+  Admission standard({4096}, {3500}, {2000}, false, false);
+  check(standard.resident_source({2000}, {1800}).action == Action::describe);
+  Admission limited({4096}, {3500}, {2000}, false, false);
+  check(limited.resident_source({2001}, {1800}).action == Action::refused);
+  check(limited.failed(false) == m::compact::FailureDisposition::ordinary);
+  Admission authorized({4096}, {3500}, {0}, false, false);
+  check(authorized.resident_source({2001}, {1800}).action == Action::describe);
+  Admission physical({4096}, {3500}, {0}, false, false);
+  check(physical.resident_source({3501}, {1800}).action == Action::refused);
   auto frozen = [](std::vector<ir::Message> messages) {
     auto count = messages.size();
     auto batch = take<ir::MessageBatch>(ir::NativeValues::seal_messages(std::move(messages)));
@@ -2211,26 +2223,56 @@ void inline_history_compact_source() {
   auto result = [](std::string id, std::string message, std::string name = "read_checklist") {
     return ir::Message{ir::Role::tool, {ir::ToolResult{std::move(id), std::move(name), "inert historical note"}}, std::move(message)};
   };
+  auto admitted = [](ir::FrozenInput input) { return m::replay::compact_source_issue(input).empty(); };
   auto good = frozen({call("a", "a-call"), result("a", "a-result")});
-  check(m::replay::closed_inline_compact_source(good));
-  check(!m::replay::ordinary_compact_source(good));
-  check(!m::replay::closed_inline_compact_source(frozen({result("a", "a-result")})));
-  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call")})));
-  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), result("b", "b-result")})));
-  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), result("a", "a-result", "different")})));
-  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), call("b", "b-call"), result("a", "a-result"), result("b", "b-result")})));
+  check(admitted(good));
+  ir::Message jpeg{ir::Role::user, {ir::Image{"data:image/jpeg;base64,/9j/2Q==", "image/jpeg"}}, "jpeg"};
+  std::vector<ir::Message> history;
+  for(int i = 0; i < 40; ++i) {
+    auto index = std::to_string(i);
+    if(i == 8) history.push_back(jpeg);
+    else history.push_back({ir::Role::user, {ir::Text{"next"}}, "user-" + index});
+    for(int j = 0; j < 10 + (i % 2); ++j) {
+      auto id = index + "-" + std::to_string(j);
+      history.push_back(call(id, "call-" + id));
+      history.push_back(result(id, "result-" + id));
+    }
+  }
+  check(admitted(frozen(std::move(history))));
+  auto fixed = take<ir::MessageBatch>(ir::NativeValues::seal_messages({{ir::Role::system, {ir::Text{"fixed"}}, "system"}}));
+  ir::Message removed{ir::Role::developer, {ir::Text{"withdrawn"}}, "withdrawn"};
+  auto batch = take<ir::MessageBatch>(ir::NativeValues::seal_messages({removed, jpeg}));
+  h::FrozenSpanProof proof;
+  ir::Json metadata = {{"prompt_context_state", {{"excluded", {"withdrawn"}}}}};
+  proof.turns.push_back({"history", {h::MessageSeries(batch), 0, 2}, h::FrozenTurnHeader{h::TurnState::settled, 1, metadata}});
+  h::FrozenSpanPin pin{std::make_shared<const h::FrozenSpanProof>(std::move(proof)), std::this_thread::get_id(), "fixture"};
+  auto visible = h::project_owned_frozen_compact(pin, fixed, true, m::replay::window_schema);
+  check(visible.outcome && visible.ids == std::vector<std::string>{"system", "jpeg"});
+  check(pin.value->turns.front().messages.size() == 2);
+  auto successor_image = frozen({jpeg});
+  m::replay::HistoryAdmission modality{};
+  check(!m::replay::ordinary_successor_layout(successor_image, modality));
+  modality.vision = true;
+  check(m::replay::ordinary_successor_layout(successor_image, modality) == 0);
+  jpeg.role = ir::Role::assistant;
+  check(!m::replay::ordinary_successor_layout(frozen({jpeg}), modality));
+  check(!admitted(frozen({jpeg})));
+  check(!admitted(frozen({result("a", "a-result")})));
+  check(!admitted(frozen({call("a", "a-call")})));
+  check(!admitted(frozen({call("a", "a-call"), result("b", "b-result")})));
+  check(!admitted(frozen({call("a", "a-call"), result("a", "a-result", "different")})));
+  check(!admitted(frozen({call("a", "a-call"), call("b", "b-call"), result("a", "a-result"), result("b", "b-result")})));
   ir::Message combined{ir::Role::assistant, {ir::ToolCall{"a", "read_checklist"}, ir::ToolCall{"b", "read_checklist"}}, "call"};
-  check(m::replay::closed_inline_compact_source(frozen({combined, result("a", "a-result"), result("b", "b-result")})));
-  check(!m::replay::closed_inline_compact_source(frozen({combined, result("a", "a-result"), result("a", "repeated-result")})));
+  check(admitted(frozen({combined, result("a", "a-result"), result("b", "b-result")})));
+  check(!admitted(frozen({combined, result("a", "a-result"), result("a", "repeated-result")})));
   auto historical = result("a", "snapshot-result");
   std::get<ir::ToolResult>(historical.parts[0])
       .snapshot_refs.push_back({std::string(32, 'a'), "/private-fixture-never-opened", std::string(64, 'b'), 23, "a", "unknown"});
   auto local = frozen({call("a", "a-call"), std::move(historical)});
-  check(m::replay::closed_inline_compact_source(local));
-  check(!m::replay::ordinary_compact_source(local)); // paid hot path unchanged
+  check(admitted(local));
   auto external = result("a", "a-result");
   std::get<ir::ToolResult>(external.parts[0]).replay_result_ref = "opaque-reference";
-  check(!m::replay::closed_inline_compact_source(frozen({call("a", "a-call"), std::move(external)})));
+  check(m::replay::compact_source_issue(frozen({call("a", "a-call"), std::move(external)})) == "compact tool result needs external replay material");
 }
 
 struct SnapshotAckFaultSync {

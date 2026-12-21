@@ -1342,6 +1342,8 @@ def main() -> int:
              'state = "Submit" /\\ state\' = "Binding"', "BudgetChecked"),
             ("compact_unsolicited_count", phase, 'state = "Pending" /\\ state\' = "PendingCount"',
              'state = "Source" /\\ state\' = "PendingCount"', "CountRequested"),
+            ("compact_ignore_price_limit", compact, r'((resident /\ premium /\ state = "Source")', '(FALSE',
+             "ResidentPriceBound"),
             ("compact_early_charge", compact, "charged' = (charged", r"""charged' = (charged \/ (premium /\ event' = "Authorize")""",
              "ChargeExact"),
         ):

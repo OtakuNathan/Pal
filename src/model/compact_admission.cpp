@@ -33,6 +33,11 @@ Step Admission::allow_describe() noexcept {
 }
 Admission::Admission(TokenCount window, TokenCount maximum, TokenCount standard, bool pending, bool tail) noexcept
     : window_(window.value), maximum_(maximum.value), standard_(standard.value), has_pending_(pending), includes_tail_(tail) {}
+Step Admission::resident_source(TokenCount count, TokenCount target) noexcept {
+  if(machine_.state() != State::Source) return invalid();
+  if(standard_ && count.value > standard_) return reject("Native compact source exceeds the authorized standard input tier");
+  return source(count, target);
+}
 Step Admission::source(TokenCount count, TokenCount target) noexcept {
   if(machine_.state() != State::Source) return invalid();
   if(count.value >= window_ || (maximum_ && count.value > maximum_)) return reject("Native compact source exceeds the model context window");

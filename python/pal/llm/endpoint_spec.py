@@ -175,7 +175,7 @@ class LLMEndpointSpec:
             raise LLMEndpointSpecError("physical_context_window must be a positive integer")
         if "allow_long_context_pricing" in capabilities and not isinstance(capabilities["allow_long_context_pricing"], bool):
             raise LLMEndpointSpecError("allow_long_context_pricing must be a boolean")
-        if capabilities.get("compaction_strategy", "auto") not in {"auto", "semantic_checkpoint", "openai_responses"}:
+        if capabilities.get("compaction_strategy", "auto") not in {"auto", "semantic_checkpoint", "openai_responses", "anthropic_messages"}:
             raise LLMEndpointSpecError("invalid capabilities_blob.compaction_strategy")
         if capabilities.get("continuation_mode", "auto") not in ("auto", "full"):
             raise LLMEndpointSpecError("invalid continuation_mode")

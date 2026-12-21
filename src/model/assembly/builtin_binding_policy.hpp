@@ -186,7 +186,7 @@ inline std::optional<BindingColdPolicy> cold_plan(BindingPolicyQuery const& quer
     options["thinking_levels"] = request.levels;
   }
   if(!policy.route.counter.empty()) options["count_input"] = true;
-  if(policy.route.compact == "openai_responses") options["compact"] = true;
+  if(policy.route.compact != "semantic_checkpoint") options["compact"] = true;
   if(auto image = caps.find("native_model"); image != caps.end() && !image->is_null()) {
     if(!image->is_object()) return {};
     if(auto features = image->find("features"); features != image->end()) {

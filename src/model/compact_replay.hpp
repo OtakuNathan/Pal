@@ -22,10 +22,10 @@ inline MarkerResult seal_marker(std::shared_ptr<const ir::Json> prefix, MarkerFa
   using Json = ir::Json;
   Json fields{{"version", 1}, {"origin", facts.origin}, {"covered_prefix", Json::array()}, {"adapter", std::move(facts.adapter)}};
   if(facts.base && facts.effective)
-    fields["pal_effort_pin"] = Json{{"endpoint_id", facts.endpoint},   {"model_id", facts.model},        {"route_origin", std::move(facts.origin)},
-                                    {"wire_shape", "openai_response"}, {"base", std::move(*facts.base)}, {"effective", std::move(*facts.effective)}};
+    fields["pal_effort_pin"] = Json{{"endpoint_id", facts.endpoint}, {"model_id", facts.model},        {"route_origin", std::move(facts.origin)},
+                                    {"wire_shape", facts.shape},     {"base", std::move(*facts.base)}, {"effective", std::move(*facts.effective)}};
   return replay::CompactMarkerPin{std::make_shared<const replay::CompactMarkerData>(
-      replay::CompactMarkerData{std::move(facts.endpoint), std::move(facts.model), std::move(fields), std::move(prefix)})};
+      replay::CompactMarkerData{std::move(facts.endpoint), std::move(facts.model), std::move(fields), std::move(prefix), std::move(facts.shape)})};
 }
 inline MarkerResult bind_marker(replay::CompactMarkerPin marker, Tokens count) {
   if(!marker.value || marker.value->fields.contains("input_token_upper_bound"))
@@ -41,9 +41,9 @@ inline MarkerResult seal_evidence(CompactionEvidence source, std::optional<Compa
   if(successor && history::compact_preamble::covers_successor(source.covered_prefix, successor->covered_prefix,
                                                               [&](std::uint32_t cp) { return decimal(*route.decimals, cp); }))
     source.covered_prefix = std::move(successor->covered_prefix);
-  return seal_marker(
-      std::make_shared<const ir::Json>(std::move(source.covered_prefix)),
-      {std::move(endpoint), std::move(route.model), std::move(route.origin), std::move(route.adapter), std::move(base), std::move(source.effective_effort)});
+  return seal_marker(std::make_shared<const ir::Json>(std::move(source.covered_prefix)),
+                     {std::move(endpoint), std::move(route.model), std::move(route.origin), std::move(route.adapter), std::move(base),
+                      std::move(source.effective_effort), std::move(route.shape)});
 }
 inline bool matches_replay(ir::MessageView message, replay::CompactMarkerPin const& marker, replay::CompactOutputPin const& output) {
   if(!marker.value || !marker.value->prefix || !output.value || message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" ||
@@ -52,7 +52,7 @@ inline bool matches_replay(ir::MessageView message, replay::CompactMarkerPin con
   return message.read_replay([&](ir::Replay const& replay) {
     if(replay.source_payload) return false;
     auto const& expected = *marker.value;
-    if(replay.shape.value != "openai_response" || replay.endpoint_id != expected.endpoint || replay.model_id != expected.model || !replay.payload.is_object() ||
+    if(replay.shape.value != expected.shape || replay.endpoint_id != expected.endpoint || replay.model_id != expected.model || !replay.payload.is_object() ||
        replay.payload.size() != 2)
       return false;
     auto fields = replay.payload.find("_pal_compaction"), body = replay.payload.find("output");
@@ -107,7 +107,7 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
   message.role = ir::Role::assistant;
   message.message_id = std::move(identity);
   message.semantic_kind = "conversation_continuity";
-  message.replay.emplace(ir::Replay{{"openai_response"}, marker.value->endpoint, marker.value->model, std::move(payload), {}});
+  message.replay.emplace(ir::Replay{{marker.value->shape}, marker.value->endpoint, marker.value->model, std::move(payload), {}});
   std::vector<ir::Message> messages;
   messages.push_back(std::move(message));
   auto created = ir::NativeValues::seal_messages(std::move(messages));

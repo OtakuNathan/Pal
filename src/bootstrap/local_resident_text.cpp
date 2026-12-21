@@ -3,6 +3,7 @@
 #include "attachment_file.hpp"
 #include "../channel/endpoint_data.hpp"
 #include "dialogue.hpp"
+#include "dialogue_presentation.hpp"
 #include "plugin_confirmation.hpp"
 #include "task_event_watch.hpp"
 #include "../control/command_lexer.hpp"
@@ -374,6 +375,7 @@ class LocalResidentTextChannel::Impl {
     std::string external;
   };
   std::optional<ControlRoute> control_route_, configuration_route_;
+  std::vector<ControlRoute> compact_waiters_;
   LocalConfigurationPort configuration_port_;
   bool configuration_background_copy_ = false;
   std::optional<std::pair<HumanReplyRoute, std::function<void(bool)>>> configuration_notice_;
@@ -767,7 +769,31 @@ class LocalResidentTextChannel::Impl {
                                      [this, route](LocalSideRender render) { side_reply(route, std::move(render)); });
     if(admitted != Enqueue::queued) side_reply(route, [](std::string) { return error_reply("Native side question admission refused."); });
   }
+  void finish_compact_waiters(channel::HumanFrames frames, std::vector<ReviewBinding> bindings = {}) {
+    auto waiters = std::exchange(compact_waiters_, {});
+    collect_deliveries();
+    for(auto& waiter : waiters) {
+      auto admitted = socket_->deliver_immediate(waiter.route, std::move(waiter.external), frames);
+      if(!bindings.empty()) {
+        for(auto& binding : bindings) publish_binding(waiter.route, std::move(binding), admitted.accepted());
+        bindings.clear();
+      }
+      admission(std::move(admitted));
+    }
+    wake();
+  }
   void immediate(LocalImmediateRequest request, std::optional<InterruptClaim> claim) {
+    if(request.command == HumanImmediateControl::compact) {
+      auto route = request.message.envelope.route;
+      if(compact_waiters_.size() >= 32) {
+        admission(socket_->deliver_immediate(route, std::move(request.message.request_id),
+                                             error_reply("Compact queue unavailable. Try again when the current turn ends.")));
+        return;
+      }
+      compact_waiters_.push_back({route, std::move(request.message.request_id)});
+      admission(socket_->present_preview(route, {channel::TextDelta{"Compact requested. Waiting for the next round boundary.\n"}}));
+      return;
+    }
     if(request.command == HumanImmediateControl::side_question) {
       auto* plain = std::get_if<std::string>(&request.message.envelope.input);
       auto text = plain ? human_side_question(std::move(*plain)) : std::nullopt;
@@ -816,6 +842,7 @@ class LocalResidentTextChannel::Impl {
     if(!on_owner() || !socket_ || !control_route_ || control_route_->route != route) return;
     auto exact = std::exchange(control_route_, {});
     auto bindings = append_proposals(frames, std::move(proposals));
+    if(!compact_waiters_.empty() && compact_waiters_.front().route == route) { return finish_compact_waiters(std::move(frames), std::move(bindings)); }
     auto admitted = socket_->deliver(route, std::move(exact->external), std::move(frames));
     if(!admitted.accepted() && !plugin_confirmation_.discard()) report_.system = UV_EINVAL;
     for(auto& binding : bindings) publish_binding(route, std::move(binding), admitted.accepted());
@@ -1317,6 +1344,7 @@ class LocalResidentTextChannel::Impl {
     }
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
+      if(!compact_waiters_.empty() && !control_route_ && !pending_) finish_compact_waiters(error_reply("Resident stopped before compact could complete."));
       if(tool_job_ || (tool_notice_ && observation_)) return;
       if(tool_notice_ && !observation_) return settle_tool(TaskDisposition::refused);
       if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ ||
@@ -1340,6 +1368,7 @@ class LocalResidentTextChannel::Impl {
       // side question until the ordinary settlement has retired.
       if(auto request = socket_->take_immediate(main || (!pending_ && side_route_), main && !side_route_ && !control_route_, [this](std::string text) {
            auto plan = classify_(std::move(text));
+           if(plan.compact) return std::optional{HumanImmediateControl::compact};
            if(plan.public_panel && panel_view_) return std::optional{HumanImmediateControl::panel};
            return immediate_control(plan.route);
          })) {
@@ -1367,6 +1396,16 @@ class LocalResidentTextChannel::Impl {
     if((configuration_route_ && !configuration_background_copy_) || !facts.serving || !std::holds_alternative<Idle>(facts.phase) || facts.pending_users ||
        (facts.control_hold && facts.control_hold->kind == ControlWorkKind::memory_maintenance))
       return;
+    // The final answer or interruption may close the turn without a
+    // next preflight. Consume the same request at the idle boundary.
+    if(!compact_waiters_.empty()) {
+      auto route = compact_waiters_.front().route;
+      control_route_ = compact_waiters_.front();
+      auto result =
+          catalogue_(HumanLine{"/compact", route.scope, {}, {}}, [this, route](CatalogueResponse value) { catalogue_result(route, std::move(value)); });
+      if(result != Enqueue::queued) catalogue_reply(route, error_reply("Compact could not start after the turn closed."));
+      return;
+    }
     for(unsigned i = 0; i < budget && phase_.state() == S::Serving && !route_write_ && !pending_ && !control_route_ && !side_route_ && socket_->ready(); ++i) {
       auto item = socket_->take();
       if(auto* request = std::get_if<LocalSocketMessage>(&item)) remember_route(RouteInput(std::move(*request)));
@@ -1590,6 +1629,21 @@ public:
     auto opening = std::exchange(pending_->opening, {});
     if(opening.route && socket_) opening.destinations = socket_->task_destinations(true);
     return opening;
+  }
+  bool compact_pending(std::string_view binding, std::string_view message) const noexcept {
+    return on_owner() && pending_ && pending_->binding == binding && pending_->message == message && !compact_waiters_.empty();
+  }
+  void compact_settled(std::string_view binding, std::string_view message, DialogueCompactReport report) noexcept {
+    if(!compact_pending(binding, message)) return;
+    using namespace presentation;
+    std::vector<DisplayEvent> events;
+    auto shown = present(
+        [&](DisplayKind kind, Json event) {
+          events.push_back({kind, std::move(event)});
+          return true;
+        },
+        HumanReply{std::move(report)});
+    finish_compact_waiters(human_frames(std::move(events), shown, {}));
   }
   void interject(std::string_view binding, std::string_view message, InterjectionAccess port) noexcept {
     if(!on_owner() || !socket_ || phase_.state() != S::Serving || !pending_ || pending_->terminal || pending_->binding != binding ||
@@ -1959,6 +2013,12 @@ int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> sou
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(std::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);
+}
+bool LocalResidentTextChannel::compact_pending(std::string_view binding, std::string_view message) const noexcept {
+  return impl_->compact_pending(binding, message);
+}
+void LocalResidentTextChannel::compact_settled(std::string_view binding, std::string_view message, DialogueCompactReport report) noexcept {
+  impl_->compact_settled(binding, message, std::move(report));
 }
 void LocalResidentTextChannel::interject(std::string_view binding, std::string_view message, InterjectionAccess port) noexcept {
   impl_->interject(binding, message, std::move(port));

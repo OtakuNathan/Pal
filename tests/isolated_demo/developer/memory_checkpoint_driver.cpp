@@ -521,7 +521,7 @@ void reset_checkpoint() {
   std::filesystem::remove_all(directory, error);
   check(!error);
 }
-void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
+void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool sampled = false) {
   namespace archive = p::archive_outbox;
   namespace pr = pal::native_v1::prompt;
   std::error_code error;
@@ -564,13 +564,30 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
           "right", {"{}", h::IngressText{"right-user", "private retained active question", "{}", "user_request"}, "2026-12-07T00:00:02+00:00", std::string{}},
           false);
       check(right_opening.outcome && right_opening.changed && state.records->publish(right_opening.ticket));
+      if(sampled) {
+        ir::Response answer;
+        answer.message = {ir::Role::assistant, {ir::Text{"private sampled answer"}}, "right-answer"};
+        answer.finish_reason = ir::Finish::stop;
+        auto sealed = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(answer)));
+        auto accepted = state.records->stream_response("right", std::move(sealed), false, "2026-12-07T00:00:03+00:00");
+        check(bool(accepted.outcome));
+        check(std::holds_alternative<h::TableOutcome>(state.records->compact_extent(stamp, h::TurnKey{"right", accepted.token.value})));
+        h::InterjectionAppend pending{{h::InterjectionMember{h::IngressText{"pending", "not sampled yet", "{}", "user_interjection"}, "pending"}},
+                                      false,
+                                      "2026-12-07T00:00:04+00:00",
+                                      "right"};
+        auto appended = state.records->prepare_interjection("right", std::move(pending), false);
+        check(appended.outcome && appended.changed && state.records->publish(appended.ticket));
+        right_opening.token = appended.token;
+      }
       check(std::holds_alternative<h::TableOutcome>(pr::capture_compact_projection(*state.records, *state.cut)));
       return std::get<pr::CompactProjection>(
           pr::capture_compact_projection(*state.records, *state.cut, {}, false, authors("new fixed prompt"), h::TurnKey{"right", right_opening.token.value}));
     });
     auto contains_id = [](auto const& ids, std::string id) { return std::ranges::find(ids, id) != ids.end(); };
-    check(contains_id(projection.source.ids, "left-user") && !contains_id(projection.source.ids, "right-user"));
-    check(projection.successor.value && contains_id(projection.successor.value->ids, "right-user") &&
+    check(contains_id(projection.source.ids, "left-user") && contains_id(projection.source.ids, "right-user") == sampled &&
+          contains_id(projection.source.ids, "right-answer") == sampled);
+    check(projection.successor.value && contains_id(projection.successor.value->ids, "right-user") != sampled &&
           !contains_id(projection.successor.value->ids, "left-user"));
     auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin, projection.active_tail};
     check(save(writer, memory).reply.sequence == 1);
@@ -623,8 +640,8 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
       check(invalid && invalid->code == h::TableCode::stale);
       return std::get<pr::CompactProjection>(pr::capture_compact_projection(*state.records, *state.cut, {}, false, authors("new fixed prompt"), next));
     });
-    check(recaptured.successor.value && contains_id(recaptured.successor.value->ids, "right-user") &&
-          !contains_id(recaptured.successor.value->ids, "left-user"));
+    check(recaptured.successor.value && contains_id(recaptured.successor.value->ids, "right-user") != sampled &&
+          contains_id(recaptured.successor.value->ids, "right-extra") && !contains_id(recaptured.successor.value->ids, "left-user"));
     projection = std::move(recaptured);
     source = {projection.stamp, projection.source_pin, projection.active_tail};
     check(install(source).admission.code == Code::archive); // cannot borrow prior stage
@@ -638,8 +655,11 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
     check(installed.installed && installed.history_published && installed.admission.code == Code::ok && installed.cut && installed.cut->whole == 1);
     check(installed.retired == std::vector<std::string>{"left"});
     check(memory.read([&](b::ColdMemory const& state) {
-      return state.records->lookup("right").token.value == next.token && state.records->read("right", {next.token}).payload == right_before &&
-             state.records->is_active("right").seen;
+      auto successor = state.records->lookup("right").token;
+      check(successor.value == installed.active_successor.value && (successor.value != next.token) == sampled);
+      auto remaining = state.records->read("right", successor).payload;
+      return (remaining == right_before) != sampled && remaining.find("private retained extra") != remaining.npos &&
+             remaining.find("right-answer") == remaining.npos && state.records->is_active("right").seen;
     }));
     check(memory.write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); }).code == Code::busy);
     wait_ready(installed.admission);
@@ -700,7 +720,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
   auto keys = restored.memory->records->index().keys;
   check(keys.size() == 2 && keys.front().id == "compact-summary" && keys.back().id == "right" && restored.memory->records->is_active("right").seen);
   auto payload = restored.memory->records->read("right", {keys.back().token}).payload;
-  check(payload.find("private retained active question") != payload.npos && payload.find("private retained extra") != payload.npos);
+  check((payload.find("private retained active question") != payload.npos) != sampled && payload.find("private retained extra") != payload.npos);
   std::set<std::string> archived;
   auto calendar = std::filesystem::path(directory) / "data/conversation-history";
   for(auto const& entry : std::filesystem::directory_iterator(calendar)) {
@@ -714,7 +734,8 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}) {
       if((*value)["type"] == "message") archived.insert((*value)["message_id"].get<std::string>());
     }
   }
-  check(archived == std::set<std::string>{"left-user", "left-assistant"});
+  if(sampled) check(archived == std::set<std::string>{"left-user", "left-assistant", "right-user", "right-answer"});
+  else check(archived == std::set<std::string>{"left-user", "left-assistant"});
   check(p::archive_outbox::inventory(directory).names.empty());
   std::filesystem::remove_all(directory, error);
   check(!error);
@@ -844,6 +865,7 @@ int main(int argc, char** argv) {
   }
   if(argc == 2 && std::string_view(argv[1]) == "--active-tail-compact") {
     active_tail_compact();
+    active_tail_compact({}, true);
     return 0;
   }
   if(argc == 2 && std::string_view(argv[1]) == "--reset-stale") {

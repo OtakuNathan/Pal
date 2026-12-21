@@ -1,4 +1,5 @@
 #include "image_wire.hpp"
+#include "../replay_guard.hpp"
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
 #include "tool_wire.hpp"
@@ -127,6 +128,13 @@ struct AnthropicConverter {
       if(m.replay) {
         if(auto error = m.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
              auto const& payload = wire_replay.payload;
+             if(payload.contains("_pal_compaction")) {
+               if(!model_boolean(config, "compact") || !state.messages.empty() || role != "assistant" || !m.parts.empty() || wire_replay.shape.value != shape ||
+                  !replay::window_schema(wire_replay))
+                 return unsupported_request("invalid signed messages compact window");
+               blocks = payload.at("output");
+               return {};
+             }
              if(!payload.is_object() || payload.size() != 1 || !payload.contains("content") || !payload.at("content").is_array())
                return unsupported_request("messages replay envelope");
              blocks = payload.at("content");
@@ -356,6 +364,7 @@ struct AnthropicConverter {
       if(!found->value.empty()) found->value += ',';
       found->value += beta;
     };
+    if(model_boolean(config, "compact")) add_beta("compact-2026-09-04");
     if(model_boolean(config, "turn_scoped_instructions")) add_beta("mid-conversation-system-clear-at-2026-08-21");
     if(model_boolean(config, "effort_updates")) add_beta("mid-conversation-output-config-2026-07-01");
     if(streaming) {
@@ -609,11 +618,66 @@ struct AnthropicConverter {
     request.body = std::move(std::get<0>(encoded));
     return request;
   }
+  // The Messages API retains system and tools outside the signed summary.
+  static DescribeCompactResult describe_compact(EndpointConfig const&, ir::Request const&) { return CompactionEvidence{}; }
+  static ShapeResult<http::Request> prepare_compact_http(EndpointConfig const& config, ir::Json& body) {
+    if(!model_boolean(config, "compact")) return unsupported_request("messages compact disabled");
+    body.erase("tool_choice");
+    body["compaction"] = {{"type", "summarize"}};
+    return prepare_http(config, body, false);
+  }
+  static ShapeResult<http::Request> encode_compact(EndpointConfig const& config, ir::Request const& request) {
+    auto body = payload(config, request);
+    if(auto* e = std::get_if<Failure>(&body)) return std::move(*e);
+    auto lower = prepare_compact_http(config, std::get<0>(body));
+    if(auto* e = std::get_if<Failure>(&lower)) return std::move(*e);
+    auto encoded = dump_wire(std::get<0>(body));
+    if(auto* e = std::get_if<Failure>(&encoded)) return std::move(*e);
+    std::get<0>(lower).body = std::move(std::get<0>(encoded));
+    return lower;
+  }
+  static CompactResult decode_compact(ir::Json value) noexcept {
+    if(!value.is_object()) return invalid_shape_response("invalid messages compact response");
+    if(present(value, "error")) return provider_failure(std::move(value));
+    auto usage = value.contains("usage") ? std::move(value.at("usage")) : ir::Json::object();
+    if(!usage.is_object() || !usage.contains("iterations") || !usage.at("iterations").is_array())
+      return invalid_shape_response("missing messages compact iterations");
+    // The outer message has no generated reply. Only the iterations are billable.
+    ir::Json totals = ir::Json::object();
+    for(auto const& row : usage.at("iterations")) {
+      if(!row.is_object() || !row.contains("type") || row.at("type") != "compaction" || !row.contains("input_tokens") || !row.contains("output_tokens"))
+        return invalid_shape_response("invalid messages compact iteration");
+      for(auto key : {"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"}) {
+        if(!row.contains(key)) continue;
+        auto const& count = row.at(key);
+        auto previous = totals.value(key, std::int64_t{0});
+        if(!count.is_number_integer() || count < 0 ||
+           count.get<std::uint64_t>() > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max() - previous))
+          return invalid_shape_response("invalid messages compact token count");
+        totals[key] = previous + count.get<std::int64_t>();
+      }
+    }
+    ResponsesUsage normalized;
+    normalized.observe(lease::access::make_ro(std::as_const(totals)), true);
+    auto accounting = normalized.exclusive_snapshot();
+    if(std::holds_alternative<ir::Error>(accounting)) return invalid_shape_response("invalid messages compact accounting");
+    if(!value.contains("type") || value.at("type") != "message" || !value.contains("role") || value.at("role") != "assistant" ||
+       !value.contains("stop_reason") || value.at("stop_reason") != "compaction" || !value.contains("content") ||
+       !replay::window_output(value.at("content"), shape) || usage.at("iterations").empty()) {
+      auto failed = invalid_shape_response("invalid signed messages compact output");
+      failed.evidence.usage = std::move(std::get<0>(accounting));
+      return failed;
+    }
+    ir::Json diagnostics = ir::Json::object();
+    for(auto key : {"id", "model"})
+      if(value.contains(key) && value.at(key).is_string()) diagnostics[key] = value.at(key);
+    return CompactionProposal{std::move(value.at("content")), std::move(usage), std::move(diagnostics), std::move(std::get<0>(accounting))};
+  }
   static ProjectionPurpose count_projection_purpose(EndpointConfig const& config) noexcept {
     return stateful_generation(config) ? ProjectionPurpose::raw_marker_auxiliary : ProjectionPurpose::ordinary;
   }
   static ShapeResult<http::Request> prepare_count_http(EndpointConfig const& config, ir::Json& body, CountMode mode) {
-    if(mode != CountMode::generation) return unsupported_request("messages compact-source count");
+    if(mode != CountMode::generation && !model_boolean(config, "compact")) return unsupported_request("messages compact-source count");
     body.erase("max_tokens");
     body.erase("temperature");
     auto url = trim_slash(config.base_url);
@@ -645,6 +709,7 @@ struct AnthropicConverter {
       if(!found->value.empty()) found->value += ',';
       found->value += beta;
     };
+    if(model_boolean(config, "compact")) add_beta("compact-2026-09-04");
     if(model_boolean(config, "turn_scoped_instructions")) add_beta("mid-conversation-system-clear-at-2026-08-21");
     if(model_boolean(config, "effort_updates")) add_beta("mid-conversation-output-config-2026-07-01");
     return http::Request{"POST", std::move(url), std::move(headers), std::nullopt};

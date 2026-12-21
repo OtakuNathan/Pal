@@ -10,6 +10,7 @@ struct CompactMarkerData {
   std::string endpoint, model;
   ir::Json fields;
   std::shared_ptr<const ir::Json> prefix;
+  std::string shape = "openai_response";
 };
 struct CompactMarkerPin {
   std::shared_ptr<const CompactMarkerData> value;
@@ -89,7 +90,7 @@ inline ir::Result<ir::Message> decode_pinned_message(ir::Json shell, MessageBody
     message.replay = original;
   }
   if(pins.output.value) {
-    if(!message.replay || message.replay->shape.value != "openai_response" || message.replay->source_payload)
+    if(!message.replay || !pins.marker.value || message.replay->shape.value != pins.marker.value->shape || message.replay->source_payload)
       return ir::Error{ir::ErrorKind::schema, "invalid pinned compact message"};
     auto& replay = *message.replay;
     std::optional<ir::Json> prefix;
