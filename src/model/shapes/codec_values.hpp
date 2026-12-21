@@ -1,8 +1,7 @@
 #pragma once
-#include <cmath>
+#include <algorithm>
 #include "semantic_draft.hpp"
 #include <concepts>
-#include <limits>
 namespace pal::native_v1::model::shapes {
 inline bool semantic_terminal(Observation const& o) noexcept {
     return std::holds_alternative<Completed>(o) || std::holds_alternative<Failure>(o) ||
@@ -116,107 +115,4 @@ inline std::string message_text(ir::MessageView m) {
             out += text->text;
     return out;
 }
-// Partial usage snapshots must merge by field rather than treating a missing
-// counter as zero. The shape assigns the accounting convention and exact wire
-// names; there is no provider switch in this accumulator.
-class StreamUsageCore {
-    struct Field {
-        std::optional<std::int64_t> value;
-        std::string wire;
-    };
-    Field input_, output_, cached_, write_, reasoning_;
-    std::optional<double> cost_;
-    std::string cost_wire_;
-    bool exclusive_;
-    static ir::Status read(Field& f, ir::Json const& object, char const* key,
-                           std::string path = {}) {
-        if (!object.is_object())
-            return semantic_error("expected usage object");
-        auto it = object.find(key);
-        if (it == object.end() || it->is_null())
-            return {};
-        auto result = counter_value(lease::access::make_ro(static_cast<ir::Json const&>(*it)));
-        if (auto* error = std::get_if<ir::Error>(&result))
-            return *error;
-        f.value = std::get<0>(result);
-        f.wire = path.empty() ? key : std::move(path);
-        return {};
-    }
-
-  public:
-    explicit StreamUsageCore(bool exclusive) : exclusive_(exclusive) {}
-    ir::Status input_result(ir::Json const& v, char const* key) {
-        return read(input_, v, key);
-    }
-    ir::Status output_result(ir::Json const& v, char const* key) {
-        return read(output_, v, key);
-    }
-    ir::Status cached_result(ir::Json const& v, char const* key, std::string path = {}) {
-        return read(cached_, v, key, std::move(path));
-    }
-    ir::Status write_result(ir::Json const& v, char const* key, std::string path = {}) {
-        return read(write_, v, key, std::move(path));
-    }
-    ir::Status reasoning_result(ir::Json const& v, char const* key, std::string path = {}) {
-        return read(reasoning_, v, key, std::move(path));
-    }
-    ir::Status cost_result(ir::Json const& v, char const* key) {
-        auto it = v.find(key);
-        if (it == v.end() || it->is_null())
-            return {};
-        if (!it->is_number())
-            return semantic_error("invalid provider cost");
-        auto value = it->get<double>();
-        if (!std::isfinite(value) || value < 0)
-            return semantic_error("invalid provider cost");
-        cost_ = value;
-        cost_wire_ = key;
-        return {};
-    }
-    ir::Result<ir::Usage> finish_result() const {
-        ir::Usage u;
-        auto apply = [&](Field const& f, std::int64_t& value, char const* name) {
-            if (!f.value)
-                return;
-            value = *f.value;
-            u.reported_fields.emplace_back(name);
-            u.raw_counters.push_back({f.wire, *f.value});
-        };
-        apply(input_, u.input_tokens, "input_tokens");
-        apply(output_, u.output_tokens, "output_tokens");
-        apply(cached_, u.cached_input_tokens, "cached_input_tokens");
-        apply(write_, u.cache_write_input_tokens, "cache_write_input_tokens");
-        apply(reasoning_, u.reasoning_tokens, "reasoning_tokens");
-        if (cost_) {
-            u.cost = *cost_;
-            u.reported_fields.emplace_back("cost");
-            u.raw_counters.push_back({cost_wire_, *cost_});
-        }
-        u.reasoning_tokens_reported = reasoning_.value.has_value();
-        u.raw_input_tokens = input_.value;
-        u.reported = !u.reported_fields.empty();
-        u.final = u.reported;
-        if (!u.reported)
-            return u;
-        u.input_accounting = exclusive_ ? "exclusive_cache" : "inclusive_cache";
-        auto limit = std::numeric_limits<std::int64_t>::max();
-        if (u.cache_write_input_tokens > limit - u.cached_input_tokens)
-            return semantic_error("usage cache overflow");
-        auto cached = u.cached_input_tokens + u.cache_write_input_tokens;
-        if (input_.value) {
-            if (exclusive_) {
-                if (u.input_tokens > limit - cached)
-                    return semantic_error("usage input overflow");
-                u.uncached_input_tokens = u.input_tokens;
-                u.input_tokens += cached;
-            } else {
-                if (cached > u.input_tokens)
-                    return semantic_error("cache counters exceed total input");
-                u.uncached_input_tokens = u.input_tokens - cached;
-            }
-        }
-        return u;
-    }
-};
-
 }

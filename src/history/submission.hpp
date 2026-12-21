@@ -191,9 +191,6 @@ inline bool replay_equal_with(ir::Replay const& a, ir::Replay const& b, Equal eq
            a.model_id == b.model_id && equal(a.payload, b.payload) &&
            optional_equal(a.source_payload, b.source_payload, equal);
 }
-inline bool replay_equal(ir::Replay const& a, ir::Replay const& b) noexcept {
-    return replay_equal_with(a, b, json_equal);
-}
 template <class Equal>
 inline bool part_equal_with(ir::Part const& a, ir::Part const& b, Equal equal) noexcept {
     return std::visit(
@@ -228,9 +225,6 @@ inline bool part_equal_with(ir::Part const& a, ir::Part const& b, Equal equal) n
             }
         },
         a);
-}
-inline bool part_equal(ir::Part const& a, ir::Part const& b) noexcept {
-    return part_equal_with(a, b, json_equal);
 }
 template <class Equal>
 inline bool conversation_equal(ir::ConversationAnnotation const& a,

@@ -148,7 +148,7 @@ class TransientProjection {
             stable = {};
         }
         auto sealed = ir::NativeValues::seal_messages({std::move(user)});
-        if (auto* error = std::get_if<ir::Error>(&sealed))
+        if (std::holds_alternative<ir::Error>(sealed))
             return history::TableOutcome{history::TableCode::schema,
                                          "side-question message refused"};
         auto frozen = ir::NativeValues::compose_input(
