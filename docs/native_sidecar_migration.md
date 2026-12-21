@@ -118,8 +118,14 @@ and a bounded body. Acceptance describes the protocol operation. It cannot
 stand in for an execution effect. Serial numbers are local to a connection.
 
 The sender admits at most 32 requests, reserving four slots for control and
-settlement. Out-of-order replies are matched by identity and method. A
-timeout or invalid reply retires the transport. Each unresolved callback
+settlement. Out-of-order replies are matched by identity and method.
+The provider owns tool timeouts, including execution after approval. Invoke
+and approval resume have no resident deadline. Explicit cancellation remains
+available. Lifecycle and control RPCs retain their own deadlines. A timed-out
+correlated request fails only its callback. Unsent frames are removed. Once
+submission begins, the transport finishes the frame and retains its bounded
+slot until a validated late reply arrives or the connection closes. An
+invalid reply or connection failure retires the transport. Each unresolved callback
 gets its own submission evidence, including partial writes. Never retry
 an uncertain call on a new attachment.
 

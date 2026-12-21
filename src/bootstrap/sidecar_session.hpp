@@ -345,7 +345,7 @@ public:
       return terminate();
     }
     if(child_.state() == S::Ready && !channel_.connected()) {
-      trace("connection lost", UV_ECONNRESET);
+      trace("connection lost", channel_.disconnect_code());
       auto rc = child_.disconnect(child_.generation());
       if(rc && rc != UV_ESRCH) trace("disconnected child reap failed", rc);
       return;
@@ -403,7 +403,7 @@ public:
   bool reserve(std::string token) const { return active() && deliveries_.insert(std::move(token)).second; }
   bool reserved(std::string const& token) const { return deliveries_.contains(token); }
   void settle(std::string const& token) const { deliveries_.erase(token); }
-  template <class M> Id request(std::string body, Id timeout, transport::ResponsePort done) const noexcept {
+  template <class M> Id request(std::string body, transport::Deadline timeout, transport::ResponsePort done) const noexcept {
     if(!active()) {
       done(transport::Trouble{UV_ENOTCONN, transport::wire::errc::transport_failed, false});
       return 0;

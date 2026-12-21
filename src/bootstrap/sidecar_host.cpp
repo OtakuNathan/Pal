@@ -466,7 +466,7 @@ class Directory final {
   void resume(Call key, std::string id, Endpoint endpoint, ToolReplyOwner done, Id serial, Consent answer) const noexcept {
     if(!live(key)) return deny(key, std::move(id), std::move(done), Consent::cancelled);
     auto payload = Json{{"op", "resume"}, {"serial", serial}, {"decision", decision_text(answer)}}.dump();
-    endpoint->request<sidecar::Decision>(std::move(payload), 120000,
+    endpoint->request<sidecar::Decision>(std::move(payload), std::nullopt,
                                          [self = access_, key, id = std::move(id), endpoint, done = std::move(done)](transport::Response result) mutable {
                                            self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done), std::move(result));
                                          });
@@ -474,8 +474,10 @@ class Directory final {
   void dispatch(Call key, std::string id, Endpoint endpoint, std::string body, bool delegated, ToolReplyOwner done) const noexcept {
     if(!live(key)) return deny(key, std::move(id), std::move(done), Consent::cancelled);
     auto binding = delegated ? std::to_string(endpoint->attachment()) + ":" + body : std::string{};
+    // Invoke and post-approval resume await tool completion. Only the provider
+    // knows its execution budget. Cancellation travels on its own serial.
     auto serial = endpoint->request<sidecar::Invoke>(
-        std::move(body), 120000,
+        std::move(body), std::nullopt,
         [self = access_, key, id = std::move(id), endpoint, done = std::move(done), binding = std::move(binding)](transport::Response result) mutable {
           auto* receipt = std::get_if<sidecar::Receipt>(&result);
           if(!binding.empty() && receipt && !receipt->accepted && receipt->body.starts_with("approval:")) {
