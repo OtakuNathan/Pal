@@ -1078,12 +1078,16 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
                             self._last_poll_error_at = time.monotonic()
                             self._polling_running = False
                             break
-                        if self._last_poll_error and self._last_poll_error_at:
-                            elapsed = time.monotonic() - self._last_poll_error_at
+                        # A retry can legitimately long-poll longer than the stale
+                        # error threshold. Only the stuck-request guard owns it.
+                        if (not self._get_updates_in_flight_started_at
+                                and self._last_poll_error and self._last_poll_error_at):
+                            elapsed = time.monotonic() - max(
+                                self._last_poll_error_at, self._last_get_updates_activity_at
+                            )
                             if elapsed >= self._poll_error_stale_threshold_seconds:
                                 logger.warning(
-                                    "telegram polling error persisted for %.0fs (%s), forcing reconnect",
-                                    elapsed, self._last_poll_error,
+                                    "telegram polling idle for %.0fs after error, forcing reconnect", elapsed,
                                 )
                                 self._polling_running = False
                                 break
@@ -1180,9 +1184,26 @@ class TelegramChannelEndpoint(ChannelEndpointQueueBase):
 
         class _ObservedGetUpdatesRequest(HTTPXRequest):
             async def do_request(self, *args: Any, **kwargs: Any) -> tuple[int, bytes]:
+                # PTB stops polling before its final offset acknowledgement.
+                # Bound that network call inside the outer updater.stop budget.
+                # PTB handles TimedOut and warns about possible redelivery.
+                updater = getattr(owner.application, "updater", None)
+                data = kwargs.get("request_data")
+                if (updater is not None and not updater.running
+                        and data is not None and data.parameters.get("timeout") == 0):
+                    from telegram.error import TimedOut
+
+                    budget = max(0.1, float(owner._application_shutdown_timeout_seconds))
+                    try:
+                        return await asyncio.wait_for(super().do_request(*args, **kwargs), budget * 0.7)
+                    except asyncio.TimeoutError as exc:
+                        raise TimedOut() from exc
                 owner._record_get_updates_started()
                 try:
                     result = await super().do_request(*args, **kwargs)
+                except asyncio.CancelledError:
+                    owner._get_updates_in_flight_started_at = 0.0
+                    raise
                 except Exception as exc:
                     owner._record_get_updates_failure(exc)
                     raise
