@@ -5406,6 +5406,64 @@ class PalV2TelegramEndpointTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await endpoint.stop_async()
 
+    async def test_telegram_native_retry_and_slow_final_offset(self) -> None:
+        from telegram.error import TimedOut
+        from telegram.request import HTTPXRequest
+        from tests.runtime_channel_providers import load_runtime_channel_provider_module
+
+        native = load_runtime_channel_provider_module("telegram", "native_physical")
+        endpoint = native.NativeTelegramEndpoint(
+            endpoint=EndpointConfig(endpoint_id="retry", channel_kind="telegram",
+                                    binding_key="user:42", send_policy={}),
+            runtime_root=self.runtime_root, data_root=self.runtime_root,
+            bot_token="token-123",
+        )
+        endpoint._poll_monitor_interval_seconds = 0.01
+        endpoint._poll_error_stale_threshold_seconds = 0.02
+        endpoint._application_shutdown_timeout_seconds = 0.4
+        endpoint._reconnect_delays = (0.01,)
+        retry = asyncio.Event()
+        restarted = asyncio.Event()
+        final = asyncio.Event()
+        polls = 0
+
+        async def request(_self, url, request_data=None, **kwargs):
+            nonlocal polls
+            method = url.rsplit("/", 1)[-1]
+            if method == "getMe":
+                return 200, b'{"ok":true,"result":{"id":123,"first_name":"test","is_bot":true}}'
+            if method == "deleteWebhook":
+                return 200, b'{"ok":true,"result":true}'
+            self.assertEqual(method, "getUpdates")
+            if request_data.parameters["timeout"] == 0:
+                if not final.is_set():
+                    final.set()
+                    await asyncio.Event().wait()
+                return 200, b'{"ok":true,"result":[]}'
+            polls += 1
+            if polls == 1:
+                raise TimedOut()
+            (retry if polls == 2 else restarted).set()
+            await asyncio.Event().wait()
+
+        with patch.object(HTTPXRequest, "do_request", request):
+            try:
+                await asyncio.wait_for(endpoint.start_async(), 3)
+                await asyncio.wait_for(retry.wait(), 2)
+                first = endpoint.application
+                await asyncio.sleep(0.08)
+                self.assertIs(endpoint.application, first)
+                self.assertFalse(final.is_set())
+                # A genuinely stuck retry still needs a fresh SDK instance.
+                endpoint._get_updates_in_flight_started_at = time.monotonic() - 90
+                await asyncio.wait_for(restarted.wait(), 3)
+                self.assertTrue(final.is_set())
+                self.assertIsNot(endpoint.application, first)
+                self.assertFalse(endpoint._native_cleanup_failed)
+                self.assertTrue(endpoint.inspect_health()["healthy"])
+            finally:
+                await endpoint.stop_async()
+
     async def test_telegram_endpoint_observes_get_updates_timeout_as_poll_error(self) -> None:
         endpoint = TelegramChannelEndpoint(
             endpoint=EndpointConfig(
