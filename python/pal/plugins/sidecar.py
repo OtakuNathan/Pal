@@ -115,6 +115,10 @@ class Plugin:
             if not isinstance(declaration.get(field), str) or not declaration[field].strip():
                 raise ValueError(f"missing tool field {field}")
         alias = declaration["alias"]
+        access = declaration.setdefault("lifecycle_access", "shared")
+        safe = declaration.get("is_parallel_safe")
+        if type(safe) is not bool or access not in ("shared", "owner_managed", "exclusive") or (safe and access != "shared"):
+            raise ValueError(f"{alias}: invalid or missing is_parallel_safe")
         if not re.fullmatch(r"[a-zA-Z0-9_]{1,96}", alias):
             raise ValueError("invalid alias")
         declaration = {

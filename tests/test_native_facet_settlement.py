@@ -29,14 +29,14 @@ class _Reads:
 
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="read", guidance=_guidance(),
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("read_thing",), execution=DIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("read_thing",), execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
     )
     def read(self, call):  # noqa: ANN001, ANN201 - the compiler's handler signature
         return CapabilityResult(status=RuntimeStatus.OK, llm_text="read it", structured={"count": 1})
 
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="miss", guidance=_guidance(),
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("miss_thing",), execution=DIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("miss_thing",), execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
     )
     def miss(self, call):  # noqa: ANN001, ANN201
         # Recovery belongs to this failure, independent of the registration.
@@ -44,7 +44,7 @@ class _Reads:
 
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="refuse", guidance=_guidance(),
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("refuse_thing",), execution=DIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("refuse_thing",), execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
     )
     def refuse(self, call):  # noqa: ANN001, ANN201
         return CapabilityResult(
@@ -54,14 +54,14 @@ class _Reads:
 
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="break", guidance=_guidance(),
-        InputModel=EmptyToolInput, OutputModel=_Counted, aliases=("break_contract",), execution=DIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=_Counted, aliases=("break_contract",), execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
     )
     def break_contract(self, call):  # noqa: ANN001, ANN201
         return CapabilityResult(status=RuntimeStatus.OK, llm_text="counted", structured={"items": []})
 
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="plain", guidance=_guidance(),
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("plain_thing",), execution=DIRECT_NONE,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("plain_thing",), execution=DIRECT_NONE(is_parallel_safe=False),
     )
     def plain(self, call):  # noqa: ANN001, ANN201
         return CapabilityResult(status=RuntimeStatus.OK, text="plain", llm_text="plain", structured={"note": "no effect at all"})
@@ -119,14 +119,14 @@ def test_an_effect_without_idempotency_mounts_only_with_its_custody_whatever_it_
 
         @capability_action(
             namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="send", guidance=_guidance(),
-            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("send_thing",), execution=DIRECT_EXTERNAL_WRITE,
+            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("send_thing",), execution=DIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
         )
         def send(self, call):  # noqa: ANN001, ANN201
             return CapabilityResult(status=RuntimeStatus.OK, llm_text="sent", structured={"sent": True})
 
         @capability_action(
             namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="steer", guidance=_guidance(),
-            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("steer_thing",), execution=DIRECT_CONTROL,
+            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("steer_thing",), execution=DIRECT_CONTROL(is_parallel_safe=False),
         )
         def steer(self, call):  # noqa: ANN001, ANN201
             # A control step that failed without saying whether it took.
@@ -135,7 +135,7 @@ def test_an_effect_without_idempotency_mounts_only_with_its_custody_whatever_it_
         @capability_action(
             namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="poke", guidance=_guidance(),
             InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("poke_thing",),
-            execution=execution_semantics(invocation_mode=InvocationMode.DIRECT, effect_kind=EffectKind.EXTERNAL_WRITE, idempotency=Idempotency.IDEMPOTENT, retry_policy=RetryPolicy.AUTOMATIC),
+            execution=execution_semantics(is_parallel_safe=False, invocation_mode=InvocationMode.DIRECT, effect_kind=EffectKind.EXTERNAL_WRITE, idempotency=Idempotency.IDEMPOTENT, retry_policy=RetryPolicy.AUTOMATIC),
         )
         def poke(self, call):  # noqa: ANN001, ANN201
             return CapabilityResult(status=RuntimeStatus.OK, llm_text="poked", structured={"poked": True})
@@ -205,7 +205,7 @@ def test_unpublishable_reply_releases_delivery_once(tmp_path, monkeypatch, issue
         )
 
     def load(session):
-        descriptor = FacetToolDescriptor("read", "fixture.read", "read", {})
+        descriptor = FacetToolDescriptor("read", "fixture.read", "read", {}, is_parallel_safe=False)
         session.tools["read"] = facet._RegisteredTool(descriptor, handler)
 
     monkeypatch.setattr(facet, "_load_declared_providers", load)
@@ -233,7 +233,7 @@ def test_handler_error_keeps_owner_effect_retry_and_public_reason(effect, retry)
 
         @capability_action(
             namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="probe", guidance=_guidance(),
-            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("probe_fixture",), execution=DIRECT_EXTERNAL_READ,
+            InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, aliases=("probe_fixture",), execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
         )
         def probe(self, call):
             raise ToolExecutionError(

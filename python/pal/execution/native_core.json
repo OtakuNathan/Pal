@@ -33,6 +33,8 @@
   "management": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "exclusive",
         "alias": "manage_plugin",
         "canonical": "op_plugin_mgmt_manage",
         "mode": "indirect",
@@ -124,6 +126,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "exclusive"
           },
           "tags": []
@@ -405,6 +408,8 @@
   "checklist": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "close_checklist",
         "canonical": "op_checklist_clear",
         "mode": "direct",
@@ -447,6 +452,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -465,6 +471,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "complete_checklist_step",
         "canonical": "op_checklist_check",
         "mode": "direct",
@@ -526,6 +534,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -566,6 +575,8 @@
         ]
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "read_checklist",
         "canonical": "op_checklist_show",
         "mode": "indirect",
@@ -609,6 +620,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -633,6 +645,8 @@
         ]
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "upsert_checklist",
         "canonical": "op_checklist_upsert",
         "mode": "direct",
@@ -756,6 +770,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -1331,6 +1346,8 @@
   "memory": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "recall_memory",
         "canonical": "op_memory_recall",
         "mode": "direct",
@@ -1522,6 +1539,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -1879,6 +1897,8 @@
   "memory_writes": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "forget_memory",
         "canonical": "op_memory_delete",
         "mode": "direct",
@@ -1943,6 +1963,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -1972,6 +1993,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "remember_memory",
         "canonical": "op_memory_write",
         "mode": "direct",
@@ -2167,6 +2190,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -2251,6 +2275,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "update_memory",
         "canonical": "op_memory_update",
         "mode": "direct",
@@ -2413,6 +2439,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -2846,6 +2873,8 @@
   "execution": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "edit_file",
         "canonical": "op_file_edit",
         "mode": "direct",
@@ -3009,6 +3038,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3138,6 +3168,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "inspect_execution_state",
         "canonical": "intro_module_exec_show",
         "mode": "indirect",
@@ -3183,6 +3215,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3196,6 +3229,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "read_file",
         "canonical": "op_file_read",
         "mode": "direct",
@@ -3367,6 +3402,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3523,6 +3559,8 @@
         ]
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "run_shell",
         "canonical": "op_exec_shell",
         "mode": "direct",
@@ -3788,6 +3826,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3965,6 +4004,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "write_file",
         "canonical": "op_file_write",
         "mode": "direct",
@@ -4064,6 +4105,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []

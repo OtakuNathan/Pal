@@ -4,7 +4,7 @@
 namespace pal::native_v1::bootstrap::memory_commit {
 using Json = ir::Json;
 inline NativeToolSpec declaration(std::function<Enqueue(std::string, CommitDone)> start) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "commit_memory_candidates";
   tool.canonical = "op_memory_commit_candidates";
   tool.domain = "memory";

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 from pal.foundation.manager_process import ManagerProcess, confirm_manager, launch_manager
 from pal.execution.tool_semantics import (
     INDIRECT_CONTROL,
@@ -128,7 +129,7 @@ class McpManagerPluginProvider:
             self.process = None
         return int(process.pid), returncode
 
-    @capability_action(namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="show",
+    @capability_action(execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="show",
         guidance=ToolGuidance(
             search_domain="mcp",
             search_domain_description="Connect external tool servers and inspect their status.",
@@ -148,7 +149,7 @@ class McpManagerPluginProvider:
             llm_text=render_diagnostic_record_for_llm("MCP manager status", payload),
         )
 
-    @capability_action(namespace=INTROSPECTION_NAMESPACE, scope="mcp_server", action_name="list",
+    @capability_action(execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE, scope="mcp_server", action_name="list",
         guidance=ToolGuidance(
             search_objects=('server', 'servers'),
             purpose="List configured MCP servers.",
@@ -161,7 +162,7 @@ class McpManagerPluginProvider:
         return _server_overview_from_rpc("MCP servers", result, collection="items")
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="mcp_server",
         action_name="read",
         guidance=ToolGuidance(
@@ -211,7 +212,7 @@ class McpManagerPluginProvider:
             purpose="Rescan MCP server configs and refresh the tool projection.",
             use_when="After adding or modifying MCP server configuration files.",
             do_not_use_when="Restarting the manager (use manage_plugin operation=reload with name='mcp'). Attaching one server (use manage_mcp_server operation=attach).",
-        ), aliases=("rescan_mcp_servers",), execution=INDIRECT_CONTROL)
+        ), aliases=("rescan_mcp_servers",), execution=INDIRECT_CONTROL(is_parallel_safe=False))
     def rescan(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
         try:
@@ -234,7 +235,7 @@ class McpManagerPluginProvider:
             do_not_use_when="Controlling the whole MCP plugin (use manage_plugin). Discovering changed configuration (use rescan_mcp_servers). Attach preserves an already attached server; it is not a forced restart.",
         ),
         InputModel=McpPluginMcpManagerPluginProviderManageServerInput,
-        aliases=("manage_mcp_server",), execution=INDIRECT_CONTROL,
+        aliases=("manage_mcp_server",), execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def manage_server(self, call: IntrospectionCall) -> IntrospectionResult:
         operation = call.args.get("operation")

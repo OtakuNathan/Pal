@@ -32,6 +32,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_mcp_state",
       "canonical": "intro_module_mcp_show",
       "description": "Purpose: Inspect MCP manager process health, server counts and tool projection state.\nUse when: Diagnosing MCP system health — manager process, projection, server count.\nDo not use when: Listing servers (use list_mcp_servers). Checking one server (use read_mcp_server).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -56,6 +58,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -86,6 +89,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "list_mcp_servers",
       "canonical": "intro_mcp_server_list",
       "description": "Purpose: List configured MCP servers.\nUse when: Discovering which MCP servers are configured and their attach status. An empty list means no servers are currently discovered. After adding or correcting server configuration, use rescan_mcp_servers.\nDo not use when: Checking manager health (use inspect_mcp_state). Reading one server's details (use read_mcp_server).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -110,6 +115,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -144,6 +150,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "manage_mcp_server",
       "canonical": "op_mcp_server_manage",
       "description": "Purpose: Attach or detach one configured MCP server and refresh its published tools.\nUse when: Use operation=attach to connect one server, or operation=detach to disconnect it. This controls the current connection without changing configured enabled state; rescan can reconnect enabled servers. After correcting a quarantined server and reconciling prior writes, attach explicitly; rescan does not retry quarantined servers.\nDo not use when: Controlling the whole MCP plugin (use manage_plugin). Discovering changed configuration (use rescan_mcp_servers). Attach preserves an already attached server; it is not a forced restart.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -208,6 +216,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -252,6 +261,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_mcp_server",
       "canonical": "intro_mcp_server_read",
       "description": "Purpose: Inspect one MCP server's observed connection, configuration, quarantine/errors and tool/prompt discovery snapshot.\nUse when: Diagnosing one configured server or inspecting its discovered tools and prompts. Reads observed state without starting the manager or probing a new connection.\nDo not use when: Listing all servers (use list_mcp_servers). Manager health (use inspect_mcp_state).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -293,6 +304,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -327,6 +339,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "rescan_mcp_servers",
       "canonical": "op_mcp_mgmt_rescan",
       "description": "Purpose: Rescan MCP server configs and refresh the tool projection.\nUse when: After adding or modifying MCP server configuration files.\nDo not use when: Restarting the manager (use manage_plugin operation=reload with name='mcp'). Attaching one server (use manage_mcp_server operation=attach).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -351,6 +365,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

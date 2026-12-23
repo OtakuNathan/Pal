@@ -131,7 +131,7 @@ def test_native_gate_retains_admitted_sync_worker_until_exit(gate, native_module
         return {}
 
     mount_test_capability(runtime, alias="blocking", canonical_path="op_test_blocking",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=worker, execution=DIRECT_NONE)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=worker, execution=DIRECT_NONE(is_parallel_safe=False))
 
     async def scenario():
         call = asyncio.create_task(runtime.execute_tool_async(new_tool_call(name="blocking", args={})))
@@ -166,7 +166,7 @@ def test_native_queued_binding_cannot_adopt_replacement(gate, native_module):
     runtime = ExecutionRuntime(lifecycle_gate=gate, dispatch_factory=native_dispatch_factory(native_module))
     invoked = []
     params = dict(alias="replaceable", canonical_path="op_test_replaceable",
-                  InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE)
+                  InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE(is_parallel_safe=False))
     previous = mount_test_capability(runtime, **params, handler=lambda _: invoked.append("old") or {})
 
     async def scenario():

@@ -80,7 +80,7 @@ struct Operation : EndpointCall {
   }
   void start(ToolCallRequest request) {
     auto& args = request.arguments;
-    if(!request.position.valid() || request.position.count != 1) return reject("exclusive_call_required");
+    if(!request.position.valid()) return reject("invalid_route");
     if(!args.contains("name")) return reject("invalid_arguments", "name is required");
     if(!args["name"].is_string()) return reject("invalid_arguments", "name must be a string");
     if(!args.contains("operation")) return reject("invalid_arguments", "operation is required");
@@ -111,7 +111,7 @@ struct Operation : EndpointCall {
   }
 };
 inline NativeToolSpec declaration(Access owner) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::exclusive};
   tool.definition.name = "manage_channel_endpoint";
   tool.canonical = "op_channel_mgmt_manage_endpoint";
   tool.domain = "channel";

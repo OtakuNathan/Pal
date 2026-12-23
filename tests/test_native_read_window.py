@@ -69,6 +69,8 @@ def test_resident_read_edit_read_barrier(tmp_path, provider):
         ("e", "read_file", {"file_path": str(path)}),
         ("f", "read_file", {"file_path": str(other)}),
     ]
+    # A later read in the same batch cannot authorize an earlier edit.
+    calls.insert(0, ("unproven", "edit_file", calls[3][2]))
     sent = []
 
     def reply(payload):
@@ -88,6 +90,7 @@ def test_resident_read_edit_read_barrier(tmp_path, provider):
     results = [m for m in sent[1]["messages"] if m["role"] == "tool"]
     assert [m["tool_call_id"] for m in results] == [c[0] for c in calls]
     texts = ["".join(part["text"] for part in result["content"]) for result in results]
+    assert "NOT_READ" in texts.pop(0)
     assert "before-edit" in texts[0]
     assert "independent" in texts[1]
     assert "File not found" in texts[2] and "FILE_NOT_FOUND" in texts[2] and "missing" in texts[2]

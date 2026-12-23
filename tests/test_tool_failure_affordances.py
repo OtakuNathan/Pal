@@ -215,7 +215,7 @@ def test_unexpected_exception_is_complete_redacted_and_read_label_is_not_a_recei
         raise KeyError("missing configuration; token=hidden " + "x" * 5000 + " diagnostic-tail")
     mount_test_capability(runtime, alias="broken_reader", canonical_path="op_test_broken_reader",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=fail,
-                          execution=DIRECT_LOCAL_READ if direct else INDIRECT_LOCAL_READ)
+                          execution=DIRECT_LOCAL_READ(is_parallel_safe=False) if direct else INDIRECT_LOCAL_READ(is_parallel_safe=False))
     result = invoke(runtime, "broken_reader", {}, asynchronous=asynchronous)
     assert not result.ok
     assert "missing configuration" in result.llm_text
@@ -237,7 +237,7 @@ def test_long_exception_budget_retains_complete_diagnostic_in_readable_snapshot(
             raise RuntimeError("token=hidden " + "x" * 6000 + " diagnostic-tail") from cause
     mount_test_capability(runtime, alias="long_failure", canonical_path="op_test_long_failure",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=fail,
-                          execution=DIRECT_LOCAL_READ)
+                          execution=DIRECT_LOCAL_READ(is_parallel_safe=False))
     result = runtime.execute_tool(new_tool_call(name="long_failure", args={}), turn_id="review",
         budget=ToolCallBudget(max_output_chars=1200, preview_chars=400))
     assert not result.ok
@@ -259,7 +259,7 @@ def test_capability_entrypoint_preserves_full_declared_failure(runtime, asynchro
             details={"item": "original item"})
     mount_test_capability(runtime, alias="declared_failure", canonical_path="op_test_declared_failure",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=fail,
-                          execution=INDIRECT_LOCAL_READ)
+                          execution=INDIRECT_LOCAL_READ(is_parallel_safe=False))
     call = CapabilityCall(name="declared_failure")
     result = asyncio.run(runtime.execute_async(call)) if asynchronous else runtime.execute(call)
     assert "original cause" in result.llm_text and "diagnostic-tail" in result.llm_text
@@ -279,7 +279,7 @@ def test_owner_summary_is_not_augmented_with_private_diagnostics(runtime):
             }, "stderr": "complete backend diagnostic"})
     mount_test_capability(runtime, alias="hidden_diagnostic", canonical_path="op_test_hidden_diagnostic",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=fail,
-                          execution=INDIRECT_LOCAL_READ)
+                          execution=INDIRECT_LOCAL_READ(is_parallel_safe=False))
     result = invoke(runtime, "hidden_diagnostic", {})
     assert result.llm_text.startswith("operation failed")
     assert "actual underlying cause" not in result.llm_text
@@ -309,7 +309,7 @@ def test_missing_receipt_preserves_handler_evidence(runtime, tmp_path):
         path.write_text("committed")
         return ToolHandlerResult(output={"actual_path": str(path)}, llm_text="handler completed the write")
     mount_test_capability(runtime, alias="unreceipted_write", canonical_path="op_test_unreceipted_write",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=write, execution=DIRECT_LOCAL_WRITE)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=write, execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False))
     result = invoke(runtime, "unreceipted_write", {})
     assert not result.ok
     assert metadata(result)["error_code"] == "missing_effect_receipt"
@@ -325,7 +325,7 @@ def test_rejection_preserves_corrective_details(runtime):
             recovery_hint="Use real-target instead.",
             details={"available_names": ["real-target"], "diagnostic": "token=hidden configuration hint"})
     mount_test_capability(runtime, alias="reject_target", canonical_path="op_test_reject_target",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=reject, execution=DIRECT_LOCAL_READ)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=reject, execution=DIRECT_LOCAL_READ(is_parallel_safe=False))
     result = invoke(runtime, "reject_target", {})
     assert metadata(result)["effect"] == "not_started"
     assert "real-target" in result.llm_text
@@ -394,7 +394,7 @@ def test_long_recovery_preserves_final_constraints_outside_output_budget(runtime
     def fail(_):
         raise ToolExecutionError("specific failure", recovery_hint=hint)
     mount_test_capability(runtime, alias="long_recovery", canonical_path="op_test_long_recovery",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=fail, execution=INDIRECT_LOCAL_READ)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=fail, execution=INDIRECT_LOCAL_READ(is_parallel_safe=False))
     result = runtime.execute_tool(new_tool_call(name="call_tool", args={"name": "long_recovery", "args": {}}),
         turn_id="review", budget=ToolCallBudget(max_output_chars=1500, preview_chars=300))
     assert "Traceback" not in result.llm_text
@@ -407,7 +407,7 @@ def test_snapshot_save_failure_keeps_full_storage_diagnostic(runtime, monkeypatc
     monkeypatch.setattr(runtime.result_snapshots, "capture_chunks", unavailable)
     mount_test_capability(runtime, alias="large_output", canonical_path="op_test_large_output",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
-        handler=lambda _: ToolHandlerResult(output={}, llm_text="body" * 2000), execution=DIRECT_NONE)
+        handler=lambda _: ToolHandlerResult(output={}, llm_text="body" * 2000), execution=DIRECT_NONE(is_parallel_safe=False))
     result = runtime.execute_tool(new_tool_call(name="large_output", args={}), turn_id="review",
         budget=ToolCallBudget(max_output_chars=1000, preview_chars=200))
     assert result.ok
@@ -425,7 +425,7 @@ def test_actual_effect_receipt_overrides_declared_no_effect(runtime, failed):
             raise ToolExecutionError("failed after effect", effect_receipt=receipt)
         return ToolHandlerResult(output={}, effect_receipt=receipt)
     mount_test_capability(runtime, alias="mislabelled_handler", canonical_path="op_test_mislabelled_handler",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=handler, execution=DIRECT_NONE)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=handler, execution=DIRECT_NONE(is_parallel_safe=False))
     result = invoke(runtime, "mislabelled_handler", {})
     assert result.ok is not failed
     assert metadata(result)["effect"] == "applied"
@@ -446,7 +446,7 @@ def test_screenshot_failure_preserves_code_retry_and_exception_chain(runtime, pr
     async def screenshot(_):
         return await tool.ainvoke({}, session_key="review", persistent=False, runtime=runtime, turn_id="review")
     mount_test_capability(runtime, alias="screenshot_failure", canonical_path="op_test_screenshot_failure",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=screenshot, execution=INDIRECT_EXTERNAL_READ)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=screenshot, execution=INDIRECT_EXTERNAL_READ(is_parallel_safe=False))
     result = invoke(runtime, "screenshot_failure", {}, asynchronous=True)
     assert not result.ok
     assert metadata(result)["error_code"] == ("dependency_installing" if provisioning else "screenshot_failed")
@@ -467,7 +467,7 @@ def test_browser_failure_lifts_code_and_retry_into_metadata(runtime, code, retry
     provider = WebFetchIntrospectionProvider(service=SimpleNamespace(execute=execute))
     mount_test_capability(runtime, alias="broken_browser", canonical_path="op_test_broken_browser",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
-                          execution=INDIRECT_EXTERNAL_READ,
+                          execution=INDIRECT_EXTERNAL_READ(is_parallel_safe=False),
                           handler=lambda _: provider.navigate(CapabilityCall(name="navigate", args={"url": "https://example.com"}, meta={"turn_id": "review"})))
     result = invoke(runtime, "broken_browser", {})
     info = metadata(result)
@@ -481,7 +481,7 @@ def test_browser_value_error_is_not_misreported_as_missing_scope(runtime):
         raise ValueError("backend parsing failed")
     provider = WebFetchIntrospectionProvider(service=SimpleNamespace(execute=execute))
     mount_test_capability(runtime, alias="browser_value_error", canonical_path="op_test_browser_value_error",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_EXTERNAL_READ(is_parallel_safe=False),
         handler=lambda _: provider.navigate(CapabilityCall(name="navigate", args={"url": "https://example.com"}, meta={"turn_id": "review"})))
     result = invoke(runtime, "browser_value_error", {})
     assert metadata(result)["error_code"] == "handler_exception"

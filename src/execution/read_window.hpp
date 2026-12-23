@@ -58,6 +58,10 @@ public:
     if(!n) return {};
     return Plan(n);
   }
+  static std::optional<Plan> admitted_group(std::size_t n) noexcept {
+    if(!n || n > capacity) return {};
+    return Plan(n);
+  }
   explicit Window(Plan p) noexcept : width_(p.size()) {}
   Window(Window const&) = delete;
   Window& operator=(Window const&) = delete;

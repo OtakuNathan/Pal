@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -58,7 +59,7 @@ class CoreIntrospectionProvider:
     module_id: str = "core"
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="observe",
         guidance=ToolGuidance(

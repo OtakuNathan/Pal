@@ -356,7 +356,7 @@ def facet_descriptor(record: CompiledToolRecord, generation: ToolRegistryGenerat
         value = search[key]
         tags.extend(str(item) for item in (value if isinstance(value, (list, tuple)) else (value,)))
     return FacetToolDescriptor(
-        alias=record.alias,
+        is_parallel_safe=record.execution.is_parallel_safe, lifecycle_access=record.execution.lifecycle_access.value, alias=record.alias,
         canonical=record.canonical_path,
         description=description,
         input_schema=dict(record.input_schema),

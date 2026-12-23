@@ -59,7 +59,7 @@ class ExecutionDiscoveryCapabilityMixin:
         ),
         aliases=("call_tool",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinCapabilityCallInput,
-        execution=DIRECT_NONE,
+        execution=DIRECT_NONE(is_parallel_safe=False),
         metadata={"canonical_path": "op_tool_call"},
     )
     def capability_call(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -101,7 +101,7 @@ class ExecutionDiscoveryCapabilityMixin:
         aliases=("search_tools",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchInput,
         OutputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchOutput,
-        execution=DIRECT_NONE,
+        execution=DIRECT_NONE(is_parallel_safe=False),
         metadata={"canonical_path": "op_tool_search"},
     )
     def search(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -138,7 +138,7 @@ class ExecutionDiscoveryCapabilityMixin:
         aliases=("man_tool",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadInput,
         OutputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadOutput,
-        execution=DIRECT_NONE,
+        execution=DIRECT_NONE(is_parallel_safe=False),
         metadata={"canonical_path": "op_tool_read"},
     )
     def read(self, call: IntrospectionCall) -> IntrospectionResult:

@@ -106,7 +106,7 @@ class WebSearchIntrospectionProvider:
             use_when="Listing search backends or diagnosing selection, missing credentials and search failures. Takes no arguments and always returns all providers. Last-request health is an observation, not a fresh connectivity probe.",
             do_not_use_when="Searching the web (use search_web).",
         ),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=True),
         aliases=("inspect_web_search",),
     )
     def show(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -233,7 +233,7 @@ class WebSearchIntrospectionProvider:
             do_not_use_when="Reading a new webpage at a known URL (use read_browser_page, which also returns content). Rereading the current page (use read_browser_page). Reading local files (use read_file).",
         ),
         InputModel=WebSearchCapabilitiesWebSearchIntrospectionProviderQueryInput,
-        execution=DIRECT_EXTERNAL_READ,
+        execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
         metadata={"canonical_path": "op_web_search", "omit_family_in_canonical": True},
         aliases=("search_web",),
     )

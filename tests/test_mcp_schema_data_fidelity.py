@@ -94,7 +94,7 @@ def test_internal_literal_data_and_valid_example_are_not_routing_prose(runtime):
         InputModel=LiteralInput, OutputModel=LiteralInput,
         guidance=ToolGuidance(purpose="Echo a literal value.", use_when="Testing literal data.",
                               do_not_use_when="Reading tool definitions; use op_tool_read."),
-        execution=INDIRECT_NONE, examples=({"value": "op_tool_read"},),
+        execution=INDIRECT_NONE(is_parallel_safe=False), examples=({"value": "op_tool_read"},),
         handler=lambda value: value)
     record = runtime.registry_generation.record_for_alias("literal_identity")
     assert record.input_schema["properties"]["value"]["enum"] == ["op_tool_read", "intro_external_literal"]

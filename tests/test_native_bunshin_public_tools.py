@@ -819,7 +819,7 @@ def test_retired_reader_cannot_capture_a_turn_after_reattach(tmp_path, monkeypat
 
     def register(add, root, policy, capture):
         readers.append(capture)
-        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, mode="indirect"), lambda *_: None)
+        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
         return facet.FacetToolSession(events=facet.FacetTaskEvents(42, lambda: 0, lambda *_: 1))
 
     monkeypatch.setattr(native_tools, "register_owned_native_tools", register)
@@ -857,7 +857,7 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
         return facet.FacetToolSession(events=facet.FacetTaskEvents(42, record, record, record))
 
     def register_other(add, *_):
-        add(facet.FacetToolDescriptor("other", "op_other", "other", {}, mode="indirect"), lambda *_: None)
+        add(facet.FacetToolDescriptor("other", "op_other", "other", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
 
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = register_other
@@ -976,7 +976,7 @@ def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, m
         def read(_args, _context):
             body = facet.FacetToolContext("read", "runtime_context", {"background_workflow_id": workflow})
             return facet.FacetToolOutcome(ok, "result", contexts=(body,))
-        add(facet.FacetToolDescriptor(alias, canonical, "read", {}, mode="indirect"), read)
+        add(facet.FacetToolDescriptor(alias, canonical, "read", {}, is_parallel_safe=False, mode="indirect"), read)
 
     monkeypatch.setattr(native_tools, "register_owned_native_tools" if owned else "register_native_tools", register)
     root = str(tmp_path)

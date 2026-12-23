@@ -124,7 +124,7 @@ def mount_body(runtime, text, spans=()):
                          context_delivery=manifest.to_dict(), recovery_hint="owner recovery")
     mount_test_capability(runtime, alias="output_probe", canonical_path="op_output_probe",
                           InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
-                          handler=lambda _: raw, execution=DIRECT_NONE)
+                          handler=lambda _: raw, execution=DIRECT_NONE(is_parallel_safe=False))
 
 
 def invoke(runtime, limit, cap=200):

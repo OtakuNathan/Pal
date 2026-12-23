@@ -53,7 +53,7 @@ inline ir::Json render(Snapshot data, std::string timestamp) {
        {{"observed_at", std::move(timestamp)}, {"source", "resident"}, {"partial", !unavailable.empty()}, {"unavailable_sections", std::move(unavailable)}}}};
 }
 inline NativeToolSpec declaration(Observe observe) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "observe_core";
   tool.definition.input_schema = {{"type", "object"}, {"properties", ir::Json::object()}, {"additionalProperties", false}};
   tool.canonical = "intro_module_core_observe";

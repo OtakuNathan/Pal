@@ -24,7 +24,7 @@ inline std::string message_id() {
   return id;
 }
 inline NativeToolSpec declaration(Send send) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "send_channel_message";
   tool.canonical = "op_channel_send_message";
   tool.domain = "channel";

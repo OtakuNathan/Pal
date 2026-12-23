@@ -14,6 +14,8 @@
 
 namespace pal::native_v1::bootstrap {
 // Only sealed batches from L1 or the private side projection may invoke tools.
+using GroupJob = std::function<void(std::function<void()>)>;
+[[nodiscard]] bool run_tool_group(std::vector<GroupJob>, std::function<void(bool)>);
 struct ToolCallRequest {
   std::string turn_id, call_id, tool_name;
   ir::Json arguments = ir::Json::object();
@@ -93,6 +95,7 @@ public:
   virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
   virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
   [[nodiscard]] virtual bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept { return true; }
+  virtual std::uint64_t parallel_generation(ir::ToolCall const&) const noexcept { return 0; }
   virtual std::size_t source_width(std::string_view) const noexcept { return 1; }
   virtual Enqueue submit_call(ToolCallRequest, std::function<void(ToolCallOutcome)> finish) noexcept = 0;
   virtual void seal_batch(std::string const& turn_id) noexcept { (void)turn_id; }

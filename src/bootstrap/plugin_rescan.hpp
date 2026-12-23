@@ -9,7 +9,7 @@ namespace p = config::plugins;
 namespace batch = config::plugin_batch;
 using Json = ir::Json;
 inline NativeToolSpec declaration(NativeToolStart handler) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::exclusive};
   tool.definition.name = "rescan_plugins";
   tool.canonical = "op_plugin_mgmt_rescan";
   tool.domain = "plugin";
@@ -70,15 +70,15 @@ struct Request {
 };
 inline std::optional<Request> validate(ToolCallRequest req, NativeToolDone done) {
   auto& args = req.arguments;
-  bool exclusive = req.position.valid() && req.position.count == 1;
+  bool valid_position = req.position.valid();
   std::string_view diagnostic;
-  if(!exclusive) diagnostic = "Plugin rescan requires an exclusive call.";
+  if(!valid_position) diagnostic = "Invalid resident call position.";
   else if(!args.is_object()) diagnostic = "arguments must be an object";
   else if(!args.empty() && (args.size() != 1 || !args.contains("mode"))) diagnostic = "unexpected argument; accepted field: mode";
   else if(args.contains("mode") && args["mode"] != "scan" && args["mode"] != "scan_and_attach_new_first_party")
     diagnostic = "mode must be scan or scan_and_attach_new_first_party";
   if(!diagnostic.empty()) {
-    done(result(std::move(req.call_id), {{"ok", false}, {"error", {{"code", exclusive ? "invalid_arguments" : "invalid_route"}, {"message", diagnostic}}}},
+    done(result(std::move(req.call_id), {{"ok", false}, {"error", {{"code", valid_position ? "invalid_arguments" : "invalid_route"}, {"message", diagnostic}}}},
                 InvocationKind::rejected, ir::Effect::not_started));
     return {};
   }

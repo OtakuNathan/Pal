@@ -354,7 +354,7 @@ def _workflow_capability(
         OutputModel=_WorkflowToolOutput,
         guidance=guidance,
         execution=ToolExecutionSemantics(
-            lifecycle_access=LifecycleAccess.SHARED,
+            is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
             invocation_mode=InvocationMode.DIRECT,
             effect_kind=effect_kind,
             idempotency=idempotency,

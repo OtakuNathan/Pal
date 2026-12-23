@@ -35,6 +35,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "import_artifact",
       "canonical": "op_artifact_import",
       "description": "Purpose: Import a local file or screenshot into the current conversation and attach its artifact reference for model input.\nUse when: Registering a local image, screenshot, PDF, audio or document for this conversation. Unsupported formats are retained as files with metadata; only images may attach pixels automatically. Extracted OCR or transcript text is not proof of visual inspection; pixels are inspected only when actually attached to a vision-capable model.\nDo not use when: The same image is already inline. A PDF artifact_id does not mean its page images are inline; import an image_file_path from its page index when pixels are needed. Reading ordinary source text (use read_file).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -78,6 +80,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -127,6 +130,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_artifact_info",
       "canonical": "op_artifact_info",
       "description": "Purpose: Inspect one attachment's file type, normalization status, original/processed file paths and PDF page index.\nUse when: Recovering file paths or diagnosing attachment processing when its automatic file description is missing or insufficient. This returns file information, not document contents or image pixels.\nDo not use when: File paths are already available: use read_file/rg or a tool suited to the file type. Importing a new local file (use import_artifact).\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
@@ -168,6 +173,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -207,6 +213,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_artifact_state",
       "canonical": "intro_module_artifact_show",
       "description": "Purpose: Inspect artifact manager policy and conversation-scoped resource and lifecycle counts.\nUse when: Diagnosing artifact lifecycle issues — checking hot TTL, hard cap, or max size limits.\nDo not use when: Looking for specific attachments (use search_artifacts). Reading their contents (use the provided file paths with read_file/rg or a suitable processor).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -231,6 +239,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -266,6 +275,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "search_artifacts",
       "canonical": "op_artifact_search",
       "description": "Purpose: Find or list available attachments in the current conversation, returning file metadata and paths without body contents.\nUse when: Find attachments by filename, kind, caption or summary; omit query to list recent attachments. Results are paginated: use next_offset while has_more=true. An empty filtered result does not establish expiry; broaden or omit query before asking for a resend.\nDo not use when: Searching inside document contents or a local codebase: use rg on the supplied paths. You already have the needed file description.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -340,6 +351,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

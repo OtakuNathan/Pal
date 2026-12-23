@@ -651,6 +651,7 @@ struct NativeToolExecutionHost::Impl {
   uv_loop_t* loop_ = nullptr;
   uv_thread_t owner_ = uv_thread_self();
   std::uint64_t generation_{};
+  std::unordered_set<std::string> parallel_;
   std::vector<NativeToolSpec> native_specs_;
   std::unordered_map<std::string, std::string> frozen_bindings_;
   static std::variant<std::unique_ptr<Impl>, ToolHostError> assemble(ToolFacetManifest, NativeToolHostOptions, bool);
@@ -1488,8 +1489,45 @@ struct NativeToolExecutionHost::Impl {
       });
     }
     if(auto* prepare = std::get_if<NativeToolPreparation>(&operation)) {
+      bool detached = parallel_.contains(req.tool_name);
       auto work = (*prepare)(std::move(req));
       if(!work) return schedule_deferred(std::move(finish), Fault{FaultKind::unavailable, Extent::not_applied, "native work preparation failed"});
+      if(detached) {
+        struct Detached {
+          uv_work_t task{};
+          NativeDelivery delivery;
+          NativeToolDone done;
+          FacetAccess owner;
+          std::optional<ToolCallOutcome> result;
+        };
+        auto state = facet_owner_->access;
+        auto job = new(std::nothrow) Detached{{}, {std::move(work), std::move(output)}, std::move(finish), state, {}};
+        if(!job) return Enqueue::full;
+        if(!state->calls.try_acquire()) {
+          delete job;
+          return Enqueue::closed;
+        }
+        job->task.data = job;
+        if(uv_queue_work(
+               loop_, &job->task,
+               [](uv_work_t* t) {
+                 auto& j = *static_cast<Detached*>(t->data);
+                 j.result.emplace(j.delivery.apply());
+               },
+               [](uv_work_t* t, int rc) {
+                 std::unique_ptr<Detached> j(static_cast<Detached*>(t->data));
+                 if(j->owner->alive.load(std::memory_order_acquire)) {
+                   if(rc || !j->result) j->done(Fault{FaultKind::unavailable, Extent::uncertain, "detached work failed"});
+                   else j->done(std::move(*j->result));
+                 }
+                 j->owner->complete();
+               })) {
+          delete job;
+          state->complete();
+          return Enqueue::full;
+        }
+        return Enqueue::queued;
+      }
       return submit_lane<NativeDelivery, ToolCallOutcome>({std::move(work), std::move(output)}, std::move(finish));
     }
     auto result = std::get<NativeToolHandler>(operation)(req);
@@ -1569,8 +1607,10 @@ struct NativeToolExecutionHost::Impl {
         auto canonical = dispatch_->canonical(alias);
         if(!canonical.outcome) { return schedule_deferred(std::move(finish), make_error_result(req, "unknown_alias", "unknown indirect alias: " + alias)); }
         if(resident_management_ && alias == "manage_plugin") {
-          if(!management || canonical.canonical != "op_plugin_mgmt_manage" || !req.position.valid() || req.position.count != 1)
-            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "Plugin management requires an exclusive call."));
+          // Resident advances only after this receipt. No read_file prefetch crosses
+          // call_tool, and the next invocation resolves against the published routes.
+          if(!management || canonical.canonical != "op_plugin_mgmt_manage" || !req.position.valid())
+            return schedule_deferred(std::move(finish), make_error_result(req, "invalid_route", "Plugin management requires a valid resident invocation."));
           auto invalid = [&](std::string detail) {
             return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "manage_plugin: " + std::move(detail)));
           };
@@ -1870,6 +1910,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   auto impl = std::unique_ptr<Impl>(new(std::nothrow) Impl{});
   if(!impl) return ToolHostError{ToolHostCode::invalid_manifest, "allocation failed"};
   impl->generation_ = merged.generation;
+  impl->parallel_ = std::move(merged.parallel);
   impl->guidance_.guides = std::move(merged.guides);
   impl->resident_management_ = merged.resident_management;
   impl->service_deadline_ = merged.service_deadline;
@@ -1933,6 +1974,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     if(spec.definition.name.empty() || spec.canonical.empty() || (!replacing && !std::visit([](auto const& handler) { return bool(handler); }, spec.handler))) {
       return ToolHostError{ToolHostCode::invalid_manifest, "invalid native tool spec"};
     }
+    if(spec.schedule == ToolSchedule::parallel) impl->parallel_.insert(spec.definition.name);
     if(spec.mode == execution::Mode::indirect) any_indirect = true;
     const bool provider_visible = (spec.mode == execution::Mode::direct);
     if(provider_visible) {
@@ -1961,6 +2003,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
       space = facts.name_space;
       family = facts.family;
       search_doc = facts.contract;
+      if(search_doc.contains("execution")) search_doc["execution"].erase("lifecycle_access");
       search_doc["alias"] = spec.definition.name;
       search_doc["purpose"] = spec.summary;
       search_doc["domain"] = spec.domain;
@@ -2191,6 +2234,22 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
   return Enqueue::queued;
 }
 
+std::uint64_t NativeToolExecutionHost::parallel_generation(ir::ToolCall const& call) const noexcept {
+  if(!impl_->dispatch_ || !call.arguments.is_object() || ir::validate_wire_json(call.arguments)) return 0;
+  auto alias = call.name;
+  auto mode = execution::Mode::direct;
+  if(alias == "call_tool") {
+    if(!impl_->discovery_builtins_) return 0;
+    auto const& a = call.arguments;
+    bool named = a.contains("name");
+    auto key = named ? "name" : "alias", args = named ? "args" : "arguments";
+    if(!a.contains(key) || !a[key].is_string() || a.size() != 1u + a.contains(args) || (a.contains(args) && !a[args].is_object())) return 0;
+    alias = trim_whitespace(a[key].get<std::string>());
+    mode = execution::Mode::indirect;
+  }
+  if(!impl_->parallel_.contains(alias) || !impl_->dispatch_->resolve(alias, mode).outcome) return 0;
+  return impl_->generation_;
+}
 std::uint64_t NativeToolExecutionHost::generation() const noexcept { return impl_->generation_; }
 
 std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64_t expected, ToolFacetManifest candidate,

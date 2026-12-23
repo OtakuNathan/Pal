@@ -36,6 +36,7 @@ def build_table(declare, path):
     for alias, desc in sorted(descriptors.items()):
         record = records[alias]
         item = {
+            "is_parallel_safe": desc.is_parallel_safe, "lifecycle_access": desc.lifecycle_access,
             "alias": desc.alias, "canonical": desc.canonical, "mode": desc.mode,
             "description": desc.description, "summary": desc.summary or desc.description,
             "domain": desc.domain, "namespace": desc.namespace, "family": desc.family, "module_id": desc.module_id,

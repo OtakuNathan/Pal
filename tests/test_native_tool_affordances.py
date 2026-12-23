@@ -104,8 +104,8 @@ def test_native_facet_filters_before_capping_and_never_executes_suggestions(tmp_
                     ToolAffordance(tool="target", arguments={"n": 4}, reason="beyond cap"),
                 ))
         schema = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
-        register(facet.FacetToolDescriptor("offer", "offer", "offer", {}), offer)
-        register(facet.FacetToolDescriptor("target", "target", "target", schema, requires_approval=True),
+        register(facet.FacetToolDescriptor("offer", "offer", "offer", {}, is_parallel_safe=False), offer)
+        register(facet.FacetToolDescriptor("target", "target", "target", schema, is_parallel_safe=False, requires_approval=True),
                  lambda *_: pytest.fail("rendering must not invoke the action"))
     tools = _publish(tmp_path, monkeypatch, mount)
     try:
@@ -164,7 +164,7 @@ def test_external_failure_contract_checked_after_action_filtering(tmp_path, monk
                 affordances=(ToolAffordance(tool="detached", reason="Not visible"),
                              ToolAffordance(tool="probe", arguments={"offest": 1}, reason="Bad schema")),
             )
-        register(facet.FacetToolDescriptor("probe", "probe", "probe", {"type": "object", "additionalProperties": False}), fail)
+        register(facet.FacetToolDescriptor("probe", "probe", "probe", {"type": "object", "additionalProperties": False}, is_parallel_safe=False), fail)
 
     tools = _publish(tmp_path, monkeypatch, mount)
     try:
@@ -182,7 +182,7 @@ def test_external_failure_contract_checked_after_action_filtering(tmp_path, monk
 
 def test_unreceipted_external_failure_is_not_safe_to_replay(tmp_path, monkeypatch):
     def mount(register, _root, _policy):
-        register(facet.FacetToolDescriptor("probe", "probe", "probe", {}),
+        register(facet.FacetToolDescriptor("probe", "probe", "probe", {}, is_parallel_safe=False),
                  lambda *_: facet.FacetToolOutcome(False, "No receipt returned"))
 
     tools = _publish(tmp_path, monkeypatch, mount)
@@ -265,7 +265,7 @@ def test_success_hint_compilation_uses_current_target_schema_and_scope(tmp_path,
         def unused(*_):
             pytest.fail("hint compilation must not invoke any tools")
 
-        register(facet.FacetToolDescriptor("starter", "starter", "starter", {}, next_tool_hints=(
+        register(facet.FacetToolDescriptor("starter", "starter", "starter", {}, is_parallel_safe=False, next_tool_hints=(
             ("later", "After reviewing the result"), ("absent", "Not available here"),
         )), unused)
         register(facet.FacetToolDescriptor("later", "later", "later", {
@@ -273,7 +273,7 @@ def test_success_hint_compilation_uses_current_target_schema_and_scope(tmp_path,
                 "path": {"type": "string", "default": "private-default"},
                 "mode": {"type": "string", "enum": ["private-value"]},
             }, "required": ["path"],
-        }, mode="indirect", requires_approval=True), unused)
+        }, is_parallel_safe=False, mode="indirect", requires_approval=True), unused)
 
     tools = _publish(tmp_path, monkeypatch, mount)
     try:

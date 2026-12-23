@@ -63,7 +63,7 @@ def _mount_boom(runtime, *, handler, alias="boom", mode=InvocationMode.DIRECT) -
         examples=({"value": "x"},),
         handler=handler,
         execution=ToolExecutionSemantics(
-            lifecycle_access=LifecycleAccess.SHARED,
+            is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
             invocation_mode=mode,
             effect_kind=EffectKind.NONE,
             idempotency=Idempotency.IDEMPOTENT,

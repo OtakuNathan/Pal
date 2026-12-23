@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 from pal.execution.tool_semantics import (
     DIRECT_LOCAL_READ,
     INDIRECT_CONTROL,
@@ -182,7 +183,7 @@ class ProactiveIntrospectionProvider:
         return target.proactive_id
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="show",
         guidance=ToolGuidance(
@@ -223,7 +224,7 @@ class ProactiveIntrospectionProvider:
             do_not_use_when="Checking module-level health (use inspect_proactive_status). Checking one task's run history (use list_proactive_runs).",
         ),
         aliases=("list_proactive_tasks",),
-        execution=DIRECT_LOCAL_READ,
+        execution=DIRECT_LOCAL_READ(is_parallel_safe=False),
     )
     def list(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
@@ -250,7 +251,7 @@ class ProactiveIntrospectionProvider:
         )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="show",
         guidance=ToolGuidance(
@@ -329,7 +330,7 @@ class ProactiveIntrospectionProvider:
         )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="list_runs",
         guidance=ToolGuidance(search_intents=('list scheduled task execution history', 'list task schedule execution history'),
@@ -382,7 +383,7 @@ class ProactiveIntrospectionProvider:
         ),
         InputModel=ProactiveCapabilitiesProactiveIntrospectionProviderCreateInput,
         aliases=("upsert_proactive_task",),
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
     )
     def create(self, call: IntrospectionCall) -> IntrospectionResult:
         proactive_id = str(call.args.get("name") or "").strip()
@@ -466,7 +467,7 @@ class ProactiveIntrospectionProvider:
         ),
         aliases=("manage_proactive_task",),
         InputModel=ProactiveCapabilitiesProactiveIntrospectionProviderManageTaskInput,
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
     )
     def manage_task(self, call: IntrospectionCall) -> IntrospectionResult:
         handlers = {"enable": self.enable, "disable": self.disable, "delete": self.delete}
@@ -520,7 +521,7 @@ class ProactiveIntrospectionProvider:
         ),
         InputModel=ProactiveCapabilitiesProactiveIntrospectionProviderSetDestinationInput,
         aliases=("set_proactive_destination",),
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
     )
     def set_destination(self, call: IntrospectionCall) -> IntrospectionResult:
         proactive_id = str(call.args.get("name") or "").strip()
@@ -594,7 +595,7 @@ class ProactiveIntrospectionProvider:
         ),
         InputModel=ProactiveCapabilitiesProactiveIntrospectionProviderUpdateScheduleInput,
         aliases=("update_proactive_schedule",),
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
     )
     def update_schedule(self, call: IntrospectionCall) -> IntrospectionResult:
         proactive_id = str(call.args.get("name") or "").strip()

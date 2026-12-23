@@ -114,7 +114,7 @@ class PluginsIntrospectionProvider:
         guidance=ToolGuidance(search_objects=('package', 'packages', 'plugin', 'plugins', 'provider', 'providers'), purpose="Install a local plugin or channel provider package, prepare its private dependencies, and activate it through its owner.",
             use_when="A plugin or channel provider .palpkg, or legacy provider .whl, is ready to install or upgrade. The call briefly waits for completion; longer jobs report notification availability. A scheduled completion event wakes Pal to continue the initiating task; do not poll.", do_not_use_when="Only dependencies of an installed package need repair; use prepare_package.",
             next_tool_hints=(NextToolHint(name="inspect_package_status", use_when="Notification is unavailable, the outcome is uncertain, or detailed diagnostics are needed."),)),
-        InputModel=PackageInstallInput, aliases=("install_package",), execution=INDIRECT_PACKAGE_WRITE)
+        InputModel=PackageInstallInput, aliases=("install_package",), execution=INDIRECT_PACKAGE_WRITE(is_parallel_safe=False))
     def package_install(self, call: IntrospectionCall) -> IntrospectionResult:
         return self._start_package_job(call, "install", path=Path(call.args["path"]))
 
@@ -123,7 +123,7 @@ class PluginsIntrospectionProvider:
             use_when="An installed plugin, channel provider, or builtin such as web_fetch has missing runtime dependencies; select its package kind. Briefly waits for completion; if a completion notice is scheduled, do not poll.",
             do_not_use_when="Installing a new artifact; use install_package.",
             next_tool_hints=(NextToolHint(name="inspect_package_status", use_when="Notification is unavailable, the outcome is uncertain, or preparation diagnostics are needed."),)),
-        InputModel=PackagePrepareInput, aliases=("prepare_package",), execution=INDIRECT_PACKAGE_WRITE)
+        InputModel=PackagePrepareInput, aliases=("prepare_package",), execution=INDIRECT_PACKAGE_WRITE(is_parallel_safe=False))
     def package_prepare(self, call: IntrospectionCall) -> IntrospectionResult:
         return self._start_package_job(call, "prepare", name=call.args["name"], kind=call.args.get("kind", "plugin"))
 
@@ -132,7 +132,7 @@ class PluginsIntrospectionProvider:
             use_when="The user wants to remove an installed community plugin, optionally clearing declared owned data.",
             do_not_use_when="Temporary detach or disabling startup. Built-in plugins and channel providers cannot be uninstalled here.",
             next_tool_hints=(NextToolHint(name="inspect_package_status", use_when="Notification is unavailable, or retained data and unfinished cleanup need inspection."),)),
-        InputModel=PluginUninstallInput, aliases=("uninstall_plugin",), execution=INDIRECT_PACKAGE_WRITE)
+        InputModel=PluginUninstallInput, aliases=("uninstall_plugin",), execution=INDIRECT_PACKAGE_WRITE(is_parallel_safe=False))
     def uninstall(self, call: IntrospectionCall) -> IntrospectionResult:
         return self._start_package_job(call, "uninstall", name=call.args["name"],
                                     purge_data=bool(call.args.get("purge_data", False)))
@@ -141,7 +141,7 @@ class PluginsIntrospectionProvider:
         guidance=ToolGuidance(search_objects=('status',), search_terms=('state', 'show', 'get', 'installation',), purpose="Inspect package installation stages, failures, private environments and activation results.",
             use_when="Inspecting progress or diagnosing dependencies; use job_id and bounded wait_ms when no completion notification is available.", do_not_use_when="Repeated polling when a completion notice is scheduled. Reading a plugin's application data.",
             ),
-        InputModel=PackageStatusInput, aliases=("inspect_package_status",), execution=INDIRECT_PACKAGE_READ)
+        InputModel=PackageStatusInput, aliases=("inspect_package_status",), execution=INDIRECT_PACKAGE_READ(is_parallel_safe=False))
     def package_status(self, call: IntrospectionCall) -> IntrospectionResult:
         result = self._package_result(self.jobs().status, job_id=call.args.get("job_id"), wait_ms=call.args.get("wait_ms", 0))
         if self.completion_events is not None:
@@ -171,7 +171,7 @@ class PluginsIntrospectionProvider:
                 NextToolHint(name="prepare_package", use_when="Prepare or repair dependencies of an existing plugin."),
                 NextToolHint(name="inspect_package_status", use_when="Inspect package preparation or installation progress."),
             ),
-        ), aliases=("list_plugins",), execution=INDIRECT_LOCAL_READ)
+        ), aliases=("list_plugins",), execution=INDIRECT_LOCAL_READ(is_parallel_safe=False))
     def list_plugins(self, call: IntrospectionCall) -> IntrospectionResult:
         _ = call
         items = [
@@ -186,7 +186,7 @@ class PluginsIntrospectionProvider:
         )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="inspect",
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="inspect",
         guidance=ToolGuidance(search_intents=('inspect plugin loading failure and dependencies', 'check plugin generation and recent errors'),
             search_objects=('plugin', 'plugins'),
             search_terms=('state', 'status', 'health', 'details', 'generation', 'dependency', 'dependencies', 'cleanup', 'error', 'errors', 'installation'),
@@ -214,7 +214,7 @@ class PluginsIntrospectionProvider:
             purpose="Attach, detach, reload, enable or disable one plugin through its lifecycle owner.",
             use_when="Choose attach to load an enabled detached plugin while preserving an existing instance; detach to temporarily unload; reload to replace changed code and owned resources, restoring affected dependents; enable to persistently enable and load; disable to unload and persistently disable. All operations take the same exact plugin name.",
             do_not_use_when="Reconnecting one channel endpoint (use manage_channel_endpoint(operation=restart)). Installing or uninstalling files (use package tools). Metadata scanning (use rescan_plugins). Resident core changes require host activation.",
-        ), InputModel=PluginManagementInput, aliases=("manage_plugin",), execution=INDIRECT_LIFECYCLE,
+        ), InputModel=PluginManagementInput, aliases=("manage_plugin",), execution=INDIRECT_LIFECYCLE(is_parallel_safe=False),
     )
     def manage(self, call: IntrospectionCall) -> IntrospectionResult:
         handler = {
@@ -286,7 +286,7 @@ class PluginsIntrospectionProvider:
             purpose="Rescan plugin metadata, optionally attaching only newly discovered enabled first-party plugins.",
             use_when='After installation or manifest changes. Default mode=scan discovers metadata only. Explicit mode=scan_and_attach_new_first_party also attaches newly discovered enabled first-party plugins. Inspect scan_errors and attach_errors separately; neither mode reloads existing code or enables disabled plugins.',
             do_not_use_when="Reloading or restarting one specific plugin (use manage_plugin operation=reload).",
-        ), InputModel=PluginRescanInput, aliases=("rescan_plugins",), execution=INDIRECT_LIFECYCLE)
+        ), InputModel=PluginRescanInput, aliases=("rescan_plugins",), execution=INDIRECT_LIFECYCLE(is_parallel_safe=False))
     def rescan(self, call: IntrospectionCall) -> IntrospectionResult:
         if call.args.get("mode", "scan") == "scan_and_attach_new_first_party":
             return self.rescan_and_attach_new_first_party(call)

@@ -42,7 +42,7 @@ def runtime(registry, native_module):
 
 def options(alias="echo", path="op_test_echo"):
     return dict(alias=alias, canonical_path=path, InputModel=EmptyToolInput,
-                OutputModel=EmptyToolOutput, execution=DIRECT_NONE)
+                OutputModel=EmptyToolOutput, execution=DIRECT_NONE(is_parallel_safe=False))
 
 
 async def wait_for(predicate):

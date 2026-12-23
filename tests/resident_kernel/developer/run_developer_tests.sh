@@ -21,7 +21,7 @@ if [ -z "$ff" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_FF_INCLUDE_DIR is empty.' \
         'The resident kernel runs its reduction on the pinned Flux Foundry uv_executor' \
-        '(fb44a2a4d2e7d9a298a176bc99e6938b40e276d3). Point this at that pinned tree;' \
+        '(08300b3fc7240a810651549ecfa4fa898b99f027). Point this at that pinned tree;' \
         'this corpus never substitutes another executor.' >&2
     exit 2
 fi

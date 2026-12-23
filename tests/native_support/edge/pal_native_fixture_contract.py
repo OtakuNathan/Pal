@@ -30,7 +30,7 @@ def endpoint_model(wire: str) -> LLMEndpointModel:
 
 
 _EXECUTION = ToolExecutionSemantics(
-    lifecycle_access=LifecycleAccess.SHARED, invocation_mode=InvocationMode.DIRECT,
+    is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED, invocation_mode=InvocationMode.DIRECT,
     effect_kind=EffectKind.EXTERNAL_READ, idempotency=Idempotency.NON_IDEMPOTENT,
     retry_policy=RetryPolicy.NEVER_AUTOMATIC, paging=PagingMode.NEVER,
 )

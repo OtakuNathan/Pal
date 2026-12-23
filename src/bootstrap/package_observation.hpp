@@ -29,7 +29,7 @@ inline std::variant<Query, ObservationRejected> parse(ir::Json arguments) {
 }
 using Published = std::function<void(package_completion::Stamp, std::string)>;
 inline NativeToolSpec declaration(Inspect inspect, Published published) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::owner_managed};
   tool.definition.name = "inspect_package_status";
   tool.canonical = "intro_plugin_package_status";
   tool.domain = "plugin";

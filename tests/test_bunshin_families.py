@@ -1605,7 +1605,7 @@ workspace_policy: {}
                     use_when="generic web description",
                     do_not_use_when="Do not use for local-only research.",
                 ),
-                execution=DIRECT_EXTERNAL_READ,
+                execution=DIRECT_EXTERNAL_READ(is_parallel_safe=False),
                 handler=lambda _value: CapabilityResult(status=RuntimeStatus.OK, text="ok", llm_text="ok"),
         )
         scoped = BunshinScopedExecutionRuntime(

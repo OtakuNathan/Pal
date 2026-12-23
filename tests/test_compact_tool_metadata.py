@@ -19,9 +19,9 @@ from tests.test_tool_failure_affordances import invoke, runtime
 
 
 @pytest.mark.parametrize("semantics,effect", [
-    (DIRECT_NONE, EffectOutcome.NONE),
-    (DIRECT_LOCAL_READ, EffectOutcome.APPLIED),
-    (INDIRECT_LOCAL_READ, EffectOutcome.APPLIED),
+    (DIRECT_NONE(is_parallel_safe=False), EffectOutcome.NONE),
+    (DIRECT_LOCAL_READ(is_parallel_safe=False), EffectOutcome.APPLIED),
+    (INDIRECT_LOCAL_READ(is_parallel_safe=False), EffectOutcome.APPLIED),
 ])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_routine_success_only_delivers_exact_body(runtime, semantics, effect, asynchronous):
@@ -34,7 +34,7 @@ def test_routine_success_only_delivers_exact_body(runtime, semantics, effect, as
     assert result.invocation_result.effect == effect
 
 
-@pytest.mark.parametrize("semantics", [DIRECT_NONE, INDIRECT_NONE])
+@pytest.mark.parametrize("semantics", [DIRECT_NONE(is_parallel_safe=False), INDIRECT_NONE(is_parallel_safe=False)])
 def test_discrepant_actual_effect_survives_wrappers(runtime, semantics):
     mount_test_capability(runtime, alias="discrepant", canonical_path="op_test_discrepant",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=semantics,

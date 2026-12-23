@@ -69,7 +69,8 @@ def test_installed_domain_alias_follows_the_provider_generation():
         server.server_close()
 
 
-def test_installed_management_preserves_or_replaces_the_live_instance():
+@pytest.mark.parametrize("batched", [False, True], ids=["scalar", "one-model-batch"])
+def test_installed_management_preserves_or_replaces_the_live_instance(batched):
     requests = []
 
     def manage(operation, name="checklist"):
@@ -82,12 +83,14 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
         manage("attach"), read, manage("detach", "memory"), read,
     ]
 
+    calls = [(f"call{i}", name, args) for i, (name, args) in enumerate(steps)]
+    batches = [calls] if batched else [[call] for call in calls]
+
     def respond(req):
         n = len(requests)
         requests.append(req)
-        if n < len(steps):
-            name, args = steps[n]
-            return _tool_calls_reply(f"step{n}", [(f"call{n}", name, args)])
+        if n < len(batches):
+            return _tool_calls_reply(f"step{n}", batches[n])
         return _text_reply(f"done{n}", "Checked.")
 
     server, url = _start_model_server(respond)
@@ -97,14 +100,17 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
             with installed_services(root, url, "checklist", management=True):
                 for turn in range(4):
                     frames = _send_socket_turn(root / "pal.sock", "Check tools.", f"check-{turn}")
-                    if len(requests) > len(steps):
+                    if len(requests) > len(batches):
                         break
                 assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
-        assert len(requests) == len(steps) + 1
+        assert len(requests) == len(batches) + 1
         assert all(req["tools"] == requests[0]["tools"] for req in requests)
         assert "manage_plugin" not in {t["function"]["name"] for t in requests[0]["tools"]}
-        results = [_message_texts({"messages": [next(m for m in req["messages"] if m.get("tool_call_id") == f"call{i}")]})
-                   for i, req in enumerate(requests[1:])]
+        if batched:
+            ids = [m["tool_call_id"] for m in requests[1]["messages"] if m["role"] == "tool"]
+            assert ids == [call[0] for call in calls]
+        results = [_message_texts({"messages": [next(m for m in req["messages"] if m.get("tool_call_id") == call_id)]})
+                   for req, batch in zip(requests[1:], batches, strict=True) for call_id, _, _ in batch]
         assert '"generation":1' in results[1] and "keep this item" in results[2], results
         assert '"generation":3' in results[3] and "No active checklist." in results[4], results
         assert '"attached":false' in results[5] and "No active checklist." not in results[6], results
@@ -294,7 +300,7 @@ def register_native_tools(add, root, policy):
         raise ValueError("fixture registration rejected")
     record("+")
     add(FacetToolDescriptor("read_" + name, "op_read_" + name, "Read " + name, {"type":"object"},
-                            mode="indirect", domain="system", module_id=name, namespace="operation", family=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
+                            is_parallel_safe=False, mode="indirect", domain="system", module_id=name, namespace="operation", family=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
     def close():
         record("-")
         if (root / ("fail-close-" + name)).exists():

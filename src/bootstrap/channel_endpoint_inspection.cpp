@@ -90,7 +90,7 @@ ObservationPayload endpoint(channel::HubObservation view, std::string name, std:
 }
 }
 NativeToolSpec endpoint_declaration(ObserveEndpoint observe, std::string root) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::parallel};
   tool.definition.name = "inspect_channel_endpoint";
   tool.definition.input_schema = {{"type", "object"},
                                   {"properties", {{"name", {{"type", "string"}, {"description", "Unique endpoint name returned by list_channel_endpoints."}}}}},

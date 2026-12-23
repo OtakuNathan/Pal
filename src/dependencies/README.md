@@ -5,7 +5,7 @@ automatic network fetches:
 
 | Input | Revision |
 | --- | --- |
-| Flux Foundry | fb44a2a4d2e7d9a298a176bc99e6938b40e276d3 |
+| Flux Foundry | 08300b3fc7240a810651549ecfa4fa898b99f027 |
 | Jacquard (smgen) | 1a5176486bb1bb6396ec03733e823d937f370933 |
 | Portal | 18a6752d07e89c9ef96e1b1076dff4e148371c1f |
 | Lease (native owner-cell access and frozen IR read authority) | f99738a73fdfef0fcd3684b6e63e746273283345 |

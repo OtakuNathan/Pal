@@ -575,7 +575,7 @@ class ShellExecCapabilityMixin:
         InputModel=ExecutionShellExecShellExecCapabilityMixinShellInput,
         OutputModel=ExecutionShellExecShellExecCapabilityMixinShellOutput,
         guidance=SHELL_EXEC_GUIDANCE,
-        execution=DIRECT_CONTROL,
+        execution=DIRECT_CONTROL(is_parallel_safe=False),
         async_handler_name="shell_async",
     )
     def shell(self, call: IntrospectionCall) -> IntrospectionResult:

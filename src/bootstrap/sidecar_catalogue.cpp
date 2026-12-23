@@ -31,6 +31,7 @@ bool valid_id(std::string const& name) noexcept {
   return !name.empty() && name.size() <= 96 && name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == name.npos;
 }
 bool valid_tool(Json const& tool, bool trusted) noexcept {
+  if(!scheduling_valid(tool)) return false;
   for(auto key : {"alias", "canonical", "description", "use_when", "do_not_use_when", "summary", "domain", "module_id", "namespace"})
     if(!text(tool, key)) return false;
   if(!tool.contains("family") || !tool["family"].is_string()) return false;

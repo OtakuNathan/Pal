@@ -198,7 +198,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 
     register(
         FacetToolDescriptor(
-            alias="py_echo",
+            is_parallel_safe=False, alias="py_echo",
             canonical="fixture:py.echo",
             description="Echo text from Python tool facet",
             input_schema={{"type": "object", "properties": {{"msg": {{"type": "string"}}}}, "required": ["msg"]}},
@@ -221,7 +221,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 
     register(
         FacetToolDescriptor(
-            alias="py_guarded",
+            is_parallel_safe=False, alias="py_guarded",
             canonical="fixture:py.guarded",
             description="Sensitive tool requiring explicit approval",
             input_schema={{"type": "object", "properties": {{}}}},
@@ -263,7 +263,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 
     register(
         FacetToolDescriptor(
-            alias="py_mul",
+            is_parallel_safe=False, alias="py_mul",
             canonical="fixture:py.mul",
             description="Multiply two integers via indirect tool",
             input_schema={{"type": "object", "properties": {{"x": {{"type": "integer"}}, "y": {{"type": "integer"}}}}, "required": ["x", "y"]}},
@@ -974,7 +974,7 @@ PAL_TOOL_FACET_API = 2
 
 def register_native_tools(register, runtime_root, set_approval_policy):
     register(FacetToolDescriptor(
-        alias="spill_result", canonical="fixture:spill.result", description="Produce a large result",
+        is_parallel_safe=False, alias="spill_result", canonical="fixture:spill.result", description="Produce a large result",
         input_schema={"type": "object", "properties": {"marker": {"type": "string"}}, "required": ["marker"]},
         mode="direct", domain="fixture", tags=("spill",), provider_id="fixture.py"),
         lambda args, ctx: FacetToolOutcome(ok=True, content=args["marker"] * 24000))

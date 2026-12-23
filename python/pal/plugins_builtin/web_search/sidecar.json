@@ -35,6 +35,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": true,
+      "lifecycle_access": "shared",
       "alias": "inspect_web_search",
       "canonical": "intro_module_web_search_show",
       "description": "Purpose: Inspect the web search hub and every configured provider's public configuration, authentication and last-request health in one call.\nUse when: Listing search backends or diagnosing selection, missing credentials and search failures. Takes no arguments and always returns all providers. Last-request health is an observation, not a fresh connectivity probe.\nDo not use when: Searching the web (use search_web).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -59,6 +61,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": true,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -95,6 +98,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "search_web",
       "canonical": "op_web_search",
       "description": "Purpose: Search the web with the configured provider and internal fallback.\nUse when: Looking up current external facts, documentation, or comparing sources.\nDo not use when: Reading a new webpage at a known URL (use read_browser_page, which also returns content). Rereading the current page (use read_browser_page). Reading local files (use read_file).\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -167,6 +172,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

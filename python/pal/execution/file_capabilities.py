@@ -454,7 +454,7 @@ class FileCapabilityMixin:
         aliases=("read_file",),
         InputModel=ExecutionFileCapabilitiesFileCapabilityMixinReadInput,
         OutputModel=ExecutionFileCapabilitiesFileCapabilityMixinReadOutput,
-        execution=DIRECT_LOCAL_READ,
+        execution=DIRECT_LOCAL_READ(is_parallel_safe=False),
         metadata={"canonical_path": "op_file_read"},
     )
     def file_read(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -482,7 +482,7 @@ class FileCapabilityMixin:
         aliases=("edit_file",),
         InputModel=ExecutionFileCapabilitiesFileCapabilityMixinEditInput,
         OutputModel=ExecutionFileCapabilitiesFileCapabilityMixinEditOutput,
-        execution=DIRECT_UNSAFE_LOCAL_WRITE,
+        execution=DIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_file_edit"},
     )
     def file_edit(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -505,7 +505,7 @@ class FileCapabilityMixin:
         aliases=("write_file",),
         InputModel=ExecutionFileCapabilitiesFileCapabilityMixinWriteInput,
         OutputModel=ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_file_write"},
     )
     def file_write(self, call: IntrospectionCall) -> IntrospectionResult:

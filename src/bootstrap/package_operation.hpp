@@ -95,7 +95,7 @@ struct Reply {
 using Start = std::function<Enqueue(std::string, Request, package_runtime::Done)>;
 inline NativeToolSpec declaration(Action action, Start start) {
   bool install = action == Action::install, remove = action == Action::uninstall;
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::owner_managed};
   tool.definition.name = remove ? "uninstall_plugin" : install ? "install_package" : "prepare_package";
   tool.canonical = remove ? "op_plugin_mgmt_uninstall" : install ? "op_plugin_package_install" : "op_plugin_package_prepare";
   tool.domain = "plugin";

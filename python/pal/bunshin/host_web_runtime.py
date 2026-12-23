@@ -45,7 +45,7 @@ def _bind_read(
     action = matches[0]
     if (action.canonical_path != canonical or action.target_id != SINGLETON_TARGET
             or action.descriptor.InputModel is None or action.async_callable is not None
-            or action.descriptor.execution != DIRECT_EXTERNAL_READ):
+            or action.descriptor.execution != DIRECT_EXTERNAL_READ(is_parallel_safe=False)):
         raise RuntimeError(f"host web broker contract changed: {alias}")
     return action
 

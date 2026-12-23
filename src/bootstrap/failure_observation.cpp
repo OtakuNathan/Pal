@@ -141,7 +141,7 @@ Window Owner::recent() const {
 }
 
 NativeToolSpec declaration(std::function<Window()> observe, std::string root) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "inspect_failure";
   tool.definition.input_schema = {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}};
   tool.canonical = "intro_module_failure_show";

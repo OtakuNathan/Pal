@@ -24,6 +24,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "capture_browser_screenshot",
       "canonical": "op_browser_screenshot",
       "description": "Purpose: Capture a PNG screenshot of the current page or target and register its artifact for automatic core delivery. Vision-capable models receive pixels within image budgets; other models receive the artifact reference.\nUse when: Pixel-level visual evidence is required.\nDo not use when: Text or geometry evidence is sufficient.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -110,6 +112,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -147,6 +150,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "capture_browser_snapshot",
       "canonical": "op_browser_snapshot",
       "description": "Purpose: Capture a bounded accessibility snapshot containing current element refs.\nUse when: Locating interactive controls before acting or verifying a changed page.\nDo not use when: Pixel-level evidence is required (use capture_browser_screenshot).\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -266,6 +271,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -310,6 +316,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "click_browser_target",
       "canonical": "op_browser_click",
       "description": "Purpose: Click a current snapshot ref or unique locator.\nUse when: The requested UI action is authorized and its target was inspected.\nDo not use when: The target is guessed or the prior result is uncertain.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nPossible next tools:\n- `manage_browser_tabs` (indirect) — Inspect or select a popup or new tab after clicking.",
@@ -425,6 +433,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -472,6 +481,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "drag_browser_target",
       "canonical": "op_browser_drag",
       "description": "Purpose: Drag between two inspected elements, or perform a pointer drag across viewport coordinates with interpolated steps.\nUse when: Slider verifications, drag-and-drop lists, and range inputs. Element mode uses start_target/end_target; coordinate mode (start_x/start_y/end_x/end_y with steps) fits slider tracks whose end position is not an element and moves the pointer through human-like intermediate points.\nDo not use when: A click or hover suffices, or the endpoints are guessed rather than inspected.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nValid example: {\"end_target\": \"e15\", \"start_target\": \"e12\"}",
@@ -698,6 +709,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -734,6 +746,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "evaluate_browser_script",
       "canonical": "op_browser_evaluate",
       "description": "Purpose: Evaluate a JavaScript function in the current page and return its result.\nUse when: Reading page-internal state such as localStorage, sessionStorage, or JS globals that snapshots cannot expose.\nDo not use when: The value is available via read_browser_page, capture_browser_snapshot, or inspect_browser_layout.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -832,6 +846,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -869,6 +884,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "fill_browser_field",
       "canonical": "op_browser_fill",
       "description": "Purpose: Replace the value of an editable target, optionally submitting it.\nUse when: Filling a known form control.\nDo not use when: The target has not been inspected.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -947,6 +964,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -981,6 +999,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "find_browser_text",
       "canonical": "op_browser_find",
       "description": "Purpose: Find text or a regular expression in the current browser snapshot.\nUse when: A full snapshot would be too large or a particular control needs locating.\nDo not use when: Both text and regex are available; provide exactly one.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nValid example: {\"text\": \"Sign in\"}",
@@ -1138,6 +1158,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1173,6 +1194,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "handle_browser_dialog",
       "canonical": "op_browser_dialog",
       "description": "Purpose: Accept or dismiss the currently open browser dialog.\nUse when: A known page dialog blocks the authorized workflow.\nDo not use when: No dialog was observed.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -1262,6 +1285,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1296,6 +1320,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "hover_browser_target",
       "canonical": "op_browser_hover",
       "description": "Purpose: Hover a current snapshot ref or unique locator.\nUse when: Revealing hover-only UI. Capture a fresh browser snapshot when interaction changes visible content or makes existing refs stale.\nDo not use when: No target has been inspected.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -1354,6 +1380,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1393,6 +1420,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_browser_layout",
       "canonical": "op_browser_inspect_layout",
       "description": "Purpose: Inspect computed layout and geometry for a bounded selector on the current page.\nUse when: Diagnosing CSS or rendered geometry without relying on pixels. For layout problems, compare relevant computed styles, bounding geometry and gaps before and after the change; include nested or edge-case content when the affected behavior requires it.\nDo not use when: Only text content is needed.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -1464,6 +1493,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1505,6 +1535,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_browser_status",
       "canonical": "intro_module_web_fetch_show",
       "description": "Purpose: Inspect browser host and current session health, extension summaries, or one selected extension's complete configured state and observed workers.\nUse when: Omit extension_id for passive host/session health and extension summaries. Supply extension_id for that extension's complete state. Inspection does not start the sidecar or browser. Configuration and worker observations do not prove extension behavior.\nDo not use when: Reading or interacting with a page.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -1560,6 +1592,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1593,6 +1626,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "manage_browser_extension",
       "canonical": "op_web_fetch_extension_manage",
       "description": "Purpose: Mount, reload, or unmount an unpacked local Manifest V3 extension for this conversation's browser.\nUse when: The user requests extension development or installation. For mount supply a directory containing manifest.json; for reload/unmount supply extension_id from inspect_browser_status. Unmount remains available after the source directory is deleted. After mount/reload, navigate to a test page and verify behavior.\nDo not use when: Installing Chrome Web Store packages, using temporary Bunshin browser scopes, or assuming configuration proves the extension works. This closes current browser tabs; persistent login data is retained.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nValid example: {\"operation\": \"mount\", \"path\": \"/tmp/pal-test-extension\"}",
@@ -1799,6 +1834,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1839,6 +1875,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "manage_browser_network_capture",
       "canonical": "op_browser_network",
       "description": "Purpose: Observe fetch/XHR API traffic of the current page through an injected JavaScript hook.\nUse when: Capturing API requests, headers, or tokens the page sends; start after navigating, interact, then read entries. Navigation retires the capture hook; after navigation run operation=start and confirm installed=true before capturing more traffic.\nDo not use when: Raw HTTP via curl is sufficient, or no page interaction is expected.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -1963,6 +2001,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2002,6 +2041,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "manage_browser_session",
       "canonical": "op_web_fetch_manage_session",
       "description": "Purpose: Close the conversation browser, clear its HTTP cache, or explicitly reset its profile.\nUse when: Choose close to release the browser while keeping login/profile; clear_cache to clear HTTP cache while retaining cookies and site storage; reset to close and delete the profile, with confirm=true. No operation is chosen implicitly.\nDo not use when: Ordinary page navigation or failure recovery. Cache clearing does not log out or delete service-worker CacheStorage. Reset is only for intentional profile deletion.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2062,6 +2103,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2098,6 +2140,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "manage_browser_tabs",
       "canonical": "op_browser_tabs",
       "description": "Purpose: List, create, select, or close tabs in the current browser session.\nUse when: A workflow genuinely needs multiple pages.\nDo not use when: One page is sufficient.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2254,6 +2298,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2288,6 +2333,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "navigate_browser_history",
       "canonical": "op_browser_history",
       "description": "Purpose: Go back, go forward, or reload the current browser page.\nUse when: Navigating browser history without a new URL. Capture a fresh browser snapshot after history navigation before using old element refs.\nDo not use when: A specific URL is known (use read_browser_page).\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -2352,6 +2399,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2383,6 +2431,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "press_browser_key",
       "canonical": "op_browser_press",
       "description": "Purpose: Press one keyboard key in the current page.\nUse when: Keyboard interaction is required.\nDo not use when: The focused target is unknown.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2441,6 +2491,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2509,6 +2560,8 @@
       "context_purpose": "tool_output",
       "effect": "external_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_browser_page",
       "canonical": "op_browser_read",
       "description": "Purpose: Open a webpage URL and read rendered text, metadata and links, or read the current conversation browser page.\nUse when: Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.\nDo not use when: Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `capture_browser_snapshot` (indirect) — Current controls and element refs are needed before interaction.\n- `find_browser_text` (indirect) — Locate particular page text or controls.\n- `inspect_browser_status` (indirect) — Browser startup, session or extension diagnosis is needed.\n- `manage_browser_extension` (indirect) — Mount, reload or unmount a local Manifest V3 extension.",
@@ -2607,6 +2660,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2686,6 +2740,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "resize_browser_viewport",
       "canonical": "op_browser_resize",
       "description": "Purpose: Resize the current browser viewport.\nUse when: Checking responsive behavior at a known viewport size. Capture a fresh browser snapshot when the viewport change alters layout or element refs.\nDo not use when: No layout change is needed.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2757,6 +2813,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2796,6 +2853,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "scroll_browser",
       "canonical": "op_browser_scroll",
       "description": "Purpose: Scroll the current page by wheel deltas.\nUse when: More of the rendered page must be exposed. Capture a fresh browser snapshot when scrolling changes the content needed for the next interaction.\nDo not use when: A direct target is already visible.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2867,6 +2926,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2903,6 +2963,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "select_browser_option",
       "canonical": "op_browser_select",
       "description": "Purpose: Select a value in a known dropdown.\nUse when: A snapshot identifies a select control and desired value.\nDo not use when: The option value is unknown.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2974,6 +3036,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -3009,6 +3072,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "set_browser_checked_state",
       "canonical": "op_browser_check",
       "description": "Purpose: Set a checkbox or radio target's checked state.\nUse when: Ensure a known checkbox or radio control is checked or unchecked. Set checked to the desired value; its current checked value may be unknown. A current ref or known unique locator is sufficient; no preliminary state read is needed solely to learn whether it is already checked.\nDo not use when: The desired checked value is unspecified, or the target is not a checkable control. Blindly toggling an unknown current value; this tool sets a desired value rather than inverting it.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -3076,6 +3141,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -3111,6 +3177,8 @@
       "context_purpose": "tool_output",
       "effect": "external_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "type_browser_text",
       "canonical": "op_browser_type",
       "description": "Purpose: Type into the currently focused editable element.\nUse when: Focus is already established and keystroke-like entry matters.\nDo not use when: A target can be filled directly.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -3167,6 +3235,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

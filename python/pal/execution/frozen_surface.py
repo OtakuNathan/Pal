@@ -88,7 +88,7 @@ def _rows(generation: ToolRegistryGeneration) -> SurfaceRows:
         # Description contains optional discovery hints and is frozen as a
         # separate presentation value, not regenerated on a new mount.
         signature = _canonical([record.canonical_path, record.native_function,
-            record.execution.model_dump(mode="json"), record.input_schema, record.output_schema, provider["function"]["input_schema"]])
+            record.execution.model_dump(mode="json", exclude={"is_parallel_safe"}), record.input_schema, record.output_schema, provider["function"]["input_schema"]])
         rows.append((alias, signature, _canonical(provider)))
     return tuple(rows)
 

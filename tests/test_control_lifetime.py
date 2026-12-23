@@ -193,7 +193,7 @@ def test_core_tool_forwarding_preserves_exclusive_lifecycle_access():
     runtime = core.context.execution_runtime
     calls = []
     mount_test_capability(runtime, alias="retire_test", canonical_path="op_test_retire",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_LIFECYCLE,
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_LIFECYCLE(is_parallel_safe=False),
         handler=lambda _: (calls.append("retire") or CapabilityResult(status="ok", llm_text="retired")))
     try:
         asyncio.run(asyncio.wait_for(core.handle_control_action_async(

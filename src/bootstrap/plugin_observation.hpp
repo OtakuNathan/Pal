@@ -104,7 +104,7 @@ inline ObservationPayload render(Snapshot data, Query query, std::string name, s
 }
 inline NativeToolSpec declaration(Query query, Observe observe, std::string root) {
   bool list = query == Query::list;
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::parallel};
   tool.definition.name = list ? "list_plugins" : "inspect_plugin";
   tool.domain = "plugin";
   tool.mode = execution::Mode::indirect;

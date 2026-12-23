@@ -118,7 +118,7 @@ def test_channel_mutation_waits_for_admitted_execution_before_entering(name, mon
     from tests.capability_fixture import mount_test_capability
     mount_test_capability(runtime, alias=name, canonical_path="op_test_lifecycle",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=body,
-        execution=INDIRECT_LIFECYCLE)
+        execution=INDIRECT_LIFECYCLE(is_parallel_safe=False))
     for mode in ("read", "write"):
         original = getattr(runtime.lifecycle_gate, mode)
         @contextmanager
@@ -158,7 +158,7 @@ def test_queued_registered_call_cannot_adopt_a_replacements_lock_policy(monkeypa
     waiting = threading.Event()
     options = dict(alias="replaceable", canonical_path="op_test_replaceable",
                    InputModel=EmptyToolInput, OutputModel=EmptyToolOutput)
-    old = mount_test_capability(runtime, **options, execution=INDIRECT_NONE,
+    old = mount_test_capability(runtime, **options, execution=INDIRECT_NONE(is_parallel_safe=False),
                                handler=lambda _: invoked.append("old"))
     original = runtime.lifecycle_gate.read
     @contextmanager
@@ -181,7 +181,7 @@ def test_queued_registered_call_cannot_adopt_a_replacements_lock_policy(monkeypa
                 else:
                     assert waiting.wait(2)
                 runtime.unmount_subtree(old)
-                mount_test_capability(runtime, **options, execution=INDIRECT_LIFECYCLE,
+                mount_test_capability(runtime, **options, execution=INDIRECT_LIFECYCLE(is_parallel_safe=False),
                                       handler=lambda _: invoked.append("replacement"))
             assert future.result(timeout=2).status == "error"
         assert invoked == []

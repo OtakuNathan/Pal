@@ -25,6 +25,7 @@ from pal.plugins_builtin.native_service_guard import private_attachment
 def tool_record(desc: facet.FacetToolDescriptor, record: dict, peers: dict) -> dict[str, Any]:
     execution = record["execution"]
     row = {
+        "is_parallel_safe": desc.is_parallel_safe, "lifecycle_access": desc.lifecycle_access,
         "alias": desc.alias, "canonical": desc.canonical, "mode": desc.mode, "domain": desc.domain,
         "module_id": desc.module_id, "namespace": desc.namespace, "family": desc.family,
         "description": desc.description, "summary": desc.summary or desc.description, "tags": list(desc.tags),

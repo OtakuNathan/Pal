@@ -24,6 +24,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "commit_skill_candidate",
       "canonical": "op_skill_commit",
       "description": "Purpose: Commit a sanitized skill candidate to the searchable manual library.\nUse when: After prepare_skill_candidate produced a candidate you've reviewed and want to persist as a normalized skill.\nDo not use when: Committing unreviewed candidates. Writing a durable fact (use remember_memory).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -81,6 +83,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -113,6 +116,8 @@
       "context_purpose": "prompt_context",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inject_skill",
       "canonical": "op_skill_inject",
       "description": "Purpose: Inject a skill's manual text into the current context as a reference observation.\nUse when: A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.\nDo not use when: Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -154,6 +159,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "never",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -237,6 +243,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_skill_state",
       "canonical": "intro_module_skill_show",
       "description": "Purpose: Inspect skill library counts and bounded pending assimilation candidate summaries.\nUse when: Diagnosing skill system health, or recovering a candidate_id after an uncertain prepare_skill_candidate result. If no applicable skill is present, use search_skills to discover active references.\nDo not use when: Searching for a specific skill (use search_skills). Checking memory state (use inspect_memory_state).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -261,6 +269,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -303,6 +312,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "prepare_skill_candidate",
       "canonical": "op_skill_assimilate",
       "description": "Purpose: Create a sanitized skill candidate from plain text or SKILL.md content without committing.\nUse when: The user provides a reusable procedure, playbook, or domain manual that should become a normalized skill.\nDo not use when: Recording a durable fact or preference (use remember_memory). The content is a one-off procedure not worth normalizing.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nPossible next tools:\n- `commit_skill_candidate` (indirect) — The prepared candidate has been reviewed and should be committed.",
@@ -411,6 +422,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -449,6 +461,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_skill",
       "canonical": "op_skill_read",
       "description": "Purpose: Read one skill's metadata and optionally its full manual text.\nUse when: Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.\nDo not use when: The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -499,6 +513,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -536,6 +551,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "search_skills",
       "canonical": "op_skill_search",
       "description": "Purpose: Search normalized skills by scenario or name. Returns metadata only — does not inject manuals into context.\nUse when: Looking for a reusable procedure or domain manual that may help the current task. Checking if a skill exists before creating one. An empty result means no matching skill was found; broaden the query before concluding none exists.\nDo not use when: Recalling durable facts (use recall_memory). You already know the skill name and want its manual (use read_skill or inject_skill).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -597,6 +614,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -634,6 +652,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "update_skill",
       "canonical": "op_skill_update",
       "description": "Purpose: Update a normalized skill's content, metadata or availability, including disabling and reactivating it.\nUse when: Editing content or activation terms. Disable with patch={'status': 'disabled', 'enabled': false}; reactivate with patch={'status': 'active', 'enabled': true}. Both fields establish the intended availability; other omitted fields remain unchanged.\nDo not use when: Updating a durable fact (use update_memory). Creating a new skill (use prepare_skill_candidate + commit_skill_candidate).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -863,6 +883,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

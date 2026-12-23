@@ -83,7 +83,7 @@ inline ToolCallOutcome inspect(Query kind, std::string alias, ToolCallRequest re
 }
 inline NativeToolSpec declaration(Query kind, Observe observe, std::string root) {
   bool list = kind == Query::list;
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::parallel};
   tool.definition.name = list ? "list_channel_endpoints" : "inspect_channel_state";
   tool.definition.input_schema = {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}};
   tool.canonical = list ? "intro_module_channel_list" : "intro_module_channel_show";

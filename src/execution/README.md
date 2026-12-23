@@ -740,9 +740,33 @@ jar for generated phase conformance, safety and negative controls. The
 timeout, cancellation and abandoned owners under Valgrind. The model checks
 ordering. OS behavior and output bytes require the driver and process tests.
 
+## Scheduling a sealed tool batch
+
+Every tool declares whether overlapping invocations are safe. Native specs
+require a ToolSchedule constructor argument. Python presets require a
+boolean is_parallel_safe keyword, including introspection. Regenerate the
+sidecar declaration when this changes. A missing or contradictory field
+fails the declaration check or registration. Old plugins need a rebuild.
+The scheduling fields stay outside model input schemas.
+
+Set is_parallel_safe=True only for shared lifecycle access when overlapping
+any other opted-in invocation, including another call to the same handler,
+is safe through delivery settlement. Check shared state, per-call outputs,
+delivery tokens and cancellation. A read can mutate a cursor. A write can
+be independent. Effect, retry and approval contracts remain separate.
+
+Execution resolves direct and indirect targets against the live generation.
+Consecutive eligible calls form groups of up to eight. FF runs at most four
+at once and refills on completion. The owner joins all receipts and publishes
+and settles in submission order. Unresolved calls, approval paths, transforms
+and serial, exclusive or owner-managed routes break a group. Plugin and
+channel management can occur inside the same model batch. Later calls resolve
+again after the barrier, including after a failed reload. This ordering is
+local to the batch. Plugin Hub still owns busy checks across consumers.
+
 ## Ordered local read windows
 
-The resident submits one Invoke at a time. For consecutive direct calls
+File authority grants remain sequential. For consecutive direct calls
 to the same registered local reader, execution can request up to four
 detached file observations from the accepted batch. It passes hints
 outside tool arguments. An edit, another alias, invalid input, a nonlocal

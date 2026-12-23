@@ -248,10 +248,13 @@ class ToolExecutionSemantics(StrictToolModel):
     idempotency: Idempotency
     retry_policy: RetryPolicy
     paging: PagingMode
+    is_parallel_safe: bool
     lifecycle_access: LifecycleAccess
 
     @model_validator(mode="after")
     def validate_retry_safety(self) -> "ToolExecutionSemantics":
+        if self.is_parallel_safe and self.lifecycle_access is not LifecycleAccess.SHARED:
+            raise ValueError("parallel calls require shared lifecycle access")
         if self.idempotency is Idempotency.NON_IDEMPOTENT and self.retry_policy is RetryPolicy.AUTOMATIC:
             raise ValueError("non_idempotent tools cannot use automatic retry")
         if self.effect_kind is EffectKind.NONE and self.idempotency is not Idempotency.IDEMPOTENT:

@@ -55,7 +55,7 @@ def test_exhaustive_native_result_policy_parity(rules):
             continue
         if idem is Idempotency.NON_IDEMPOTENT and retry is RetryPolicy.AUTOMATIC:
             continue
-        semantics = DIRECT_NONE.model_copy(update={"effect_kind": kind, "idempotency": idem, "retry_policy": retry})
+        semantics = DIRECT_NONE(is_parallel_safe=False).model_copy(update={"effect_kind": kind, "idempotency": idem, "retry_policy": retry})
         rules.prepare(semantics, required)
         for facts in facts_cases():
             assert rules.decide(semantics, required, facts) == PYTHON_RESULT_RULES.decide(semantics, required, facts)
@@ -81,7 +81,7 @@ def test_native_raw_policy_and_facts_refuse_invalid_contract(native_module, rule
         with pytest.raises((ValueError, TypeError, RuntimeError)):
             native_module.ExecutionResultPolicy(invalid)
     with pytest.raises(ResultRuleError) as error:
-        rules.decide(DIRECT_NONE, False, ResultFacts(ResultSource.BUILTIN, EffectOutcome.NONE))
+        rules.decide(DIRECT_NONE(is_parallel_safe=False), False, ResultFacts(ResultSource.BUILTIN, EffectOutcome.NONE))
     assert error.value.code is ResultRuleCode.INVALID_FACTS
 
 
@@ -96,11 +96,11 @@ def test_native_plan_cache_reuses_only_immutable_receipts(native_module):
             calls.append(facts)
             return self.binding.decide(facts)
     rules = native_result_rules(SimpleNamespace(EXECUTION_RESULT_ENABLED=1, ExecutionResultPolicy=Policy))
-    rules.prepare(DIRECT_NONE, False)
-    first = rules.decide(DIRECT_NONE, False, ResultFacts(ResultSource.RETURNED))
-    repeat = rules.decide(DIRECT_NONE, False, ResultFacts(ResultSource.RETURNED))
+    rules.prepare(DIRECT_NONE(is_parallel_safe=False), False)
+    first = rules.decide(DIRECT_NONE(is_parallel_safe=False), False, ResultFacts(ResultSource.RETURNED))
+    repeat = rules.decide(DIRECT_NONE(is_parallel_safe=False), False, ResultFacts(ResultSource.RETURNED))
     assert first is repeat and len(calls) == 1
-    other = rules.decide(DIRECT_NONE, False, ResultFacts(ResultSource.RETURNED, EffectOutcome.APPLIED))
+    other = rules.decide(DIRECT_NONE(is_parallel_safe=False), False, ResultFacts(ResultSource.RETURNED, EffectOutcome.APPLIED))
     assert other.effect is EffectOutcome.APPLIED and len(calls) == 2
 
 class CountedOutput(StrictToolModel):
@@ -123,7 +123,7 @@ def runtime(rules):
     instance.shutdown()
 
 
-def mount(runtime, handler, *, semantics=DIRECT_NONE, output=CountedOutput):
+def mount(runtime, handler, *, semantics=DIRECT_NONE(is_parallel_safe=False), output=CountedOutput):
     return mount_test_capability(runtime, alias="result_probe", canonical_path="op_result_probe",
         InputModel=EmptyToolInput, OutputModel=output, handler=handler, execution=semantics)
 
@@ -146,7 +146,7 @@ def test_native_one_plan_per_validation_and_no_python_fallback(runtime, rules, m
     CountedOutput.validations = 0
     receipt = EffectReceipt(outcome=EffectOutcome.APPLIED, receipt={"changed": True})
     mount(runtime, lambda _: ToolHandlerResult(output={"number": -1 if failure else 3},
-          llm_text=" original text ", effect_receipt=receipt), semantics=DIRECT_LOCAL_WRITE)
+          llm_text=" original text ", effect_receipt=receipt), semantics=DIRECT_LOCAL_WRITE(is_parallel_safe=False))
     result = call(runtime)
     assert CountedOutput.validations == 1 and len(decisions) == 1
     assert decisions[0].source is ResultSource.RETURNED
@@ -164,7 +164,7 @@ def test_native_one_plan_per_validation_and_no_python_fallback(runtime, rules, m
 
 def test_native_missing_receipt_never_runs_authored_output_validator(runtime):
     CountedOutput.validations = 0
-    mount(runtime, lambda _: {"number": 3}, semantics=DIRECT_LOCAL_WRITE)
+    mount(runtime, lambda _: {"number": 3}, semantics=DIRECT_LOCAL_WRITE(is_parallel_safe=False))
     result = call(runtime)
     assert isinstance(result, FailedResult) and result.error_code == "missing_effect_receipt"
     assert result.effect is EffectOutcome.UNKNOWN
@@ -176,7 +176,7 @@ def test_native_missing_receipt_never_runs_authored_output_validator(runtime):
 def test_native_owner_failure_rejection_and_authored_retry(runtime, effect, expected):
     mount(runtime, lambda _: CapabilityResult(status=RuntimeStatus.ERROR, llm_text="owner reason",
           structured={"kind": "rejected", "retry": "do_not_retry", "error_code": "owner_refusal"},
-          effect_receipt=EffectReceipt(outcome=effect)), semantics=DIRECT_LOCAL_WRITE)
+          effect_receipt=EffectReceipt(outcome=effect)), semantics=DIRECT_LOCAL_WRITE(is_parallel_safe=False))
     result = call(runtime)
     assert isinstance(result, expected)
     assert result.effect is effect and result.retry is RetryDirective.DO_NOT_RETRY
@@ -187,7 +187,7 @@ def test_native_handler_failure_preserves_explicit_receipt_and_retry(runtime):
     def fail(_):
         raise ToolExecutionError("owner failure", effect_receipt=EffectReceipt(outcome=EffectOutcome.NOT_APPLIED),
                                  retry=RetryDirective.RECONCILE_FIRST)
-    mount(runtime, fail, semantics=DIRECT_LOCAL_WRITE)
+    mount(runtime, fail, semantics=DIRECT_LOCAL_WRITE(is_parallel_safe=False))
     result = call(runtime)
     assert isinstance(result, FailedResult)
     assert result.effect is EffectOutcome.NOT_APPLIED
@@ -214,7 +214,7 @@ def test_native_result_rules_follow_registry_and_reject_candidate_before_publish
         raise ResultRuleError(ResultRuleCode.INVALID_POLICY)
     monkeypatch.setattr(rules, "prepare", refuse)
     candidate = build_test_capability_handle(alias="result_replacement", canonical_path="op_result_replacement",
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE(is_parallel_safe=False))
     with pytest.raises(ResultRuleError):
         runtime.mount_subtree(candidate)
     assert runtime.registry_generation is before
@@ -230,7 +230,7 @@ def test_native_result_rules_follow_registry_and_reject_candidate_before_publish
 def test_native_invalid_policy_rejects_candidate_without_retiring_old(runtime):
     old = mount(runtime, lambda _: {"number": 2})
     before = runtime.registry_generation
-    invalid = DIRECT_LOCAL_WRITE.model_copy(update={
+    invalid = DIRECT_LOCAL_WRITE(is_parallel_safe=False).model_copy(update={
         "idempotency": Idempotency.NON_IDEMPOTENT, "retry_policy": RetryPolicy.AUTOMATIC,
     })
     candidate = build_test_capability_handle(alias="result_probe", canonical_path="op_result_probe",
@@ -243,7 +243,7 @@ def test_native_invalid_policy_rejects_candidate_without_retiring_old(runtime):
 
 
 def test_native_builtin_validation_branch_retains_known_effect(runtime):
-    mount(runtime, lambda _: {}, semantics=DIRECT_LOCAL_WRITE)
+    mount(runtime, lambda _: {}, semantics=DIRECT_LOCAL_WRITE(is_parallel_safe=False))
     record = runtime.registry_generation.record_for_alias("result_probe")
     result = ExecutionRuntime._complete_builtin(record, {"number": -1})
     assert isinstance(result, FailedResult)

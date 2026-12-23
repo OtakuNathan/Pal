@@ -179,7 +179,9 @@ Check actual worker overlap separately before claiming a speedup.
    man_tool. Check the provider's active registration, dependencies and
    startup preference separately. Use the narrowest supported refresh.
    For a changed managed plugin, submit manage_plugin(name=...,
-   operation="reload") alone in its batch. Attach preserves an existing
+   operation="reload"). Execution drains prior calls and resolves later calls
+   against the resulting registry in the same batch. Inspect the receipt
+   before making decisions that depend on success. Attach preserves an existing
    instance. Detach is temporary. Disable changes startup policy.
 3. For new first-party declarations, rescan_plugins refreshes discovery.
    Attach an eligible enabled provider explicitly. Late tools must be
@@ -667,6 +669,13 @@ requires_ports = []
 requires_plugins = []
 ```
 
+Every tool must explicitly declare is_parallel_safe, including inspection
+tools. Use False unless concurrent calls with all opted-in tools, including
+the same handler, are safe through final ACK. True requires shared lifecycle
+access. Neither read-only status nor idempotence establishes this guarantee.
+Regenerate sidecar.json before reload. Missing or conflicting declarations
+are rejected during build or registration.
+
 Put this in `sidecar.py` in the same directory.
 
 ```python
@@ -675,7 +684,7 @@ from pal.plugins.sidecar import Plugin, Result
 service = Plugin("demo")
 
 
-@service.tool(alias="demo_status", canonical="demo.status",
+@service.tool(is_parallel_safe=False, alias="demo_status", canonical="demo.status",
               description="Read the local demo version.",
               use_when="Checking the installed demo.",
               do_not_use_when="Checking any other provider.",
@@ -758,7 +767,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         return FacetToolOutcome(ok=True, content="Demo is ready.")
 
     register(FacetToolDescriptor(
-        alias="demo_status", canonical="demo:status", domain="demo",
+        is_parallel_safe=False, alias="demo_status", canonical="demo:status", domain="demo",
         provider_id="demo", mode="indirect", description="Read demo status.",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         next_tool_hints=(("demo_details", "Check the version of a ready demo."),),
@@ -775,7 +784,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         return FacetToolOutcome(ok=True, content="Demo version 1.")
 
     register(FacetToolDescriptor(
-        alias="demo_details", canonical="demo:details", domain="demo",
+        is_parallel_safe=False, alias="demo_details", canonical="demo:details", domain="demo",
         provider_id="demo", mode="indirect", description="Read the version section.",
         input_schema={"type": "object", "properties": {"section": {"type": "string"}},
                       "required": ["section"], "additionalProperties": False},
@@ -1088,7 +1097,7 @@ class DemoProvider:
         InputModel=EchoInput,
         aliases=("demo_echo",),
         examples=({"message": "hello"},),
-        execution=INDIRECT_NONE,
+        execution=INDIRECT_NONE(is_parallel_safe=False),
     )
     def echo(self, call: CapabilityCall) -> CapabilityResult:
         message = str(call.args.get("message") or "")

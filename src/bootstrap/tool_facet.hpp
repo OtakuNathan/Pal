@@ -13,6 +13,7 @@
 #include <string>
 #include <variant>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pal::native_v1::bootstrap {
@@ -21,8 +22,21 @@ enum class ToolFacetLifecycleKind : unsigned { begin_turn = 1, seal_batch = 2, i
 
 enum class ContentPurpose { tool_output, prompt_context };
 
+inline bool scheduling_valid(ir::Json const& row) {
+  if(!row.contains("is_parallel_safe") || !row["is_parallel_safe"].is_boolean() || !row.contains("lifecycle_access")) return false;
+  auto const& access = row["lifecycle_access"];
+  if(access != "shared" && access != "exclusive" && access != "owner_managed") return false;
+  if(access != "shared" && row["is_parallel_safe"] == true) return false;
+  if(row.contains("search_contract") && row["search_contract"].contains("execution")) {
+    auto const& meta = row["search_contract"]["execution"];
+    for(auto key : {"is_parallel_safe", "lifecycle_access"})
+      if(meta.contains(key) && meta[key] != row[key]) return false;
+  }
+  return true;
+}
 struct ToolFacetManifest {
   std::uint64_t generation = 1;
+  std::unordered_set<std::string> parallel;
   std::vector<ir::ToolDefinition> provider_tools;
   execution::SurfaceManifest surface;
   execution::Manifest dispatch;
@@ -208,7 +222,15 @@ struct NativeDiscovery {
   execution::search::Record rank;
   ir::Json contract;
 };
+enum class ToolSchedule { serial, parallel, exclusive, owner_managed };
 struct NativeToolSpec {
+  NativeToolSpec() = delete;
+  NativeToolSpec(ToolSchedule policy, ir::ToolDefinition def, std::string key, std::string category, std::string brief, std::vector<std::string> keywords,
+                 execution::Mode visibility, NativeOperation op)
+      : schedule(policy), definition(std::move(def)), canonical(std::move(key)), domain(std::move(category)), summary(std::move(brief)),
+        tags(std::move(keywords)), mode(visibility), handler(std::move(op)) {}
+  explicit NativeToolSpec(ToolSchedule schedule) : schedule(schedule) {}
+  ToolSchedule schedule;
   ir::ToolDefinition definition;
   std::string canonical;
   std::string domain;

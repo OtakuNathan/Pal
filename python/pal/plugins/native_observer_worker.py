@@ -43,6 +43,8 @@ async def _resolved(value: Any) -> Any:
 def _serialize_descriptor(desc: Any) -> dict[str, Any]:
     return {
         "alias": desc.alias,
+        "is_parallel_safe": desc.is_parallel_safe,
+        "lifecycle_access": desc.lifecycle_access,
         "canonical": desc.canonical,
         "description": desc.description,
         "input_schema": desc.input_schema,

@@ -210,11 +210,14 @@ def test_failed_wheel_build_leaves_shared_build_and_metadata_intact(tmp_path):
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     shutil.copy2(ROOT / "scripts/build_package.sh", scripts)
+    shutil.copy2(ROOT / "scripts/check_tool_scheduling.py", scripts)
     for name in ("pyproject.toml", "setup.py", "LICENSE", "README.md", "MANIFEST.in"):
         (tmp_path / name).touch()
     (tmp_path / "licenses").mkdir()
     (tmp_path / "python/pal").mkdir(parents=True)
     (tmp_path / "python/pal/__init__.py").touch()
+    (tmp_path / "python/pal/execution").mkdir()
+    (tmp_path / "python/pal/execution/native_core.json").write_text("{}")
     for marker in ("build/pins/keep", "python/pal_v2.egg-info/keep"):
         path = tmp_path / marker
         path.parent.mkdir(parents=True)

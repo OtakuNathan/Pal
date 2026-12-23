@@ -66,7 +66,7 @@ endif()
 
 # Revisions this project was verified against. Documented here instead of fetched, so
 # a mismatch is a visible input blocker rather than a silent substitution.
-set(PAL_NATIVE_FLUX_FOUNDRY_PIN "fb44a2a4d2e7d9a298a176bc99e6938b40e276d3" CACHE STRING
+set(PAL_NATIVE_FLUX_FOUNDRY_PIN "08300b3fc7240a810651549ecfa4fa898b99f027" CACHE STRING
     "Flux Foundry revision providing the bounded FF loop and libuv bindings")
 set(PAL_NATIVE_JACQUARD_PIN "1a5176486bb1bb6396ec03733e823d937f370933" CACHE STRING
     "Jacquard revision providing the generated production DSL")
@@ -1774,7 +1774,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
     if(TARGET pal_native_cold_restore AND TARGET pal_native_prompt_owner AND PAL_NATIVE_MODEL_NOEXCEPT)
         add_library(pal_native_dialogue STATIC bootstrap/dialogue.cpp bootstrap/passive_checkpoint_modules.cpp)
         if(TARGET pal_native_resident_owner)
-            target_sources(pal_native_dialogue PRIVATE bootstrap/dialogue_effects.cpp bootstrap/text_exchange.cpp bootstrap/native_tool_execution.cpp bootstrap/tool_declarations.cpp bootstrap/sidecar_catalogue.cpp bootstrap/sidecar_host.cpp bootstrap/sidecar_channel.cpp checklist/service.cpp execution/basic_shell.cpp execution/basic_execution.cpp kernel/stagnation.cpp)
+            target_sources(pal_native_dialogue PRIVATE bootstrap/tool_group.cpp bootstrap/dialogue_effects.cpp bootstrap/text_exchange.cpp bootstrap/native_tool_execution.cpp bootstrap/tool_declarations.cpp bootstrap/sidecar_catalogue.cpp bootstrap/sidecar_host.cpp bootstrap/sidecar_channel.cpp checklist/service.cpp execution/basic_shell.cpp execution/basic_execution.cpp kernel/stagnation.cpp)
             target_compile_definitions(pal_native_dialogue PRIVATE PAL_NATIVE_HISTORY_PAYLOAD=1)
             target_include_directories(pal_native_dialogue PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_PORTAL_INCLUDE_DIR})
             set_source_files_properties(bootstrap/sidecar_catalogue.cpp bootstrap/sidecar_host.cpp bootstrap/sidecar_channel.cpp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/control;${CMAKE_CURRENT_SOURCE_DIR}/channel;${CMAKE_CURRENT_SOURCE_DIR}/identity;${CMAKE_CURRENT_SOURCE_DIR}/persistence;${CMAKE_CURRENT_SOURCE_DIR}/bootstrap;${CMAKE_CURRENT_SOURCE_DIR}/history;${CMAKE_CURRENT_SOURCE_DIR}/prompt")
@@ -2302,6 +2302,9 @@ if(TARGET pal-native)
     set(PAL_NATIVE_BOOTSTRAP_LIBDIR "lib/pal-native")
     set(PAL_NATIVE_BOOTSTRAP_BINDIR "bin")
     add_custom_target(pal-native-bundle DEPENDS pal-native)
+    find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+    add_custom_target(pal-tool-contracts COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/check_tool_scheduling.py" VERBATIM)
+    add_dependencies(pal-native-bundle pal-tool-contracts)
     if(APPLE)
         set_target_properties(pal-native PROPERTIES INSTALL_RPATH "@loader_path/../${PAL_NATIVE_BOOTSTRAP_LIBDIR}")
     elseif(UNIX)

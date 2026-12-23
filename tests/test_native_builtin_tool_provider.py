@@ -189,7 +189,7 @@ class _AsyncProvider:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="slow",
         guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
-        aliases=("slow_tool",), execution=DIRECT_NONE,
+        aliases=("slow_tool",), execution=DIRECT_NONE(is_parallel_safe=False),
     )
     async def slow(self, call):
         raise AssertionError("must not run")
@@ -202,7 +202,7 @@ class _ExternalProvider:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="send",
         guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
-        aliases=("send_tool",), execution=DIRECT_EXTERNAL_WRITE,
+        aliases=("send_tool",), execution=DIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
     )
     def send(self, call):
         return CapabilityResult(status=RuntimeStatus.OK, llm_text="sent")
@@ -224,7 +224,7 @@ class _TargetedProvider:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="poke",
         guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
-        aliases=("poke_thing",), execution=DIRECT_NONE,
+        aliases=("poke_thing",), execution=DIRECT_NONE(is_parallel_safe=False),
     )
     def poke(self, call):
         return CapabilityResult(status=RuntimeStatus.OK, llm_text="poked")
@@ -263,7 +263,7 @@ class _MixedProvider:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="look",
         guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
-        aliases=("look_tool",), execution=DIRECT_NONE,
+        aliases=("look_tool",), execution=DIRECT_NONE(is_parallel_safe=False),
     )
     def look(self, call):
         return CapabilityResult(status=RuntimeStatus.OK, llm_text="looked")
@@ -271,7 +271,7 @@ class _MixedProvider:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="slow",
         guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
-        aliases=("slow_tool",), execution=DIRECT_NONE,
+        aliases=("slow_tool",), execution=DIRECT_NONE(is_parallel_safe=False),
     )
     async def slow(self, call):
         raise AssertionError("must not run")
@@ -279,7 +279,7 @@ class _MixedProvider:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="test", action_name="send",
         guidance=_guidance(), InputModel=EmptyToolInput, OutputModel=StructuredToolOutput,
-        aliases=("send_tool",), execution=DIRECT_EXTERNAL_WRITE,
+        aliases=("send_tool",), execution=DIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
     )
     def send(self, call):
         raise AssertionError("must not run")
@@ -377,7 +377,7 @@ def test_registration_scope_and_approval_are_provider_local(tmp_path, monkeypatc
         module = ModuleType(name)
 
         def mount(register, root, set_policy):
-            descriptor = FacetToolDescriptor(name, name, name, {"type": "object"}, requires_approval=True)
+            descriptor = FacetToolDescriptor(name, name, name, {"type": "object"}, is_parallel_safe=False, requires_approval=True)
 
             def invoke(args, context):
                 calls.append((name, args))
@@ -430,7 +430,7 @@ def test_foreign_search_record_rolls_back_both_mounts(tmp_path, monkeypatch):
     second = ModuleType("second_mount")
 
     def mount(register, root, set_policy):
-        register(FacetToolDescriptor("one", "one", "one", {}), lambda *_: None)
+        register(FacetToolDescriptor("one", "one", "one", {}, is_parallel_safe=False), lambda *_: None)
         return lambda: closed.append("first")
 
     first.PAL_TOOL_FACET_API = 2

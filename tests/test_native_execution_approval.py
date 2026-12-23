@@ -138,7 +138,7 @@ def test_missing_presenter_and_prior_policy_both_fail_closed(tmp_path, monkeypat
     module = ModuleType("consent_test")
     def register_native_tools(register, root, set_approval_policy):
         register(facet.FacetToolDescriptor("guarded", "guarded", "test", {"type": "object"},
-                                           requires_approval=True, consent="required"),
+                                           is_parallel_safe=False, requires_approval=True, consent="required"),
                  lambda *_: attempts.append("handler"))
         set_approval_policy(lambda *_: allowed)
 

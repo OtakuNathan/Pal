@@ -164,7 +164,7 @@ def _setup_unbound_verifier(tmp_path: Path, *, with_test_file: bool = True, scra
         InputModel=BunshinScopedExecutionShellInput,
         OutputModel=StructuredToolOutput,
         handler=_run_shell,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         examples=({"cmd": "true"},),
         metadata={"preserve_role_contract": True},
     )

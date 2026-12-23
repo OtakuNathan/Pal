@@ -33,6 +33,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "find_lsp_calls",
       "canonical": "op_lsp_calls",
       "description": "Purpose: Find callers or callees of a symbol at a file position, preparing its call hierarchy internally.\nUse when: Choose direction=callers for functions calling this symbol; direction=callees for functions this symbol calls. No separate preparation is required. All candidate hierarchy items are handled.\nDo not use when: Finding all usage locations: use find_lsp_references.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -131,6 +133,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -165,6 +168,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "find_lsp_references",
       "canonical": "op_lsp_references",
       "description": "Purpose: Find references at a file position.\nUse when: Finding all places that reference a symbol. A successful empty result means no references were returned. Diagnose readiness only on a reported error.\nDo not use when: Finding definitions (use find_lsp_symbol_locations). Call hierarchy (use find_lsp_calls).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -251,6 +256,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -289,6 +295,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "find_lsp_symbol_locations",
       "canonical": "op_lsp_symbol_locations",
       "description": "Purpose: Find a symbol's definition or concrete implementations at a file position.\nUse when: Choose kind=definition to locate where a symbol is defined; kind=implementation to locate concrete implementations of an interface or abstract method. Both use the same file position.\nDo not use when: Finding usage locations: use find_lsp_references. Locating a symbol by name: use search_lsp_workspace_symbols.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -387,6 +395,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -428,6 +437,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "inspect_lsp_status",
       "canonical": "op_lsp_status",
       "description": "Purpose: Inspect LSP host health, a workspace's recorded readiness, or one selected server's complete diagnosis.\nUse when: Omit selectors for passive host health. Supply workspace_root for passive workspace readiness. Supply name or file to actively check one server's binary, project context and initialization, optionally within workspace_root. Cached observations are historical. An absent preparation record does not block ordinary queries.\nDo not use when: Routine code navigation or source diagnostics: call the relevant tool directly; it starts or reuses its server. Source errors and warnings belong to read_lsp_diagnostics.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -493,6 +504,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -531,6 +543,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "list_lsp_document_symbols",
       "canonical": "op_lsp_document_symbols",
       "description": "Purpose: List document symbols (functions, classes, variables) for a file.\nUse when: Mapping the structure of a file before reading it in detail. A successful empty result means no document symbols were returned. Read the file if its contents are needed; diagnose readiness only on a reported error.\nDo not use when: Workspace-wide symbol search (use search_lsp_workspace_symbols). Reading file content (use read_file).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -586,6 +600,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -626,6 +641,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "prepare_lsp_workspace",
       "canonical": "op_lsp_prepare_workspace",
       "description": "Purpose: Configure a workspace's LSP project environment and optionally prewarm its language servers.\nUse when: Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.\nDo not use when: Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `inspect_lsp_status` (indirect) — Preparation was partial or failed and workspace-wide readiness must be inspected.",
@@ -765,6 +782,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -801,6 +819,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_lsp_diagnostics",
       "canonical": "op_lsp_diagnostics",
       "description": "Purpose: Read diagnostics (errors/warnings) for a file.\nUse when: Checking compile errors or type issues after editing a file. A successful empty result means no diagnostics were reported. Diagnose readiness only when the operation reports an error.\nDo not use when: Reading file content (use read_file). Searching code (use run_shell rg). No LSP server available.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -856,6 +876,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -893,6 +914,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_lsp_hover",
       "canonical": "op_lsp_hover",
       "description": "Purpose: Read hover information (type, docs) at a file position.\nUse when: Checking a symbol's type signature or documentation at a specific location. A successful empty result means no hover information was returned at this position. Diagnose readiness only on a reported error.\nDo not use when: Finding definitions (use find_lsp_symbol_locations). Reading file content (use read_file).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -970,6 +993,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1003,6 +1027,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "rescan_lsp_servers",
       "canonical": "op_lsp_mgmt_rescan",
       "description": "Purpose: Rescan LSP server configs and refresh health.\nUse when: After adding or modifying LSP server configuration.\nDo not use when: Restarting the manager (use manage_plugin operation=reload with name='lsp').\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -1027,6 +1053,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1062,6 +1089,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "search_lsp_workspace_symbols",
       "canonical": "op_lsp_workspace_symbols",
       "description": "Purpose: Search workspace symbols by name.\nUse when: Finding where a symbol is defined across the entire workspace. A successful empty result means no matching symbols were returned. Refine the query or use text search if needed; diagnose readiness only on a reported error.\nDo not use when: One file's symbols (use list_lsp_document_symbols). Text search (use run_shell rg).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -1117,6 +1146,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

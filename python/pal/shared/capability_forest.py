@@ -48,7 +48,7 @@ class CapabilityActionBlueprint:
     aliases: tuple[str, ...] = ()
     InputModel: type[BaseModel] = EmptyToolInput
     OutputModel: type[BaseModel] = StructuredToolOutput
-    execution: ToolExecutionSemantics | None = None
+    execution: ToolExecutionSemantics = field(kw_only=True)
     examples: tuple[dict[str, Any], ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
@@ -158,11 +158,13 @@ def capability_action(
     InputModel: type[BaseModel] = EmptyToolInput,
     OutputModel: type[BaseModel] = StructuredToolOutput,
     guidance: ToolGuidance,
-    execution: ToolExecutionSemantics | None = None,
+    execution: ToolExecutionSemantics,
     examples: tuple[dict[str, Any], ...] = (),
     async_handler_name: str | None = None,
     metadata: dict[str, Any] | None = None,
 ):
+    if not isinstance(execution, ToolExecutionSemantics):
+        raise TypeError("explicit tool execution semantics required")
     if not isinstance(guidance, ToolGuidance):
         raise TypeError("capability_action requires a ToolGuidance instance")
 

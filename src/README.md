@@ -30,7 +30,7 @@ then reads both evidence artifacts and compares them field for field.
 
 | Component | Revision | Role |
 | --- | --- | --- |
-| Flux Foundry | `fb44a2a4d2e7d9a298a176bc99e6938b40e276d3` | bounded FF/libuv loop (not a second event loop) |
+| Flux Foundry | `08300b3fc7240a810651549ecfa4fa898b99f027` | bounded FF/libuv loop (not a second event loop) |
 | Jacquard | `1a5176486bb1bb6396ec03733e823d937f370933` | generated production DSL (`smgen`) |
 | Lease | `f99738a73fdfef0fcd3684b6e63e746273283345` | resident access handles |
 | Portal | `18a6752d07e89c9ef96e1b1076dff4e148371c1f` | typed in-process Python calls and callbacks |

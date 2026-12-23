@@ -141,7 +141,7 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
   return out;
 }
 inline NativeToolSpec declaration(std::function<std::optional<Binding>()> bind) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "read_memory_history";
   tool.canonical = "op_memory_history";
   tool.domain = "memory";

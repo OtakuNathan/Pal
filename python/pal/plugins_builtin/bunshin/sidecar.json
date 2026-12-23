@@ -23,6 +23,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "answer_bunshin_question",
       "canonical": "op_bunshin_answer_question",
       "description": "Purpose: Answer the single pending Architect question for the named Task.\nUse when: When the user's response is not one of the inline options.\nDo not use when: Not for multiple-choice answers (use inline options when available).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -73,6 +75,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -111,6 +114,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "control_bunshin_workflow",
       "canonical": "op_bunshin_control_workflow",
       "description": "Purpose: Pause, resume, cancel or archive the named Task's current Bunshin workflow.\nUse when: Pause/cancel request an asynchronous stop. Resume continues a deliberately paused workflow or moves orphaned worker-owned work into TRIAGE_REQUIRED; it does not resolve blockers. Archive hides only a completed/rejected/cancelled workflow from default search while keeping its reusable Task active; include_archived=true finds its history.\nDo not use when: Starting a workflow (use start_bunshin_workflow), discarding an execution attempt (use restart_bunshin_execution), or resolving a specific blocker (use resolve_bunshin_triage). Read progress with read_bunshin_task_status.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -180,6 +185,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -214,6 +220,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_bunshin_catalog",
       "canonical": "intro_bunshin_catalog_read",
       "description": "Purpose: Read the effective Bunshin profile/family catalog from the sidecar.\nUse when: Checking available Bunshin profiles and families before starting a workflow.\nDo not use when: Starting a workflow (use start_bunshin_workflow). Checking task status (use read_bunshin_task_status).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -277,6 +285,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -313,6 +322,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_bunshin_task_result",
       "canonical": "op_bunshin_read_task_result",
       "description": "Purpose: Read a completed background task's actual result; optionally wait briefly.\nUse when: The current conversation needs the background task result.\nDo not use when: Only inspecting progress; use read_bunshin_task_status instead.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -365,6 +376,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -409,6 +421,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "read_bunshin_task_status",
       "canonical": "intro_bunshin_task_status",
       "description": "Purpose: Read a named Bunshin Task and its current workflow progress, blockers, liveness and available next actions.\nUse when: Checking workflow phase, module Coder/Verifier state, blockers, next legal actions, timings, or liveness. When workflow.human_review_available is true, call with view=human_review to read the durable review.\nDo not use when: Do not poll repeatedly after workflow acceptance; use read_bunshin_task_result when the conversation needs an internal result.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -463,6 +477,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -502,6 +517,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "rebind_bunshin_task_delivery",
       "canonical": "op_bunshin_rebind_task_delivery",
       "description": "Purpose: Rebind one Task's Manager-owned reply target without changing its workflow.\nUse when: Use only after the user explicitly names a Task and destination channel endpoint.\nDo not use when: Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -556,6 +573,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -587,6 +605,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "resolve_bunshin_triage",
       "canonical": "op_bunshin_resolve_triage",
       "description": "Purpose: Mark one TRIAGE_REQUIRED workflow item as manually handled and resume it.\nUse when: After the blocker has actually been addressed. Copy the exact semantic subject from workflow status (e.g. module:ohos_font).\nDo not use when: Does not accept a candidate, waive verification, or skip a gate.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -648,6 +668,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -688,6 +709,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "restart_bunshin_execution",
       "canonical": "op_bunshin_restart_execution",
       "description": "Purpose: Discard the current execution attempt and restart from its accepted architecture or direct task baseline.\nUse when: When execution policy or Coder behavior changed but the accepted architecture or direct task remains the intended baseline. Direct mode retains its pinned source snapshot and skips planning.\nDo not use when: Not for architecture changes (start a new workflow). Not for transient failures (use resolve_bunshin_triage).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -740,6 +763,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -772,6 +796,8 @@
       "context_purpose": "tool_output",
       "effect": "local_read",
       "retry_policy": "automatic",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "search_bunshin_tasks",
       "canonical": "intro_bunshin_task_search",
       "description": "Purpose: Search the durable Bunshin Task Ledger for the current actor.\nUse when: Before claiming a workflow cannot be found. Empty query lists most recently updated Tasks. An empty result means no matching actor-owned Task was found; broaden the query before declaring the workflow missing.\nDo not use when: Not for live workflow state (use read_bunshin_task_status).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
@@ -840,6 +866,7 @@
           "idempotency": "idempotent",
           "retry_policy": "automatic",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -887,6 +914,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "start_bunshin_workflow",
       "canonical": "op_bunshin_start_workflow",
       "description": "Purpose: Start one durable Bunshin workflow from the complete, lossless authoritative task specification and bind its future delivery to the channel that owns the current turn.\nUse when: Use when the requested work is identity-light executor work: a medium-to-large or long-running project, work that benefits from architect/coder/verifier gates, or sandboxed changes and investigation delegated to Bunshin. Select execution_mode=direct for a clear task or agreed plan; use planned when architecture design is needed. Direct supports general and software_engineering new_requirement workflows: it skips Architect and Architect Reviewer, and gives Executor and any configured Verifier the same complete task and frozen source inputs in an isolated repository workspace. For recurring general work, select workspace.kind=managed_git to keep a semantic Task directory. For ordinary delegated work or research, use profile=general.generic, execution_mode=direct, and managed_git. General Direct defaults to result_recipient=resident: Pal can read or wait for the result with read_bunshin_task_result, or receive it at the next ordinary user turn without a channel push. Set result_recipient=channel only when the user wants the result delivered directly to the current channel. Choose by identity binding and task nature, not by prose length or step count. Reuse known skill contracts, discovery results, and the user's existing approval for this workflow. Use search_skills only when relevant manuals still need discovery; man_tool is needed only for missing contract information. For newly selected manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. The short goal and title are routing metadata only and cannot substitute for the full task specification. When the user specifies models for this workflow, set role_endpoints to the enabled endpoint IDs from inspect_llm. Do not temporarily edit shared Profile defaults or switch the resident endpoint to select workflow models. To recover an unapproved plan after its cancellation settles, supply the same task and restart_cancelled_plan=true.\nDo not use when: Do not use for work strongly bound to Pal's relationship with the user, including conversation, Q&A, check-ins, quizzes, or personal technical discussion. A delegated repository investigation can use direct mode. Do not inspect or implement a delegated target concurrently in the foreground. After acceptance, do not poll status or create a proactive polling task. Clarification and review use callbacks; final results follow result_recipient. Read or briefly wait for an internal result when the current conversation needs it.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -1565,6 +1594,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -1919,6 +1949,8 @@
       "context_purpose": "tool_output",
       "effect": "local_write",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "submit_bunshin_artifact",
       "canonical": "op_bunshin_submit_artifact",
       "description": "Purpose: Publish a named durable Bunshin workflow artifact for later task calls.\nUse when: When the user has a named architecture or design to reference in later workflow calls.\nDo not use when: This does not execute the artifact. Not for unnamed or ad-hoc content.\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -1991,6 +2023,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2027,6 +2060,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "submit_bunshin_external_product",
       "canonical": "op_bunshin_submit_external_product",
       "description": "Purpose: Import an external plan or real Git commit into a waiting Bunshin workflow.\nUse when: The bound external planner or executor has completed its product.\nDo not use when: A Bunshin worker is still responsible for production.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2282,6 +2317,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []
@@ -2312,6 +2348,8 @@
       "context_purpose": "tool_output",
       "effect": "control",
       "retry_policy": "reconcile_first",
+      "is_parallel_safe": false,
+      "lifecycle_access": "shared",
       "alias": "submit_bunshin_human_decision",
       "canonical": "op_bunshin_submit_human_decision",
       "description": "Purpose: Submit Accept/Edit/Reject for an architecture review.\nUse when: When an inline review card is unavailable and the user needs to decide manually.\nDo not use when: Not for live workflow state queries (use read_bunshin_task_status).\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
@@ -2413,6 +2451,7 @@
           "idempotency": "non_idempotent",
           "retry_policy": "reconcile_first",
           "paging": "supported",
+          "is_parallel_safe": false,
           "lifecycle_access": "shared"
         },
         "tags": []

@@ -72,7 +72,7 @@ def _guidance(**overrides) -> ToolGuidance:
 
 def _echo_semantics() -> ToolExecutionSemantics:
     return ToolExecutionSemantics(
-        lifecycle_access=LifecycleAccess.SHARED,
+        is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
         invocation_mode=InvocationMode.DIRECT,
         effect_kind=EffectKind.NONE,
         idempotency=Idempotency.IDEMPOTENT,
@@ -606,7 +606,7 @@ class TestScopedRoleFiltering:
                 examples=({"value": "x"},),
                 handler=probe_handler,
                 execution=ToolExecutionSemantics(
-                    lifecycle_access=LifecycleAccess.SHARED,
+                    is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
                     invocation_mode=InvocationMode.DIRECT,
                     effect_kind=EffectKind.NONE,
                     idempotency=Idempotency.IDEMPOTENT,

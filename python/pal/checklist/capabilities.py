@@ -124,7 +124,7 @@ class ChecklistIntrospectionProvider:
             ),
         ),
         InputModel=ChecklistUpsertInput,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_upsert"},
         aliases=("upsert_checklist",),
     )
@@ -177,7 +177,7 @@ class ChecklistIntrospectionProvider:
             ),
         ),
         InputModel=ChecklistCheckInput,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_check"},
         aliases=("complete_checklist_step",),
     )
@@ -249,7 +249,7 @@ class ChecklistIntrospectionProvider:
                 ),
             ),
         ),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_show"},
         aliases=("read_checklist",),
     )
@@ -285,7 +285,7 @@ class ChecklistIntrospectionProvider:
             ),
             do_not_use_when="The active task is still expected to continue and checklist work remains in progress.",
         ),
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_clear"},
         aliases=("close_checklist",),
     )

@@ -22,7 +22,7 @@ from tests.test_tool_failure_affordances import runtime, invoke, metadata
 def mount(runtime, alias, handler, *, direct=True):
     mount_test_capability(runtime, alias=alias, canonical_path=f"op_test_{alias}",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=handler,
-        execution=DIRECT_LOCAL_READ if direct else INDIRECT_LOCAL_READ)
+        execution=DIRECT_LOCAL_READ(is_parallel_safe=False) if direct else INDIRECT_LOCAL_READ(is_parallel_safe=False))
 
 
 def test_failure_owner_selects_public_cause_and_retains_private_details(runtime):

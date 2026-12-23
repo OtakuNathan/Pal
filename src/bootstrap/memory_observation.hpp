@@ -59,7 +59,7 @@ inline ObservationPayload present(std::optional<Snapshot> view, std::string root
        {{"observed_at", std::move(timestamp)}, {"source", "resident"}, {"partial", !unavailable.empty()}, {"unavailable_sections", std::move(unavailable)}}}};
 }
 inline NativeToolSpec declaration(Observe observe, std::string root) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "inspect_memory_state";
   tool.canonical = "intro_module_memory_show";
   tool.domain = "memory";

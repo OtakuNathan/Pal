@@ -372,7 +372,7 @@ class BunshinPublicProvider:
             self.service = BunshinWorkflowService(Path(self.runtime_root))
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="bunshin_catalog",
         action_name="read",
         guidance=ToolGuidance(
@@ -473,7 +473,7 @@ class BunshinPublicProvider:
             use_when="The bound external planner or executor has completed its product.",
             do_not_use_when="A Bunshin worker is still responsible for production.",
             ),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def submit_external_product(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -498,7 +498,7 @@ class BunshinPublicProvider:
         InputModel=BunshinCapabilitiesBunshinPublicProviderStartWorkflowInput,
         aliases=("start_bunshin_workflow",),
         guidance=BUNSHIN_START_WORKFLOW_GUIDANCE,
-        execution=DIRECT_CONTROL,
+        execution=DIRECT_CONTROL(is_parallel_safe=False),
     )
     def start_workflow(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -548,7 +548,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSubmitArtifactInput,
         aliases=("submit_bunshin_artifact",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE,
+        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
     )
     def submit_artifact(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -565,7 +565,7 @@ class BunshinPublicProvider:
             return self._write_failure("Bunshin artifact publish failed", exc)
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="bunshin_task",
         action_name="search",
         guidance=ToolGuidance(
@@ -620,7 +620,7 @@ class BunshinPublicProvider:
             )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="bunshin_task",
         action_name="status",
         guidance=ToolGuidance(
@@ -674,7 +674,7 @@ class BunshinPublicProvider:
             use_when="The current conversation needs the background task result.",
             do_not_use_when="Only inspecting progress; use read_bunshin_task_status instead.",
             ),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
     )
     async def read_task_result(self, call: CapabilityCall) -> CapabilityResult:
         import asyncio
@@ -739,7 +739,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderRestartExecutionInput,
         aliases=("restart_bunshin_execution",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def restart_execution(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -774,7 +774,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderResolveTriageInput,
         aliases=("resolve_bunshin_triage",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def resolve_triage(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -810,7 +810,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSubmitHumanDecisionInput,
         aliases=("submit_bunshin_human_decision",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def submit_human_decision(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -851,7 +851,7 @@ class BunshinPublicProvider:
             use_when="Use only after the user explicitly names a Task and destination channel endpoint.",
             do_not_use_when="Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.",
         ),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def rebind_task_delivery(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -896,7 +896,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderAnswerQuestionInput,
         aliases=("answer_bunshin_question",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def answer_question(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -937,7 +937,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderControlWorkflowInput,
         aliases=("control_bunshin_workflow",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def control_workflow(self, call: CapabilityCall) -> CapabilityResult:
         operation = call.args.get("operation")

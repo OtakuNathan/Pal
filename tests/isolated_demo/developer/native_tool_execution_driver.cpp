@@ -364,30 +364,37 @@ void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
   auto out = run_with_host(lib_dir, dir, server.url(), [](std::thread::id) {
     b::NativeToolHostOptions opts;
     ir::ToolDefinition ping_def{"native_ping", "Ping directly", {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
-    opts.native_tools.push_back({std::move(ping_def), "native:net.ping", "net", "Direct ping", {"net"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
-                                   b::ToolCallResult r;
-                                   r.result.value.call_id = req.call_id;
-                                   r.result.value.name = req.tool_name;
-                                   r.result.value.content = "pong:" + req.arguments["msg"].get<std::string>();
-                                   r.result.value.ok = true;
-                                   r.result.value.status = "ok";
-                                   r.provider_id = "native.ping";
-                                   return b::ToolCallOutcome{std::move(r)};
-                                 }});
-    ir::ToolDefinition calc_def{
-        "secret_calc", "Add two integers", {{"type", "object"}, {"properties", {{"a", {{"type", "integer"}}}, {"b", {{"type", "integer"}}}}}}};
     opts.native_tools.push_back(
-        {std::move(calc_def), "native:math.calc", "math", "Add two integers", {"math"}, ex::Mode::indirect, [](b::ToolCallRequest const& req) {
-           int sum = req.arguments["a"].get<int>() + req.arguments["b"].get<int>();
+        {b::ToolSchedule::serial, std::move(ping_def), "native:net.ping", "net", "Direct ping", {"net"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
            b::ToolCallResult r;
            r.result.value.call_id = req.call_id;
            r.result.value.name = req.tool_name;
-           r.result.value.content = std::to_string(sum);
+           r.result.value.content = "pong:" + req.arguments["msg"].get<std::string>();
            r.result.value.ok = true;
            r.result.value.status = "ok";
-           r.provider_id = "native.math";
+           r.provider_id = "native.ping";
            return b::ToolCallOutcome{std::move(r)};
          }});
+    ir::ToolDefinition calc_def{
+        "secret_calc", "Add two integers", {{"type", "object"}, {"properties", {{"a", {{"type", "integer"}}}, {"b", {{"type", "integer"}}}}}}};
+    opts.native_tools.push_back({b::ToolSchedule::serial,
+                                 std::move(calc_def),
+                                 "native:math.calc",
+                                 "math",
+                                 "Add two integers",
+                                 {"math"},
+                                 ex::Mode::indirect,
+                                 [](b::ToolCallRequest const& req) {
+                                   int sum = req.arguments["a"].get<int>() + req.arguments["b"].get<int>();
+                                   b::ToolCallResult r;
+                                   r.result.value.call_id = req.call_id;
+                                   r.result.value.name = req.tool_name;
+                                   r.result.value.content = std::to_string(sum);
+                                   r.result.value.ok = true;
+                                   r.result.value.status = "ok";
+                                   r.provider_id = "native.math";
+                                   return b::ToolCallOutcome{std::move(r)};
+                                 }});
     return opts;
   });
 
@@ -496,7 +503,14 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
     b::NativeToolHostOptions opts;
     ir::ToolDefinition manual_def{"native_manual", "Load a manual", {{"type", "object"}, {"properties", {{"name", {{"type", "string"}}}}}}};
     opts.native_tools.push_back(
-        {std::move(manual_def), "native:skill.manual", "skill", "Load a manual", {"skill"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
+        {b::ToolSchedule::serial,
+         std::move(manual_def),
+         "native:skill.manual",
+         "skill",
+         "Load a manual",
+         {"skill"},
+         ex::Mode::direct,
+         [](b::ToolCallRequest const& req) {
            b::ToolCallResult r;
            r.result.value.call_id = req.call_id;
            r.result.value.name = req.tool_name;
@@ -508,16 +522,17 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
            return b::ToolCallOutcome{std::move(r)};
          }});
     ir::ToolDefinition ping_def{"native_ping", "Ping directly", {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
-    opts.native_tools.push_back({std::move(ping_def), "native:net.ping", "net", "Direct ping", {"net"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
-                                   b::ToolCallResult r;
-                                   r.result.value.call_id = req.call_id;
-                                   r.result.value.name = req.tool_name;
-                                   r.result.value.content = "pong:" + req.arguments["msg"].get<std::string>();
-                                   r.result.value.ok = true;
-                                   r.result.value.status = "ok";
-                                   r.provider_id = "native.ping";
-                                   return b::ToolCallOutcome{std::move(r)};
-                                 }});
+    opts.native_tools.push_back(
+        {b::ToolSchedule::serial, std::move(ping_def), "native:net.ping", "net", "Direct ping", {"net"}, ex::Mode::direct, [](b::ToolCallRequest const& req) {
+           b::ToolCallResult r;
+           r.result.value.call_id = req.call_id;
+           r.result.value.name = req.tool_name;
+           r.result.value.content = "pong:" + req.arguments["msg"].get<std::string>();
+           r.result.value.ok = true;
+           r.result.value.status = "ok";
+           r.provider_id = "native.ping";
+           return b::ToolCallOutcome{std::move(r)};
+         }});
     return opts;
   });
 
@@ -1015,16 +1030,17 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
     opts.snapshot_root = snap_dir;
     opts.max_inline_chars = 180;
     ir::ToolDefinition dump_def{"big_dump", "Emit oversized payload", {{"type", "object"}}};
-    opts.native_tools.push_back({std::move(dump_def), "native:io.dump", "io", "Dump data", {"io"}, ex::Mode::direct, [payload](b::ToolCallRequest const& req) {
-                                   b::ToolCallResult r;
-                                   r.result.value.call_id = req.call_id;
-                                   r.result.value.name = req.tool_name;
-                                   r.result.value.content = payload;
-                                   r.result.value.ok = true;
-                                   r.result.value.status = "ok";
-                                   r.provider_id = "native.dump";
-                                   return b::ToolCallOutcome{std::move(r)};
-                                 }});
+    opts.native_tools.push_back(
+        {b::ToolSchedule::serial, std::move(dump_def), "native:io.dump", "io", "Dump data", {"io"}, ex::Mode::direct, [payload](b::ToolCallRequest const& req) {
+           b::ToolCallResult r;
+           r.result.value.call_id = req.call_id;
+           r.result.value.name = req.tool_name;
+           r.result.value.content = payload;
+           r.result.value.ok = true;
+           r.result.value.status = "ok";
+           r.provider_id = "native.dump";
+           return b::ToolCallOutcome{std::move(r)};
+         }});
     return opts;
   });
 
@@ -1125,17 +1141,23 @@ void test_all_four_shapes_active_tool_roundtrip(std::string const& lib_dir) {
         [shape](std::thread::id) {
           b::NativeToolHostOptions opts;
           ir::ToolDefinition def{"shape_echo", "Echo across shapes", {{"type", "object"}, {"properties", {{"v", {{"type", "string"}}}}}}};
-          opts.native_tools.push_back(
-              {std::move(def), "native:shape.echo", "shape", "Shape echo", {"shape"}, ex::Mode::direct, [shape](b::ToolCallRequest const& req) {
-                 b::ToolCallResult r;
-                 r.result.value.call_id = req.call_id;
-                 r.result.value.name = req.tool_name;
-                 r.result.value.content = "shape-ok:" + shape + ":" + req.arguments["v"].get<std::string>();
-                 r.result.value.ok = true;
-                 r.result.value.status = "ok";
-                 r.provider_id = "native.shape";
-                 return b::ToolCallOutcome{std::move(r)};
-               }});
+          opts.native_tools.push_back({b::ToolSchedule::serial,
+                                       std::move(def),
+                                       "native:shape.echo",
+                                       "shape",
+                                       "Shape echo",
+                                       {"shape"},
+                                       ex::Mode::direct,
+                                       [shape](b::ToolCallRequest const& req) {
+                                         b::ToolCallResult r;
+                                         r.result.value.call_id = req.call_id;
+                                         r.result.value.name = req.tool_name;
+                                         r.result.value.content = "shape-ok:" + shape + ":" + req.arguments["v"].get<std::string>();
+                                         r.result.value.ok = true;
+                                         r.result.value.status = "ok";
+                                         r.provider_id = "native.shape";
+                                         return b::ToolCallOutcome{std::move(r)};
+                                       }});
           return opts;
         },
         shape);
@@ -1819,6 +1841,19 @@ void test_invocation_failures() {
 
 int main(int argc, char** argv) {
   check(argc >= 2);
+  static_assert(!std::is_default_constructible_v<b::NativeToolSpec>);
+  ir::Json declaration = {{"lifecycle_access", "shared"}};
+  check(!b::scheduling_valid(declaration));
+  declaration["is_parallel_safe"] = 1;
+  check(!b::scheduling_valid(declaration));
+  declaration["is_parallel_safe"] = true;
+  check(b::scheduling_valid(declaration));
+  declaration["lifecycle_access"] = "exclusive";
+  check(!b::scheduling_valid(declaration));
+  declaration["is_parallel_safe"] = false;
+  check(b::scheduling_valid(declaration));
+  declaration["search_contract"]["execution"]["is_parallel_safe"] = true;
+  check(!b::scheduling_valid(declaration));
   test_invocation_failures();
   std::string lib_dir = argv[1];
   test_pure_native_discovery_and_execution(lib_dir);

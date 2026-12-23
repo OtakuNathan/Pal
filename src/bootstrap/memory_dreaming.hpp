@@ -23,7 +23,7 @@ inline std::string_view invalid_argument(Json const& args) {
   return {};
 }
 inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::ReviewPort start, PluginControlDone terminal) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "manage_memory_dreaming";
   tool.canonical = "op_memory_dreaming";
   tool.domain = "memory";

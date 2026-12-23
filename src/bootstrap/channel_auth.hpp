@@ -76,7 +76,7 @@ struct Rotation {
   }
 };
 inline NativeToolSpec auth_declaration(Access owner) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "set_channel_endpoint_auth_material";
   tool.canonical = "op_channel_endpoint_set_auth_material";
   tool.domain = "channel";

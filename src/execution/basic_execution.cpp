@@ -1,4 +1,5 @@
 #include "basic_tools.hpp"
+#include "read_window.hpp"
 #include "file_read_service.hpp"
 #include "file_mutation_service.hpp"
 #include "output_geometry.hpp"
@@ -9,6 +10,7 @@ namespace fs = std::filesystem;
 namespace logical = execution::logical;
 namespace read = execution::file_read;
 namespace mutate = execution::file_mutation;
+namespace rw = execution::read_window;
 namespace plan = execution::file_text;
 namespace cancel = execution::file_cancellation;
 using execution::file_buffer::view;
@@ -210,29 +212,113 @@ class Basic final : public BuiltinService {
     Json facts = {{"file_path", key}, {"created", value.created}, {"patch", std::move(patch)}, {"digest", delivered.digest}, {"total_lines", plan.total}};
     reserve(id, std::move(delivered), receipt(std::move(body), std::move(facts), Effect::applied), true);
   }
-  void launch_read(Id id, std::string key, Json args) const noexcept {
+  using SourceReceipt = logical::Receipt<read::Source>;
+  struct Lookahead {
+    struct Slot {
+      Json args;
+      read::Request request;
+      cancel::Control control;
+      std::optional<SourceReceipt> receipt;
+    };
+    Id generation, round, first;
+    std::vector<Slot> slots;
+    rw::Window order;
+    Lookahead(ToolFacetInvokeRequest const& input, std::vector<Slot> items, rw::Window::Plan plan)
+        : generation(input.generation), round(input.round_index), first(input.call_index), slots(std::move(items)), order(plan) {}
+  };
+  mutable std::map<std::string, Lookahead> windows_;
+  static std::variant<read::Request, std::string> parse_read(std::string key, Json const& args) {
     auto extra = unexpected(args, {"file_path", "target", "offset", "limit", "ranges"});
-    if(!extra.empty()) return finish(id, invalid(std::move(extra)));
+    if(!extra.empty()) return extra;
     read::Bounds first;
-    if(!bounds(args, first)) return finish(id, invalid("offset and limit must be positive integers."));
+    if(!bounds(args, first)) return std::string("offset and limit must be positive integers.");
     read::Request request{{1}, {key}, key, scope, first.offset, {}, {}, {}};
     request.defer = true;
     if(args.contains("ranges") && !args["ranges"].is_null()) {
       auto& blocks = args["ranges"];
-      if(!blocks.is_array() || blocks.empty() || blocks.size() > 256) return finish(id, invalid("ranges must be a nonempty array of line ranges."));
+      if(!blocks.is_array() || blocks.empty() || blocks.size() > 256) return std::string("ranges must be a nonempty array of line ranges.");
       request.multi = true;
       for(auto const& item : blocks) {
         read::Bounds range;
         if(!bounds(item, range) || !unexpected(item, {"offset", "limit"}).empty())
-          return finish(id, invalid("Each range accepts only positive integer offset and limit."));
+          return std::string("Each range accepts only positive integer offset and limit.");
         request.blocks.push_back(std::move(range));
       }
     } else request.blocks.push_back(first);
+    return request;
+  }
+  void claim_read(Id id, std::string turn, size_t n) const noexcept {
+    auto& w = windows_.at(turn);
+    auto claim = w.order.claim();
+    if(!claim || claim->index != n) return finish(id, invalid("file window claim mismatch"));
+    auto& slot = w.slots[n];
+    auto joined = std::move(slot.receipt);
+    auto request = std::move(slot.request);
+    if(w.order.settle(n, rw::Delivery::committed) == rw::Settlement::invalid) return finish(id, invalid("file window transfer failed"));
+    if(w.order.settled()) windows_.erase(turn);
+    if(joined->value.deferred_to_invoke) joined.reset();
+    consume_read(id, std::move(request), std::move(joined));
+  }
+  void launch_read(Id id, std::string key, Json args, ToolFacetInvokeRequest input) const noexcept {
+    auto parsed = parse_read(key, args);
+    if(auto error = std::get_if<std::string>(&parsed)) return finish(id, invalid(*error));
+    auto request = std::move(std::get<read::Request>(parsed));
+    auto turn = input.turn_id;
+    if(auto it = windows_.find(turn); it != windows_.end()) {
+      auto& w = it->second;
+      auto n = input.call_index - w.first;
+      if(w.generation == input.generation && w.round == input.round_index && n < w.slots.size() && w.slots[n].args == args &&
+         w.slots[n].request.file_key == key)
+        return claim_read(id, turn, n);
+      windows_.erase(it);
+    }
+    if(input.source_hints.empty() || input.source_hints == "[]") return consume_read(id, std::move(request));
+    auto hints = Json::parse(input.source_hints, nullptr, false);
+    if(!hints.is_array() || hints.size() > 3) return consume_read(id, std::move(request));
+    std::vector<Lookahead::Slot> slots;
+    slots.push_back({std::move(args), std::move(request), jobs_.at(id).cancellation, {}});
+    for(auto& hint : hints) {
+      if(!hint.is_object() || !hint.contains("file_path") || !hint["file_path"].is_string() ||
+         (hint.contains("target") && (!hint["target"].is_number_integer() || hint["target"] != 0)))
+        break;
+      auto path = hint["file_path"].get<std::string>();
+      if(path.empty() || path.starts_with("~/") || path.find(char(0)) != path.npos) break;
+      std::error_code ec;
+      auto absolute = fs::absolute(path, ec);
+      if(ec) break;
+      auto resolved = fs::weakly_canonical(absolute, ec);
+      if(ec || !resolved.is_absolute()) break;
+      auto next = parse_read(resolved.string(), hint);
+      auto* r = std::get_if<read::Request>(&next);
+      auto control = cancel::make();
+      if(!r || !control) break;
+      slots.push_back({std::move(hint), std::move(*r), std::move(control), {}});
+    }
+    auto count = slots.size();
+    if(count == 1) return consume_read(id, std::move(slots[0].request));
+    auto& w = windows_.try_emplace(turn, input, std::move(slots), *rw::Window::admitted_group(count)).first->second;
+    for(size_t n = 0; n < count; ++n) {
+      auto source = w.slots[n].request;
+      source.speculative = n != 0;
+      auto sink = [self = port_, id, n](SourceReceipt out) {
+        auto const& turn=self->jobs_.at(id).turn;
+        auto& window = self->windows_.at(turn);
+        bool good = out.code == Code::ok && out.value.failure == read::Failure::none && !out.value.deferred_to_invoke;
+        window.slots[n].receipt.emplace(std::move(out));
+        if(window.order.receive(n, good ? rw::Outcome::success : rw::Outcome::failed) == rw::Receipt::joined) self->claim_read(id, turn, 0);
+      };
+      using Op = read::SourceOperation;
+      execution::file_backend::start<Op>(&loop_->loop, std::move(source), execution::file_backend::Receiver<Op, decltype(sink)>{std::move(sink)},
+                                         w.slots[n].control);
+    }
+  }
+  void consume_read(Id id, read::Request request, std::optional<SourceReceipt> joined = {}) const noexcept {
     read::start(
         &loop_->loop, std::move(request), [](read::Request const&) { return Code::ok; },
         [self = port_](read::Source const& source) { return read::authorize(self->store_, source); },
         [self = port_](read::Result const& result) { return read::publish(self->store_, result); },
-        [self = port_, id](logical::Receipt<read::Result> result) noexcept { self->read_done(id, std::move(result)); }, jobs_.find(id)->second.cancellation);
+        [self = port_, id](logical::Receipt<read::Result> result) noexcept { self->read_done(id, std::move(result)); }, jobs_.find(id)->second.cancellation,
+        std::move(joined));
   }
   void launch_mutation(Id id, std::string path, Json args, bool edit) const noexcept {
     auto extra = unexpected(args, {"file_path", "target", edit ? "edits" : "content"});
@@ -287,7 +373,11 @@ public:
     if(kind == ToolFacetLifecycleKind::begin_turn) {
       if(turns_.insert(turn).second && store_.begin({scope, turn, 5}).code != Code::ok) turns_.erase(turn);
     }
+    if(kind == ToolFacetLifecycleKind::seal_batch || kind == ToolFacetLifecycleKind::end_turn) windows_.erase(turn);
     if(kind == ToolFacetLifecycleKind::end_turn) turns_.erase(turn);
+    if(kind == ToolFacetLifecycleKind::interrupt_turn)
+      if(auto it = windows_.find(turn); it != windows_.end())
+        for(auto& slot : it->second.slots) slot.control->cancel();
     if(kind == ToolFacetLifecycleKind::interrupt_turn)
       for(auto& [id, job] : jobs_)
         if(job.turn == turn) {
@@ -338,7 +428,7 @@ public:
     std::error_code ec;
     auto resolved = fs::weakly_canonical(fs::absolute(path, ec), ec);
     if(ec || !resolved.is_absolute()) return finish(id, invalid("file_path could not be resolved. Check the working directory and use an absolute path."));
-    if(input.alias == "read_file") return launch_read(id, resolved.string(), std::move(args));
+    if(input.alias == "read_file") return launch_read(id, resolved.string(), std::move(args), std::move(input));
     if(input.alias == "write_file" || input.alias == "edit_file") return launch_mutation(id, resolved.string(), std::move(args), input.alias == "edit_file");
     finish(id, *invocation_failure("unknown_tool", "execution", input.alias));
   }

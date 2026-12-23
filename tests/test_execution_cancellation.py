@@ -20,7 +20,7 @@ from tests.test_tool_failure_affordances import runtime
 def mount(runtime, alias, canonical_path, handler, *, indirect=False, execution=None):
     mount_test_capability(runtime, alias=alias, canonical_path=canonical_path,
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=handler,
-        execution=execution or (INDIRECT_LOCAL_READ if indirect else DIRECT_LOCAL_READ))
+        execution=execution or (INDIRECT_LOCAL_READ(is_parallel_safe=False) if indirect else DIRECT_LOCAL_READ(is_parallel_safe=False)))
 
 
 async def invoke(runtime, entrypoint):
@@ -65,7 +65,7 @@ def test_cancelled_worker_finishes_before_plugin_cleanup(runtime, caplog, entryp
 
     mount(runtime, "cancelled_worker", "op_test_cancelled_worker", worker,
           indirect=entrypoint == "indirect")
-    mount(runtime, "manage_plugin", "op_plugin_mgmt_manage", cleanup, execution=DIRECT_LOCAL_WRITE.model_copy(update={"lifecycle_access": LifecycleAccess.EXCLUSIVE}))
+    mount(runtime, "manage_plugin", "op_plugin_mgmt_manage", cleanup, execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False).model_copy(update={"lifecycle_access": LifecycleAccess.EXCLUSIVE}))
 
     async def scenario():
         task = asyncio.create_task(invoke(runtime, entrypoint))

@@ -109,7 +109,7 @@ def register_native_tools(register, root, set_approval_policy):
             out.write(args['value'])
         return FacetToolOutcome(True, 'guarded effect delivered')
     register(FacetToolDescriptor(
-        alias='guarded', canonical='op_demo_guarded', description='Check consent', domain='consent',
+        is_parallel_safe=False, alias='guarded', canonical='op_demo_guarded', description='Check consent', domain='consent',
         summary='Check consent', consent="required",
         input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}},
     ), handler)

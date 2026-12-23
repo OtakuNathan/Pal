@@ -267,7 +267,7 @@ def register_test_tool(runtime, tool) -> str:
                 do_not_use_when="outside this test",
             ),
             execution=ToolExecutionSemantics(
-                lifecycle_access=LifecycleAccess.SHARED,
+                is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
                 invocation_mode=InvocationMode.DIRECT,
                 effect_kind=EffectKind.NONE,
                 idempotency=Idempotency.IDEMPOTENT,
@@ -789,7 +789,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                     use_when="Testing operation-family alias compilation.",
                     do_not_use_when="Outside this focused test.",
                 ),
-                execution=INDIRECT_NONE,
+                execution=INDIRECT_NONE(is_parallel_safe=False),
             )
             def ping(self, call: CapabilityCall) -> CapabilityResult:
                 _ = call

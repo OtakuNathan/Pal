@@ -76,6 +76,13 @@ ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]] | tuple[*_Call, str]
 
 @dataclass(frozen=True)
 class FacetToolDescriptor:
+    is_parallel_safe: bool = field(kw_only=True)
+    lifecycle_access: str = field(default="shared", kw_only=True)
+
+    def __post_init__(self):
+        if type(self.is_parallel_safe) is not bool or self.lifecycle_access not in ("shared", "exclusive", "owner_managed") or (self.is_parallel_safe and self.lifecycle_access != "shared"):
+            raise ValueError(f"{self.alias}: invalid scheduling contract")
+
     alias: str
     canonical: str
     description: str
@@ -685,7 +692,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                     if str(row.get("consent") or "none") != "none":
                         raise ValueError("isolated community tool cannot claim consent authority")
                     descriptor = FacetToolDescriptor(
-                        alias=str(row["alias"]),
+                        is_parallel_safe=row["is_parallel_safe"], lifecycle_access=row["lifecycle_access"], alias=str(row["alias"]),
                         canonical=str(row["canonical"]),
                         description=str(row["description"]),
                         input_schema=dict(row["input_schema"]),
@@ -1340,6 +1347,7 @@ def _describe(session: _ToolBindings, *, extension: bool = False, turn_destinati
     for alias in sorted(session.tools):
         desc = session.tools[alias].descriptor
         tools_list.append({
+            "is_parallel_safe": desc.is_parallel_safe, "lifecycle_access": desc.lifecycle_access,
             "alias": desc.alias,
             "canonical": desc.canonical,
             "mode": desc.mode,

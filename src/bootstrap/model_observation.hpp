@@ -4,7 +4,7 @@
 namespace pal::native_v1::bootstrap::model_observation {
 using Observe = std::function<std::variant<ModelObservation, DialogueFault>()>;
 inline NativeToolSpec declaration(Observe observe) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "inspect_llm";
   tool.definition.input_schema = {{"type", "object"}, {"properties", ir::Json::object()}, {"additionalProperties", false}};
   tool.canonical = "intro_module_llm_inspect";

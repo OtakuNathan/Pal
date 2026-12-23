@@ -2,6 +2,7 @@
 #include "dialogue_effects.hpp"
 #include "../model/budget_values.hpp"
 #include "../execution/tool_activity.hpp"
+#include "../execution/read_window.hpp"
 #include "core_events.hpp"
 #include "../prompt/core_guidance.hpp"
 #include "../kernel/stagnation.hpp"
@@ -495,6 +496,7 @@ class DialogueTextEffects::Impl {
     if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, std::move(diagnostic), std::move(terminal)});
   }
   void fault_pending(Fault value) {
+    if(group_) return abort_group(std::move(value));
     tool_done(false);
     if(!pending_) return;
     auto request = std::move(*pending_);
@@ -1187,37 +1189,148 @@ class DialogueTextEffects::Impl {
                            observation ? DialogueSource::observation : DialogueSource::human,
                            observation ? std::move(observation->capture) : std::nullopt}));
   }
+  struct Member {
+    ir::Json event;
+    uint64_t started = 0, elapsed = 0;
+    bool show = false;
+    std::optional<ToolCallOutcome> result;
+  };
+  struct Group {
+    size_t first;
+    uint64_t generation;
+    execution::read_window::Window order;
+    std::vector<Member> slots;
+    Group(size_t i, uint64_t g, execution::read_window::Window::Plan plan) : first(i), generation(g), order(plan), slots(plan.size()) {}
+  };
+  std::optional<Group> group_;
+  void start_event(Member& slot, ir::ToolCall const& call, CallPosition position) {
+    slot.started = uv_hrtime();
+    auto component = call.name;
+    if(component == "call_tool") {
+      for(auto key : {"alias", "name"}) {
+        if(!call.arguments.contains(key) || !call.arguments[key].is_string() || call.arguments[key] == "") continue;
+        component = call.arguments[key].get<std::string>();
+        break;
+      }
+    }
+    slot.event = {{"turn_id", active_->lease.turn_id},
+                  {"call_id", call.call_id},
+                  {"tool_name", call.name},
+                  {"subsystem", "execution"},
+                  {"component", std::move(component)}};
+    turn_event_["tool_count"] = ++active_->observed_calls;
+    slot.event["tool_count"] = active_->observed_calls;
+    slot.event["round"] = active_->round_index + 1;
+    slot.show = active_->lease.kind == TurnKind::chat && sink_->tool_activity(active_->binding, active_->message);
+    if(slot.show) {
+      channel::ToolEcho started{channel::EchoCode::ready};
+      started.round = active_->round_index + 1;
+      started.tool_name = slot.event["component"].get<std::string>();
+      started.activity = execution::activity_start(call, active_->observed_calls);
+      sink_->tool_echo(active_->binding, active_->message, std::move(started));
+    }
+    events_.fire("turn.tool_call_before", slot.event, events_.observed() && position.index == 0 ? observed_model() : nullptr);
+  }
+  void abort_group(Fault fault) {
+    if(group_) {
+      for(auto& slot : group_->slots) {
+        if(!slot.result) continue;
+        auto out = std::move(*slot.result);
+        slot.result.reset();
+        if(auto* result = std::get_if<ToolCallResult>(&out)) {
+          if(result->result.value.effect == ir::Effect::applied || result->result.value.effect == ir::Effect::unknown) fault.extent = Extent::uncertain;
+          return result->settle(ToolFacetDeliveryAction::abort, [port = delivery_callback_, fault = std::move(fault)](bool ok) mutable {
+            if(!ok) fault.diagnostic += "; pending delivery abort failed";
+            port->owner->abort_group(std::move(fault));
+          });
+        }
+      }
+      group_.reset();
+    }
+    fault_pending(std::move(fault));
+  }
+  void consume_slot(Ticket ticket, size_t part, CallPosition pos) {
+    auto claim = group_->order.claim();
+    if(!claim || group_->first + claim->index != pos.index) return abort_group({FaultKind::stale, Extent::uncertain, "invalid tool group claim"});
+    auto& slot = group_->slots[claim->index];
+    auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[part]);
+    active_->show_activity = slot.show;
+    active_->tool_started_ns = slot.started;
+    auto result = std::move(*slot.result);
+    slot.result.reset();
+    if(std::holds_alternative<ToolTransform>(result)) return abort_group({FaultKind::schema, Extent::uncertain, "unexpected parallel transform"});
+    finish_invoke(ticket, call.call_id, call.name, part, std::move(result));
+  }
+  void launch_member(size_t i, CallPosition pos, std::function<void()> resume) {
+    auto const& loc = active_->batch->calls[pos.index];
+    auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[loc.part_index]);
+    auto& slot = group_->slots[i];
+    start_event(slot, call, pos);
+    auto done = [port = delivery_callback_, i, resume = std::move(resume)](ToolCallOutcome out) mutable {
+      auto& item = port->owner->group_->slots[i];
+      item.elapsed = uv_hrtime() - item.started;
+      auto* result = std::get_if<ToolCallResult>(&out);
+      item.event["ok"] = result && result->result.value.ok;
+      if(!result || !result->result.value.ok) port->owner->events_.fire("turn.tool_call_failed", item.event);
+      port->owner->events_.fire("turn.tool_call_after", std::move(item.event));
+      item.result.emplace(std::move(out));
+      resume();
+    };
+    if(tool_port_->parallel_generation(call) != group_->generation)
+      return done(Fault{FaultKind::stale, Extent::not_applied, "tool generation changed before admission"});
+    ToolCallRequest req{active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, pos};
+    if(tool_port_->submit_call(std::move(req), done) != Enqueue::queued)
+      done(Fault{FaultKind::unavailable, Extent::not_applied, "parallel tool admission failed"});
+  }
+  void join_group(bool ok, Ticket ticket, size_t part, CallPosition pos) {
+    namespace rw = execution::read_window;
+    for(size_t i = 0; i < group_->slots.size(); ++i) {
+      auto& slot = group_->slots[i];
+      if(!slot.result) {
+        ok = false;
+        continue;
+      }
+      auto* result = std::get_if<ToolCallResult>(&*slot.result);
+      if(group_->order.receive(i, result && result->result.value.ok ? rw::Outcome::success : rw::Outcome::failed) == rw::Receipt::invalid) ok = false;
+    }
+    if(!ok) return abort_group({FaultKind::unavailable, Extent::uncertain, "tool group join failed"});
+    consume_slot(ticket, part, pos);
+  }
   void submit_tool(Ticket ticket, std::size_t part_index, CallPosition position, std::optional<ToolTransformResult> resumed = {}) {
     auto const& call = std::get<ir::ToolCall>(active_->batch->response->message.parts[part_index]);
     active_->invoking_tool = true;
     const bool resumed_once = resumed.has_value();
     if(!resumed_once) {
-      active_->tool_started_ns = uv_hrtime();
-      auto component = call.name;
-      if(component == "call_tool") {
-        for(auto key : {"alias", "name"}) {
-          if(!call.arguments.contains(key) || !call.arguments[key].is_string() || call.arguments[key] == "") continue;
-          component = call.arguments[key].get<std::string>();
-          break;
+      if(group_) return consume_slot(ticket, part_index, position);
+      auto gen = tool_port_->parallel_generation(call);
+      if(gen) {
+        auto const& batch = *active_->batch;
+        std::vector<GroupJob> jobs;
+        for(size_t n = 0; n < 8 && position.index + n < position.count && n < UINT64_MAX - position.sequence; ++n) {
+          auto const& loc = batch.calls[position.index + n];
+          auto const& parts = batch.response->message.parts;
+          if(loc.part_index >= parts.size()) break;
+          auto* item = std::get_if<ir::ToolCall>(&parts[loc.part_index]);
+          if(!item || item->call_id != loc.call_id || tool_port_->parallel_generation(*item) != gen) break;
+          jobs.emplace_back([port = delivery_callback_, n, position](std::function<void()> resume) {
+            port->owner->launch_member(n, {position.index + n, position.count, position.sequence + n}, std::move(resume));
+          });
+        }
+        if(jobs.size() > 1) {
+          auto plan = execution::read_window::Window::admitted_group(jobs.size());
+          if(!plan) return fault_pending({FaultKind::schema, Extent::not_applied, "invalid tool group size"});
+          group_.emplace(position.index, gen, *plan);
+          if(!run_tool_group(std::move(jobs),
+                             [port = delivery_callback_, ticket, part_index, position](bool ok) { port->owner->join_group(ok, ticket, part_index, position); }))
+            abort_group({FaultKind::unavailable, Extent::not_applied, "tool group admission failed"});
+          return;
         }
       }
-      tool_event_ = {{"turn_id", active_->lease.turn_id},
-                     {"call_id", call.call_id},
-                     {"tool_name", call.name},
-                     {"subsystem", "execution"},
-                     {"component", std::move(component)}};
-      turn_event_["tool_count"] = ++active_->observed_calls;
-      tool_event_["tool_count"] = active_->observed_calls;
-      tool_event_["round"] = active_->round_index + 1;
-      active_->show_activity = active_->lease.kind == TurnKind::chat && sink_->tool_activity(active_->binding, active_->message);
-      if(active_->show_activity) {
-        channel::ToolEcho started{channel::EchoCode::ready};
-        started.round = active_->round_index + 1;
-        started.tool_name = tool_event_["component"].get<std::string>();
-        started.activity = execution::activity_start(call, active_->observed_calls);
-        sink_->tool_echo(active_->binding, active_->message, std::move(started));
-      }
-      events_.fire("turn.tool_call_before", tool_event_, events_.observed() && position.index == 0 ? observed_model() : nullptr);
+      Member slot;
+      start_event(slot, call, position);
+      active_->show_activity = slot.show;
+      active_->tool_started_ns = slot.started;
+      tool_event_ = std::move(slot.event);
     }
     ToolCallRequest request{active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, position, true, std::move(resumed)};
     // A hint from the accepted batch only. Invoke and delivery remain scalar.
@@ -1354,15 +1467,28 @@ class DialogueTextEffects::Impl {
                         // delivery acknowledgement. Neither retries nor replay invoke this edge.
                         if(settled && port->owner->active_->lease.kind == TurnKind::chat) {
                           auto& active = *port->owner->active_;
-                          auto echo = port->owner->owner_->tool_echo(*recorded, call_id, echo_tag, active.round_index + 1,
-                                                                     active.show_activity ? active.observed_calls : 0, echo_alias);
+                          auto echo = port->owner->owner_->tool_echo(
+                              *recorded, call_id, echo_tag, active.round_index + 1,
+                              active.show_activity
+                                  ? active.observed_calls -
+                                        (port->owner->group_ ? port->owner->group_->first + port->owner->group_->slots.size() - 1 - active.batch->recorded : 0)
+                                  : 0,
+                              echo_alias);
                           if(!echo_alias.empty()) echo.tool_name = std::move(echo_alias);
-                          echo.elapsed_ms = (uv_hrtime() - active.tool_started_ns) / 1000000;
+                          if(auto& group = port->owner->group_; group) {
+                            echo.elapsed_ms = group->slots[active.batch->recorded - group->first].elapsed / 1000000;
+                          } else echo.elapsed_ms = (uv_hrtime() - active.tool_started_ns) / 1000000;
                           port->owner->sink_->tool_echo(active.binding, active.message, std::move(echo));
                         }
                         port->owner->active_->boundary = std::move(*recorded);
                         ++port->owner->active_->batch->recorded;
                         if(!settled) return port->owner->fault_pending({FaultKind::transport, Extent::applied, detail});
+                        if(auto& group = port->owner->group_; group) {
+                          namespace rw = execution::read_window;
+                          if(group->order.settle(port->owner->active_->batch->recorded - 1 - group->first, rw::Delivery::committed) == rw::Settlement::invalid)
+                            return port->owner->abort_group({FaultKind::stale, Extent::applied, "invalid tool group settlement"});
+                          if(group->order.settled()) group.reset();
+                        }
                         return port->owner->complete<Invoke>(RecordedResult{CallId{std::move(call_id)}, tool_ok, stop_after_batch, advice});
                       }
                       auto error = port->owner->stopped_or_failed(step, Extent::applied);
@@ -1371,7 +1497,7 @@ class DialogueTextEffects::Impl {
                         error.diagnostic += detail;
                       }
                       port->owner->save_boundary(std::move(step));
-                      port->owner->complete<Invoke>(std::move(error));
+                      port->owner->fault_pending(std::move(error));
                     });
     };
     if(refused) return accepted(false);

@@ -284,6 +284,12 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
     auto consent = execution::admission::mode(item["consent"].get<std::string>());
     if(!consent) return std::string("invalid consent mode");
     execution::admission::Rule rule{canonical, mode_str, item["requires_approval"].get<bool>(), *consent};
+    if(!scheduling_valid(item)) return "invalid is_parallel_safe or lifecycle_access for " + alias;
+    if(item["is_parallel_safe"] == true && !rule.restricted() && !item.contains("isolated_transform") &&
+       !(item.contains("resident_management") && item["resident_management"] == true) &&
+       !(item.contains("resident_mutation") && item["resident_mutation"] == true) && !(item.contains("resident_recall") && item["resident_recall"] == true) &&
+       !(item.contains("inspect_registry") && item["inspect_registry"] == true))
+      manifest.parallel.insert(alias);
     if(rule.restricted()) {
       for(auto key : {"resident_recall", "resident_management", "resident_mutation", "inspect_registry"})
         if(item.contains(key) && item[key] == true) return std::string("plugin authority cannot guard a resident-only route");
@@ -300,8 +306,9 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
     if(item.contains("resident_management")) {
       if(!item["resident_management"].is_boolean()) return std::string("invalid management flag");
       if(item["resident_management"].get<bool>()) {
-        if(manifest.resident_management || provider_visible || alias != "manage_plugin" || canonical != "op_plugin_mgmt_manage" || module_id != "plugins" ||
-           space != "operation" || family != "management" || item.contains("isolated_transform"))
+        if(item["lifecycle_access"] != "exclusive" || manifest.resident_management || provider_visible || alias != "manage_plugin" ||
+           canonical != "op_plugin_mgmt_manage" || module_id != "plugins" || space != "operation" || family != "management" ||
+           item.contains("isolated_transform"))
           return std::string("invalid plugin management declaration");
         manifest.resident_management = true;
       }
@@ -395,6 +402,10 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
         } else if((key != "use_when" && key != "do_not_use_when") || !value.is_string()) return std::string("invalid discovery guidance");
       }
       search_doc = *details;
+      if(search_doc.contains("execution")) {
+        search_doc["execution"].erase("is_parallel_safe");
+        search_doc["execution"].erase("lifecycle_access");
+      }
       search_doc["alias"] = alias;
       search_doc["domain"] = domain;
       search_doc["purpose"] = summary;

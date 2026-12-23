@@ -82,7 +82,7 @@ struct AttachmentReply {
   }
 };
 inline NativeToolSpec attachment(ChannelAccess owner) {
-  NativeToolSpec tool;
+  NativeToolSpec tool{ToolSchedule::serial};
   tool.definition.name = "send_channel_attachment";
   tool.canonical = "op_channel_send_attachment";
   tool.domain = "channel";

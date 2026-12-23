@@ -68,7 +68,7 @@ def test_pending_handler_yields_and_delivery_runs_on_original_loop(provider):
         calls.append("close")
 
     def register(add, root, policy):
-        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}), handler)
+        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}, is_parallel_safe=False), handler)
         return facet.FacetToolSession(close=close)
 
     plugin.register_native_tools = register
@@ -127,7 +127,7 @@ def test_submission_is_not_a_commit_receipt(provider, outcome):
             commit=commit, acknowledge=lambda: calls.append("ack"), abort=lambda: calls.append("abort")))
 
     def register(add, root, policy):
-        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}), handler)
+        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}, is_parallel_safe=False), handler)
 
     plugin.register_native_tools = register
     assert facet.open_tool_facet(root) == 0
@@ -163,7 +163,7 @@ def test_release_keeps_registration_fenced_until_async_cleanup_finishes(provider
         await release.wait()
 
     def register(add, root, policy):
-        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}, mode="indirect"),
+        add(facet.FacetToolDescriptor("test", "test", "test", {"type": "object"}, is_parallel_safe=False, mode="indirect"),
             lambda *_: facet.FacetToolOutcome(True, "ok"))
         return close
 
@@ -241,7 +241,7 @@ def test_ordinary_close_keeps_root_claimed_until_loop_exits(provider, monkeypatc
         async def noop(_args, _ctx):
             return facet.FacetToolOutcome(True, "ok")
 
-        reg(facet.FacetToolDescriptor("ping", "fixture.ping", "ping", {}), noop)
+        reg(facet.FacetToolDescriptor("ping", "fixture.ping", "ping", {}, is_parallel_safe=False), noop)
 
     plugin.register_native_tools = register
     assert facet.open_tool_facet(root) == 0

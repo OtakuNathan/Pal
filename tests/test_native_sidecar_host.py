@@ -356,7 +356,7 @@ import os
 
 service = Plugin("fixture")
 
-@service.tool(alias="read_demo", canonical="fixture.read_demo", description="Read a marker.",
+@service.tool(is_parallel_safe=False, alias="read_demo", canonical="fixture.read_demo", description="Read a marker.",
               use_when="Testing input", do_not_use_when="Mutating state",
               input_schema={"type": "object", "properties": {
                  "row": {"type": "object", "required": ["title"],
@@ -402,6 +402,53 @@ service.run()
         assert "plugin_schema_unavailable" in replies[4] and "not_started" in replies[4]
         assert "correct_input" not in replies[4] and "reload" in replies[4]
         assert "SECRET-" not in str(replies)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_parallel_refill_order_and_exclusive_generation(tmp_path):
+    # The first call can finish only after the fifth has started. A serial
+    # dispatcher or a fixed group of four fails this probe deterministically.
+    script = tmp_path / "window.py"
+    script.write_text(FIXTURE.read_text().replace("is_parallel_safe=False", "is_parallel_safe=True")
+                      .replace("await release.wait()", "await asyncio.wait_for(release.wait(), 3)"))
+    steps = [("echo", {"value": v}) for v in ("first", "pid", "a", "b", "second")]
+    steps += [("rescan_plugins", {}), ("echo", {"value": "verify"}),
+              ("manage_plugin", {"name": "fixture", "operation": "reload"}),
+              ("echo", {"value": "pid"}), ("echo", {"value": "new"}),
+              ("rescan_plugins", {}), ("list_plugins", {}), ("inspect_plugin", {"name": "fixture"}),
+              ("manage_channel_endpoint", {"name": "missing", "operation": "restart"})]
+    seen = []
+
+    def model(request):
+        seen.append(request)
+        if len(seen) > 1:
+            return _text_reply("end", "Done.")
+        return _tool_calls_reply("window", [
+            (f"job{i}", "call_tool", {"name": name, "args": args} if i % 2 else {"alias": name, "arguments": args})
+            for i, (name, args) in enumerate(steps)
+        ])
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            def declare(root, _db):
+                install(root, {"residency": "resident"}, source=script)
+            with installed_services(root, url, channel_fixture=declare):
+                frames = _send_socket_turn(root / "pal.sock", "Run all checks.")
+                assert "Done." in str(frames), frames
+        assert len(seen) == 2 and seen[0]["tools"] == seen[1]["tools"]
+        results = [m for m in seen[1]["messages"] if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in results] == [f"job{i}" for i in range(len(steps))]
+        text = ["".join(p["text"] for p in m["content"]) for m in results]
+        assert text[0].startswith("first") and text[4].startswith("second"), text
+        assert "scan_errors" in text[5] and text[6].startswith("verify"), text
+        assert text[1].startswith("child=") and text[8].startswith("child=") and text[1] != text[8]
+        assert '"status":"ok"' in text[7] and "scan_errors" in text[10], text
+        assert "fixture" in text[11] and "fixture" in text[12]
+        assert "channel_not_found" in text[13], text
     finally:
         server.shutdown()
         server.server_close()
