@@ -4,91 +4,138 @@
 #include <variant>
 
 namespace pal::native_v1::bootstrap {
-enum class RuntimeLeaseCode { root_open, native_busy, package_directory, lock_open, lock_type, legacy_busy, io, replaced };
+enum class RuntimeLeaseCode {
+    root_open,
+    native_busy,
+    package_directory,
+    lock_open,
+    lock_type,
+    legacy_busy,
+    io,
+    replaced
+};
 struct RuntimeLeaseCleanup {
-  int package = 0, root = 0;
-  [[nodiscard]] bool ok() const noexcept { return !package && !root; }
+    int package = 0, root = 0;
+    [[nodiscard]] bool ok() const noexcept {
+        return !package && !root;
+    }
 };
 struct RuntimeLeaseFailure {
-  RuntimeLeaseCode code;
-  int system = 0, directory_cleanup = 0;
-  RuntimeLeaseCleanup cleanup{};
+    RuntimeLeaseCode code;
+    int system = 0, directory_cleanup = 0;
+    RuntimeLeaseCleanup cleanup{};
 };
 // The root-directory lease excludes older independent Native hosts. The
 // package file lease is the exact inode used by the portable host, config
 // CLIs and offline package operations. Neither lock is a readiness flag.
 // The file and directory are never unlinked during release.
 class RuntimeRootLease {
-  persistence::Descriptor root_, package_;
-  RuntimeRootLease(persistence::Descriptor root, persistence::Descriptor package) : root_(std::move(root)), package_(std::move(package)) {}
-  static int exclusive(int fd) noexcept {
-    int code;
-    do { code = ::flock(fd, LOCK_EX | LOCK_NB); } while(code && errno == EINTR);
-    return code ? errno : 0;
-  }
-  static bool busy(int error) noexcept { return error == EAGAIN || error == EWOULDBLOCK; }
-  static bool same(struct stat a, struct stat b) noexcept { return a.st_dev == b.st_dev && a.st_ino == b.st_ino; }
-
-public:
-  RuntimeRootLease() = default;
-  RuntimeRootLease(RuntimeRootLease const&) = delete;
-  RuntimeRootLease& operator=(RuntimeRootLease const&) = delete;
-  RuntimeRootLease(RuntimeRootLease&&) noexcept = default;
-  RuntimeRootLease& operator=(RuntimeRootLease&&) noexcept = default;
-  [[nodiscard]] RuntimeLeaseCleanup close() noexcept { return {package_.close(), root_.close()}; }
-  [[nodiscard]] bool matches(std::string const& canonical_root) const noexcept {
-    struct stat held{}, named{}, lock{}, current{};
-    if(!root_.valid() || !package_.valid() || ::fstat(root_.get(), &held) || ::lstat(canonical_root.c_str(), &named) || !S_ISDIR(named.st_mode) ||
-       !same(held, named))
-      return false;
-    persistence::Descriptor folder(::openat(root_.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    auto exact = folder.valid() && !::fstat(package_.get(), &lock) && !::fstatat(folder.get(), ".runtime.lock", &current, AT_SYMLINK_NOFOLLOW) &&
-                 S_ISREG(current.st_mode) && same(lock, current);
-    return !folder.close() && exact;
-  }
-  // A fresh scoped descriptor for cold storage preparation under this
-  // exact root lease; no borrowed fd escapes the lease owner.
-  [[nodiscard]] persistence::Descriptor directory() const noexcept {
-    return persistence::Descriptor(::openat(root_.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  }
-  // The offline endpoint migration owns this marker under the same package
-  // lease. Observe it relative to the held directory, before any database,
-  // journal or secret owner opens. Never read, follow, remove or repair it.
-  [[nodiscard]] std::optional<EndpointMigrationFenceFailure> endpoint_migration_fence() const noexcept {
-    if(!root_.valid() || !package_.valid()) return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::inspection_failed, EBADF};
-    return inspect_endpoint_migration_marker(root_.get());
-  }
-  [[nodiscard]] static std::variant<RuntimeRootLease, RuntimeLeaseFailure> acquire(std::string root_path) {
-    persistence::Descriptor root, packages, file;
-    auto fail = [&](RuntimeLeaseCode code, int system) -> std::variant<RuntimeRootLease, RuntimeLeaseFailure> {
-      auto directory_cleanup = packages.close();
-      return RuntimeLeaseFailure{code, system, directory_cleanup, {file.close(), root.close()}};
-    };
-    if(root_path.empty() || root_path.find('\0') != root_path.npos) return fail(RuntimeLeaseCode::root_open, EINVAL);
-    root = persistence::Descriptor(::open(root_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if(!root.valid()) return fail(RuntimeLeaseCode::root_open, errno);
-    if(auto error = exclusive(root.get())) return fail(busy(error) ? RuntimeLeaseCode::native_busy : RuntimeLeaseCode::io, error);
-    packages = persistence::Descriptor(::openat(root.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if(!packages.valid() && errno == ENOENT) {
-      if(::mkdirat(root.get(), "packages", 0700) != 0 && errno != EEXIST) return fail(RuntimeLeaseCode::package_directory, errno);
-      packages = persistence::Descriptor(::openat(root.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    persistence::Descriptor root_, package_;
+    RuntimeRootLease(persistence::Descriptor root, persistence::Descriptor package)
+        : root_(std::move(root)), package_(std::move(package)) {}
+    static int exclusive(int fd) noexcept {
+        int code;
+        do {
+            code = ::flock(fd, LOCK_EX | LOCK_NB);
+        } while (code && errno == EINTR);
+        return code ? errno : 0;
     }
-    if(!packages.valid()) return fail(RuntimeLeaseCode::package_directory, errno);
-    // Python runtime_lease opens this path in append mode. O_NONBLOCK and
-    // no-follow avoid waiting on an unexpected FIFO or following a symlink.
-    file = persistence::Descriptor(::openat(packages.get(), ".runtime.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
-    if(!file.valid()) return fail(RuntimeLeaseCode::lock_open, errno);
-    struct stat lock_info{}, dir_info{}, path_lock{}, path_dir{};
-    if(::fstat(file.get(), &lock_info) || ::fstat(packages.get(), &dir_info)) return fail(RuntimeLeaseCode::io, errno);
-    if(!S_ISREG(lock_info.st_mode)) return fail(RuntimeLeaseCode::lock_type, EINVAL);
-    if(auto error = exclusive(file.get())) return fail(busy(error) ? RuntimeLeaseCode::legacy_busy : RuntimeLeaseCode::io, error);
-    // Confirm that the named entries still identify the admitted inodes.
-    // The configured runtime directory must remain under operator ownership.
-    if(::fstatat(root.get(), "packages", &path_dir, AT_SYMLINK_NOFOLLOW) || ::fstatat(packages.get(), ".runtime.lock", &path_lock, AT_SYMLINK_NOFOLLOW))
-      return fail(RuntimeLeaseCode::io, errno);
-    if(!same(dir_info, path_dir) || !same(lock_info, path_lock)) return fail(RuntimeLeaseCode::replaced, 0);
-    if(auto error = packages.close()) return fail(RuntimeLeaseCode::io, error);
-    return RuntimeRootLease(std::move(root), std::move(file));
-  }
+    static bool busy(int error) noexcept {
+        return error == EAGAIN || error == EWOULDBLOCK;
+    }
+    static bool same(struct stat a, struct stat b) noexcept {
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    }
+
+  public:
+    RuntimeRootLease() = default;
+    RuntimeRootLease(RuntimeRootLease const&) = delete;
+    RuntimeRootLease& operator=(RuntimeRootLease const&) = delete;
+    RuntimeRootLease(RuntimeRootLease&&) noexcept = default;
+    RuntimeRootLease& operator=(RuntimeRootLease&&) noexcept = default;
+    [[nodiscard]] RuntimeLeaseCleanup close() noexcept {
+        return {package_.close(), root_.close()};
+    }
+    [[nodiscard]] bool matches(std::string const& canonical_root) const noexcept {
+        struct stat held{}, named{}, lock{}, current{};
+        if (!root_.valid() || !package_.valid() || ::fstat(root_.get(), &held) ||
+            ::lstat(canonical_root.c_str(), &named) || !S_ISDIR(named.st_mode) ||
+            !same(held, named))
+            return false;
+        persistence::Descriptor folder(
+            ::openat(root_.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        auto exact = folder.valid() && !::fstat(package_.get(), &lock) &&
+                     !::fstatat(folder.get(), ".runtime.lock", &current, AT_SYMLINK_NOFOLLOW) &&
+                     S_ISREG(current.st_mode) && same(lock, current);
+        return !folder.close() && exact;
+    }
+    // A fresh scoped descriptor for cold storage preparation under this
+    // exact root lease; no borrowed fd escapes the lease owner.
+    [[nodiscard]] persistence::Descriptor directory() const noexcept {
+        return persistence::Descriptor(
+            ::openat(root_.get(), ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    }
+    // The offline endpoint migration owns this marker under the same package
+    // lease. Observe it relative to the held directory, before any database,
+    // journal or secret owner opens. Never read, follow, remove or repair it.
+    [[nodiscard]] std::optional<EndpointMigrationFenceFailure>
+    endpoint_migration_fence() const noexcept {
+        if (!root_.valid() || !package_.valid())
+            return EndpointMigrationFenceFailure{EndpointMigrationFenceCode::inspection_failed,
+                                                 EBADF};
+        return inspect_endpoint_migration_marker(root_.get());
+    }
+    [[nodiscard]] static std::variant<RuntimeRootLease, RuntimeLeaseFailure>
+    acquire(std::string root_path) {
+        persistence::Descriptor root, packages, file;
+        auto fail = [&](RuntimeLeaseCode code,
+                        int system) -> std::variant<RuntimeRootLease, RuntimeLeaseFailure> {
+            auto directory_cleanup = packages.close();
+            return RuntimeLeaseFailure{
+                code, system, directory_cleanup, {file.close(), root.close()}};
+        };
+        if (root_path.empty() || root_path.find('\0') != root_path.npos)
+            return fail(RuntimeLeaseCode::root_open, EINVAL);
+        root = persistence::Descriptor(
+            ::open(root_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (!root.valid())
+            return fail(RuntimeLeaseCode::root_open, errno);
+        if (auto error = exclusive(root.get()))
+            return fail(busy(error) ? RuntimeLeaseCode::native_busy : RuntimeLeaseCode::io, error);
+        packages = persistence::Descriptor(
+            ::openat(root.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        if (!packages.valid() && errno == ENOENT) {
+            if (::mkdirat(root.get(), "packages", 0700) != 0 && errno != EEXIST)
+                return fail(RuntimeLeaseCode::package_directory, errno);
+            packages = persistence::Descriptor(
+                ::openat(root.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+        }
+        if (!packages.valid())
+            return fail(RuntimeLeaseCode::package_directory, errno);
+        // Python runtime_lease opens this path in append mode. O_NONBLOCK and
+        // no-follow avoid waiting on an unexpected FIFO or following a symlink.
+        file = persistence::Descriptor(
+            ::openat(packages.get(), ".runtime.lock",
+                     O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
+        if (!file.valid())
+            return fail(RuntimeLeaseCode::lock_open, errno);
+        struct stat lock_info{}, dir_info{}, path_lock{}, path_dir{};
+        if (::fstat(file.get(), &lock_info) || ::fstat(packages.get(), &dir_info))
+            return fail(RuntimeLeaseCode::io, errno);
+        if (!S_ISREG(lock_info.st_mode))
+            return fail(RuntimeLeaseCode::lock_type, EINVAL);
+        if (auto error = exclusive(file.get()))
+            return fail(busy(error) ? RuntimeLeaseCode::legacy_busy : RuntimeLeaseCode::io, error);
+        // Confirm that the named entries still identify the admitted inodes.
+        // The configured runtime directory must remain under operator ownership.
+        if (::fstatat(root.get(), "packages", &path_dir, AT_SYMLINK_NOFOLLOW) ||
+            ::fstatat(packages.get(), ".runtime.lock", &path_lock, AT_SYMLINK_NOFOLLOW))
+            return fail(RuntimeLeaseCode::io, errno);
+        if (!same(dir_info, path_dir) || !same(lock_info, path_lock))
+            return fail(RuntimeLeaseCode::replaced, 0);
+        if (auto error = packages.close())
+            return fail(RuntimeLeaseCode::io, error);
+        return RuntimeRootLease(std::move(root), std::move(file));
+    }
 };
 }

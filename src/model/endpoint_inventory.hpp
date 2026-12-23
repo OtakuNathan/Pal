@@ -5,13 +5,13 @@
 namespace pal::native_v1::model::endpoints {
 enum class InventoryStage { open, begin, schema, catalogue, active, finish };
 struct InventoryFault {
-  InventoryStage stage;
-  settings::Code code;
-  int sqlite_code = 0;
+    InventoryStage stage;
+    settings::Code code;
+    int sqlite_code = 0;
 };
 struct PersistedInventory {
-  std::optional<std::string> active;
-  std::vector<Row> rows;
+    std::optional<std::string> active;
+    std::vector<Row> rows;
 };
 using InventoryOutcome = std::variant<PersistedInventory, InventoryFault>;
 
@@ -24,27 +24,32 @@ inline constexpr std::string_view identity_check =
     "AND instr(model_id, char(0)) = 0 "
     "AND endpoint_id = provider || '-' || model_id";
 inline InventoryFault storage(InventoryStage stage, int code) {
-  auto status = settings::detail::sqlite_failure(code);
-  return {stage, status.code, status.sqlite_code};
+    auto status = settings::detail::sqlite_failure(code);
+    return {stage, status.code, status.sqlite_code};
 }
 // The repository's persisted identity/schema contract, not image admission.
 // All required columns use the same .def as the actual row reader.
 inline std::optional<InventoryFault> schema(sqlite3* db) {
-  auto invalid = InventoryFault{InventoryStage::schema, settings::Code::invalid, 0};
-  auto failure = [&] { return storage(InventoryStage::schema, sqlite3_extended_errcode(db)); };
-  std::set<std::string, std::less<>> names;
-  sqlite3_stmt* raw = nullptr;
-  auto code = sqlite3_prepare_v2(db, "PRAGMA table_info('llm_endpoints')", -1, &raw, nullptr);
-  sqlite::Statement columns(raw);
-  if(code != SQLITE_OK) return failure();
-  while((code = sqlite3_step(columns.get())) == SQLITE_ROW) {
-    auto name = sqlite::column_text(columns.get(), 1);
-    if(!name.valid || !name.value || !names.insert(std::move(*name.value)).second) return invalid;
-  }
-  if(code != SQLITE_DONE) return failure();
-  if(names.contains("api_mode") || names.contains("supports_reasoning")) return invalid;
-#define PAL_ENDPOINT_TEXT(field)                                                                                                                               \
-  if(!names.contains(#field)) return invalid;
+    auto invalid = InventoryFault{InventoryStage::schema, settings::Code::invalid, 0};
+    auto failure = [&] { return storage(InventoryStage::schema, sqlite3_extended_errcode(db)); };
+    std::set<std::string, std::less<>> names;
+    sqlite3_stmt* raw = nullptr;
+    auto code = sqlite3_prepare_v2(db, "PRAGMA table_info('llm_endpoints')", -1, &raw, nullptr);
+    sqlite::Statement columns(raw);
+    if (code != SQLITE_OK)
+        return failure();
+    while ((code = sqlite3_step(columns.get())) == SQLITE_ROW) {
+        auto name = sqlite::column_text(columns.get(), 1);
+        if (!name.valid || !name.value || !names.insert(std::move(*name.value)).second)
+            return invalid;
+    }
+    if (code != SQLITE_DONE)
+        return failure();
+    if (names.contains("api_mode") || names.contains("supports_reasoning"))
+        return invalid;
+#define PAL_ENDPOINT_TEXT(field)                                                                   \
+    if (!names.contains(#field))                                                                   \
+        return invalid;
 #define PAL_ENDPOINT_OPTIONAL_TEXT(field) PAL_ENDPOINT_TEXT(field)
 #define PAL_ENDPOINT_OPTIONAL_INT(field) PAL_ENDPOINT_TEXT(field)
 #define PAL_ENDPOINT_INT(field) PAL_ENDPOINT_TEXT(field)
@@ -57,86 +62,115 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
 #undef PAL_ENDPOINT_INT
 #undef PAL_ENDPOINT_BOOL
 #undef PAL_ENDPOINT_JSON
-  if(!names.contains("created_at") || !names.contains("updated_at")) return invalid;
-  columns.reset();
-  raw = nullptr;
-  code = sqlite3_prepare_v2(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='llm_endpoints'", -1, &raw, nullptr);
-  sqlite::Statement definition(raw);
-  if(code != SQLITE_OK) return failure();
-  if((code = sqlite3_step(definition.get())) != SQLITE_ROW) return code == SQLITE_DONE ? invalid : failure();
-  auto ddl = sqlite::column_text(definition.get(), 0);
-  // Keep the exact durable schema identity constraint in sync with the
-  // legacy migration. This validates the storage schema, not provider policy.
-
-  if(!ddl.valid || !ddl.value || ddl.value->find(identity_check) == ddl.value->npos || ddl.value->find("gemini_interactions") == ddl.value->npos)
-    return invalid;
-  definition.reset();
-
-  raw = nullptr;
-  code = sqlite3_prepare_v2(db, "SELECT name FROM pragma_index_list('llm_endpoints') WHERE \"unique\"=1 AND partial=0", -1, &raw, nullptr);
-  sqlite::Statement indexes(raw);
-  if(code != SQLITE_OK) return failure();
-  while((code = sqlite3_step(indexes.get())) == SQLITE_ROW) {
-    auto name = sqlite::column_text(indexes.get(), 0);
-    if(!name.valid || !name.value) return invalid;
+    if (!names.contains("created_at") || !names.contains("updated_at"))
+        return invalid;
+    columns.reset();
     raw = nullptr;
-    auto prepared = sqlite3_prepare_v2(db, "SELECT name FROM pragma_index_info(?1) ORDER BY seqno", -1, &raw, nullptr);
-    sqlite::Statement index(raw);
-    if(prepared != SQLITE_OK) return failure();
-    if((prepared = sqlite::bind_text(index.get(), 1, *name.value)) != SQLITE_OK) return storage(InventoryStage::schema, prepared);
-    std::vector<std::string> fields;
-    while((prepared = sqlite3_step(index.get())) == SQLITE_ROW) {
-      auto field = sqlite::column_text(index.get(), 0);
-      if(!field.valid) return invalid;
-      fields.push_back(field.value.value_or(""));
+    code = sqlite3_prepare_v2(
+        db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='llm_endpoints'", -1, &raw,
+        nullptr);
+    sqlite::Statement definition(raw);
+    if (code != SQLITE_OK)
+        return failure();
+    if ((code = sqlite3_step(definition.get())) != SQLITE_ROW)
+        return code == SQLITE_DONE ? invalid : failure();
+    auto ddl = sqlite::column_text(definition.get(), 0);
+    // Keep the exact durable schema identity constraint in sync with the
+    // legacy migration. This validates the storage schema, not provider policy.
+
+    if (!ddl.valid || !ddl.value || ddl.value->find(identity_check) == ddl.value->npos ||
+        ddl.value->find("gemini_interactions") == ddl.value->npos)
+        return invalid;
+    definition.reset();
+
+    raw = nullptr;
+    code = sqlite3_prepare_v2(
+        db, "SELECT name FROM pragma_index_list('llm_endpoints') WHERE \"unique\"=1 AND partial=0",
+        -1, &raw, nullptr);
+    sqlite::Statement indexes(raw);
+    if (code != SQLITE_OK)
+        return failure();
+    while ((code = sqlite3_step(indexes.get())) == SQLITE_ROW) {
+        auto name = sqlite::column_text(indexes.get(), 0);
+        if (!name.valid || !name.value)
+            return invalid;
+        raw = nullptr;
+        auto prepared = sqlite3_prepare_v2(
+            db, "SELECT name FROM pragma_index_info(?1) ORDER BY seqno", -1, &raw, nullptr);
+        sqlite::Statement index(raw);
+        if (prepared != SQLITE_OK)
+            return failure();
+        if ((prepared = sqlite::bind_text(index.get(), 1, *name.value)) != SQLITE_OK)
+            return storage(InventoryStage::schema, prepared);
+        std::vector<std::string> fields;
+        while ((prepared = sqlite3_step(index.get())) == SQLITE_ROW) {
+            auto field = sqlite::column_text(index.get(), 0);
+            if (!field.valid)
+                return invalid;
+            fields.push_back(field.value.value_or(""));
+        }
+        if (prepared != SQLITE_DONE)
+            return failure();
+        if (fields == std::vector<std::string>{"provider", "model_id"})
+            return {};
     }
-    if(prepared != SQLITE_DONE) return failure();
-    if(fields == std::vector<std::string>{"provider", "model_id"}) return {};
-  }
-  if(code != SQLITE_DONE) return failure();
-  return invalid;
+    if (code != SQLITE_DONE)
+        return failure();
+    return invalid;
 }
 }
 
 // Caller owns the transaction (read or explicit cold administrative write).
 inline InventoryOutcome read_inventory(sqlite3* db, bool all) {
-  using Stage = InventoryStage;
-  if(!db) return InventoryFault{Stage::open, settings::Code::unavailable};
-  if(auto error = inventory_detail::schema(db)) return *error;
-  auto catalogue = read_catalog(db, {false});
-  if(!catalogue) return InventoryFault{Stage::catalogue, catalogue.code, catalogue.sqlite_code};
-  PersistedInventory result;
-  // Validate all rows including disabled rows. The native declaration
-  // contract is data-only; this does not claim that any endpoint is usable.
-  for(auto& row : catalogue.rows) {
-    auto decoded = decode_declaration(std::move(row));
-    auto* declaration = std::get_if<Declaration>(&decoded);
-    if(!declaration) return InventoryFault{Stage::catalogue, settings::Code::invalid};
-    if(all || declaration->persisted.enabled) result.rows.push_back(std::move(declaration->persisted));
-  }
-  auto active = settings::read_persisted(db, {{settings::Kind::active, ""}});
-  if(!active) return InventoryFault{Stage::active, active.code, active.sqlite_code};
-  result.active = settings::detail::normalized_active(std::move(active.value));
-  if(result.active && !ir::valid_utf8(*result.active)) return InventoryFault{Stage::active, settings::Code::invalid};
-  return result;
+    using Stage = InventoryStage;
+    if (!db)
+        return InventoryFault{Stage::open, settings::Code::unavailable};
+    if (auto error = inventory_detail::schema(db))
+        return *error;
+    auto catalogue = read_catalog(db, {false});
+    if (!catalogue)
+        return InventoryFault{Stage::catalogue, catalogue.code, catalogue.sqlite_code};
+    PersistedInventory result;
+    // Validate all rows including disabled rows. The native declaration
+    // contract is data-only; this does not claim that any endpoint is usable.
+    for (auto& row : catalogue.rows) {
+        auto decoded = decode_declaration(std::move(row));
+        auto* declaration = std::get_if<Declaration>(&decoded);
+        if (!declaration)
+            return InventoryFault{Stage::catalogue, settings::Code::invalid};
+        if (all || declaration->persisted.enabled)
+            result.rows.push_back(std::move(declaration->persisted));
+    }
+    auto active = settings::read_persisted(db, {{settings::Kind::active, ""}});
+    if (!active)
+        return InventoryFault{Stage::active, active.code, active.sqlite_code};
+    result.active = settings::detail::normalized_active(std::move(active.value));
+    if (result.active && !ir::valid_utf8(*result.active))
+        return InventoryFault{Stage::active, settings::Code::invalid};
+    return result;
 }
 
 // One read transaction covers schema, all endpoint declarations and active
 // selection. This never provisions, repairs, loads SOs or contacts a provider.
 inline InventoryOutcome inspect_persisted(std::string path, bool all) {
-  using Stage = InventoryStage;
-  if(path.empty() || path.find('\0') != path.npos) return InventoryFault{Stage::open, settings::Code::invalid};
-  sqlite3* raw = nullptr;
-  auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
-  sqlite::Database db(raw);
-  if(code != SQLITE_OK) return inventory_detail::storage(Stage::open, code);
-  if((code = sqlite3_busy_timeout(db.get(), 5000)) != SQLITE_OK) return inventory_detail::storage(Stage::open, code);
-  if((code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return inventory_detail::storage(Stage::begin, sqlite3_extended_errcode(db.get()));
-  auto result = read_inventory(db.get(), all);
-  if(std::holds_alternative<InventoryFault>(result)) return result;
-  if((code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return inventory_detail::storage(Stage::finish, sqlite3_extended_errcode(db.get()));
-  return result;
+    using Stage = InventoryStage;
+    if (path.empty() || path.find('\0') != path.npos)
+        return InventoryFault{Stage::open, settings::Code::invalid};
+    sqlite3* raw = nullptr;
+    auto code =
+        sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
+    sqlite::Database db(raw);
+    if (code != SQLITE_OK)
+        return inventory_detail::storage(Stage::open, code);
+    if ((code = sqlite3_busy_timeout(db.get(), 5000)) != SQLITE_OK)
+        return inventory_detail::storage(Stage::open, code);
+    if ((code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
+        return inventory_detail::storage(Stage::begin, sqlite3_extended_errcode(db.get()));
+    auto result = read_inventory(db.get(), all);
+    if (std::holds_alternative<InventoryFault>(result))
+        return result;
+    if ((code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
+        return inventory_detail::storage(Stage::finish, sqlite3_extended_errcode(db.get()));
+    return result;
 }
 }
