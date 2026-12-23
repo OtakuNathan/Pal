@@ -153,6 +153,9 @@ class WizardService(WizardServicePort):
         owns_roster = can_select_tools(runtime_root)
         if owns_roster:
             config = first_install(endpoints)
+            telegram = runtime_root / "channel/providers/telegram/sidecar"
+            if telegram.is_file() and os.access(telegram, os.X_OK):
+                config["channels"]["telegram"]["launcher"] = "native"
             with TemporaryDirectory(dir=runtime_root) as stage:
                 staged = Path(stage) / "config"
                 staged.mkdir(mode=0o700)

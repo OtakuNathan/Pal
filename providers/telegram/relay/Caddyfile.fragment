@@ -1,0 +1,10 @@
+    @telegram_relay {
+      host EXAMPLE_HOST
+      path /telegram-relay/v1/*
+    }
+    handle @telegram_relay {
+      request_body {
+        max_size 1MB
+      }
+      reverse_proxy telegram-relay:8080
+    }

@@ -46,6 +46,19 @@ attached, the host may grant Skill the `pal.declared-skills.v1` service
 from `remote`. Verify `pal.remote.setup` is visible only for that active
 grant and generation. A missing manual alone cannot diagnose worker health.
 
+The native Telegram provider defaults to long polling. Its optional
+private transport selection lives at sidecars/channel.telegram/update-source.json.
+A missing file selects polling. A configured webhook_relay needs an
+independent HTTPS relay, matching bot identity and a consumer credential.
+Never show these secrets or the Bot Token. Check getWebhookInfo, the active
+consumer and the pending and held counts before switching. Telegram forbids
+getUpdates while a webhook is active. Fence the endpoint when idle, preserve
+pending updates, and never start two consumers. Before restoring polling,
+remove the webhook without dropping updates, then drain the Relay inbox
+and reconcile held records. A reload does not change Telegram registration.
+The receipt journal belongs to the provider. Never erase it to clear an error.
+See providers/telegram/relay/README.md for rollout and recovery.
+
 A full cutover requires a stopped offline copy. The candidate interpreter
 runs `python -I -m pal.plugins.migration --runtime-root OLD --candidate-root NEW`
 with absolute, distinct paths. Review `role_model_access` and test the new

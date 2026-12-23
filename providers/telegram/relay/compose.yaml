@@ -1,0 +1,21 @@
+services:
+  relay:
+    image: pal-telegram-relay:local
+    build: .
+    restart: unless-stopped
+    user: '65532:65532'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 64m
+    pids_limit: 16
+    volumes:
+      - ./tenants.json:/etc/relay.json:ro
+      - ./data:/data
+    networks:
+      ingress:
+        aliases: [telegram-relay]
+networks:
+  ingress:
+    external: true
+    name: ${CADDY_NETWORK:?set CADDY_NETWORK}

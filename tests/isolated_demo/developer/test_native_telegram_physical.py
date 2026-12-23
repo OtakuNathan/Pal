@@ -395,7 +395,9 @@ def test_actual_installed_telegram_native_reset_confirmation_card(tmp_path, prov
         assert connection.execute("SELECT * FROM channel_endpoints").fetchall() == original
 
 
-def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
+def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path, monkeypatch, caplog):
+    from telegram.error import NetworkError, TimedOut
+
     root = tmp_path / "runtime"
     db = _seed(root, "http://127.0.0.1:1")
     _endpoint_row(db)
@@ -420,9 +422,18 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
             return SimpleNamespace(callback_query=None, effective_message=SimpleNamespace(
                 text=text, message_id=identity, message_thread_id=7,
                 chat=SimpleNamespace(id=100), from_user=SimpleNamespace(id=200), **parts))
+        monkeypatch.setattr(module, "_READ_BACKOFF", (0, 0))
+        lookup = endpoint.application.bot.get_file
+        remote = lookup.return_value
+        lookup.side_effect = [NetworkError("private-url"), remote]
+        remote.download_as_bytearray.side_effect = [TimedOut("private-token"), bytearray(b"abc")]
         await endpoint._on_update(update("/caption", 1, photo=[SimpleNamespace(file_id="private-file", file_size=3)]), None)
         value = queue.take_input()
         assert value is not None
+        assert lookup.await_count == remote.download_as_bytearray.await_count == 2
+        assert queue.take_input() is None
+        assert "stage=get_file" in caplog.text and "stage=download" in caplog.text
+        assert "private-url" not in caplog.text and "private-token" not in caplog.text
         actor, request, token, body = value
         assert body == (("text", "/caption"), ("image", "data:image/jpeg;base64,YWJj", "image/jpeg"))
         assert actor == "100:7:200" and request == "100:1"
@@ -545,6 +556,56 @@ def test_native_telegram_semantic_ingress_and_fixed_notice(tmp_path):
         asyncio.run(run())
     finally:
         assert queue.close()
+
+
+def test_telegram_attachment_read_boundaries(tmp_path, monkeypatch):
+    from telegram.error import BadRequest, RetryAfter, TimedOut
+    from pal.shared.agent_io import EndpointConfig
+
+    module = load_runtime_channel_provider_module("telegram", "native_physical")
+    endpoint = module.NativeTelegramEndpoint(
+        endpoint=EndpointConfig("telegram-fixture", "telegram", "chat_user:100:200"),
+        runtime_root=tmp_path, data_root=tmp_path / "private",
+    )
+    monkeypatch.setattr(module, "_READ_BACKOFF", (0, 0))
+    endpoint.peer_call = object()
+    ingest = AsyncMock()
+    monkeypatch.setattr(module, "ingest", ingest)
+    item = SimpleNamespace(file_id="private", file_size=3)
+
+    async def run():
+        lookup = AsyncMock()
+        endpoint.application = SimpleNamespace(bot=SimpleNamespace(get_file=lookup))
+        for error, count in [(BadRequest("invalid"), 1), (RetryAfter(30), 1), (TimedOut(), 3)]:
+            lookup.reset_mock()
+            lookup.side_effect = error
+            with pytest.raises(ChannelDeliveryError) as failure:
+                await endpoint._native_image(item, "image/jpeg")
+            assert failure.value.reason == "native_file_lookup"
+            assert lookup.await_count == count
+        lookup.reset_mock()
+        lookup.side_effect = None
+        download = AsyncMock(side_effect=TimedOut())
+        lookup.return_value = SimpleNamespace(file_size=3, download_as_bytearray=download)
+        with pytest.raises(ChannelDeliveryError) as failure:
+            await endpoint._native_file(item, "report.md")
+        assert failure.value.reason == "native_file_download"
+        assert download.await_count == 3 and lookup.await_count == 1
+        download.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await endpoint._native_file(item, "report.md")
+        assert download.await_count == 4
+        download.side_effect = [bytearray(b"ab")]
+        with pytest.raises(ChannelDeliveryError) as failure:
+            await endpoint._native_image(item, "image/jpeg")
+        assert failure.value.reason == "native_file_download"
+        assert download.await_count == 5
+        ingest.assert_not_awaited()
+        download.side_effect = [TimedOut(), bytearray(b"abc")]
+        await endpoint._native_file(item, "report.md")
+        ingest.assert_awaited_once_with(endpoint.peer_call, "report.md", "", b"abc")
+
+    asyncio.run(run())
 
 
 def test_native_telegram_does_not_retry_unknown_physical_submission(tmp_path, monkeypatch):

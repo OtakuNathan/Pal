@@ -65,6 +65,16 @@ def inventory(prefix: Path, wheel: Path, *, dependencies: Path | None = None) ->
             "sha256": digest(path),
             "link": str(path.readlink()) if path.is_symlink() else None,
         }
+    telegram = prefix / "channel/providers/telegram"
+    if telegram.exists():
+        if telegram.is_symlink() or {p.name for p in telegram.iterdir()} != {"sidecar", "provider.toml", "LICENSE", "sidecar.json"}:
+            raise ValueError("invalid Telegram stage")
+        for path in sorted(telegram.iterdir()):
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("invalid Telegram component")
+            files[path.relative_to(prefix).as_posix()] = {"sha256": digest(path), "link": None}
+        if not (telegram / "sidecar").stat().st_mode & 0o100:
+            raise ValueError("Telegram sidecar is not executable")
     for image in ("_pal_bunshin_guards", "_pal_artifact_metadata", "_pal_execution_approval", "_pal_execution_logical", "_pal_execution_process", "_pal_checklist", "_pal_plugin_manager", "_pal_sidecar", "libpal_native_python_channel_image", "sqlite_vec_l3", "dreaming", "_pal_dreaming", "vec0", "pal_model_common_strategies",
                   "pal_model_default_assembly", "pal_model_chatgpt_assembly",
                   "pal_model_deepseek_assembly", "pal_model_gemini_assembly",
@@ -105,7 +115,7 @@ if not callable(metadata.ArtifactReadRepository) or not callable(metadata.Artifa
 spec = importlib.util.spec_from_file_location("_pal_execution_approval", sys.argv[3])
 approval = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(approval)
-if approval.EXECUTION_APPROVAL_VERSION != 3 or not callable(approval.ExecutionApproval):
+if approval.EXECUTION_APPROVAL_VERSION != 4 or not callable(approval.ExecutionApproval):
     raise SystemExit("incompatible execution approval contract")
 import time
 permit = approval.ExecutionApproval("bundle")
@@ -245,6 +255,13 @@ def stage(build: Path, bundle: Path, wheel: Path, *, wheels: Path | None = None)
     prefix = bundle / "native"
     prefix.mkdir()
     subprocess.run(["cmake", "--install", build, "--component", "NativeBootstrap", "--prefix", prefix], check=True)
+    tg = build / "telegram-provider-release"
+    pins = [f"-D{key}={config[key]}" for key in
+            ("PAL_NATIVE_JACQUARD_INCLUDE_DIR", "PAL_NATIVE_PORTAL_INCLUDE_DIR", "PAL_NATIVE_FF_INCLUDE_DIR", "PAL_NATIVE_LEASE_INCLUDE_DIR")]
+    subprocess.run(["cmake", "-S", source.parent / "providers/telegram/native", "-B", tg,
+                    "-DCMAKE_BUILD_TYPE=Release", "-DTG_LOOPBACK=OFF", *pins], check=True)
+    subprocess.run(["cmake", "--build", tg], check=True)
+    subprocess.run(["cmake", "--install", tg, "--prefix", prefix], check=True)
     if wheels is not None:
         stage_dependencies(wheels, bundle)
     manifest = inventory(prefix, wheel, dependencies=bundle / "dependencies")
@@ -288,6 +305,8 @@ def verify(bundle: Path, wheel: Path, destination: Path | None = None) -> None:
             verify_install_receipts(destination, expected["dependencies"])
         shutil.copytree(prefix / "lib/pal-native", destination / "lib/pal-native", symlinks=True)
         shutil.copy2(prefix / "bin/pal-native", destination / "bin/pal-native")
+        if (prefix / "channel").exists():
+            shutil.copytree(prefix / "channel", destination / "channel")
         if inventory(destination, wheel, dependencies=bundle / "dependencies") != expected:
             raise ValueError("installed native files differ from release")
         check_commands(destination)

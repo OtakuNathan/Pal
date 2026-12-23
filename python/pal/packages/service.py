@@ -10,7 +10,7 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from pal.packages.integration import RuntimeActivation
 from pal.packages.archive import PackageArtifact, digest, unpack, valid_id
@@ -220,7 +220,8 @@ class PackageService:
                 raise PackageError(f"{stage} failed: {result}")
             return result
 
-    def _publish(self, source: Path, target: Path, record: dict) -> None:
+    def _publish(self, source: Path, target: Path, record: dict, *,
+                 configure: Callable[[], None] | None = None) -> None:
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise PackageError("Package target must be a directory, not a symlink or file")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +255,8 @@ class PackageService:
                         moved = True
                     os.replace(staging, target)
                     replaced = True
+                    if configure is not None:
+                        configure()
                     record["activation"] = self.activation.after(record["kind"], record["id"], state) if self.activation else "pending_rescan"
                 except (Exception, asyncio.CancelledError) as exc:
                     if replaced:
@@ -319,6 +322,39 @@ class PackageService:
         except (Exception, asyncio.CancelledError) as exc:
             self._save(record, record["stage"], status="failed", error=str(exc))
             raise
+
+    def install_native_telegram(self, source: Path) -> None:
+        """Install the first-party payload from a verified platform bundle."""
+        target = self.runtime_root / "channel/providers/telegram"
+        manifest = tomllib.loads((source / "provider.toml").read_text())
+        if manifest.get("provider_id") != "telegram" or not os.access(source / "sidecar", os.X_OK):
+            raise PackageError("Invalid native Telegram provider")
+        if self.activation is not None:
+            raise PackageError("Native bundle installation requires offline activation")
+        roster = self.runtime_root / "config/native_tool_providers.json"
+        with install_lock(self.runtime_root):
+            current = json.loads(roster.read_text()) if roster.exists() else None
+            if current is not None:
+                policy = current.get("channels", {}).get("telegram")
+                if policy is None:
+                    return  # preserve an explicitly absent provider
+                if not isinstance(policy, dict) or policy.get("launcher", "python") not in ("python", "native"):
+                    raise PackageError("Unexpected Telegram launcher, existing provider preserved")
+
+            def select_launcher() -> None:
+                if (json.loads(roster.read_text()) if roster.exists() else None) != current:
+                    raise PackageError("Provider selection changed while staging Telegram")
+                if current is None or policy.get("launcher") == "native":
+                    return
+                backup = self.root / "previous/provider/telegram" / (uuid.uuid4().hex + ".roster.json")
+                atomic_json(backup, current)
+                policy["launcher"] = "native"
+                atomic_json(roster, current)
+
+            record = dict(kind="provider", id="telegram", version=manifest["version"],
+                          sha256=digest(source / "sidecar"), environment=None)
+            self._publish(source, target, record, configure=select_launcher)
+            self._save(record, "complete", status="ready")
 
     def _legacy_provider(self, path: Path) -> dict:
         from datetime import datetime, timezone

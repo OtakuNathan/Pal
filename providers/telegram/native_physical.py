@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import logging
 import re
-from typing import Any, cast
+from typing import Any, Awaitable, Callable, cast
 
 from pal.channel.artifact_ingress import FileReceipt, ingest
 from pal.channel.native_endpoint_adapter import NativeEndpointAdapter
@@ -36,7 +36,10 @@ _VERSION = "0.3.25"
 _MAX_TEXT = 1024 * 1024
 _MAX_BODY = 16 * 1024 * 1024
 _MAX_FILE_BYTES = 20 * 1024 * 1024
+_READ_BACKOFF = (0.5, 1.5)
 _FILE_ERRORS = {
+    "native_file_lookup": "Pal could not get the attachment details from Telegram. Please resend the attachment.",
+    "native_image_limit": "Pal could not verify the image size or it is too large. Please resend a smaller image.",
     "native_file_owner": "Pal cannot receive files while the Artifact plugin is unavailable. Check the plugin and resend the file.",
     "native_file_limit": "Pal cannot download this attachment. Send a file of at most 20 MiB.",
     "native_file_download": "Pal could not download the complete attachment. Please resend the file.",
@@ -47,6 +50,23 @@ _MAX_IMAGE_BYTES = 12 * 1024 * 1024 - 1024
 
 def _rejected(reason: str) -> ChannelDeliveryError:
     return ChannelDeliveryError("Native Telegram presentation refused.", permanent=True, reason=reason)
+
+
+async def _read_attachment(stage: str, read: Callable[[], Awaitable[Any]]) -> Any:
+    # Only Telegram reads are repeatable. Never wrap ingestion, queue offers or replies.
+    for attempt in range(1, len(_READ_BACKOFF) + 2):
+        try:
+            return await read()
+        except Exception as error:
+            from telegram.error import BadRequest, NetworkError
+
+            transient = isinstance(error, (NetworkError, TimeoutError, ConnectionError)) and not isinstance(error, BadRequest)
+            retry = transient and attempt <= len(_READ_BACKOFF)
+            _LOG.warning("Telegram attachment stage=%s attempt=%d error=%s retry=%s",
+                         stage, attempt, type(error).__name__, retry)
+            if not retry:
+                raise _rejected("native_file_lookup" if stage == "get_file" else "native_file_download") from error
+        await asyncio.sleep(_READ_BACKOFF[attempt - 1])
 
 
 class NativeTelegramEndpoint(TelegramChannelEndpoint):
@@ -98,13 +118,15 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         if (not file_id or len(media_type) > 128 or re.fullmatch(r"image/[A-Za-z0-9!#$&^_.+-]+", media_type) is None or not self.application
                 or (declared is not None and not 0 < declared <= _MAX_IMAGE_BYTES)):
             raise _rejected("native_image_unavailable")
-        image = await self.application.bot.get_file(file_id)
+        image = await _read_attachment("get_file", lambda: self.application.bot.get_file(file_id))
         actual = _safe_int(getattr(image, "file_size", None))
         if (declared is None and actual is None) or (actual is not None and not 0 < actual <= _MAX_IMAGE_BYTES):
             raise _rejected("native_image_limit")
-        raw = await image.download_as_bytearray()
+        raw = await _read_attachment("download", image.download_as_bytearray)
         if not 0 < len(raw) <= _MAX_IMAGE_BYTES:
             raise _rejected("native_image_limit")
+        if len(raw) != (actual if actual is not None else declared):
+            raise _rejected("native_file_download")
         # Only inline semantic bytes cross the Native boundary. Never
         # expose SDK file paths, bot tokens or provider attachment URLs.
         encoded = base64.b64encode(raw).decode("ascii")
@@ -121,14 +143,14 @@ class NativeTelegramEndpoint(TelegramChannelEndpoint):
         if not file_id or not self.application:
             raise _rejected("native_file_download")
         try:
-            remote = await self.application.bot.get_file(file_id)
+            remote = await _read_attachment("get_file", lambda: self.application.bot.get_file(file_id))
             actual = _safe_int(getattr(remote, "file_size", None))
             size = actual if actual is not None else declared
             if size is None or (declared is not None and declared != size):
                 raise _rejected("native_file_download")
             if not 0 <= size <= _MAX_FILE_BYTES:
                 raise _rejected("native_file_limit")
-            data = await remote.download_as_bytearray()
+            data = await _read_attachment("download", remote.download_as_bytearray)
             if len(data) != size:
                 raise _rejected("native_file_download")
         except ChannelDeliveryError:
