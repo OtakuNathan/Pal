@@ -1,0 +1,8 @@
+provider_id = "telegram"
+version = "0.5.0"
+enabled = true
+
+[native_physical]
+# Protocol selector required by Resident even for native executables.
+module = "pal.channel.native_installed_provider"
+endpoint_types = ["telegram"]

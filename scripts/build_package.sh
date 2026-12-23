@@ -520,6 +520,7 @@ if (( ! wheel_only )); then
   install -m 0644 "$wheel_path" "$install_bundle_dir/$(basename "$wheel_path")"
   install -m 0755 "$installer_source" "$install_bundle_dir/install-pal.sh"
   for provider_wheel in "$provider_dist_dir"/pal_channel_provider_*.whl; do
+    [[ "$(basename "$provider_wheel")" != pal_channel_provider_telegram-* ]] || continue
     install -m 0644 "$provider_wheel" "$install_bundle_dir/providers/$(basename "$provider_wheel")"
   done
   native_args=(--build "$PAL_NATIVE_RELEASE_BUILD")

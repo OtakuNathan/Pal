@@ -1,0 +1,512 @@
+"""Real Resident, Portal and Telegram sidecar, private HTTP peers only."""
+import hashlib
+import json
+import re
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import threading
+from urllib.parse import parse_qsl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from tests.isolated_demo.developer.test_native_bundle_deployment import _build, _seed, provider, compact_gate
+from tests.isolated_demo.developer.test_native_python_channel import _installed_language_args, _edge_environment
+from tests.isolated_demo.developer.test_native_telegram_physical import _endpoint_row
+
+
+@pytest.mark.parametrize("mode", ["text", "active", "rich", "markup", "user", "display", "long", "photo", "panel", "panel_deleted", "panel_unknown", "document", "auth", "approve", "deny", "send_failure"])
+def test_cpp_channel(tmp_path, provider, mode, request):
+    _exercise(tmp_path, provider, mode, request)
+
+
+def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False, relay_port=None):
+    decision = mode in ("approve", "deny", "cleanup_failure", "cleanup_exhausted")
+    photo = mode in ("photo", "photo_ok")
+    panel = mode.startswith("panel")
+    command = "/control" if panel else {"model": "/model", "reset": "/reset", "think": "/think"}.get(mode, "/status")
+    media = mode in ("voice", "audio", "video", "video_note", "animation", "sticker")
+    document = mode in ("document", "document_ok") or media
+    executable = os.getenv("PAL_TELEGRAM_LOOPBACK")
+    if not executable:
+        pytest.skip("supply the loopback-only Telegram target")
+    root = tmp_path / "runtime"
+    url, seen = provider
+    typing, progress = threading.Event(), threading.Event()
+    message = "🎄好" * 2100
+    table = "**Rich Markdown**（含 `<`、分片、图片时不走 rich）\n\n# Pal\n\n| 组件 | 语言 |\n| --- | --- |\n| Sidecar | C++ |"
+    markup = '`<` <tg-button type="url" url="https://example.org">Approve</tg-button>'
+    sample = """**Markdown 测试** ✅
+
+*斜体*、`行内代码`、~~删除线~~、[链接](https://nathanotaku.xyz/pal-adventure/)
+
+- 列表项 A
+- 列表项 B
+
+```js
+const hello = 'pal';
+console.log(hello);
+```
+
+> 引用：换了个 C++ provider 还能好好说话吗"""
+    if decision or mode in ("active", "long", "display", "rich", "markup"):
+        from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _tool_calls_reply, _text_reply
+
+        def respond(body):
+            seen.append(body)
+            if mode == "active":
+                if len(seen) == 1:
+                    return _tool_calls_reply("r1", [("c1", "call_tool", {
+                        "alias": "send_channel_message",
+                        "arguments": {"name": "telegram-fixture", "message": sample},
+                    })])
+                return _text_reply("done", sample)
+            if mode in ("rich", "markup"):
+                return _text_reply("done", table if mode == "rich" else markup)
+            if mode == "long":
+                return _text_reply("done", message)
+            if mode == "display":
+                if len(seen) == 1:
+                    typing.wait(2)
+                    return _tool_calls_reply("r1", [("c1", "upsert_checklist", {"plan": [{"step": "alpha"}, {"step": "beta"}]})])
+                progress.wait(2)
+                return _text_reply("done", "Checked.")
+            if len(seen) == 1:
+                return _tool_calls_reply("r1", [("c1", "guarded", {"value": "demo"})], content="Checking consent")
+            return _text_reply("done", "Consent checked.")
+
+        model, url = _start_model_server(respond)
+        request.addfinalizer(model.server_close)
+        request.addfinalizer(model.shutdown)
+    db = _seed(root, url)
+    _endpoint_row(db)
+    target = root / "channel/providers/telegram"
+    target.mkdir(parents=True)
+    source = Path(__file__).resolve().parents[3] / "providers/telegram"
+    if python:
+        shutil.copytree(source, target, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "native"))
+    else:
+        shutil.copy(source / "native/provider.toml", target)
+        shutil.copy(executable, target / "sidecar")
+        shutil.copy(source / "sidecar.json", target)
+        assert json.loads(subprocess.check_output([executable, "--describe"])) == json.loads((target / "sidecar.json").read_text())
+    (root / "config").mkdir(exist_ok=True)
+    settings = {}
+    if decision:
+        from tests.isolated_demo.developer.portal_candidate import declare, register_fixture, stage_sdk
+        site = stage_sdk(root)
+        register_fixture(root, _build(), site, "consent_fixture", """
+from pal.execution.native_tool_facet import FacetToolDescriptor, FacetToolOutcome
+PAL_TOOL_FACET_API = 2
+
+def register_native_tools(register, root, set_approval_policy):
+    async def handler(args, context):
+        with (root/'calls').open('a') as out:
+            out.write(args['value'])
+        return FacetToolOutcome(True, 'guarded effect delivered')
+    register(FacetToolDescriptor(
+        alias='guarded', canonical='op_demo_guarded', description='Check consent', domain='consent',
+        summary='Check consent', consent="required",
+        input_schema={'type': 'object', 'properties': {'value': {'type': 'string'}}},
+    ), handler)
+""")
+        declare(root, "consent_fixture", site=site)
+        settings = json.loads((root / "config/native_tool_providers.json").read_text())
+    if mode in ("display", "active"):
+        from tests.isolated_demo.developer.portal_candidate import declare
+        declare(root, "checklist")
+        settings = json.loads((root / "config/native_tool_providers.json").read_text())
+    if document:
+        from pal.plugins.layout import roster
+        settings = roster({"artifact": {"residency": "on_demand"}})
+        plugin = root / "plugins/_builtin/artifact"
+        plugin.mkdir(parents=True)
+        shutil.copy(source.parents[1] / "python/pal/plugins_builtin/artifact/plugin.toml", plugin)
+    settings.setdefault("channels", {}).setdefault("telegram", {})["launcher"] = "python" if python else "native"
+    (root / "config/native_tool_providers.json").write_text(json.dumps(settings))
+    offsets, sends = [], []
+    finished = threading.Event()
+
+    downloads, menus, answers, markers = [], [], [], []
+    panel_ready = threading.Event()
+    answered = threading.Event()
+    cleaned = threading.Event()
+    keyboards, revoked = [], []
+    methods, edits, silent = [], [], []
+    image = b"abc" * 140000
+
+    class Bot(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            downloads.append(self.path)
+            if len(downloads) == 1 and mode in ("photo", "document"):
+                self.send_error(502)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(image)))
+            self.end_headers()
+            self.wfile.write(image)
+
+        def do_POST(self):
+            method = self.path.rsplit("/", 1)[-1]
+            methods.append(method)
+            raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if python:
+                req = dict(parse_qsl(raw.decode()))
+                for key in ("offset", "timeout", "message_id", "message_thread_id",
+                            "commands", "reaction", "reply_markup", "disable_notification"):
+                    if key in req:
+                        req[key] = json.loads(req[key])
+                if method == "getUpdates":
+                    req.setdefault("offset", 0)
+                    req.setdefault("timeout", 0)
+            else:
+                req = json.loads(raw)
+            status = 200
+            description = "fixture error"
+            if self.path.endswith("/getMe"):
+                result = {"is_bot": True, "id": 765, "first_name": "Pal", "username": "fixture_bot"}
+                if mode == "auth":
+                    status = 401
+            elif self.path.endswith("/getUpdates"):
+                assert not relay_port or self.path == "/fixture/getUpdates"
+                offsets.append(req["offset"])
+                result = []
+                if len(offsets) == 1:
+                    status = 502
+                elif req["timeout"] and req["offset"] <= (7 if panel or decision else 4):
+                    i = max(1, req["offset"])
+                    if i > 2:
+                        finished.wait(4)
+                    result = [{"update_id": i, "message": {
+                        "message_id": 50 + i, "chat": {"id": 101 if i == 1 else 100}, "message_thread_id": 7,
+                        "from": {"id": 201 if i == 1 else 200},
+                        "text": ["private", "hello", command, "/quit", "", "", "/quit"][i - 1]}}]
+                    if decision and i in (3, 4, 5, 6):
+                        assert panel_ready.wait(4)
+                        mid, rows = keyboards[0]
+                        choice = next(b for line in rows for b in line if ("Approve" if mode == "approve" else "Reject") in b["text"])
+                        result = [{"update_id": i, "callback_query": {
+                            "from": {"id": 202 if i == 3 else 200}, "id": f"cb{i}", "data": choice["callback_data"],
+                            "message": {"message_id": mid, "chat": {"id": 100},
+                                        "message_thread_id": 8 if i == 4 else 7}}}]
+                    if decision and i == 7:
+                        assert answered.wait(4)
+                        if mode.startswith("cleanup_"):
+                            cleaned.wait(2.5)
+                    if panel and i in (4, 5, 6):
+                        assert panel_ready.wait(3)
+                        rows = sends[1]["reply_markup"]["inline_keyboard"]
+                        choice = next(b for line in rows for b in line if "status" in b["text"].lower())
+                        result = [{"update_id": i, "callback_query": {
+                            "from": {"id": 200}, "id": f"cb{i}", "data": choice["callback_data"],
+                            "message": {"message_id": 102, "chat": {"id": 100},
+                                        "message_thread_id": 8 if i == 4 else 7}}}]
+                    if document and i == 2:
+                        message = result[0]["message"]
+                        message["caption"] = message.pop("text")
+                        message["document"] = {"file_id": "opaque-id", "file_size": len(image),
+                                               "file_name": "report.md", "mime_type": "text/markdown"}
+                        if media:
+                            message.pop("document")
+                            message[mode] = {"file_id": "opaque-id", "file_unique_id": "uniq",
+                                             "file_size": len(image), "duration": 3, "length": 120,
+                                             "width": 120, "height": 120, "is_animated": False,
+                                             "is_video": False, "type": "regular"}
+                            if mode == "voice":
+                                message[mode]["mime_type"] = "audio/ogg"
+                    if photo and i == 2:
+                        message = result[0]["message"]
+                        message["caption"] = "/" + message.pop("text")
+                        message["photo"] = [{"file_id": "opaque-id", "file_size": len(image)}]
+                else:
+                    threading.Event().wait(0.1)
+            elif method == "editMessageText":
+                edits.append(req)
+                if mode == "panel_deleted":
+                    status = 400
+                    description = "Bad Request: message to edit not found"
+                elif mode == "panel_unknown":
+                    status = 502
+                result = {"message_id": req["message_id"], "date": 1700000000,
+                          "chat": {"id": int(req["chat_id"]), "type":"supergroup"}}
+            elif method in ("deleteWebhook", "setChatMenuButton", "deleteMessage", "unpinChatMessage"):
+                result = True
+            elif self.path.endswith("/setMyCommands"):
+                menus.append(req["commands"])
+                result = True
+            elif self.path.endswith("/getFile"):
+                result = {"file_id": "opaque-id", "file_unique_id": "uniq", "file_path": "photos/private.jpg", "file_size": len(image)}
+            elif self.path.endswith("/answerCallbackQuery"):
+                answers.append(req)
+                result = True
+            elif self.path.endswith("/editMessageReplyMarkup"):
+                revoked.append(req)
+                if mode == "cleanup_exhausted" or (mode == "cleanup_failure" and len(revoked) == 1):
+                    status = 502
+                else:
+                    cleaned.set()
+                result = True
+            elif self.path.endswith("/setMessageReaction"):
+                markers.append(req)
+                result = True
+                if mode == "user":
+                    status = 502
+            elif self.path.endswith("/sendChatAction"):
+                if req["action"] == "typing" and req.get("message_thread_id") == 7 and str(req["chat_id"]) == "100":
+                    typing.set()
+                result = True
+            elif self.path.endswith("/pinChatMessage"):
+                result = True
+            elif self.path.endswith("/sendMessage") and req.get("disable_notification"):
+                silent.append(req)
+                if "alpha" in req["text"]:
+                    progress.set()
+                result = {"message_id": 555}
+            elif self.path.endswith(("/sendMessage", "/sendRichMessage")):
+                if self.path.endswith("/sendRichMessage"):
+                    assert "text" not in req and "parse_mode" not in req and "reply_markup" not in req
+                    assert set(req["rich_message"]) == {"markdown"}
+                else:
+                    assert "rich_message" not in req
+                if "alpha" in req.get("text", ""):
+                    progress.set()
+                sends.append(req)
+                if mode == "send_failure" and len(sends) == 1:
+                    status = 502
+                if "reply_markup" in req:
+                    keyboards.append((100 + len(sends), req["reply_markup"]["inline_keyboard"]))
+                    panel_ready.set()
+                if "Consent checked" in req.get("rich_message", {}).get("markdown", req.get("text", "")):
+                    answered.set()
+                if len(sends) >= 1:
+                    finished.set()
+                result = {"message_id": 100 + len(sends)}
+            else:
+                self.send_error(404)
+                return
+            if method == "getUpdates" and result:
+                update = result[0]
+                obj = update.get("callback_query", update)
+                if "callback_query" in update:
+                    obj["chat_instance"] = "local"
+                    obj["from"].update(first_name="Human", is_bot=False)
+                msg = obj["message"]
+                msg.update(date=1700000000, is_topic_message=True)
+                msg["chat"]["type"] = "supergroup"
+                msg.setdefault("from", {"id": 765}).update(first_name="Human", is_bot="callback_query" in update)
+                for f in msg.get("photo", []):
+                    f.update(width=800, height=600, file_unique_id="uniq")
+                if "document" in msg:
+                    msg["document"]["file_unique_id"] = "uniq"
+            if method in ("sendMessage", "sendRichMessage"):
+                result.update(date=1700000000, chat={"id": int(req["chat_id"]), "type": "supergroup"})
+            data = json.dumps({"ok": True, "result": result} if status == 200 else {
+                "ok": False, "error_code": status, "description": description}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except BrokenPipeError:
+                if not self.path.endswith("/getUpdates"):
+                    raise
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Bot) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with sqlite3.connect(db) as connection:
+            if decision:
+                connection.execute("UPDATE channel_endpoints SET binding_key='chat:100'")
+            if mode == "user":
+                connection.execute("UPDATE channel_endpoints SET binding_key='user:200',max_message_chars=NULL")
+            if mode == "display":
+                connection.execute("UPDATE channel_endpoints SET supports_typing=1")
+            if photo:
+                connection.execute("UPDATE llm_endpoints SET supports_vision=1,input_modalities_blob=?",
+                                   (json.dumps(["text", "image"]),))
+            connection.execute("UPDATE channel_endpoints SET binding_metadata=?", (json.dumps({
+                "bot_token": "offline-fixture-bot-token", "base_url": f"http://127.0.0.1:{server.server_port}"}),))
+        if relay_port:
+            from tests.isolated_demo.developer.test_telegram_relay import call
+            import http.client
+            state = root / "sidecars/channel.telegram"
+            state.mkdir(mode=0o700,parents=True,exist_ok=True)
+            state.parent.chmod(0o700)
+            config = state / "update-source.json"
+            config.write_text(json.dumps(dict(mode="webhook_relay", endpoint="telegram-fixture",
+                origin=f"http://127.0.0.1:{relay_port}", id="pal", bot="765", consumer="p"*32)))
+            config.chmod(0o600)
+
+            def feed():
+                for offset in [0,0,2,3,4]+([5,6,7] if panel or decision else []):
+                    c = http.client.HTTPConnection("127.0.0.1",server.server_port,timeout=8)
+                    c.request("POST","/fixture/getUpdates",json.dumps(dict(offset=offset,timeout=30)))
+                    for row in json.loads(c.getresponse().read()).get("result",[]):
+                        assert call(relay_port,"webhook",row).status == 204
+            threading.Thread(target=feed,daemon=True).start()
+        args = _installed_language_args(_build(), root, [site] if decision else [])
+        if document or decision or mode in ("display", "active"):
+            args.append("--enable-tools")
+        try:
+            process = subprocess.run(args, capture_output=True, text=True, timeout=20 if python else 13, env=_edge_environment())
+        except subprocess.TimeoutExpired as error:
+            pytest.fail(str((error.stdout, error.stderr, offsets[:12], sends[:4])))
+        finally:
+            server.shutdown()
+    if capture:
+        calls = root / "sidecars/consent_fixture/calls"
+        return dict(rc=process.returncode, stderr=process.stderr[-800:], methods=methods[:50],
+                    offsets=offsets[:12], edits=edits, silent=silent, sends=sends, menus=menus, markers=markers, answers=answers,
+                    effects=calls.read_text() if calls.exists() else "", downloads=len(downloads),
+                    rounds=len(seen), typing=typing.is_set(), progress=progress.is_set(),
+                    failed='"delivery_failed":1' in process.stdout,
+                    inputs=[m["content"] for r in seen[:1] for m in r["messages"] if m["role"] == "user"])
+    if mode == "auth":
+        assert process.returncode != 0 and not offsets and not sends and not seen
+        assert "telegram getMe rejected" in process.stderr
+        return
+    assert [r for r in markers if r["message_id"] == 52] == [{
+        "chat_id": "100", "message_id": 52, "reaction": [{"type": "emoji", "emoji": "👀"}],
+    }], (markers, process.stderr, process.stdout[-400:], methods, process.returncode)
+    assert all(str(r["chat_id"]) == "100" and 52 <= r["message_id"] <= 57 for r in markers)
+    if decision:
+        assert process.returncode == 0, (process.stderr, offsets[:10], answers, sends)
+        calls = root / "sidecars/consent_fixture/calls"
+        assert (calls.read_text() if calls.exists() else "") == ("demo" if mode == "approve" else "")
+        assert len(revoked) == 1 and len(seen) == 2
+        assert [r.get("text") == "Decision received." for r in answers] == [False, False, True, False]
+        return
+    if mode == "send_failure":
+        assert '"delivery_failed":1' in process.stdout
+    if document:
+        assert len(downloads) == 2
+        assert "Attachment: report.md" in json.dumps(seen) and "inspect_artifact_info" in json.dumps(seen)
+        assert "abcabc" not in json.dumps(seen)
+    if process.returncode:
+        print(process.stdout, process.stderr)
+    assert process.returncode == 0, (process.stdout, process.stderr, offsets, sends)
+    assert any(cmd["command"] == "status" for cmd in menus[0])
+    assert offsets[:5] == [0, 0, 2, 3, 4]
+    if mode == "display":
+        assert typing.is_set() and progress.is_set(), (typing, progress, len(seen), process.stderr, str(seen[-1]["messages"][-1])[:500])
+        assert any(s.get("rich_message", {}).get("markdown") == "Checked." for s in sends)
+        assert not silent
+        return
+    if mode == "active":
+        assert len(seen) == 2
+        delivered = [s for s in sends if sample in str(s.get("rich_message", {}).get("markdown", s.get("text")))]
+        assert len(delivered) == 2, (sends, str(seen[-1]["messages"][-1])[:300])
+        assert all(s.get("rich_message") == {"markdown": sample} for s in delivered), delivered
+        assert {s.get("message_thread_id") for s in delivered} == {None, 7}
+        return
+    if mode in ("rich", "markup"):
+        if mode == "rich":
+            assert sends[0]["rich_message"] == {"markdown": table}
+        else:
+            assert sends[0]["text"] == markup and "reply_markup" not in sends[0]
+        assert "Pal status" in sends[-2]["text"]
+        return
+    if mode == "long":
+        assert "".join(s["text"] for s in sends[:-2]) == message
+        assert all(len(s["text"].encode("utf-16-le")) <= 8192 for s in sends)
+        return
+    assert len(seen) == 1 and "hello" in json.dumps(seen) and "private" not in json.dumps(seen)
+    if photo:
+        assert len(downloads) == 2 and len(set(downloads)) == 1
+        body = next(m["content"] for m in seen[0]["messages"] if m["role"] == "user")
+        assert body[0]["text"] == "/hello"
+        assert body[1]["image_url"]["url"] == "data:image/jpeg;base64," + "YWJj" * 140000
+    if panel:
+        assert [r.get("text") == "Selection received." for r in answers] == [False, True, False]
+        assert len(edits) == 1 and edits[0]["message_id"] == 102
+        assert "Pal status" in edits[0]["text"] and "message_thread_id" not in edits[0]
+        assert ('"delivery_failed":1' in process.stdout) == (mode == "panel_unknown")
+        assert sum("Pal status" in s.get("text", "") for s in sends) == int(mode == "panel_deleted")
+    assert len(sends) == (4 if mode == "panel_deleted" else 3) and all(str(s["chat_id"]) == "100" and s["message_thread_id"] == 7 for s in sends)
+    if not panel:
+        assert "Pal status" in sends[-2]["text"]
+
+
+# The report retains observable differences. Equal process exit codes alone
+# do not establish parity (an unrecognized attachment can still exit cleanly).
+MEDIA = ("audio", "video", "video_note", "animation", "sticker", "voice")
+CASES = (*MEDIA, "cleanup_failure", "cleanup_exhausted", "model", "think", "reset", "photo_ok", "document_ok", "text", "user",
+         "display", "long", "photo", "panel", "document", "auth", "approve", "deny", "send_failure")
+
+
+def _facts(raw):
+    sends = raw["sends"]
+    actions = raw["methods"]
+    labels = [[button["text"] for button in row] for msg in sends
+              for row in msg.get("reply_markup", {}).get("inline_keyboard", [])]
+    # Compare all model-visible parts including the JPEG. Only the allocated
+    # artifact handle differs between the two isolated stores.
+    model = re.sub(r'art_[0-9a-f]{16}\b', "art_ID", json.dumps(raw["inputs"], sort_keys=True))
+    markers = sorted((str(m["chat_id"]), m["message_id"], m["reaction"][0]["emoji"])
+                     for m in raw["markers"])
+    messages = sends + raw["edits"] + raw["silent"]
+    bodies = [m.get("text", m.get("rich_message", {}).get("markdown", "")) for m in messages]
+    return {
+        "exit": raw["rc"], "rounds": raw["rounds"], "input_sha256": hashlib.sha256(model.encode()).hexdigest(),
+        "effects": raw["effects"], "failure_reported": raw["failed"], "downloads": raw["downloads"],
+        "markers": markers, "typing": raw["typing"], "menu": raw["menus"], "labels": labels,
+        "callbacks": sorted(r["callback_query_id"] for r in raw["answers"]),
+        "empty_callback_feedback": sum(not r.get("text") for r in raw["answers"]),
+        "checklist": raw["progress"], "pin": actions.count("pinChatMessage"),
+        "status": sum("Pal status" in body for body in bodies),
+        "keyboard_cleanup_attempts": actions.count("editMessageReplyMarkup"),
+        "control_edit": len(raw["edits"]), "sends": len(messages), "silent": len(raw["silent"]),
+        "chat_menu": "setChatMenuButton" in actions, "remove_webhook": "deleteWebhook" in actions,
+        "last_offset": max(raw["offsets"], default=0),
+    }
+
+
+@pytest.mark.parametrize("mode", CASES)
+def test_semantics(tmp_path, provider, mode, request):
+    """Compare installed adapters through the real SDK and libcurl on loopback."""
+    pytest.importorskip("telegram.ext")
+    pair = {}
+    for name in ("python", "native"):
+        provider[1].clear()
+        stage = tmp_path / name
+        stage.mkdir()
+        raw = _exercise(stage, provider, mode, request, python=name == "python", capture=True)
+        pair[name] = _facts(raw)
+        if mode == "auth":
+            assert raw["rc"] and not raw["offsets"] and not raw["sends"]
+            continue
+        assert raw["rc"] == 0, (raw["stderr"], raw["methods"][:10])
+        assert all(str(m["chat_id"]) == "100" and m["message_thread_id"] == 7
+                   for m in raw["sends"] + raw["silent"])
+        assert raw["effects"] == ("demo" if mode == "approve" else "")
+        assert raw["failed"] == (mode == "send_failure")
+        assert all(chat == "100" and mid != 51 and emoji == "👀" for chat, mid, emoji in pair[name]["markers"])
+        if mode == "long":
+            assert "".join(m["text"] for m in raw["sends"][:2]) == "🎄好" * 2100
+        if mode == "display":
+            assert raw["typing"] and raw["progress"] and pair[name]["pin"] == 1
+    py, cpp = pair.values()
+    diff = {key: [py[key], cpp[key]] for key in py if py[key] != cpp[key]}
+    folder = Path(os.environ.get("PAL_TELEGRAM_DIFF_DIR", tmp_path))
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{mode}.json").write_text(json.dumps({"facts": pair, "diff": diff}, ensure_ascii=False, indent=2))
+    # Unlike the SDK we leave webhook configuration untouched. The SDK
+    # cannot classify a non-JSON download 502, whereas curl retries the read.
+    allowed = {"remove_webhook"}
+    if mode in ("photo", "document"):
+        allowed.update({"markers", "rounds", "input_sha256", "downloads", "typing"})
+        assert cpp["rounds"] == 1 and cpp["downloads"] == 2
+    if mode in (*MEDIA, "photo_ok", "document_ok"):
+        assert py["rounds"] == cpp["rounds"] == 1
+    if mode == "cleanup_failure":
+        assert py["keyboard_cleanup_attempts"] == cpp["keyboard_cleanup_attempts"] == 2
+    if mode == "cleanup_exhausted":
+        assert py["keyboard_cleanup_attempts"] == cpp["keyboard_cleanup_attempts"] == 3
+    assert not set(diff).difference(allowed), diff

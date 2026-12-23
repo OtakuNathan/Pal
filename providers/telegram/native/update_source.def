@@ -1,0 +1,15 @@
+BEGIN_CALLABLE_GROUP(open_updates)
+ DECL_CALLABLE(bool, ::tg::OpenUpdates)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(subscribe_updates)
+ DECL_CALLABLE(bool, ::tg::Subscribe)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(ack_update)
+ DECL_CALLABLE(bool, ::tg::Ack)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(fence_updates)
+ DECL_CALLABLE(bool, ::tg::Fence)
+END_CALLABLE_GROUP
+BEGIN_CALLABLE_GROUP(close_updates)
+ DECL_CALLABLE(bool, ::tg::Close)
+END_CALLABLE_GROUP

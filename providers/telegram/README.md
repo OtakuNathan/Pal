@@ -1,5 +1,10 @@
 # Telegram channel provider
 
+The platform bundle uses Long Polling by default. [Webhook + SSE](relay/README.md) is an optional self-hosted installation.
+
+The [C++ sidecar](native/README.md) has its own build and manifest. The
+following notes describe the Python provider and its release history.
+
 This provider is loaded exclusively from
 `<runtime_root>/channel/providers/telegram/`.
 
@@ -104,6 +109,13 @@ the same scope used by the resident's artifact tools. The user message
 contains the sanitized name, byte count, artifact ID and optional caption.
 It carries no file body, provider URL or Telegram file ID. A caption that
 starts with a slash stays part of the attachment message.
+
+Telegram file lookup and byte download each retry transient network errors
+twice, after 0.5 and 1.5 seconds. A download retry reuses the file lookup.
+Bad requests, rate limits, cancellation and incomplete bodies stop that read.
+The provider logs the stage, attempt, exception type and retry decision
+without file IDs or URLs. Retries never include Artifact ingestion, queue
+submission or receipt delivery.
 
 Use `inspect_artifact_info` for managed paths and `read_file` for text.
 The receipt reaction follows local queue acceptance. A rejected queue

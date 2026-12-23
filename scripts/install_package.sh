@@ -85,6 +85,7 @@ bin_dir="${PAL_BIN_DIR:-$HOME/.local/bin}"
 wheel_path=""
 overlay_path=""
 providers_dir=""
+bundled_providers=1
 install_providers=1
 service_name="${PAL_SERVICE_NAME:-pal.service}"
 restart_service=1
@@ -118,6 +119,7 @@ while [[ "$#" -gt 0 ]]; do
       ;;
     --providers-dir)
       [[ "$#" -ge 2 ]] || fail "--providers-dir requires a path"
+      bundled_providers=0
       providers_dir="$2"
       shift 2
       ;;
@@ -288,6 +290,15 @@ if [[ "${#provider_wheels[@]}" -gt 0 ]]; then
     "${provider_wheels[@]}" \
     --runtime-root "$runtime_root" \
     --force
+fi
+
+if [[ "$install_providers" == 1 && "$bundled_providers" == 1 && "$native_bundle" == 1 ]]; then
+  "$venv_python" -I - "$venv_dir/channel/providers/telegram" "$runtime_root" <<'PYTG'
+from pathlib import Path
+import sys
+from pal.packages.service import PackageService
+PackageService(Path(sys.argv[2])).install_native_telegram(Path(sys.argv[1]))
+PYTG
 fi
 
 echo "Preparing and verifying built-in plugin dependencies..."
