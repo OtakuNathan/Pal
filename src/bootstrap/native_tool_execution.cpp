@@ -257,6 +257,93 @@ std::string make_signature(ir::ToolDefinition const& def) {
   return doc.dump();
 }
 
+// Only local schema facts belong in a suggestion. Never copy defaults,
+// enumerated values, examples or a provider's pre-rendered signature.
+std::string hint_type(ir::Json const& schema, unsigned depth = 0) {
+  if(!schema.is_object() || depth >= 8) return "value";
+  std::vector<std::string> kinds;
+  auto add = [&](std::string kind) {
+    if(std::ranges::find(kinds, kind) == kinds.end()) kinds.push_back(std::move(kind));
+  };
+  auto primitive = [&](ir::Json const& kind) {
+    for(auto label : {"integer", "number", "string", "boolean", "object", "array", "null"})
+      if(kind == label) return add(label);
+    add("value");
+  };
+  if(auto type = schema.find("type"); type != schema.end()) {
+    if(type->is_array()) {
+      for(auto const& item : *type) primitive(item);
+    } else primitive(*type);
+  } else {
+    for(auto key : {"anyOf", "oneOf"}) {
+      auto choices = schema.find(key);
+      if(choices == schema.end() || !choices->is_array()) continue;
+      for(auto const& choice : *choices) add(hint_type(choice, depth + 1));
+      break;
+    }
+  }
+  std::string result;
+  for(auto const& kind : kinds) {
+    if(!result.empty()) result += " | ";
+    result += kind;
+  }
+  return result.empty() ? "value" : result;
+}
+
+std::string hint_signature(execution::AliasEntry const& target, ir::Json const& schema) {
+  const bool direct = target.mode == execution::Mode::direct;
+  std::string out = direct ? target.alias + "(" : "call_tool(name=" + ir::Json(target.alias).dump() + ", args={";
+  if(schema.contains("type") && schema["type"] != "object") out += hint_type(schema);
+  else if(auto fields = schema.find("properties"); fields != schema.end() && fields->is_object()) {
+    auto required = schema.find("required");
+    std::vector<std::pair<bool, std::string>> keys;
+    for(auto const& [name, _] : fields->items()) {
+      bool optional = required == schema.end() || !required->is_array() || std::find(required->begin(), required->end(), name) == required->end();
+      keys.emplace_back(optional, name);
+    }
+    std::ranges::sort(keys);
+    size_t n = 0;
+    for(auto const& [optional, name] : keys) {
+      if(n) out += ", ";
+      if(n++ == 12) {
+        out += "...";
+        break;
+      }
+      out += name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos ? name : ir::Json(name).dump();
+      out += optional ? "?: " : ": ";
+      out += hint_type((*fields)[name]);
+    }
+  }
+  return out + (direct ? ")" : "})");
+}
+
+// Resolve only after role filtering and native/sidecar composition. Absence
+// of an optional target is normal and never creates a dangling suggestion.
+bool compile_success_hints(ToolFacetManifest const& manifest, std::unordered_map<std::string, std::string>& compiled) {
+  std::unordered_map<std::string, std::string> signatures;
+  for(auto const& [source, links] : manifest.success_hints) {
+    ir::Json hints = ir::Json::array();
+    for(auto const& link : links) {
+      auto cached = signatures.find(link.name);
+      if(cached == signatures.end()) {
+        auto const& routes = manifest.dispatch.aliases;
+        auto peer = std::ranges::find(routes, link.name, &execution::AliasEntry::alias);
+        if(peer == routes.end()) continue;
+        auto const& rows = manifest.catalog.rows;
+        auto entry = std::ranges::find(rows, link.name, &execution::CatalogRow::alias);
+        if(entry == rows.end()) return false;
+        auto parsed = ir::parse_json(entry->contract);
+        auto* contract = std::get_if<ir::Json>(&parsed);
+        if(!contract || !contract->contains("input_schema") || !(*contract)["input_schema"].is_object()) return false;
+        cached = signatures.emplace(link.name, hint_signature(*peer, (*contract)["input_schema"])).first;
+      }
+      hints.push_back({{"name", link.name}, {"signature", cached->second}, {"use_when", link.use_when}});
+    }
+    if(!hints.empty()) compiled.emplace(source, hints.dump());
+  }
+  return true;
+}
+
 std::string_view retry_label(execution::Retry value) {
   using Retry = execution::Retry;
   switch(value) {
@@ -1377,7 +1464,7 @@ struct NativeToolExecutionHost::Impl {
          out.finalization_required = reply.finalization_required;
          out.stagnation_structured_json = std::move(reply.stagnation_structured_json);
          out.stagnation_text = std::move(reply.stagnation_text);
-         if(reply.ok) out.success_hint = self->success_hint ? std::move(self->success_hint) : std::move(reply.success_hint);
+         if(reply.ok && reply.offer_success_hints) out.success_hint = self->success_hint ? std::move(self->success_hint) : std::move(reply.success_hint);
          out.echo_tag = std::move(self->echo_tag);
          out.echo_alias = std::move(self->invoke_req.alias);
          out.contexts = std::move(reply.contexts);
@@ -1921,7 +2008,6 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   if(!merged.generation || merged.dispatch.generation != merged.generation || merged.catalog.generation != merged.generation ||
      (merged.search_rank && merged.search_rank->generation != merged.generation))
     return ToolHostError{ToolHostCode::invalid_manifest, "inconsistent tool facet generation"};
-  impl->success_hints_ = std::move(merged.success_hints);
   impl->echo_tags_ = std::move(merged.echo_tags);
   impl->context_purposes_ = std::move(merged.context_purposes);
   for(auto& route : merged.transform_routes) {
@@ -2003,7 +2089,10 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
       space = facts.name_space;
       family = facts.family;
       search_doc = facts.contract;
-      if(search_doc.contains("execution")) search_doc["execution"].erase("lifecycle_access");
+      if(auto meta = search_doc.find("execution"); meta != search_doc.end()) {
+        if(!meta->is_object() || meta->contains("lifecycle_access") || meta->contains("is_parallel_safe"))
+          return ToolHostError{ToolHostCode::invalid_manifest, "native scheduling belongs to ToolSchedule: " + spec.definition.name};
+      }
       search_doc["alias"] = spec.definition.name;
       search_doc["purpose"] = spec.summary;
       search_doc["domain"] = spec.domain;
@@ -2024,6 +2113,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   }
 
   impl->native_specs_ = std::move(options.native_tools);
+  if(!compile_success_hints(merged, impl->success_hints_)) return ToolHostError{ToolHostCode::invalid_manifest, "missing next-tool input contract"};
   impl->discovery_builtins_ = options.expose_discovery_builtins || merged.expose_discovery_builtins || any_indirect;
   impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
   auto const registered_direct = merged.provider_tools.size();

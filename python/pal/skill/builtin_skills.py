@@ -793,10 +793,17 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 
 Declare PAL_TOOL_FACET_API = 2 at module scope before registration.
 Return FacetToolOutcome directly or use async def and await on the facet loop.
-Use next_tool_hints for a stable discovery relationship. Each pair gives
+Keep frozen descriptions focused on choosing the tool and preconditions.
+Explain parameters in the schema. Explain outcomes in the receipt.
+Group stable next_tool_hints once when most successes share the same
+follow-ups. Never list every possible branch. A completed shell command
+without a session offers no session controls. A later live session can
+offer a read action even after an earlier success. Each static pair gives
 the target alias and when it helps. For a decorated provider, use
 `ToolGuidance.next_tool_hints` with `NextToolHint(name=..., use_when=...)`.
-Execution derives the direct or call_tool signature from the mounted target.
+Declare only the alias and condition, even for another plugin. Execution
+derives the direct or call_tool signature from the mounted target on each
+generation change. Unavailable or role-hidden targets are omitted.
 Leave argument values to the model. Never append a metadata marker to content
 or maintain a plugin-local seen set. Use a result-specific ToolAffordance
 only when the actual result justifies a concrete action, such as reading a

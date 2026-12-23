@@ -15,14 +15,13 @@ import uuid
 from pal.execution import native_tool_facet as facet
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.execution.discovery_terms import search_domain_catalog
-from pal.execution.tool_registry import compile_tool_hint_signature
 from pal.plugins.native_controls import Callbacks
 from pal.shared.facet_publication import FacetService
 from pal.plugins.sidecar import Plugin, Result, Delivery, Handler, _encode, rpc
 from pal.plugins_builtin.native_service_guard import private_attachment
 
 
-def tool_record(desc: facet.FacetToolDescriptor, record: dict, peers: dict) -> dict[str, Any]:
+def tool_record(desc: facet.FacetToolDescriptor, record: dict) -> dict[str, Any]:
     execution = record["execution"]
     row = {
         "is_parallel_safe": desc.is_parallel_safe, "lifecycle_access": desc.lifecycle_access,
@@ -33,7 +32,7 @@ def tool_record(desc: facet.FacetToolDescriptor, record: dict, peers: dict) -> d
         "requires_approval": desc.requires_approval, "consent": desc.consent,
         "effect": execution["effect_kind"], "retry_policy": execution["retry_policy"],
         "use_when": record["use_when"], "do_not_use_when": record["do_not_use_when"],
-        "examples": list(record.get("examples") or ()), "next_tool_hints": [],
+        "examples": list(record.get("examples") or ()), "next_tool_hints": facet.success_hint_declarations(desc),
         "search_contract": {key: record[key] for key in ("use_when", "do_not_use_when", "input_contract", "execution", "tags") if key in record},
     }
     if record.get("search_domain_aliases"):
@@ -46,10 +45,6 @@ def tool_record(desc: facet.FacetToolDescriptor, record: dict, peers: dict) -> d
         row["output_schema"] = desc.output_schema
     if desc.mode == "direct" and desc.provider_schema is not None:
         row["provider_schema"] = desc.provider_schema
-    for alias, when in desc.next_tool_hints:
-        if peer := peers.get(alias):
-            hint = compile_tool_hint_signature(alias, when, peer.descriptor.input_schema, direct=peer.descriptor.mode == "direct")
-            row["next_tool_hints"].append({"name": alias, "signature": hint.signature, "use_when": hint.use_when})
     return row
 
 
@@ -141,7 +136,7 @@ class ToolProcess(Plugin):
         for alias, item in sorted(self.bindings.tools.items()):
             if alias not in records:
                 raise ValueError("tool has no search rank record: " + alias)
-            row = tool_record(item.descriptor, records[alias], self.bindings.tools)
+            row = tool_record(item.descriptor, records[alias])
 
             if alias in self.transforms:
                 row["isolated_transform"] = self.transforms[alias]
@@ -350,7 +345,7 @@ class ToolProcess(Plugin):
         for alias, item in sorted(dynamic.items()):
             if alias in self.bindings.tools or item.descriptor.mode != "indirect":
                 raise ValueError("Projection can add only new indirect tools")
-            row = tool_record(item.descriptor, records[alias], dynamic)
+            row = tool_record(item.descriptor, records[alias])
             image.tool(**row)(item.handler)
         value = json.loads(image.describe())
         value["search_rank"] = build_rank_manifest(1, records)

@@ -126,16 +126,21 @@ def test_installed_plugin_attaches_with_frozen_surface_and_no_python(residency):
         server.server_close()
 
 
-@pytest.mark.parametrize("scenario", ["file", "long", "shell", "stale"])
+@pytest.mark.parametrize("scenario", ["file", "long", "shell", "stale", "guard"])
 def test_installed_builtin_services(tmp_path, scenario):
     seen = []
     path = tmp_path / "source"
     path.write_text("before\nsecond\n")
     target = {"file_path": str(path)}
-    change = ("edit_file", {**target, "edits": [{"old_string": "before", "new_string": "after"}]})
+    change = ("edit_file", {**target, "edits": [{"old_string": "before", "new_string": "after", "line_hint": 999}]})
     if scenario == "file":
-        actions = [change, ("read_file", target), change, ("read_file", target),
+        actions = [change, ("write_file", {**target, "content": "bad"}), ("read_file", target), change, ("read_file", target),
                    ("write_file", {**target, "content": "replaced\n"}), ("read_file", target)]
+    elif scenario == "guard":
+        path.write_text("before\nsecond\nbefore\n")
+        snapshot = tmp_path / "pal/data/result-snapshots/saved.txt"
+        actions = [change, ("edit_file", {"file_path": str(snapshot), "edits": change[1]["edits"]}),
+                   ("edit_file", {**target, "edits": change[1]["edits"] + [{"old_string": "second", "new_string": "middle"}]})]
     elif scenario == "long":
         path.write_text("a\n" * 800 + "before\n" + "b\n" * 800)
         actions = [("read_file", target), change, ("read_file", {**target, "offset": 801, "limit": 1}), change]
@@ -152,6 +157,9 @@ def test_installed_builtin_services(tmp_path, scenario):
     def model(request):
         index = len(seen)
         seen.append(request)
+        if scenario == "guard" and index == 0:
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            snapshot.write_text("before\n")
         if scenario == "stale" and index == 1:
             path.write_text("before\nexternal edit\n")
         if index >= len(actions):
@@ -171,14 +179,20 @@ def test_installed_builtin_services(tmp_path, scenario):
         items = [item if isinstance(item, str) else "".join(part["text"] for part in item) for item in replies]
         assert len(items) == len(actions), items
         if scenario == "file":
-            assert "not been read" in items[0] and "before" in items[1] and "+after" in items[2], items
-            assert "+replaced" in items[4] and path.read_text() == "replaced\n", items
+            assert "+after" in items[0] and "after" in items[2] and "EDIT_FAILED" in items[3], items
+            assert "NOT_READ" in items[1] or "PARTIAL_READ" in items[1], items
+            assert "+replaced" in items[5] and path.read_text() == "replaced\n", items
+        if scenario == "guard":
+            assert "multiple matches" in items[0] and "around line 999" in items[0], items
+            assert "immutable_result_snapshot" in items[1] and snapshot.read_text() == "before\n", items
+            assert "multiple matches" in items[2] and "+middle" in items[2], items
+            assert path.read_text() == "before\nmiddle\nbefore\n"
         if scenario == "long":
             assert "snapshot_id" in items[0] and "before" not in items[0]
-            assert "PARTIAL_READ" in items[1] and "before" in items[2] and "+after" in items[3], items[1:]
+            assert "+after" in items[1] and "after" in items[2] and "EDIT_FAILED" in items[3], items[1:]
         if scenario == "stale":
-            assert "changed since" in items[1] and "external edit" in items[2], items
-            assert path.read_text() == "before\nexternal edit\n"
+            assert "+after" in items[1] and "external edit" in items[2], items
+            assert path.read_text() == "after\nexternal edit\n"
         if scenario == "shell":
             assert "first" in items[0] and "warning" in items[0] and "exit_code: 7" in items[1], items
             assert "timed out" in items[2] and all("never" not in item for item in items[3:6]), items
@@ -449,6 +463,64 @@ def test_parallel_refill_order_and_exclusive_generation(tmp_path):
         assert '"status":"ok"' in text[7] and "scan_errors" in text[10], text
         assert "fixture" in text[11] and "fixture" in text[12]
         assert "channel_not_found" in text[13], text
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_parallel_commit_refusal_drains_each_pending_delivery_once(tmp_path):
+    audit = tmp_path / "delivery.log"
+    script = tmp_path / "refusal.py"
+    source = FIXTURE.read_text().replace("is_parallel_safe=False", "is_parallel_safe=True")
+    start = source.index("    if args", source.index("async def echo("))
+    script.write_text(source[:start] + f'''
+    name = args["value"]
+    def record(action):
+        with open({str(audit)!r}, "a") as log:
+            print(action, name, file=log)
+    async def commit():
+        record("commit")
+        if name == "first":
+            raise RuntimeError("reject commit")
+    async def abort():
+        record("abort")
+        if name == "second":
+            raise RuntimeError("reject cleanup")
+    async def ack():
+        record("ack")
+    record("invoke")
+    return Result(name, "none", Delivery(commit, abort, ack))
+
+service.run()
+''')
+    names = ("first", "second", "third")
+    seen = []
+
+    def model(request):
+        seen.append(request)
+        if len(seen) > 1:
+            return _text_reply("unexpected", "Unexpected retry.")
+        return _tool_calls_reply("refusal", [
+            (name, "call_tool", {"name": "echo", "args": {"value": name}}) for name in names
+        ])
+
+    server, url = _start_model_server(model)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+
+            def declare(root, _db):
+                install(root, {"residency": "resident"}, source=script)
+
+            # Cleanup itself failed. A clean close here would hide an unresolved transport effect.
+            with installed_services(root, url, channel_fixture=declare,
+                                    expected_unresolved_effects=[{"kind": 7, "extent": "uncertain"}]) as proc:
+                frames = _send_socket_turn(root / "pal.sock", "Check delivery refusal.")
+                assert proc.poll() is None
+        lines = audit.read_text().splitlines()
+        assert sorted(lines[:3]) == sorted("invoke " + name for name in names), lines
+        assert lines[3:] == ["commit first", "abort first", "abort second", "abort third"], lines
+        assert len(seen) == 1, frames
     finally:
         server.shutdown()
         server.server_close()

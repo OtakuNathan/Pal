@@ -356,13 +356,21 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
     }
     if(auto hints = item.find("next_tool_hints"); hints != item.end()) {
       if(!hints->is_array() || hints->empty()) return std::string("invalid next-tool hints");
+      std::vector<ToolFacetManifest::FollowUp> links;
       for(auto const& hint : *hints) {
-        if(!hint.is_object() || hint.size() != 3) return std::string("invalid next-tool hint shape");
-        for(auto key : {"name", "signature", "use_when"})
-          if(!hint.contains(key) || !hint[key].is_string() || hint[key].get_ref<std::string const&>().empty())
+        // Older packages included a signature. Accept its wire shape but never trust it.
+        if(!hint.is_object() || hint.size() != 2 + hint.contains("signature") || (hint.contains("signature") && !hint["signature"].is_string()))
+          return std::string("invalid next-tool hint shape");
+        for(auto key : {"name", "use_when"})
+          if(!hint.contains(key) || !hint[key].is_string() || hint[key].get_ref<std::string const&>().find_first_not_of(" \t\r\n") == std::string::npos)
             return std::string("invalid next-tool hint field");
+        auto name = hint["name"].get<std::string>();
+        if(name == alias || name.size() > 64 || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != name.npos ||
+           std::ranges::find(links, name, &ToolFacetManifest::FollowUp::name) != links.end())
+          return std::string("invalid next-tool relation");
+        links.push_back({std::move(name), hint["use_when"].get<std::string>()});
       }
-      if(!manifest.success_hints.emplace(alias, hints->dump()).second) return std::string("duplicate next-tool hints");
+      if(!manifest.success_hints.emplace(alias, std::move(links)).second) return std::string("duplicate next-tool hints");
     }
     auto desc = item["description"].get<std::string>();
     auto domain = item["domain"].get<std::string>();

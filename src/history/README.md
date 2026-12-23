@@ -223,8 +223,9 @@ count per tool, and replace/restore/compact/reset retire the exact removed
 record contributions. Draft assistant fragments cannot create tool results.
 The index is reconstructed from durable L1 during cold restore, so no second
 checkpoint authority or separate notebook can diverge.
-The resident pins the frozen generation's guidance JSON and actual
-invocation alias. Execution clips the business output first and marks
+Execution resolves follow-up aliases against the current role's dispatch table
+and input schemas when building each generation. It pins the compiled guidance
+and actual invocation alias for eligible receipts. Execution clips the business output first and marks
 whether it appended a metadata object. L1 extends that object with
 `next_tool_hints` or creates it, without scanning untrusted stdout. The
 history owner checks the actual paired call, the result's success flag

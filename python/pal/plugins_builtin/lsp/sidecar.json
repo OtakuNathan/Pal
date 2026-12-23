@@ -629,13 +629,7 @@
       ],
       "summary": "Configure a workspace's LSP project environment and optionally prewarm its language servers.",
       "examples": [],
-      "next_tool_hints": [
-        {
-          "name": "inspect_lsp_status",
-          "signature": "call_tool(name=\"inspect_lsp_status\", args={file?: string, name?: string, workspace_root?: string})",
-          "use_when": "Preparation was partial or failed and workspace-wide readiness must be inspected."
-        }
-      ],
+      "next_tool_hints": [],
       "requires_approval": false,
       "consent": "none",
       "context_purpose": "tool_output",
@@ -645,7 +639,7 @@
       "lifecycle_access": "shared",
       "alias": "prepare_lsp_workspace",
       "canonical": "op_lsp_prepare_workspace",
-      "description": "Purpose: Configure a workspace's LSP project environment and optionally prewarm its language servers.\nUse when: Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.\nDo not use when: Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `inspect_lsp_status` (indirect) — Preparation was partial or failed and workspace-wide readiness must be inspected.",
+      "description": "Purpose: Configure a workspace's LSP project environment and optionally prewarm its language servers.\nUse when: Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.\nDo not use when: Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; ",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

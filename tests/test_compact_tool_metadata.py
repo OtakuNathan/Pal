@@ -89,9 +89,20 @@ def test_snapshot_hint_has_only_dynamic_facts_and_maintains_legacy_compatibility
     assert short == "Output snapshot: /example/output/abc123.txt\nCoverage: complete result text."
     old, new = snapshot_hint_variants(ref)
     assert new == short and old.startswith(short)
-    for phrase in ["Search saved output snapshots with rg", "Read the saved file rather than rerunning its producer",
-                   "wait_ms controls response waiting", "stdin is UTF-8 text followed by EOF"]:
-        assert phrase in SHELL_EXEC_GUIDANCE.use_when
+
+
+def test_shell_guidance_keeps_prerequisites_and_defers_outcome_advice():
+    from pal.execution.io_tool_models import ExecutionShellExecShellExecCapabilityMixinShellInput
+
+    use = SHELL_EXEC_GUIDANCE.use_when
+    assert "approval from the originating authenticated user" in use
+    assert "Inspect saved output locally" in use
+    assert "still running" not in use and "rg/grep exit 1" not in use
+    schema = ExecutionShellExecShellExecCapabilityMixinShellInput.model_json_schema()["properties"]
+    assert "EOF" in schema["stdin"]["description"]
+    assert "Does not stop the command" in schema["wait_ms"]["description"]
+    assert "Hard execution deadline" in schema["timeout_ms"]["description"]
+    assert "interactive" in schema["tty"]["description"]
 
 
 def test_transcript_adapter_preserves_local_effect():

@@ -218,8 +218,6 @@ class WebFetchIntrospectionProvider:
             next_tool_hints=(
                 NextToolHint(name="capture_browser_snapshot", use_when="Current controls and element refs are needed before interaction."),
                 NextToolHint(name="find_browser_text", use_when="Locate particular page text or controls."),
-                NextToolHint(name="inspect_browser_status", use_when="Browser startup, session or extension diagnosis is needed."),
-                NextToolHint(name="manage_browser_extension", use_when="Mount, reload or unmount a local Manifest V3 extension."),
             ),
         ),
         InputModel=BrowserReadInput,
@@ -278,7 +276,7 @@ class WebFetchIntrospectionProvider:
     def _write_action(self, call: IntrospectionCall, action: str) -> IntrospectionResult:
         return self._action(call, action, f"Browser {action} completed")
 
-    @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="click", guidance=ToolGuidance(search_objects=('target', 'targets', 'locator', 'locators'), search_terms=('element', 'elements', 'button', 'buttons', 'link', 'links',), purpose="Click a current snapshot ref or unique locator.", use_when="The requested UI action is authorized and its target was inspected.", do_not_use_when="The target is guessed or the prior result is uncertain.", next_tool_hints=(NextToolHint(name="manage_browser_tabs", use_when="Inspect or select a popup or new tab after clicking."),)), InputModel=BrowserClickInput, OutputModel=BrowserActionOutput, aliases=("click_browser_target",), metadata={"canonical_path": "op_browser_click", "omit_family_in_canonical": True}, execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False))
+    @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="click", guidance=ToolGuidance(search_objects=('target', 'targets', 'locator', 'locators'), search_terms=('element', 'elements', 'button', 'buttons', 'link', 'links',), purpose="Click a current snapshot ref or unique locator.", use_when="The requested UI action is authorized and its target was inspected.", do_not_use_when="The target is guessed or the prior result is uncertain."), InputModel=BrowserClickInput, OutputModel=BrowserActionOutput, aliases=("click_browser_target",), metadata={"canonical_path": "op_browser_click", "omit_family_in_canonical": True}, execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False))
     def click(self, call: IntrospectionCall) -> IntrospectionResult:
         return self._write_action(call, "click")
 
@@ -345,7 +343,7 @@ class WebFetchIntrospectionProvider:
     def fetch(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
         return self._action(call, "fetch", "Browser fetch")
 
-    @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="screenshot", guidance=ToolGuidance(search_objects=('screenshot', 'screenshots'), search_terms=('image', 'picture', 'png',), purpose="Capture a PNG screenshot of the current page or target and register its artifact for automatic core delivery. Vision-capable models receive pixels within image budgets; other models receive the artifact reference.", use_when="Pixel-level visual evidence is required.", do_not_use_when="Text or geometry evidence is sufficient.", next_tool_hints=(NextToolHint(name="import_artifact", use_when="Automatic artifact registration was unavailable and the artifact owner has recovered; pass artifact.local_cached_path as path. Do not reimport an already registered screenshot."),)), InputModel=BrowserScreenshotInput, OutputModel=BrowserActionOutput, aliases=("capture_browser_screenshot",), metadata={"canonical_path": "op_browser_screenshot", "omit_family_in_canonical": True, "async_required": True}, execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False))
+    @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="screenshot", guidance=ToolGuidance(search_objects=('screenshot', 'screenshots'), search_terms=('image', 'picture', 'png',), purpose="Capture a PNG screenshot of the current page or target and register its artifact for automatic core delivery. Vision-capable models receive pixels within image budgets; other models receive the artifact reference.", use_when="Pixel-level visual evidence is required.", do_not_use_when="Text or geometry evidence is sufficient."), InputModel=BrowserScreenshotInput, OutputModel=BrowserActionOutput, aliases=("capture_browser_screenshot",), metadata={"canonical_path": "op_browser_screenshot", "omit_family_in_canonical": True, "async_required": True}, execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False))
     async def screenshot(self, call: IntrospectionCall) -> IntrospectionResult:
         try:
             key, persistent = self._scope(call)

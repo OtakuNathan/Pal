@@ -145,8 +145,7 @@ inline NativeToolSpec declaration(Query query, Observe observe, std::string root
       "",
       std::move(rank),
       {{"tags", ir::Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when",
         list
             ? "When you need to find which module owns a capability, or how to detach/attach a specific plugin (e.g. bunshin, mcp). The authoritative source for module ownership and lifecycle state. Missing entries can indicate an undiscovered or invalid manifest; inspect the configured plugin directory and rescan_plugins results."

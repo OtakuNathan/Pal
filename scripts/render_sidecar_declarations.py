@@ -17,7 +17,7 @@ from pal.plugins.native_tools import register_native_tools
 from pal.plugins_builtin.memory.native_tools import register_native_tools as register_memory
 from pal.plugins_builtin.memory.native_mutations import register_native_tools as register_mutations
 from pal.plugins_builtin.checklist.native_tools import register_native_tools as register_checklist
-from pal.execution.tool_registry import compile_tool_hint_signature
+from pal.execution.native_tool_facet import success_hint_declarations
 from pal.execution.native_search_rank import build_rank_manifest
 from pal.execution.discovery_terms import DOMAIN_ALIASES
 
@@ -48,12 +48,8 @@ def build_table(declare, path):
                      "output_schema", "provider_schema"):
             if value := getattr(desc, flag):
                 item[flag] = value
-        for target, when in desc.next_tool_hints:
-            peer = descriptors.get(target)
-            if peer:
-                guide = compile_tool_hint_signature(target, when, peer.input_schema, direct=peer.mode == "direct")
-                item.setdefault("next_tool_hints", []).append(
-                    {"name": target, "signature": guide.signature, "use_when": guide.use_when})
+        if hints := success_hint_declarations(desc):
+            item["next_tool_hints"] = hints
         entries.append(item)
     return {
         "tools": entries,

@@ -16,8 +16,7 @@ inline Entry describe(Control control, ir::ToolDefinition def, std::string provi
   rank.objects = {"tool", "tools", "capability", "capabilities", "alias", "aliases"};
   std::string purpose, use, avoid;
   std::string family = control == Control::call ? "exec" : "discovery";
-  ir::Json effect = {
-      {"effect_kind", "none"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}};
+  ir::Json effect = {{"effect_kind", "none"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}};
   switch(control) {
   case Control::call:
     rank.alias_words = {"call", "tool"};

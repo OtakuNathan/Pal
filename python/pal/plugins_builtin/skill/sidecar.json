@@ -303,7 +303,6 @@
       "next_tool_hints": [
         {
           "name": "commit_skill_candidate",
-          "signature": "call_tool(name=\"commit_skill_candidate\", args={candidate?: object, candidate_id?: string, replace?: boolean})",
           "use_when": "The prepared candidate has been reviewed and should be committed."
         }
       ],

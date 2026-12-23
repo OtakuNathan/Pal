@@ -36,23 +36,39 @@ def main():
                    and node.targets[0].id.startswith(("DIRECT_", "INDIRECT_"))}
     for root in (PAL, ROOT / "plugins", ROOT / "providers"):
         for path in root.rglob("*.py"):
-            data = path.read_bytes()
-            if not any(word in data for word in (b"capability_action(", b"FacetToolDescriptor(", b"ToolExecutionSemantics", b"tool_semantics", b"@service.tool(")):
-                continue
-            for node in ast.walk(ast.parse(data, str(path))):
-                if not isinstance(node, ast.Call):
-                    continue
-                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-                fields = {k.arg: k.value for k in node.keywords}
-                if name == "capability_action":
-                    value = fields.get("execution")
-                    if value is None or isinstance(value, ast.Constant) or getattr(value, "id", "") in presets:
-                        raise ValueError(f"{path}:{node.lineno}: explicit execution contract required")
-                elif (name in presets or name in ("FacetToolDescriptor", "ToolExecutionSemantics", "execution_semantics")
-                      or (name == "tool" and "alias" in fields)):
-                    value = fields.get("is_parallel_safe")
-                    if value is None or (isinstance(value, ast.Constant) and type(value.value) is not bool):
-                        raise ValueError(f"{path}:{node.lineno}: {name} requires boolean is_parallel_safe")
+            check_source(path, presets)
+
+
+def check_source(path: Path, presets: set[str]) -> None:
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    aliases = {
+        item.asname: item.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").startswith("pal."))
+        for item in node.names if item.asname
+    }
+
+    def name_of(expr):
+        if isinstance(expr, ast.Name):
+            return aliases.get(expr.id, expr.id)
+        if isinstance(expr, ast.Attribute):
+            return expr.attr
+        return None
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = name_of(node.func)
+        fields = {k.arg: k.value for k in node.keywords}
+        if name in ("capability_action", "CapabilityActionBlueprint"):
+            value = fields.get("execution")
+            if value is None or isinstance(value, ast.Constant) or name_of(value) in presets:
+                raise ValueError(f"{path}:{node.lineno}: explicit execution contract required")
+        elif (name in presets or name in ("FacetToolDescriptor", "ToolExecutionSemantics", "execution_semantics")
+              or (name == "tool" and "alias" in fields)):
+            value = fields.get("is_parallel_safe")
+            if value is None or (isinstance(value, ast.Constant) and type(value.value) is not bool):
+                raise ValueError(f"{path}:{node.lineno}: {name} requires boolean is_parallel_safe")
 
 
 if __name__ == "__main__":

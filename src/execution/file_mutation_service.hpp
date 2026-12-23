@@ -93,13 +93,18 @@ inline logical::Status authorize(logical::Store const& store, Context& value) {
     return {logical::Code::ok, true};
   }
   if(value.created) {
-    q.authority.file.digest.clear();
-    auto previous = store.file_grant(q.authority);
-    fail(value, previous.value ? Failure::stale : Failure::not_read);
-    return {previous.code, false};
+    // Only write_file may create a missing file.
+    fail(value, Failure::io);
+    return {logical::Code::ok, false};
   }
   auto selected = store.file_grant(q.authority);
   if(selected.code != logical::Code::ok) return {selected.code};
+  // A matching grant carries forward prior visibility. Exact edits are
+  // conditional on the observed bytes and do not require a read grant.
+  if(!selected.value && q.text.mode == 1) {
+    require(value.flow.dispatch<Flow::Event::Authorize>());
+    return {logical::Code::ok, true};
+  }
   if(!selected.value) {
     // Reuse the boundary-owned query buffer; absence of an exact grant is
     // distinguished from a previously seen, now stale version on the owner.

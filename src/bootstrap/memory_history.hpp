@@ -168,16 +168,15 @@ inline NativeToolSpec declaration(std::function<std::optional<Binding>()> bind) 
   rank.domain_base = rank.purpose = {"explicitly", "read", "archived", "original", "memories", "successor", "references"};
   rank.intent_doc = {"read", "previous", "versions", "of", "a", "memory"};
   rank.intents = {{rank.intent_doc, {"read"}}};
-  tool.discovery = NativeDiscovery{
-      "memory",
-      "operation",
-      "",
-      std::move(rank),
-      {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
-       {"use_when", "Current recall lacks historical details or a memory reference has been replaced."},
-       {"do_not_use_when", "Do not treat historical results as current facts or install them into L2 HOT."}}};
+  tool.discovery =
+      NativeDiscovery{"memory",
+                      "operation",
+                      "",
+                      std::move(rank),
+                      {{"tags", Json::array()},
+                       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+                       {"use_when", "Current recall lacks historical details or a memory reference has been replaced."},
+                       {"do_not_use_when", "Do not treat historical results as current facts or install them into L2 HOT."}}};
   tool.handler = NativeToolPreparation{[bind = std::move(bind)](ToolCallRequest request) -> NativeToolWork {
     return [binding = bind(), request = std::move(request)]() mutable { return execute(std::move(request), std::move(binding)); };
   }};

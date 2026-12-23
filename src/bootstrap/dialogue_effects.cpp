@@ -1,5 +1,6 @@
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
+#include "tool_group_abort.hpp"
 #include "../model/budget_values.hpp"
 #include "../execution/tool_activity.hpp"
 #include "../execution/read_window.hpp"
@@ -1237,15 +1238,19 @@ class DialogueTextEffects::Impl {
         if(!slot.result) continue;
         auto out = std::move(*slot.result);
         slot.result.reset();
+        fault = group_abort_fault(std::move(fault), out);
         if(auto* result = std::get_if<ToolCallResult>(&out)) {
-          if(result->result.value.effect == ir::Effect::applied || result->result.value.effect == ir::Effect::unknown) fault.extent = Extent::uncertain;
           return result->settle(ToolFacetDeliveryAction::abort, [port = delivery_callback_, fault = std::move(fault)](bool ok) mutable {
-            if(!ok) fault.diagnostic += "; pending delivery abort failed";
+            if(!ok) {
+              fault.extent = Extent::uncertain;
+              fault.diagnostic += "; pending delivery abort failed";
+            }
             port->owner->abort_group(std::move(fault));
           });
         }
       }
       group_.reset();
+      if(active_) active_->invoking_tool = false;
     }
     fault_pending(std::move(fault));
   }

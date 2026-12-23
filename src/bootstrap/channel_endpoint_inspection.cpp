@@ -122,8 +122,7 @@ NativeToolSpec endpoint_declaration(ObserveEndpoint observe, std::string root) {
       "",
       std::move(rank),
       {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when",
         "Diagnosing a specific endpoint, including delivery, authentication or queued-message failures. Successful inspection does not imply a healthy connection."},
        {"do_not_use_when", "Finding endpoint names (use list_channel_endpoints). Channel-wide inventory state (use inspect_channel_state)."}}};

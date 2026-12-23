@@ -25,19 +25,15 @@ inline NativeToolSpec declaration(std::function<Enqueue(std::string, CommitDone)
   rank.alias_action = rank.primary = {"commit"};
   rank.objects = {"candidate", "candidates"};
   rank.domain_base = rank.purpose = {"commit", "a", "memory", "batch", "already", "authorized", "by", "the", "user", "s", "final", "review", "action"};
-  tool.discovery = NativeDiscovery{"memory",
-                                   "operation",
-                                   "",
-                                   std::move(rank),
-                                   {{"tags", Json::array()},
-                                    {"execution",
-                                     {{"effect_kind", "external_write"},
-                                      {"idempotency", "non_idempotent"},
-                                      {"lifecycle_access", "shared"},
-                                      {"paging", "supported"},
-                                      {"retry_policy", "reconcile_first"}}},
-                                    {"use_when", "Retrying a previously authorized memory candidate batch."},
-                                    {"do_not_use_when", "Candidates have not received the user's final batch approval. Use the review UI."}}};
+  tool.discovery = NativeDiscovery{
+      "memory",
+      "operation",
+      "",
+      std::move(rank),
+      {{"tags", Json::array()},
+       {"execution", {{"effect_kind", "external_write"}, {"idempotency", "non_idempotent"}, {"paging", "supported"}, {"retry_policy", "reconcile_first"}}},
+       {"use_when", "Retrying a previously authorized memory candidate batch."},
+       {"do_not_use_when", "Candidates have not received the user's final batch approval. Use the review UI."}}};
   tool.handler = NativeToolStart{[start = std::move(start)](ToolCallRequest request, NativeToolDone done) {
     enum class Origin { arguments, review };
     auto finish = [call = std::move(request.call_id), done = std::move(done)](CommitReply reply, Origin origin = Origin::review) {

@@ -62,12 +62,7 @@ inline NativeToolSpec declaration(std::string root, NativeToolExecutionHost::Rev
                       "",
                       std::move(rank),
                       {{"tags", Json::array()},
-                       {"execution",
-                        {{"effect_kind", "local_write"},
-                         {"idempotency", "idempotent"},
-                         {"lifecycle_access", "shared"},
-                         {"paging", "supported"},
-                         {"retry_policy", "automatic"}}},
+                       {"execution", {{"effect_kind", "local_write"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
                        {"use_when", "The user requests dreaming, a dry run, its status/report, or changes to automatic scheduling and configuration."},
                        {"do_not_use_when", "For immediate memory corrections, use update_memory."}}};
   tool.handler =

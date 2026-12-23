@@ -52,12 +52,7 @@ inline NativeToolSpec declaration(Send send) {
       "channel",
       std::move(rank),
       {{"tags", tool.tags},
-       {"execution",
-        {{"effect_kind", "external_write"},
-         {"idempotency", "non_idempotent"},
-         {"lifecycle_access", "shared"},
-         {"paging", "supported"},
-         {"retry_policy", "reconcile_first"}}},
+       {"execution", {{"effect_kind", "external_write"}, {"idempotency", "non_idempotent"}, {"paging", "supported"}, {"retry_policy", "reconcile_first"}}},
        {"use_when", "Use when you need to initiate a message on an attached, enabled endpoint; obtain the endpoint name from list_channel_endpoints."},
        {"do_not_use_when",
         "Do not use for the normal reply to the current turn, including a websocket peer turn: reply with the normal final response, or exactly [[peer_end]] when no peer reply is needed. Do not use for attachments, slash commands, channel management, or provider-specific target addressing."}}};

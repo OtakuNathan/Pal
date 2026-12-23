@@ -1319,11 +1319,10 @@ def describe_tool_facet(root: str) -> str:
         return _refusal("tool facet describe failed")
 
 
-def _success_hints(session: _ToolBindings, source: FacetToolDescriptor) -> list[dict[str, str]]:
+def success_hint_declarations(source: FacetToolDescriptor) -> list[dict[str, str]]:
     if not source.next_tool_hints:
         return []
     from pal.execution.tool_facade import NextToolHint
-    from pal.execution.tool_registry import compile_tool_hint_signature
     from pal.shared.diagnostics import diagnostic_text
 
     hints = []
@@ -1333,12 +1332,9 @@ def _success_hints(session: _ToolBindings, source: FacetToolDescriptor) -> list[
         if name == source.alias or name in seen:
             raise ValueError(f"invalid next-tool relation for {source.alias}")
         seen.add(name)
-        target = session.tools.get(name)
-        if target is None:
-            continue  # optional dependency detached or outside this role
-        desc = target.descriptor
-        compiled = compile_tool_hint_signature(name, hint.use_when, desc.input_schema, direct=desc.mode == "direct")
-        hints.append({"name": name, "signature": compiled.signature, "use_when": diagnostic_text(compiled.use_when)})
+        # Cross-plugin peers may not be mounted in this independent sidecar.
+        # Execution resolves these links against the final role generation.
+        hints.append({"name": name, "use_when": diagnostic_text(hint.use_when.strip())})
     return hints
 
 
@@ -1376,7 +1372,7 @@ def _describe(session: _ToolBindings, *, extension: bool = False, turn_destinati
             tools_list[-1]["context_purpose"] = desc.context_purpose
         if desc.echo_tag:
             tools_list[-1]["echo_tag"] = desc.echo_tag
-        if hints := _success_hints(session, desc):
+        if hints := success_hint_declarations(desc):
             tools_list[-1]["next_tool_hints"] = hints
         if desc.output_schema is not None:
             tools_list[-1]["output_schema"] = desc.output_schema

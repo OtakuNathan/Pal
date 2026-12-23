@@ -8,7 +8,7 @@ from pal.execution.tool_semantics import (
     INDIRECT_CONTROL,
     INDIRECT_LOCAL_READ,
 )
-from pal.execution.tool_facade import NextToolHint, ToolGuidance
+from pal.execution.tool_facade import ToolGuidance
 
 from pal.execution.generated_tool_models import (
     LspPluginLspManagerPluginProviderCallsInput,
@@ -139,9 +139,6 @@ class LspManagerPluginProvider:
             purpose="Configure a workspace's LSP project environment and optionally prewarm its language servers.",
             use_when='Project environment setup is needed, such as C/C++ compile commands or include paths; those settings changed; a query reported missing project context; or workspace prewarming is explicitly requested. name pins the server and workspace_root pins the root. Usable project compilation databases, compile_flags.txt and .clangd take precedence over generated fallback flags.',
             do_not_use_when="Routine navigation or diagnostics with usable project configuration: call the relevant LSP tool directly; it starts or reuses its server. Selecting a project alone does not require preparation. Not for non-LSP projects.",
-            next_tool_hints=(
-                NextToolHint(name="inspect_lsp_status", use_when="Preparation was partial or failed and workspace-wide readiness must be inspected."),
-            ),
         ),
         InputModel=LspPluginLspManagerPluginProviderPrepareWorkspaceInput,
         aliases=("prepare_lsp_workspace",),

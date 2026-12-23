@@ -20,7 +20,7 @@ from pal.execution.io_tool_models import (
     ExecutionFileCapabilitiesFileCapabilityMixinWriteInput,
     ExecutionFileCapabilitiesFileCapabilityMixinWriteOutput,
 )
-from pal.execution.tool_facade import NextToolHint, ToolGuidance
+from pal.execution.tool_facade import ToolGuidance
 
 from pal.execution.file_edit import FileEditTool
 from pal.execution.native_file_mutation import Mutation
@@ -58,46 +58,28 @@ FILE_READ_GUIDANCE = ToolGuidance(
     search_domain_description="Read, write and edit local files.",
     search_objects=('file', 'files'),
     search_terms=('local', 'text', 'source', 'code', 'config', 'configuration', 'show',),
-    purpose=(
-        "Read selected lines or multiple ranges from one UTF-8 file on target (default 0, local). "
-        "Remote IDs and names use the run_shell resolver and require a compatible worker. "
-        "When an unchanged marker is returned, reuse the earlier result."
-    ),
+    purpose="Read lines or multiple ranges of one UTF-8 file on the selected target.",
     use_when=(
-        "Reading local source, configuration, immutable output snapshots, or an artifact's supplied text_file.file_path. Use ranges for multiple "
-        "blocks of the same file (for example scattered definitions found by rg) instead of "
-        "several single-range calls; each block renders with its own header and truncation note. "
-        "Search locates relevant code; before using edit_file, use read_file to deliver the affected ranges. "
-        "Reuse valid delivered reads. Shell output and reads of output snapshots do not authorize edits to the original file."
+        "Inspect missing context, configuration, an immutable snapshot or an artifact's text_file.file_path. "
+        "Use ranges for scattered hits. Reuse earlier content on an unchanged marker. "
+        "Exact source text from rg, LSP or shell is sufficient for edit_file."
     ),
     do_not_use_when=(
-        "Binary files, images, or raw PDFs/audio. Use their extracted text_file path when supplied. Reading several different "
-        "files at once (read_file reads one file per call; batch ranges apply within one file). "
-        "offset and limit here count lines, not characters. "
-        "Do not re-read an unchanged covered block after read_file returns an unchanged marker; "
-        "use the earlier result unless the file changed or another range is needed."
-    ),
-    next_tool_hints=(
-        NextToolHint(
-            name="edit_file",
-            use_when="The affected source-file lines were delivered by read_file and a focused exact replacement is required; an output snapshot is not the source file.",
-        ),
-        NextToolHint(
-            name="write_file",
-            use_when="A new text file is needed, or a fully-read existing file must be replaced completely.",
-        ),
+        "Binary data or raw documents. Use extracted text when available. "
+        "Never edit the snapshot in place."
     ),
 )
 
 FILE_EDIT_GUIDANCE = ToolGuidance(
     search_objects=('file', 'files'),
     search_terms=('local', 'text', 'source', 'code', 'replace', 'patch', 'modify', 'update',),
-    purpose="Apply valid exact replacements to one target UTF-8 file and report any failed items.",
+    purpose="Edit an existing UTF-8 file with exact replacements. Verify old_string and surrounding context. No prior read_file call required.",
     use_when=(
-        "Making a focused change to an existing text file whose affected lines were delivered by read_file and remain in the current logical "
-        "context. Supply edits=[{old_string, new_string, replace_all?}]. All items match the original read snapshot; "
+        "Prefer edit_file for focused changes. Use exact current text from any reliable source including rg, LSP, or shell. "
+        "If unsure, inspect the relevant lines first. Omit line numbers and preserve whitespace. "
+        "Supply edits=[{old_string, new_string, replace_all?, line_hint?}]. All items match one pre-image. "
+        "An optional approximate line_hint helps recovery and cannot disambiguate duplicates. "
         "Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. "
-        "Every affected range must have been delivered and remain valid; reading the entire file is not required. "
         "Results identify applied indices and failed items; only failed items need further attention. "
         "Use separate calls for separate files."
     ),
@@ -137,7 +119,7 @@ _EDIT_RECOVERY_HINTS = {
     "READ_FAILED": "Inspect the path and permissions described in the error before retrying; no edits were applied.",
     "NOT_READ": "Read the affected lines with read_file, then retry the edits.",
     "PARTIAL_READ": "Read the line ranges listed in required_line_ranges, then retry the failed edits.",
-    "STALE_FILE": "The read snapshot could not be confirmed. Resolve any reported read error, then read the current affected ranges and re-plan the edits; do not resend them unchanged.",
+    "STALE_FILE": "File changed during editing. Inspect the current lines and re-plan the edits. Do not resend them unchanged.",
     "NOT_FOUND_MATCH": "Copy old_string exactly from the current read_file output without line numbers or notices. Preserve whitespace and line endings; encode CRLF as \\r\\n in JSON strings.",
     "MULTIPLE_MATCHES": "Add surrounding lines to old_string until it is unique; use replace_all=true only if every occurrence should change.",
     "OVERLAPPING_EDITS": "Merge the overlapping items into one edit.",
@@ -250,7 +232,7 @@ def _prepare_file_tool(tool: FileTool, call: IntrospectionCall, context: Logical
     if (snapshots is not None and path and snapshots.manages_path(path)
             and isinstance(tool, (FileEditTool, FileWriteTool))):
         raise ToolRejectedError("Output snapshots are immutable copies, not editable source files.", error_code="immutable_result_snapshot",
-            recovery_hint="Read the original source file before editing it; output snapshots are retained evidence copies.")
+            recovery_hint="Edit the original source file; output snapshots are retained evidence copies.")
     tool_call = call.meta.get("tool_call")
     delivery_id = tool_call.call_id if isinstance(tool_call, ToolCallIR) else uuid4().hex
     if ref is not None and snapshots is not None:
@@ -398,7 +380,7 @@ class _FacetEditTool(FileEditTool):
 
         def render(result: Mutation) -> CapabilityResult:
             plan = result.plan
-            failures.update(plan.errors(result.covered))
+            failures.update(plan.errors(result.covered, edits))
             if not plan.match_count:
                 return edit_batch_error(file_path, failures)
             state = FileState(content="", mtime_ns=0, covered_ranges=result.covered, authority_result_ids=result.parents)

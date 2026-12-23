@@ -68,55 +68,65 @@ ToolFacetInvokeReply read_failed(read::Source const& source) {
                       "File read failed at stage " + std::to_string(static_cast<int>(source.io.stage)) + " (" + std::to_string(source.io.error) +
                           "). Check path and file access.");
 }
+Json edit_errors(mutate::Context const& value) {
+  Json errors = Json::array();
+  for(size_t i = 0; i < value.plan.failures.size; ++i) {
+    auto const& entry = value.plan.failures[i];
+    if(entry.error == execution::file_text::Error::none) continue;
+    std::string reason;
+    switch(entry.error) {
+    case execution::file_text::Error::not_found:
+      reason = "old_string not found. Read the current lines and copy the exact text.";
+      break;
+    case execution::file_text::Error::multiple:
+      reason = "old_string has multiple matches. Provide unique surrounding text or explicitly set replace_all.";
+      break;
+    case execution::file_text::Error::partial:
+      reason = "PARTIAL_READ. Read the full affected range with read_file.";
+      break;
+    case execution::file_text::Error::overlap:
+      reason = "edits overlap. Combine them into one change.";
+      break;
+    case execution::file_text::Error::no_change:
+      reason = "replacement does not change the file.";
+      break;
+    default:
+      reason = "invalid edit";
+      break;
+    }
+    auto hint = value.request.text.edits[i].line_hint;
+    if(hint && (entry.error == execution::file_text::Error::not_found || entry.error == execution::file_text::Error::multiple))
+      reason += " Check around line " + std::to_string(hint) + " with read_file and include unique context.";
+    errors.push_back({{"index", i}, {"reason", std::move(reason)}, {"matches", entry.match_count}});
+  }
+  return errors;
+}
 auto mutation_failed(mutate::Context const& value) {
   auto const& key = value.request.authority.file.file;
   if(value.effect.applied)
     return reject("FILE_PUBLICATION_FAILED", "File replacement was applied, but completion was not confirmed.",
                   "Read the current file before further changes. Do not replay the mutation.", Effect::applied, Retry::reconcile_first, {{"file_path", key}});
+  using Stage = execution::file_commit::Stage;
+  if(value.effect.stage == Stage::changed || value.effect.stage == Stage::disappeared || value.effect.stage == Stage::appeared)
+    return file_problem(key, "STALE_FILE", "File changed during the operation. Nothing was replaced. Inspect the current source and re-plan.");
   using enum mutate::Failure;
   switch(value.failure) {
   case not_read:
-    return file_problem(key, "NOT_READ",
-                        value.request.text.mode ? "File has not been read yet. Read the affected lines with read_file before editing."
-                                                : "File has not been read yet. Read the complete file first before overwriting it.");
+    return file_problem(key, "NOT_READ", "Read the complete file before overwriting it with write_file.");
   case stale:
-    return file_problem(key, "STALE_FILE", "File changed since the last read. Read it again before editing.");
+    return file_problem(key, "STALE_FILE", "File changed since the last read. Inspect the current file before overwriting it.");
   case partial:
     return file_problem(key, "PARTIAL_READ", "Only part of the file was read. Read the complete file before overwriting it.");
   case invalid:
     return basic_tools::invalid("Check file_path, edits and content.");
   case io:
+    if(value.created && value.request.text.mode)
+      return file_problem(key, "FILE_NOT_FOUND", "No existing file to edit. Check the path or create it with write_file.");
     return file_problem(key, "READ_FAILED", "Could not read the current file. Check the path and access permissions.");
   case cancelled:
     return reject("FILE_CANCELLED", "Mutation was cancelled.", "Check current file contents before retrying.", Effect::not_applied, Retry::safe);
   case plan: {
-    Json errors = Json::array();
-    for(size_t i = 0; i < value.plan.failures.size; ++i) {
-      auto const& entry = value.plan.failures[i];
-      if(entry.error == execution::file_text::Error::none) continue;
-      std::string reason;
-      switch(entry.error) {
-      case execution::file_text::Error::not_found:
-        reason = "old_string not found. Read the current lines and copy the exact text.";
-        break;
-      case execution::file_text::Error::multiple:
-        reason = "old_string has multiple matches. Provide unique surrounding text or explicitly set replace_all.";
-        break;
-      case execution::file_text::Error::partial:
-        reason = "PARTIAL_READ. Read the full affected range with read_file.";
-        break;
-      case execution::file_text::Error::overlap:
-        reason = "edits overlap. Combine them into one change.";
-        break;
-      case execution::file_text::Error::no_change:
-        reason = "replacement does not change the file.";
-        break;
-      default:
-        reason = "invalid edit";
-        break;
-      }
-      errors.push_back({{"index", i}, {"reason", std::move(reason)}, {"matches", entry.match_count}});
-    }
+    auto errors = edit_errors(value);
     return file_problem(key, "EDIT_FAILED", "No changes applied. Inspect edits and current file contents. " + errors.dump());
   }
   default:
@@ -139,6 +149,7 @@ bool bounds(Json const& value, read::Bounds& out) {
 }
 class Basic final : public BuiltinService {
   Loop loop_;
+  fs::path snapshots_;
   mutable logical::Store store_;
   mutable std::map<Id, Job> jobs_;
   mutable std::map<std::string, Reservation> pending_;
@@ -210,6 +221,13 @@ class Basic final : public BuiltinService {
     std::string title = edit ? "File edited" : value.created ? "File created" : "File written";
     std::string body = title + ": " + key + (patch.empty() ? "" : "\n" + patch);
     Json facts = {{"file_path", key}, {"created", value.created}, {"patch", std::move(patch)}, {"digest", delivered.digest}, {"total_lines", plan.total}};
+    if(edit) {
+      auto errors = edit_errors(value);
+      if(!errors.empty()) {
+        facts["failed_edits"] = errors;
+        body = "Some edits failed. Retry only the failed indices: " + errors.dump() + "\n" + body;
+      }
+    }
     reserve(id, std::move(delivered), receipt(std::move(body), std::move(facts), Effect::applied), true);
   }
   using SourceReceipt = logical::Receipt<read::Source>;
@@ -301,7 +319,7 @@ class Basic final : public BuiltinService {
       auto source = w.slots[n].request;
       source.speculative = n != 0;
       auto sink = [self = port_, id, n](SourceReceipt out) {
-        auto const& turn=self->jobs_.at(id).turn;
+        auto const& turn = self->jobs_.at(id).turn;
         auto& window = self->windows_.at(turn);
         bool good = out.code == Code::ok && out.value.failure == read::Failure::none && !out.value.deferred_to_invoke;
         window.slots[n].receipt.emplace(std::move(out));
@@ -331,14 +349,17 @@ class Basic final : public BuiltinService {
       for(auto& entry : args["edits"]) {
         std::string where = "edits[" + std::to_string(text.edits.size()) + "]";
         if(!entry.is_object()) return finish(id, invalid(where + " must be an object."));
-        auto unknown = unexpected(entry, {"old_string", "new_string", "replace_all"});
+        auto unknown = unexpected(entry, {"old_string", "new_string", "replace_all", "line_hint"});
         if(!unknown.empty()) return finish(id, invalid(where + ": " + unknown));
         for(auto key : {"old_string", "new_string"})
           if(!entry.contains(key) || !entry[key].is_string() || entry[key].get_ref<std::string const&>().find('\0') != std::string::npos)
             return finish(id, invalid(where + "." + key + " must be text without NUL."));
         if(entry["old_string"].get_ref<std::string const&>().empty()) return finish(id, invalid(where + ".old_string may not be empty."));
         if(entry.contains("replace_all") && !entry["replace_all"].is_boolean()) return finish(id, invalid(where + ".replace_all must be boolean."));
+        if(entry.contains("line_hint") && !entry["line_hint"].is_null() && !number(entry, "line_hint", 1, INT64_MAX))
+          return finish(id, invalid(where + ".line_hint must be a positive line number."));
         text.edits.push_back({{entry["old_string"].get<std::string>()}, {entry["new_string"].get<std::string>()}, entry.value("replace_all", false), true});
+        if(entry.contains("line_hint") && !entry["line_hint"].is_null()) text.edits.back().line_hint = entry["line_hint"].get<Line>();
       }
     } else {
       if(!args.contains("content") || !args["content"].is_string()) return finish(id, invalid("content must be a string."));
@@ -364,7 +385,7 @@ class Basic final : public BuiltinService {
   }
 
 public:
-  explicit Basic(Loop loop) : loop_(std::move(loop)) {}
+  Basic(Loop loop, std::string root) : loop_(std::move(loop)), snapshots_(fs::path(root) / "data/result-snapshots") {}
   ~Basic() override {
     if(store_.close() != Code::ok) std::fputs("logical file scope retirement failed\n", stderr);
   }
@@ -429,6 +450,11 @@ public:
     auto resolved = fs::weakly_canonical(fs::absolute(path, ec), ec);
     if(ec || !resolved.is_absolute()) return finish(id, invalid("file_path could not be resolved. Check the working directory and use an absolute path."));
     if(input.alias == "read_file") return launch_read(id, resolved.string(), std::move(args), std::move(input));
+    auto snapshots = fs::weakly_canonical(snapshots_, ec);
+    if(ec) return finish(id, invalid("Could not resolve the result snapshot directory. Check runtime permissions."));
+    auto relative = resolved.lexically_relative(snapshots);
+    if(!relative.empty() && *relative.begin() != "..")
+      return finish(id, file_problem(resolved.string(), "immutable_result_snapshot", "Managed result snapshots are read-only. Edit the original source instead."));
     if(input.alias == "write_file" || input.alias == "edit_file") return launch_mutation(id, resolved.string(), std::move(args), input.alias == "edit_file");
     finish(id, *invocation_failure("unknown_tool", "execution", input.alias));
   }
@@ -436,7 +462,7 @@ public:
 }
 }
 namespace pal::native_v1::bootstrap {
-std::unique_ptr<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string) noexcept {
-  return std::make_unique<basic_tools::Basic>(std::move(loop));
+std::unique_ptr<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept {
+  return std::make_unique<basic_tools::Basic>(std::move(loop), std::move(root));
 }
 }

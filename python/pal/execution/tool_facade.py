@@ -121,6 +121,12 @@ _TOOL_ALIAS_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class NextToolHint(StrictToolModel):
+    """Stable follow-up shown once per retained source success.
+
+    Declare all generally applicable routes together. If a route needs a
+    particular receipt, return a ToolAffordance only on that outcome instead.
+    """
+
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     name: str

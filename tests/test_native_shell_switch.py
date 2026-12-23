@@ -52,7 +52,7 @@ def test_execution_provider_switch(case):
     if case == "disabled":
         actions = [shell("basic"), manage("enable"), shell("again"), manage("disable"), shell("basic")]
     if busy:
-        actions = [("run_shell", {"cmd": "sleep 2; printf done", "wait_ms": 1}), manage("detach"), shell("retained")]
+        actions = [shell("quick"), ("run_shell", {"cmd": "sleep 2; printf done", "wait_ms": 1}), manage("detach"), shell("retained")]
 
     def model(request):
         index = len(seen)
@@ -103,9 +103,16 @@ def test_execution_provider_switch(case):
                     assert "+" + args["edits"][0]["new_string"] in text, text
                 elif "wait_ms" in args:
                     assert '"status":"running"' in text, text
+                    metadata = json.loads(text.rsplit("Tool result metadata: ", 1)[1])
+                    hint, = metadata["affordances"]
+                    assert hint["tool"] == "call_tool"
+                    assert hint["arguments"]["name"] == "read_shell_session"
+                    assert hint["arguments"]["args"]["session_id"] == metadata["details"]["shell"]["session_id"]
+                    assert "next_tool_hints" not in metadata
                 else:
                     word = args["cmd"].split()[-1]
                     assert word in text, text
+                    assert "next_tool_hints" not in text and "affordances" not in text, text
                     assert ('"details":{"shell":' in text) == (word != "basic"), text
     finally:
         server.shutdown()

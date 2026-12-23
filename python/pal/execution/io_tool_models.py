@@ -62,9 +62,10 @@ ExecutionFileCapabilitiesFileCapabilityMixinReadOutput = _strict_model(
 )
 
 class FileEditItem(StrictToolModel):
-    old_string: str = Field(..., description="Exact text in the original read snapshot.")
+    old_string: str = Field(..., description="Exact current text including whitespace. Include enough context for a unique match.")
     new_string: str = Field(..., description="Replacement text; must differ from old_string. Empty deletes the match.")
     replace_all: bool = Field(False, description="Replace every occurrence of this item's old_string.")
+    line_hint: int | None = Field(None, ge=1, le=9223372036854775807, description="Optional approximate 1-based line for recovery. Never selects among duplicate matches.")
 
 
 ExecutionFileCapabilitiesFileCapabilityMixinEditInput = _strict_model(
@@ -72,7 +73,7 @@ ExecutionFileCapabilitiesFileCapabilityMixinEditInput = _strict_model(
     {
         'target': (ExecutionTarget, Field(0, description=TARGET_DESCRIPTION)),
         'file_path': (str, Field(..., description='UTF-8 file to edit on the selected target.')),
-        'edits': (list[FileEditItem], Field(..., min_length=1, description='Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.')),
+        'edits': (list[FileEditItem], Field(..., min_length=1, description='Replacements matched against the same current file. No prior read_file call required. Valid items apply; failed or overlapping items are reported without applying them.')),
     },
 )
 
@@ -143,7 +144,7 @@ ExecutionFileCapabilitiesFileCapabilityMixinDeleteOutput = _strict_model(
 ExecutionFileCapabilitiesFileCapabilityMixinStateInput = _strict_model(
     'ExecutionFileCapabilitiesFileCapabilityMixinStateInput',
     {
-        'file_path': (str, Field(None, description='Optional file path to check against the read-before-edit cache.')),
+        'file_path': (str, Field(None, description='Optional file path to check against the file visibility cache.')),
     },
 )
 
@@ -160,7 +161,7 @@ ExecutionFileCapabilitiesFileCapabilityMixinStateOutput = _strict_model(
 )
 
 # Shell input contract matching the pal-shell-native run_shell declaration.
-class ExecutionShellExecShellExecCapabilityMixinShellInput(StrictToolModel):
+class ShellCommandInput(StrictToolModel):
     model_config = ConfigDict(strict=True, extra="forbid", json_schema_extra={"allOf": [{
         "if": {"required": ["stdin"], "properties": {"stdin": {"type": "string"}}},
         "then": {"properties": {"tty": {"const": False}}},
@@ -172,11 +173,15 @@ class ExecutionShellExecShellExecCapabilityMixinShellInput(StrictToolModel):
         description="Optional literal UTF-8 standard input, followed by EOF. No newline is added. Omit or null means no supplied input. Requires tty=false; use this for scripts instead of a heredoc.",
     )
     cwd: str = Field(default="", description="Working directory on the execution target; ~ expands to that account’s home.")
-    tty: bool = False
-    wait_ms: int | None = Field(default=None, ge=0, le=300000)
-    timeout_ms: int | None = Field(default=None, ge=1, le=2147483647)
-    target: ExecutionTarget = Field(default=0, description=TARGET_DESCRIPTION)
-    sudo: bool = Field(default=False, description=PRIVILEGED_COMMAND_DESCRIPTION)
+    tty: bool = Field(default=False, description="Use an interactive terminal for live input. Requires session support.")
+    wait_ms: int | None = Field(
+        default=None, ge=0, le=300000,
+        description="Enhanced shell only. Initial wait before returning a session (default 300000 ms, 1000 for PTY). Does not stop the command.",
+    )
+    timeout_ms: int | None = Field(
+        default=None, ge=1, le=2147483647,
+        description="Hard execution deadline in ms. Optional for enhanced shell. Basic shell defaults to 120000 and accepts at most 600000.",
+    )
 
     @model_validator(mode="after")
     def validate_stdin(self):
@@ -188,6 +193,12 @@ class ExecutionShellExecShellExecCapabilityMixinShellInput(StrictToolModel):
             if self.tty:
                 raise ValueError("stdin requires tty=false")
         return self
+
+
+class ExecutionShellExecShellExecCapabilityMixinShellInput(ShellCommandInput):
+    target: ExecutionTarget = Field(default=0, description=TARGET_DESCRIPTION)
+    sudo: bool = Field(default=False, description=PRIVILEGED_COMMAND_DESCRIPTION)
+
 
 ExecutionShellExecShellExecCapabilityMixinShellOutput = _strict_model(
     'ExecutionShellExecShellExecCapabilityMixinShellOutput',

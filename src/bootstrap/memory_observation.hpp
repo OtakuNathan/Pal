@@ -80,8 +80,7 @@ inline NativeToolSpec declaration(Observe observe, std::string root) {
       "",
       std::move(rank),
       {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when",
         "Diagnosing memory system health — provider count, active provider, record counts. Backend maintenance uses the official pal memory CLI; inspect providers there when no active backend is available."},
        {"do_not_use_when", "Recalling specific memories (use recall_memory)."}}};

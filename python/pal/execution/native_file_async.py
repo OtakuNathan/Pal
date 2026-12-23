@@ -186,7 +186,7 @@ class NativeFilePending:
             return present_write(self.path, result.plan.content, old_content='', created=result.created,
                 parent_result_ids=result.parents, plan=result.plan)
         failures = dict(self.failures or {})
-        failures.update(result.plan.errors(result.covered))
+        failures.update(result.plan.errors(result.covered, self.edits))
         if not result.plan.match_count:
             return edit_batch_error(self.file_path, failures)
         state = FileState(content='', mtime_ns=0, covered_ranges=result.covered, authority_result_ids=result.parents)

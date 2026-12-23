@@ -75,7 +75,8 @@ def checklist_probe(directory: Path) -> Path:
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False, execution=False, shell_execution=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
-                       passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None):
+                       passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None,
+                       expected_unresolved_effects=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -251,6 +252,16 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
         assert proc.returncode == 0 and not any(
             value for key, value in totals.items() if key != "still reachable"
         ), (memcheck_dir, totals)
+    if expected_unresolved_effects is not None:
+        assert expected_unresolved_effects and proc.returncode > 0, (out, err)
+        terminal, = [json.loads(line) for line in out.splitlines() if line.strip()]
+        assert terminal["event"] == "error" and terminal["stage"] == "common_resident_close"
+        assert terminal["drain_clean"] is False and terminal["unresolved_effects"] == expected_unresolved_effects
+        assert terminal["channel_closed"] and terminal["channel_cleanup_complete"] and terminal["channel_directory_closed"]
+        assert terminal["language_retired"] and terminal["cache_owner_clean"] and terminal["remaining_hubs"] == 0
+        assert not terminal["listener_failed"] and not terminal["configuration_failure"] and terminal["configuration_closed"]
+        assert terminal["signal_cleanup"] == 0 and terminal["unresolved_control"] is None
+        return
     assert proc.returncode == 0, (out, err)
     if closed_event is not None:
         events = [json.loads(line) for line in out.splitlines() if line.strip()]

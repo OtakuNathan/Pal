@@ -67,12 +67,7 @@ inline NativeToolSpec declaration(Inspect inspect, Published published) {
       "package",
       std::move(rank),
       {{"tags", ir::Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"},
-         {"idempotency", "idempotent"},
-         {"lifecycle_access", "owner_managed"},
-         {"paging", "supported"},
-         {"retry_policy", "automatic"}}},
+       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when", "Inspecting progress or diagnosing dependencies; use job_id and bounded wait_ms when no completion notification is available."},
        {"do_not_use_when", "Repeated polling when a completion notice is scheduled. Reading a plugin's application data."}}};
   tool.handler = NativeToolStart{[inspect = std::move(inspect), published = std::move(published)](ToolCallRequest req, NativeToolDone done) {

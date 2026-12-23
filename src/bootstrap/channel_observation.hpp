@@ -115,8 +115,7 @@ inline NativeToolSpec declaration(Query kind, Observe observe, std::string root)
       "",
       std::move(rank),
       {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when",
         list
             ? "Need to discover available endpoint names, their channel kind, enabled/attached/paired status. An empty list means no endpoints are configured or discovered; inspect the channel provider configuration."

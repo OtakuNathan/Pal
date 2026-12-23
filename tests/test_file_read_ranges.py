@@ -180,7 +180,7 @@ class BatchReadEditAuthorityTests(_RangesTestMixin, unittest.TestCase):
         self.assertIn("b1", text)
         self.assertIn("b14", text)
 
-    def test_batch_read_does_not_grant_authority_for_unread_middle(self) -> None:
+    def test_exact_edit_in_unread_middle(self) -> None:
         path = self._write_tmp("gap.txt", "\n".join(f"g{i}" for i in range(1, 16)))
         self.tool.invoke(
             {
@@ -195,13 +195,9 @@ class BatchReadEditAuthorityTests(_RangesTestMixin, unittest.TestCase):
         edited = edit_tool.invoke(
             {"file_path": str(path), "edits": [{"old_string": "g7", "new_string": "h7"}]}
         )
-        self.assertNotEqual(edited.status, RuntimeStatus.OK)
-        self.assertEqual(edited.structured.get("error_code"), "PARTIAL_READ")
-        covered = edited.structured.get("covered_line_ranges")
-        self.assertIn([1, 3], covered)
-        self.assertIn([13, 15], covered)
+        self.assertEqual(edited.status, RuntimeStatus.OK, edited.llm_text)
 
-    def test_edit_spanning_gap_between_read_blocks_is_rejected(self) -> None:
+    def test_edit_spanning_gap_between_read_blocks_is_allowed(self) -> None:
         """A single match reaching from a covered block into the unread gap
         must not slip through per-block authorization."""
 
@@ -220,10 +216,9 @@ class BatchReadEditAuthorityTests(_RangesTestMixin, unittest.TestCase):
         edited = edit_tool.invoke(
             {"file_path": str(path), "edits": [{"old_string": "s3\ns4", "new_string": "x\ny"}]}
         )
-        self.assertNotEqual(edited.status, RuntimeStatus.OK)
-        self.assertEqual(edited.structured.get("error_code"), "PARTIAL_READ")
+        self.assertEqual(edited.status, RuntimeStatus.OK, edited.llm_text)
 
-    def test_replace_all_with_matches_in_uncovered_region_is_rejected(self) -> None:
+    def test_replace_all_with_matches_in_uncovered_region_is_allowed(self) -> None:
         path = self._write_tmp(
             "dup.txt", "\n".join(["dup"] * 15)
         )
@@ -243,8 +238,7 @@ class BatchReadEditAuthorityTests(_RangesTestMixin, unittest.TestCase):
                 "edits": [{"old_string": "dup", "new_string": "hit", "replace_all": True}],
             }
         )
-        self.assertNotEqual(edited.status, RuntimeStatus.OK)
-        self.assertEqual(edited.structured.get("error_code"), "PARTIAL_READ")
+        self.assertEqual(edited.status, RuntimeStatus.OK, edited.llm_text)
 
 class DeliverySpanOffsetTests(_RangesTestMixin, unittest.TestCase):
     """Delivery spans must reference the rendered content, headers included.
@@ -370,11 +364,7 @@ class DeferredDeliveryAuthorityTests(unittest.TestCase):
         result = self._deferred_result()
         edit_tool = FileEditTool(cache=self.cache)
 
-        # Nothing committed yet: a deferred read alone grants no authority.
-        denied = edit_tool.invoke(
-            {"file_path": str(self.path), "edits": [{"old_string": "row 5\n", "new_string": "x\n"}]}
-        )
-        self.assertNotEqual(denied.status, RuntimeStatus.OK)
+        self.assertIsNone(self.cache.get_valid_full(self.path))
 
         # The pager delivers only the first 256-char window.
         manifest = FileDeliveryManifest.from_dict(result.context_delivery)
@@ -392,7 +382,7 @@ class DeferredDeliveryAuthorityTests(unittest.TestCase):
         )
         self.assertEqual(granted.status, RuntimeStatus.OK, granted.llm_text)
 
-    def test_paged_delivery_denies_lines_outside_the_window(self) -> None:
+    def test_paged_delivery_allows_exact_edits_on_lines_outside_the_window(self) -> None:
         result = self._deferred_result()
         manifest = FileDeliveryManifest.from_dict(result.context_delivery)
         sliced = manifest.slice(0, 256)
@@ -407,13 +397,13 @@ class DeferredDeliveryAuthorityTests(unittest.TestCase):
         partial = edit_tool.invoke(
             {"file_path": str(self.path), "edits": [{"old_string": "row 19\n", "new_string": "x\n"}]}
         )
-        self.assertNotEqual(partial.status, RuntimeStatus.OK)
+        self.assertEqual(partial.status, RuntimeStatus.OK)
 
         # Line never shown in the window: no authority at all.
         unseen = edit_tool.invoke(
             {"file_path": str(self.path), "edits": [{"old_string": "row 30\n", "new_string": "x\n"}]}
         )
-        self.assertNotEqual(unseen.status, RuntimeStatus.OK)
+        self.assertEqual(unseen.status, RuntimeStatus.OK)
 
 
 if __name__ == "__main__":

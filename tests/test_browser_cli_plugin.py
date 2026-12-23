@@ -57,7 +57,7 @@ def test_public_browser_surface_is_single_backend_and_discovery_first() -> None:
     hints = {hint.name for hint in record.next_tool_signatures}
     for name in ("capture_browser_snapshot", "find_browser_text", "inspect_browser_status", "manage_browser_extension"):
         assert name not in navigate["description"]
-        assert name in hints
+    assert hints == {"capture_browser_snapshot", "find_browser_text"}
     assert "separate read is unnecessary" in navigate["description"]
 
     assert "text_file" in navigate["description"]

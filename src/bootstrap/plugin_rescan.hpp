@@ -36,12 +36,7 @@ inline NativeToolSpec declaration(NativeToolStart handler) {
       "management",
       std::move(rank),
       {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "control"},
-         {"idempotency", "non_idempotent"},
-         {"lifecycle_access", "exclusive"},
-         {"paging", "supported"},
-         {"retry_policy", "reconcile_first"}}},
+       {"execution", {{"effect_kind", "control"}, {"idempotency", "non_idempotent"}, {"paging", "supported"}, {"retry_policy", "reconcile_first"}}},
        {"use_when",
         "After installation or manifest changes. Default mode=scan discovers metadata only. Explicit mode=scan_and_attach_new_first_party also attaches newly discovered enabled first-party plugins. Inspect scan_errors and attach_errors separately; neither mode reloads existing code or enables disabled plugins."},
        {"do_not_use_when", "Reloading or restarting one specific plugin (use manage_plugin operation=reload)."}}};

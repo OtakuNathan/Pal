@@ -97,19 +97,15 @@ inline NativeToolSpec auth_declaration(Access owner) {
   rank.objects = {"material", "materials", "credential", "credentials", "token", "tokens"};
   rank.vocabulary = {"authentication"};
   rank.domain_base = rank.purpose = {"apply", "endpoint", "authorization", "material", "tokens", "credentials", "without", "exposing", "secrets", "output"};
-  tool.discovery = NativeDiscovery{"channel",
-                                   "operation",
-                                   "endpoint",
-                                   std::move(rank),
-                                   {{"tags", Json::array()},
-                                    {"execution",
-                                     {{"effect_kind", "local_write"},
-                                      {"idempotency", "idempotent"},
-                                      {"lifecycle_access", "shared"},
-                                      {"paging", "supported"},
-                                      {"retry_policy", "automatic"}}},
-                                    {"use_when", "An endpoint needs credentials to authenticate (e.g. Telegram bot token, API key)."},
-                                    {"do_not_use_when", "Reading current auth state (use inspect_channel_endpoint)."}}};
+  tool.discovery =
+      NativeDiscovery{"channel",
+                      "operation",
+                      "endpoint",
+                      std::move(rank),
+                      {{"tags", Json::array()},
+                       {"execution", {{"effect_kind", "local_write"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+                       {"use_when", "An endpoint needs credentials to authenticate (e.g. Telegram bot token, API key)."},
+                       {"do_not_use_when", "Reading current auth state (use inspect_channel_endpoint)."}}};
   tool.handler = NativeToolStart{[owner](ToolCallRequest request, NativeToolDone done) {
     Rotation rotation{{owner, std::move(request.call_id), {}, {}, std::move(done), "set_channel_endpoint_auth_material"}, {}};
     rotation.start(std::move(request.arguments));

@@ -109,7 +109,7 @@ def test_read_os_failure_preserves_complete_cause(runtime, tmp_path, monkeypatch
     ("unread", "NOT_READ"), ("partial", "PARTIAL_READ"), ("stale", "STALE_FILE"),
     ("missing_match", "NOT_FOUND_MATCH"), ("ambiguous", "MULTIPLE_MATCHES"),
 ])
-def test_edit_preconditions_reject_before_effect(runtime, tmp_path, case, code):
+def test_file_preconditions_reject_before_effect(runtime, tmp_path, case, code):
     path = tmp_path / "source"
     path.write_text("alpha\nbeta\nalpha\n")
     if case != "unread":
@@ -118,7 +118,10 @@ def test_edit_preconditions_reject_before_effect(runtime, tmp_path, case, code):
         path.write_text("external change\n")
     before = path.read_bytes()
     old = "alpha" if case == "ambiguous" else "absent" if case == "missing_match" else "beta"
-    result = invoke(runtime, "edit_file", {"file_path": str(path), "edits": [{"old_string": old, "new_string": "new"}]})
+    if case in {"unread", "partial", "stale"}:
+        result = invoke(runtime, "write_file", {"file_path": str(path), "content": "new"})
+    else:
+        result = invoke(runtime, "edit_file", {"file_path": str(path), "edits": [{"old_string": old, "new_string": "new"}]})
     assert not result.ok
     info = metadata(result)
     assert (info["kind"], info["effect"], info["retry"], info["error_code"]) == (

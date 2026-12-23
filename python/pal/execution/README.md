@@ -239,7 +239,7 @@ Notes:
   SHA-256 checks apply only to regular files; snapshot guards check the entry
   being removed and continue to protect snapshot storage
 - `read_file` preserves CRLF and CR between numbered lines and tells the model
-  their JSON escapes. `edit_file` continues to match exact authorized bytes;
+  their JSON escapes. `edit_file` continues to match exact current bytes;
   callers remove display labels and preserve the delivered line endings
 - full exception chains belong in redacted service logs or diagnostic snapshots.
   Owners use `exception_reason` at their error exit, and may use
@@ -424,10 +424,10 @@ The facet loop submits a typed read and awaits its libuv descriptor on
 Linux. On Darwin the loop schedules short timers because nested kqueues
 can miss readiness. Cancellation drains the accepted read before releasing
 its authority. A read consumes its ticket on terminal poll. An incomplete
-delivery still grants no edit rights.
+delivery still grants no full overwrite rights.
 
 For a mutation the workspace guard encloses the entire asynchronous call.
-C++ observes the actual bytes, validates the grant and revision, builds
+C++ observes the actual bytes, checks the revision and any existing visibility grant, builds
 the edit plan and commits against the observed contents. If the role has
 a mounted editor, only the protected host callback may perform the
 replacement. Its intent must be claimed after Python receives the prepared

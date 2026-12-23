@@ -115,12 +115,7 @@ inline NativeToolSpec attachment(ChannelAccess owner) {
       "channel",
       std::move(rank),
       {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "external_write"},
-         {"idempotency", "non_idempotent"},
-         {"lifecycle_access", "shared"},
-         {"paging", "supported"},
-         {"retry_policy", "reconcile_first"}}},
+       {"execution", {{"effect_kind", "external_write"}, {"idempotency", "non_idempotent"}, {"paging", "supported"}, {"retry_policy", "reconcile_first"}}},
        {"use_when", "The user asked for a generated file (image, document, code) to be sent back through the channel."},
        {"do_not_use_when",
         "For an ordinary text reply to the current turn, respond normally without a sending tool. Use send_channel_message only for a separate initiated text delivery. Writing a local file (use write_file)."}}};

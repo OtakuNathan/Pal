@@ -500,6 +500,13 @@ class SessionFileStateCache:
             return None
         except (OSError, UnicodeError) as exc:
             raise FileSnapshotReadError(f"Could not validate the current read snapshot for {resolved}") from exc
+        return self._visible_state(resolved, content, mtime_ns)
+
+    def observe_for_edit(self, resolved: Path) -> FileState:
+        content, mtime_ns = read_utf8_snapshot(resolved)
+        return self._visible_state(resolved, content, mtime_ns) or FileState(content, mtime_ns, full_view=False)
+
+    def _visible_state(self, resolved: Path, content: str, mtime_ns: int) -> FileState | None:
         digest = content_digest(content)
         grant = self.backend.file_grant(
             execution_lifetime_id=self.context.execution_lifetime_id,
@@ -573,7 +580,7 @@ class SessionFileStateCache:
 
 @dataclass
 class FileStateTool:
-    """Inspect the shared read-before-edit file cache."""
+    """Inspect the shared file visibility cache."""
 
     cache: FileStateCache = field(default_factory=FileStateCache)
     def invoke(self, args: dict[str, Any]) -> CapabilityResult:
@@ -600,9 +607,9 @@ class FileStateTool:
             completeness = "complete" if cached_state and cached_state.full_view else "partial"
             text = f"file state cache has a current {completeness} read snapshot for {resolved}"
         elif was_cached:
-            text = f"file state cache had a stale snapshot for {resolved}; read the file again before editing"
+            text = f"file state cache had a stale snapshot for {resolved}; inspect the current file if needed"
         else:
-            text = f"file state cache has no read snapshot for {resolved}; read the file before editing"
+            text = f"file state cache has no read snapshot for {resolved}; use read_file if needed"
         return CapabilityResult(status=RuntimeStatus.OK, text=text, llm_text=text, structured=payload)
 
     async def ainvoke(self, args: dict[str, Any], **kwargs: Any) -> CapabilityResult:

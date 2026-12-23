@@ -69,8 +69,8 @@ def test_resident_read_edit_read_barrier(tmp_path, provider):
         ("e", "read_file", {"file_path": str(path)}),
         ("f", "read_file", {"file_path": str(other)}),
     ]
-    # A later read in the same batch cannot authorize an earlier edit.
-    calls.insert(0, ("unproven", "edit_file", calls[3][2]))
+    # A later read in the same batch cannot authorize an earlier overwrite.
+    calls.insert(0, ("unproven", "write_file", {"file_path": str(path), "content": "bad"}))
     sent = []
 
     def reply(payload):

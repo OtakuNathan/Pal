@@ -277,7 +277,7 @@ def test_builtin_shell_streams_snapshot_and_reports_save_failure_honestly(tmp_pa
         runtime.shutdown()
 
 
-def test_snapshot_read_is_not_source_edit_authority_and_copy_is_not_editable(tmp_path):
+def test_snapshot_read_is_not_source_overwrite_authority_and_copy_is_not_editable(tmp_path):
     from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     core = build_core()
@@ -292,8 +292,8 @@ def test_snapshot_read_is_not_source_edit_authority_and_copy_is_not_editable(tmp
         read = runtime.execute_tool(new_tool_call(name='read_file', args={'file_path': ref.path}), turn_id='t')
         assert read.ok, read.text
         assert read.context_delivery is None
-        denied = runtime.execute_tool(new_tool_call(name='edit_file', args={'file_path': str(source),
-            'edits': [{'old_string': 'old', 'new_string': 'new'}]}), turn_id='t')
+        denied = runtime.execute_tool(new_tool_call(name='write_file', args={'file_path': str(source),
+            'content': 'bad'}), turn_id='t')
         assert not denied.ok
         assert source.read_text() == 'old value\n'
         copy_edit = runtime.execute_tool(new_tool_call(name='edit_file', args={'file_path': ref.path,
@@ -451,7 +451,7 @@ def test_long_source_line_has_conditional_shell_edit_guidance(tmp_path):
 
 
 @pytest.mark.parametrize('disk_full', [False, True])
-def test_only_delivered_source_lines_grant_edits(tmp_path, monkeypatch, disk_full):
+def test_exact_edits_do_not_require_visible_source_lines(tmp_path, monkeypatch, disk_full):
     from tests.legacy_host.runtime import PalCore
     from pal.execution import register_with_core
     core = build_core()
@@ -477,12 +477,8 @@ def test_only_delivered_source_lines_grant_edits(tmp_path, monkeypatch, disk_ful
         assert all(f'line-{n:04d}' in result.llm_text for start, end in grant.covered_ranges for n in range(start, end + 1))
         hidden_edit = runtime.invoke_direct_tool(new_tool_call(name='edit_file', args={'file_path': str(path),
             'edits': [{'old_string': 'line-0500', 'new_string': 'hidden-change'}]}), turn_id='t')
-        if disk_full:
-            assert hidden_edit.kind == 'complete'
-            assert 'hidden-change' in path.read_text()
-        else:
-            assert 'PARTIAL_READ' in hidden_edit.llm_text
-            assert 'line-0500' in path.read_text()
+        assert hidden_edit.kind == 'complete'
+        assert 'hidden-change' in path.read_text()
     finally:
         core.close()
 

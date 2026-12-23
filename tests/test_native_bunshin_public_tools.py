@@ -1011,7 +1011,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
             raise BunshinManagerRpcError("private-diagnostic", kind="workflow_request_rejected",
                                          payload={"message": "profile is required", "diagnostic": "private-stack"})
         payload = {"status": "created", "workflow_id": "private-workflow", "task_name": "Quartz",
-                   "delivery_binding": params["delivery_binding"]}
+                   "result_recipient": "resident", "delivery_binding": params["delivery_binding"]}
         if case != "malformed":
             payload["task_id"] = "private-task"
         return payload
@@ -1023,7 +1023,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         def refuse(*args):
             raise ValueError("private-render-error")
 
-        monkeypatch.setattr("pal.plugins_builtin.bunshin.native_tools._public_result", refuse)
+        monkeypatch.setattr("pal.bunshin.workflow_capabilities._public_result", refuse)
     root = str(tmp_path)
     assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 0
     try:
@@ -1045,6 +1045,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         assert submitted["delivery_binding"]["reply_target"] == {"session_id": "private-route-secret"}
         if case == "created":
             assert reply[-1] == ("complete", "applied", None) and "Quartz" in reply[3], reply
+            assert "Do not poll status" in reply[3] and "read_bunshin_task_result" in reply[3]
         elif case == "render_failed":
             assert reply[-1] == ("failed", "applied", "reconcile_first"), reply
         elif case == "manager_rejected":

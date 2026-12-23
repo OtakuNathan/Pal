@@ -112,8 +112,8 @@ finally:
                     str(tmp_path)], check=True, timeout=30)
 
 
-def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tmp_path: Path, logical_image, monkeypatch):
-    """read_file grants edit authority only after delivery commit; aborted reads grant nothing; write_file and run_shell work."""
+def test_execution_facet_enforces_read_before_overwrite_delivery_custody_and_shell(tmp_path: Path, logical_image, monkeypatch):
+    """read_file grants overwrite authority only after delivery commit; aborted reads grant nothing; write_file and run_shell work."""
     def forbid_python_io(*args, **kwargs):
         raise AssertionError("mounted file operation reached the Python implementation")
 
@@ -143,27 +143,27 @@ def test_execution_facet_enforces_read_before_edit_delivery_custody_and_shell(tm
 
         assert lifecycle_tool_facet(str(root), 1, "turn-1") == 0
 
-        # Editing before reading is rejected with NOT_READ.
+        # Overwriting before reading is rejected with NOT_READ.
         before_read = _invoke(
-            root, "turn-1", "c1", "edit_file", "op_file_edit",
-            {"file_path": str(target), "edits": [{"old_string": "alpha = 1", "new_string": "alpha = 2"}]},
+            root, "turn-1", "c1", "write_file", "op_file_write",
+            {"file_path": str(target), "content": "bad"},
         )
         assert before_read[1] is False and before_read[2] == "rejected"
         assert json.loads(before_read[4])["error"]["code"] == "NOT_READ"
 
-        # Reading, then ABORTING the delivery token, must NOT grant edit authority.
+        # Reading, then ABORTING the delivery token, must NOT grant overwrite authority.
         aborted_read = _invoke(root, "turn-1", "c2", "read_file", "op_file_read", {"file_path": str(target)})
         assert aborted_read[1] is True and aborted_read[11] is not None
         assert fixture_calls.settle_tool_delivery_facet(str(root), aborted_read[11], 2) == 0
         still_unread = _invoke(
-            root, "turn-1", "c3", "edit_file", "op_file_edit",
-            {"file_path": str(target), "edits": [{"old_string": "alpha = 1", "new_string": "alpha = 2"}]},
+            root, "turn-1", "c3", "write_file", "op_file_write",
+            {"file_path": str(target), "content": "bad"},
         )
         assert still_unread[13][:2] == ("rejected", "not_started")
         assert still_unread[1] is False and still_unread[2] == "rejected"
         assert json.loads(still_unread[4])["error"]["code"] == "NOT_READ"
 
-        # Reading and COMMITTING the delivery grants authority for edit_file.
+        # Committed reads carry forward through exact edits.
         committed_read = _invoke(root, "turn-1", "c4", "read_file", "op_file_read", {"file_path": str(target)})
         assert committed_read[13] == ("complete", "applied", None)
         assert committed_read[1] is True and committed_read[11] is not None

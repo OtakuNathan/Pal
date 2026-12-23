@@ -263,6 +263,7 @@ struct Diff {
 struct Edit {
   file_commit::Bytes old_text, new_text;
   bool all = false, enabled = true;
+  Line line_hint = 0;
 };
 struct Request {
   std::uint64_t mode = 0; // 0: write presentation, 1: exact-edit plan
@@ -335,7 +336,10 @@ inline bool authority(Request const& request, std::string_view after, Lines cons
     if(!removed.push(old_lines.range(request.preimage(), r.start, r.end))) return false;
     auto start = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(r.start) + delta);
     auto length = request.edits[r.index].new_text.value.size();
-    if(!result.standalone.push(new_lines.range(after, start, start + length))) return false;
+    auto affected = removed[removed.size - 1];
+    bool visible = request.full || std::any_of(request.covered.begin(), request.covered.end(),
+                                               [&](auto c) { return c.first <= affected.first && c.second >= affected.second; });
+    if(visible && !result.standalone.push(new_lines.range(after, start, start + length))) return false;
     delta += static_cast<std::ptrdiff_t>(length) - static_cast<std::ptrdiff_t>(r.end - r.start);
   }
   if(request.full) {
@@ -394,18 +398,6 @@ inline bool edit(Request const& request, Lines const& old_lines, Result& result)
       failure.error = Error::multiple;
       continue;
     }
-    bool permitted = true;
-    for(std::size_t j = 0; j < found.size; ++j) {
-      auto r = old_lines.range(request.preimage(), found[j].start, found[j].end);
-      if(!failure.required.push(r)) return false;
-      permitted &= request.full ||
-                   std::any_of(request.covered.begin(), request.covered.end(), [&](auto c) noexcept { return c.first <= r.first && c.second >= r.second; });
-    }
-    if(!permitted) {
-      failure.error = Error::partial;
-      continue;
-    }
-    failure.required = {};
     for(std::size_t j = 0; j < found.size; ++j)
       if(!matches.push(found[j])) return false;
   }

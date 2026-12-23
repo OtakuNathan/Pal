@@ -304,13 +304,7 @@
       ],
       "summary": "Click a current snapshot ref or unique locator.",
       "examples": [],
-      "next_tool_hints": [
-        {
-          "name": "manage_browser_tabs",
-          "signature": "call_tool(name=\"manage_browser_tabs\", args={index?: integer | null, operation?: string, timeout_ms?: integer, url?: string | null})",
-          "use_when": "Inspect or select a popup or new tab after clicking."
-        }
-      ],
+      "next_tool_hints": [],
       "requires_approval": false,
       "consent": "none",
       "context_purpose": "tool_output",
@@ -320,7 +314,7 @@
       "lifecycle_access": "shared",
       "alias": "click_browser_target",
       "canonical": "op_browser_click",
-      "description": "Purpose: Click a current snapshot ref or unique locator.\nUse when: The requested UI action is authorized and its target was inspected.\nDo not use when: The target is guessed or the prior result is uncertain.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; \nPossible next tools:\n- `manage_browser_tabs` (indirect) — Inspect or select a popup or new tab after clicking.",
+      "description": "Purpose: Click a current snapshot ref or unique locator.\nUse when: The requested UI action is authorized and its target was inspected.\nDo not use when: The target is guessed or the prior result is uncertain.\nExecution semantics: effect_kind=external_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -2536,23 +2530,11 @@
       "next_tool_hints": [
         {
           "name": "capture_browser_snapshot",
-          "signature": "call_tool(name=\"capture_browser_snapshot\", args={boxes?: boolean, depth?: integer | null, max_chars?: integer, target?: string | null, timeout_ms?: integer})",
           "use_when": "Current controls and element refs are needed before interaction."
         },
         {
           "name": "find_browser_text",
-          "signature": "call_tool(name=\"find_browser_text\", args={regex?: string | null, text?: string | null, timeout_ms?: integer})",
           "use_when": "Locate particular page text or controls."
-        },
-        {
-          "name": "inspect_browser_status",
-          "signature": "call_tool(name=\"inspect_browser_status\", args={extension_id?: string | null})",
-          "use_when": "Browser startup, session or extension diagnosis is needed."
-        },
-        {
-          "name": "manage_browser_extension",
-          "signature": "call_tool(name=\"manage_browser_extension\", args={operation: string, extension_id?: string | null, path?: string | null, timeout_ms?: integer})",
-          "use_when": "Mount, reload or unmount a local Manifest V3 extension."
         }
       ],
       "requires_approval": false,
@@ -2564,7 +2546,7 @@
       "lifecycle_access": "shared",
       "alias": "read_browser_page",
       "canonical": "op_browser_read",
-      "description": "Purpose: Open a webpage URL and read rendered text, metadata and links, or read the current conversation browser page.\nUse when: Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.\nDo not use when: Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `capture_browser_snapshot` (indirect) — Current controls and element refs are needed before interaction.\n- `find_browser_text` (indirect) — Locate particular page text or controls.\n- `inspect_browser_status` (indirect) — Browser startup, session or extension diagnosis is needed.\n- `manage_browser_extension` (indirect) — Mount, reload or unmount a local Manifest V3 extension.",
+      "description": "Purpose: Open a webpage URL and read rendered text, metadata and links, or read the current conversation browser page.\nUse when: Supply url to open and read a webpage in one call. Omit url to reread the current page after interaction or content_status=unavailable. Reuse returned text_file and links_file snapshots for content beyond the preview; a separate read is unnecessary unless content changed or is missing.\nDo not use when: Reading beyond a preview: use rg/read_file on the returned text_file. Searching the web (use search_web), reading local files, or calling an API that curl can handle directly.\nExecution semantics: effect_kind=external_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `capture_browser_snapshot` (indirect) — Current controls and element refs are needed before interaction.\n- `find_browser_text` (indirect) — Locate particular page text or controls.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

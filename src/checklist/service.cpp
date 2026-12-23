@@ -62,6 +62,7 @@ ToolFacetInvokeReply receipt(std::string body, Json payload, ir::Effect effect, 
   out.status = out.ok ? "ok" : "error";
   out.content = std::move(body);
   out.structured_json = payload.dump();
+  out.offer_success_hints = payload.value("active", false);
   if(out.ok) out.receipt = InvocationReceipt{InvocationKind::complete, effect};
   else {
     out.receipt = InvocationReceipt{InvocationKind::failed, effect, execution::Retry::correct_input};

@@ -77,8 +77,7 @@ inline NativeToolSpec declaration(Observe observe) {
       "",
       std::move(rank),
       {{"tags", ir::Json::array()},
-       {"execution",
-        {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"lifecycle_access", "shared"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
+       {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when",
         "Diagnosing core health: event backlog, stuck turns, or checking which modules are detached. Queue backlog and active turns are current workload observations. The mode label alone does not prove maintenance or draining; defer activation while Pal is busy."},
        {"do_not_use_when", "Checking control plane status (use pal control status). Checking execution tool count (use inspect_execution_state)."}}};

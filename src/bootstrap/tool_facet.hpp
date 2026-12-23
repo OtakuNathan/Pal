@@ -73,8 +73,11 @@ struct ToolFacetManifest {
   std::vector<std::string> deadline_writes{};
   bool turn_destinations = false;
   std::vector<prompt::DeveloperGuide> guides{};
-  // Compiled from this generation's visible tools. Never included in the provider signature.
-  std::unordered_map<std::string, std::string> success_hints{};
+  // Unbound until the role's complete dispatch table has been assembled.
+  struct FollowUp {
+    std::string name, use_when;
+  };
+  std::unordered_map<std::string, std::vector<FollowUp>> success_hints{};
   std::unordered_map<std::string, std::string> echo_tags{};
   std::unordered_map<std::string, ContentPurpose> context_purposes{};
 };
@@ -119,6 +122,7 @@ struct ToolFacetInvokeReply {
   std::optional<ToolTransform> transform{};
   std::string refresh_provider{};
   std::string model_metadata_json{}; // Rendered after applying the inline body budget.
+  bool offer_success_hints = true;
 };
 
 struct DiscoveredService {

@@ -261,22 +261,11 @@ print("baseline complete")
                                   for (kind, size, blocks, allocator, page, offsets), count in common.items()])
 
 
-# Pin the independent fixtures to the public behavior on each side. A read
-# records edit evidence privately, with no mutation of the user's file.
-_READ_HINTS = (
-    {"name": "edit_file", "signature": "edit_file(edits: array, file_path: string, target?: integer | string)",
-     "use_when": "The affected source-file lines were delivered by read_file and a focused exact replacement "
-                 "is required; an output snapshot is not the source file."},
-    {"name": "write_file", "signature": "write_file(content: string, file_path: string, target?: integer | string)",
-     "use_when": "A new text file is needed, or a fully-read existing file must be replaced completely."},
-)
-
-
+# Both hosts return the same read content. Only the legacy host reports
+# an applied effect for its private edit evidence.
 def check_read_result(part: dict, backend: str, index: int) -> None:
     content = ("     1\tPAL_PRIVATE_READ_OK" if index == 1 else
                "File unchanged; this line range is already available in the current context.")
-    if backend == "native" and index == 1:
-        content += "\n\nTool result metadata: " + json.dumps({"next_tool_hints": _READ_HINTS}, separators=(",", ":"))
     expected = {"kind": "tool_result", "name": "read_file", "call_id": f"read_{index}", "status": "ok",
                 "effect": {"python": "applied", "native": "none"}[backend], "content": content}
     if part.get("ok") is not True or any(part.get(key) != value for key, value in expected.items()):
@@ -556,7 +545,7 @@ async def run(messages: int, workload: str = "stub", *, no_builtins: bool = Fals
     if workload == "read-file":
         for result in results:
             result["read_receipt_check"] = "pinned per host"
-            result["read_receipt_differences"] = ["effect", "first read next_tool_hints"]
+            result["read_receipt_differences"] = ["effect"]
     print(json.dumps(results, indent=2))
 
 

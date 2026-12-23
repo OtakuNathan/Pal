@@ -21,8 +21,8 @@ int main() {
   request = {1, "source", {"a\nb\nc\n"}, {}, false, {{2, 2}}, {{{"b\n"}, {""}, false, true}}};
   result = {};
   CHECK(text::compute(request, result));
-  CHECK(result.failures[0].error == text::Error::partial && result.match_count == 0);
-  CHECK(result.failures[0].required[0] == text::Range(2, 3));
+  CHECK(result.failures[0].error == text::Error::none && result.match_count == 1);
+  CHECK(result.standalone.size == 0 && text::view(result.content) == "a\nc\n");
   request.full = true;
   result = {};
   CHECK(text::compute(request, result));

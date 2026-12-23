@@ -9,7 +9,7 @@ from pal.execution.tool_semantics import (
     INDIRECT_EXTERNAL_WRITE,
     INDIRECT_LOCAL_WRITE,
 )
-from pal.execution.tool_facade import NextToolHint, ToolGuidance
+from pal.execution.tool_facade import ToolGuidance
 
 from pal.execution.memory_tool_models import (
     MemoryCapabilitiesMemoryIntrospectionProviderRecallInput,
@@ -305,20 +305,6 @@ class MemoryIntrospectionProvider:
                 "Current runtime state needs live introspection; current external facts need external verification."
                 " For backend record counts or health, use inspect_memory_state; detailed indexes and maintenance use pal memory CLI. "
                 "Semantic recall may refresh indexes and does not enumerate the whole store."
-            ),
-            next_tool_hints=(
-                NextToolHint(
-                    name="remember_memory",
-                    use_when="No recalled record covers the explicit durable fact, preference, or reusable case.",
-                ),
-                NextToolHint(
-                    name="update_memory",
-                    use_when="A corresponding recalled record needs additional, corrected or superseding information. If it already contains the information, no write is needed; semantic consolidation belongs to dreaming.",
-                ),
-                NextToolHint(
-                    name="forget_memory",
-                    use_when="The user explicitly requests deletion of a recalled memory record.",
-                ),
             ),
         ),
         metadata={"omit_family_in_canonical": True},

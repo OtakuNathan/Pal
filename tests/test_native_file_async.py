@@ -69,7 +69,7 @@ def test_real_capability_async_entrypoint_requires_actual_l1_delivery(runtime, t
     asyncio.run(asyncio.wait_for(run(), 10))
 
 
-def test_async_snapshot_read_keeps_snapshot_pin_and_never_authorizes_source_edit(runtime, tmp_path):
+def test_async_snapshot_read_keeps_snapshot_pin_and_never_authorizes_source_overwrite(runtime, tmp_path):
     source = tmp_path / 'source'
     source.write_text('old value\n')
     ref = runtime.result_snapshots.capture(source.read_text(), call_id='output', lifetime='session')
@@ -87,8 +87,7 @@ def test_async_snapshot_read_keeps_snapshot_pin_and_never_authorizes_source_edit
                 edits=[{'old_string': 'old', 'new_string': 'new'}]))
         assert immutable.value.error_code == 'immutable_result_snapshot'
         with pytest.raises(ToolRejectedError) as no_grant:
-            await tools.file_edit_async(call(runtime, 'edit', source,
-                edits=[{'old_string': 'old', 'new_string': 'new'}]))
+            await tools.file_write_async(call(runtime, 'write', source, content='bad'))
         assert no_grant.value.error_code == 'NOT_READ'
         assert source.read_text() == 'old value\n'
     try:

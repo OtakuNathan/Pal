@@ -743,7 +743,9 @@ ordering. OS behavior and output bytes require the driver and process tests.
 ## Scheduling a sealed tool batch
 
 Every tool declares whether overlapping invocations are safe. Native specs
-require a ToolSchedule constructor argument. Python presets require a
+require a ToolSchedule constructor argument. Native discovery records must
+omit both scheduling fields. The host rejects a second declaration even
+when its value agrees with the constructor. Python presets require a
 boolean is_parallel_safe keyword, including introspection. Regenerate the
 sidecar declaration when this changes. A missing or contradictory field
 fails the declaration check or registration. Old plugins need a rebuild.
@@ -763,6 +765,12 @@ and serial, exclusive or owner-managed routes break a group. Plugin and
 channel management can occur inside the same model batch. Later calls resolve
 again after the barrier, including after a failed reload. This ordering is
 local to the batch. Plugin Hub still owns busy checks across consumers.
+
+On abort the owner preserves the primary fault, folds in pending faults
+and aborts each outstanding delivery once. Rejecting a delivery cannot
+undo the underlying operation. Any pending applied or unknown effect,
+missing effect evidence, or unconfirmed abort makes the aggregate extent
+uncertain. Reconcile before replaying a potentially effective operation.
 
 ## Ordered local read windows
 

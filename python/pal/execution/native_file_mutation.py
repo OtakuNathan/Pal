@@ -136,7 +136,7 @@ def _annotate_plan_failure(exc: ToolExecutionError, text: TextReply, covered: Ra
     if edits is None:
         return
     plan = decode_plan(text)
-    failures = plan.errors(covered)
+    failures = plan.errors(covered, edits)
     for index, edit in enumerate(edits):
         invalid = _validate_edit(edit)
         if invalid is not None:
@@ -217,6 +217,9 @@ def present_mutation(path: Path, value: MutationReply, *, edits: list[Any] | Non
         if edits is not None:
             return _edit_err(RuntimeStatus.FORBIDDEN, EDIT_ERROR_MESSAGES[code], error_code=code, file_path=name)
         return _err(RuntimeStatus.FORBIDDEN, code, file_path=name)
+    if failure == 2 and created and edits is not None:
+        return _edit_err(RuntimeStatus.ERROR, "No existing file to edit. Check the path or create it with write_file.",
+                         error_code="FILE_NOT_FOUND", file_path=name)
     if failure == 2 and io_stage == 4:
         return _err(RuntimeStatus.ERROR, 'NOT_A_FILE', file_path=name)
     if failure == 2:

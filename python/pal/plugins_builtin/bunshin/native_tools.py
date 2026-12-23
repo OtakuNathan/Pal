@@ -15,7 +15,7 @@ from pal.bunshin.ipc import BunshinManagerClient, BunshinManagerRpcError
 from pal.bunshin.workflow_operations import TASK_DELIVERY_REPLAY_FAILED, WORKFLOW_REQUEST_REJECTED
 from pal.shared.diagnostics import diagnostic_reason
 from pal.bunshin.workflow_queries import ManagerWorkflowQueries
-from pal.bunshin.workflow_capabilities import BunshinPublicProvider, _public_result
+from pal.bunshin.workflow_capabilities import BunshinPublicProvider, _public_result, workflow_created_result
 from pal.execution.contracts import CapabilityResult
 from pal.execution.tool_facade import EffectOutcome, EffectReceipt
 from pal.shared import RuntimeStatus
@@ -80,7 +80,7 @@ def _submit_workflow(client: BunshinManagerClient, request: dict[str, Any]) -> C
         public = {key: result[key] for key in (
             "status", "task_name", "state", "result_recipient", "role_endpoints", "next_action",
         ) if key in result}
-        return replace(_public_result("bunshin workflow created", public), effect_receipt=EffectReceipt(outcome=effect))
+        return replace(workflow_created_result(public), effect_receipt=EffectReceipt(outcome=effect))
     except Exception as exc:
         if effect is EffectOutcome.UNKNOWN and (rejection := _confirmed_rejection(exc)) is not None:
             return rejection

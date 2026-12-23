@@ -1,4 +1,5 @@
 #include <fcntl.h>
+#include "../../../src/bootstrap/tool_group_abort.hpp"
 #include "../../../src/bootstrap/tool_failure.hpp"
 #include <sqlite3.h>
 #include "../../../src/bootstrap/dialogue.hpp"
@@ -607,7 +608,21 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       m.catalog.domains = "[]";
       ir::ToolDefinition def{"big_facet", "Returns large text", {{"type", "object"}}};
       m.provider_tools.push_back(def);
-      m.success_hints.emplace("big_facet", R"hint([{"name":"inspect","signature":"inspect()","use_when":"Inspect the retained data."}])hint");
+      m.success_hints["big_facet"] = {{"absent", "Not mounted."}, {"inspect", "Inspect the retained data."}};
+      m.dispatch.bindings.push_back({"plugin:inspect", std::string(ex::singleton), 2});
+      m.dispatch.aliases.push_back({"inspect", "plugin:inspect", ex::Mode::indirect, false, 2});
+      m.surface.rows.push_back({"inspect", "sig-inspect", ""});
+      m.catalog.rows.push_back(
+          {"inspect",
+           "inspect",
+           "io",
+           "",
+           "",
+           "python",
+           {},
+           R"({"alias":"inspect"})",
+           "",
+           R"({"alias":"inspect","input_schema":{"properties":{"limit":{"type":"integer","default":7},"path":{"type":"string"}},"required":["path"]}})"});
       m.surface.rows.push_back({"big_facet", "sig-big", "big_facet"});
       m.dispatch.bindings.push_back({"plugin:big.read", std::string(ex::singleton), 1});
       m.dispatch.aliases.push_back({"big_facet", "plugin:big.read", ex::Mode::direct, true, 1});
@@ -694,6 +709,8 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       if(meta.contains("next_tool_hints")) {
         ++hints;
         check(message["tool_call_id"] == "cf1" && meta["details"]["page"] == 1 && meta["next_tool_hints"][0]["name"] == "inspect");
+        check(meta["next_tool_hints"].size() == 1);
+        check(meta["next_tool_hints"][0]["signature"] == R"hint(call_tool(name="inspect", args={path: string, limit?: integer}))hint");
         check(content.substr(0, pos).find("[truncated by native execution]") != std::string::npos);
       }
     }
@@ -1263,6 +1280,8 @@ public:
   static b::ToolFacetManifest manifest(std::uint64_t generation, bool weather) {
     auto m = take<b::ToolFacetManifest>(RankedFacet(0).describe());
     m.generation = m.catalog.generation = m.dispatch.generation = generation;
+    m.success_hints["facet_math"] = {{"facet_weather", "Check the forecast."}};
+    m.catalog.rows.back().contract = R"({"alias":"facet_weather","input_schema":{"type":"object"}})";
     if(weather) m.transform_routes.push_back({"facet_weather", "plugin:weather.report", {512, 0.7}});
     else {
       m.surface.rows.pop_back();
@@ -1603,7 +1622,7 @@ void test_live_registry() {
   auto absent = take<b::ToolCallResult>(invoke(weather("absent")));
   check(!absent.result.value.ok && old && old->result.value.content == "1");
   auto direct = take<b::ToolCallResult>(invoke({"live", "direct", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
-  check(direct.result.value.content == "2" && old->commit_delivery() && old->acknowledge());
+  check(!direct.success_hint && direct.result.value.content == "2" && old->commit_delivery() && old->acknowledge());
   old.reset();
   check(drained.empty());
   auto resume = weather("transform");
@@ -1616,6 +1635,8 @@ void test_live_registry() {
   check(take<n::Fault>(invoke(std::move(resume))).kind == n::FaultKind::stale);
   check(!host->publish_routes(2, ReloadFacet::manifest(3, true), retire));
   check(take<b::ToolCallResult>(invoke(weather("new"))).result.value.content == "3");
+  auto restored = take<b::ToolCallResult>(invoke({"live", "restored", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
+  check(restored.success_hint.has_value());
   check(std::holds_alternative<b::ToolTransform>(invoke(weather("transform"))));
   check(!host->publish_routes(3, ReloadFacet::manifest(4, false), retire));
   check(drained == std::vector<std::uint64_t>({1, 2}));
@@ -1839,7 +1860,55 @@ void test_invocation_failures() {
 }
 } // namespace
 
+void test_native_schedule_single_source() {
+  for(auto key : {"is_parallel_safe", "lifecycle_access"}) {
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    b::NativeToolSpec spec{b::ToolSchedule::exclusive};
+    spec.definition.name = "test_tool";
+    spec.definition.description = "Check scheduling";
+    spec.definition.input_schema = {{"type", "object"}};
+    spec.canonical = "native:test";
+    spec.domain = "test";
+    spec.handler = [](b::ToolCallRequest const&) -> b::ToolCallOutcome { return b::ToolCallResult{}; };
+    auto& facts = spec.discovery.emplace();
+    facts.module = "test";
+    facts.name_space = "operation";
+    facts.rank.alias = facts.rank.lower_alias = spec.definition.name;
+    facts.rank.domain = spec.domain;
+    if(std::string_view(key) == "is_parallel_safe") facts.contract["execution"][key] = true;
+    else facts.contract["execution"][key] = "shared";
+    options.native_tools.push_back(std::move(spec));
+    auto error = take<b::ToolHostError>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    check(error.code == b::ToolHostCode::invalid_manifest && error.diagnostic.find("ToolSchedule") != std::string::npos);
+    check(uv_loop_close(&loop) == 0);
+  }
+}
+
+void test_group_abort() {
+  using enum n::Extent;
+  auto failure = [] { return n::Fault{n::FaultKind::schema, n::Extent::not_applied, "first"}; };
+  for(auto extent : {not_applied, applied, uncertain}) {
+    auto combined = b::group_abort_fault(failure(), n::Fault{n::FaultKind::transport, extent, "second"});
+    check(combined.kind == n::FaultKind::schema && combined.diagnostic.find("first") == 0 && combined.diagnostic.find("second") != std::string::npos);
+    check(combined.extent == (extent == not_applied ? not_applied : uncertain));
+    check(b::group_abort_fault(std::move(combined), failure()).extent == (extent == not_applied ? not_applied : uncertain));
+  }
+  b::ToolCallResult slot;
+  check(b::group_abort_fault(failure(), slot).extent == uncertain);
+  slot.receipt = b::InvocationReceipt{b::InvocationKind::complete, ir::Effect::none};
+  check(b::group_abort_fault(failure(), slot).extent == not_applied);
+  slot.result.value.effect = ir::Effect::applied;
+  check(b::group_abort_fault(failure(), slot).extent == uncertain);
+  slot.result.value.effect = ir::Effect::none;
+  slot.receipt->effect = ir::Effect::unknown;
+  check(b::group_abort_fault(failure(), slot).extent == uncertain);
+}
+
 int main(int argc, char** argv) {
+  test_native_schedule_single_source();
+  test_group_abort();
   check(argc >= 2);
   static_assert(!std::is_default_constructible_v<b::NativeToolSpec>);
   ir::Json declaration = {{"lifecycle_access", "shared"}};

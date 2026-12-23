@@ -173,12 +173,7 @@ inline NativeToolSpec declaration(Action action, Start start) {
       remove ? "management" : "package",
       std::move(rank),
       {{"tags", Json::array()},
-       {"execution",
-        {{"effect_kind", "local_write"},
-         {"idempotency", "non_idempotent"},
-         {"lifecycle_access", "owner_managed"},
-         {"paging", "supported"},
-         {"retry_policy", "reconcile_first"}}},
+       {"execution", {{"effect_kind", "local_write"}, {"idempotency", "non_idempotent"}, {"paging", "supported"}, {"retry_policy", "reconcile_first"}}},
        {"use_when",
         remove ? "The user wants to remove an installed community plugin, optionally clearing declared owned data."
         : install
