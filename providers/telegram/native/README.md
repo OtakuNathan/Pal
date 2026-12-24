@@ -67,7 +67,14 @@ Never run two pollers with the same credential.
 * Routes include chat, topic and actor. Only user and chat/user bindings supply
   a default destination. Sleep and cache notices retain the observed route.
   Buttons are scoped to one message and mount. Reopen menus after replacement.
-  Reply directly to cards for text input.
+  Bunshin questions offer direct choices, Edit and Custom answer. Edit opens
+  a separate ForceReply referencing the original option. The answer combines
+  that option with the user's changes. Custom answers and direct replies to
+  the question submit the user's text verbatim. A ForceReply is bound only on
+  confirmed send, by chat, topic, actor, card and prompt message ID. A later
+  prompt supersedes the old one. Input consumes the original submit handle
+  once. The provider retains up to 128 recently answered card addresses for
+  in-place resolution. Prompt deletion is best effort.
 * After the local ingress stream accepts a user message, the provider attempts
   one 👀 reaction on that message. This is independent of typing, model start
   and final delivery. Callback buttons use their own acknowledgement.
@@ -81,13 +88,19 @@ Never run two pollers with the same credential.
 * Photos and image documents travel as model image input. Voice, audio, video,
   video notes, animations, stickers and regular documents are ingested by
   Artifact. An animation with a document alias is imported only once.
-* Single-segment replies and active text deliveries use Telegram [Rich Markdown](https://core.telegram.org/bots/api#sendrichmessage).
-  The provider forwards Markdown directly, including tables. Text containing
-  the Markdown image opener or a less-than sign stays plain unless these
-  occur only inside closed single-line backtick spans or fenced backtick
-  code blocks. Unclosed delimiters do not exempt the rest of the reply. Messages
-  split by the UTF-16 budget also stay plain to avoid parsing partial documents.
-  Commands, errors, approvals and tool displays keep their own rendering.
+* Model replies (including `/btw`), their UTF-16 segments and active text
+  deliveries default to Telegram [Rich Markdown](https://core.telegram.org/bots/api#sendrichmessage).
+  The provider forwards comparisons, tables, code and Markdown images without
+  predicting parseability. It quotes Telegram button tag openers so only
+  the interaction protocol creates buttons. Each segment renders separately.
+  A Bot API 400 parse refusal retries that segment once as plain text with the
+  same ticket and destination. Unknown delivery outcomes never trigger a resend.
+  Errors, approvals and tool displays keep their own rendering.
+  Known control templates use literal text and Telegram formatting entities
+  for both replies and edits. Split documents keep decoded plain text.
+  Memory review updates and resolution reuse the keyboard message for the
+  same actor, thread and batch. Field prompts have independent message IDs
+  so a late reply cannot fill a different field. Saving returns to the original card.
   Cards and approvals put buttons on the last segment only. Image input and regular
   documents use separate paths. Document custody passes through Artifact.
 * The candidate does not migrate Python interaction state or the

@@ -7,11 +7,13 @@
 #include "notices.hpp"
 #include "poll_owner.hpp"
 #include "portal_io.hpp"
+#include "status.hpp"
 #include "transport.hpp"
 #include <csignal>
 #include <deque>
 #include <map>
 #include <optional>
+#include <strings.h>
 namespace tg {
 constexpr char description[] =
     R"({"protocol":"pal.sidecar.v1","provider":"telegram","tools":[],"consumes":["artifact.ingest.v1"],"continuous":true,"observations":true})";
@@ -20,7 +22,13 @@ struct Route {
   Json address;
   std::string scope, partial, snapshot;
   bool rich{};
+  bool check_control{};
   uint64_t edit{};
+  std::string review_batch{};
+};
+struct PromptTarget {
+  std::string scope, input, option;
+  uint64_t message{};
 };
 struct Send {
   uint64_t ticket, extent;
@@ -31,6 +39,7 @@ struct Send {
   uint64_t decision{};
   std::optional<Upload> upload{};
   uint64_t edit_thread{};
+  std::optional<PromptTarget> prompt{};
 };
 struct Mount {
   Socket stream, echo;
@@ -42,6 +51,18 @@ struct Mount {
   std::map<std::string, Route> routes;
   std::deque<Send> sends;
   std::deque<Card> cards;
+  // Keep only the presentation address after consuming a task action.
+  // A later resolve can update that message, but cannot submit another answer.
+  struct Anchor {
+    std::string scope, identity;
+    uint64_t message;
+  };
+  std::deque<Anchor> answered;
+  void remember_task(const Card& card) {
+    if(card.memory || card.tag != "interaction") return;
+    if(answered.size() == 128) answered.pop_front();
+    answered.push_back({card.scope, card.identity, card.message});
+  }
   struct Approval {
     api::Request reply;
     Card card;
@@ -51,48 +72,20 @@ struct Mount {
   };
   std::map<uint64_t, Approval> approvals;
   std::deque<std::pair<api::Request, std::string>> answers;
-  // Skip only closed code. An unmatched delimiter must not hide later markup.
-  static size_t code_end(std::string_view body, size_t start) noexcept {
-    auto tail = body.substr(start);
-    auto width = tail.find_first_not_of('`');
-    if(width == tail.npos) return body.size();
-    auto line = body.rfind('\n', start) + 1;
-    auto prefix = body.substr(line, start - line);
-    if(width >= 3 && prefix.size() <= 3 && prefix.find_first_not_of(' ') == prefix.npos) {
-      auto end = tail.find('\n');
-      if(tail.substr(width, end - width).find_first_of("`<!") != tail.npos) return start + width;
-      while(end != tail.npos) {
-        auto begin = end + 1;
-        end = tail.find('\n', begin);
-        auto row = tail.substr(begin, end - begin);
-        auto indent = row.find_first_not_of(' ');
-        if(indent > 3) continue;
-        row.remove_prefix(indent);
-        auto count = row.find_first_not_of('`');
-        if(count == row.npos) count = row.size();
-        if(count >= width && row.find_first_not_of(" \t\r", count) == row.npos)
-          return end == tail.npos ? body.size() : start + end;
-      }
-    } else {
-      auto span = tail.substr(0, tail.find('\n'));
-      for(auto pos = span.find('`', width); pos != span.npos;) {
-        auto end = span.find_first_not_of('`', pos);
-        if(end == span.npos) end = span.size();
-        if(end - pos == width) return start + end;
-        pos = span.find('`', end);
-      }
+  static void set_body(Send& part, std::string body, bool rich) {
+    if(!rich) {
+      part.payload["text"] = std::move(body);
+      return;
     }
-    return start + width;
-  }
-  static bool rich_safe(std::string_view body) noexcept {
-    if(body.find('<') == body.npos && body.find("![") == body.npos) return true;
-    for(size_t i = 0; i < body.size();) {
-      if(body[i] == '<' || body.substr(i).starts_with("![")) return false;
-      if(body[i] == '\\' && i + 1 < body.size() && (body[i + 1] == '`' || body[i + 1] == '\\')) i += 2;
-      else if(body[i] == '`') i = code_end(body, i);
-      else ++i;
+    // Buttons belong to the interaction protocol. Quote their tag openers
+    // without downgrading the rest of the model document.
+    for(auto i = body.find('<'); i != body.npos; i = body.find('<', i + 1)) {
+      auto tag = std::string_view(body).substr(i + 1);
+      if(tag.starts_with('/')) tag.remove_prefix(1);
+      if(tag.size() >= 9 && !strncasecmp(tag.data(), "tg-button", 9)) body.replace(i, 1, "&lt;");
     }
-    return true;
+    part.method = "sendRichMessage";
+    part.payload["rich_message"]["markdown"] = std::move(body);
   }
   // Only the last part owns the buttons. All parts carry the same
   // ticket or decision ID, so a failed detail revokes the whole tail.
@@ -115,18 +108,14 @@ struct Mount {
       }
       if(end == begin || out.size() >= 64) return false;
       if(end == body.size()) {
-        // Only whole, ordinary Markdown documents are eligible for Rich.
-        if(rich && !begin && rich_safe(body)) {
-          item.method = "sendRichMessage";
-          item.payload["rich_message"]["markdown"] = std::move(body);
-        } else item.payload["text"] = body.substr(begin);
+        set_body(item, begin ? body.substr(begin) : std::move(body), rich);
         out.push_back(std::move(item));
         return true;
       }
       auto payload = item.payload;
       payload.erase("reply_markup");
-      payload["text"] = body.substr(begin, end - begin);
       out.push_back({item.ticket, item.extent, item.request, std::move(payload), "sendMessage", {}, item.decision});
+      set_body(out.back(), body.substr(begin, end - begin), rich);
       begin = end;
     }
     return false;
@@ -190,6 +179,38 @@ struct Mount {
     if(sends.size() >= 64) return false;
     sends.push_back({0, 0, {}, std::move(payload), std::move(method)});
     return true;
+  }
+  void discard_prompt(Json chat, uint64_t id) {
+    if(id && !auxiliary("deleteMessage", {{"chat_id", chat}, {"message_id", id}}))
+      std::fprintf(stderr, "telegram prompt cleanup queue full\n");
+  }
+  bool ask(const Card& card, Json chat, uint64_t thread, std::string option) {
+    if(sends.size() >= 64 || !card.recipient || !card.message || card.input.empty()) return false;
+    std::string body(prompt_marker);
+    body += option.empty() ? "\nReply with your answer." : "\nOption: " + option + "\nReply with your changes to this option.";
+    if(body.size() > 4096) body = std::string(prompt_marker) + "\nReply with your changes to the selected option.";
+    Json payload = {{"chat_id", chat}, {"text", std::move(body)}, {"reply_parameters", {{"message_id", card.message}}},
+                    {"reply_markup", {{"force_reply", true}, {"input_field_placeholder", option.empty() ? "Your answer" : "Your changes"}}}};
+    if(thread) payload["message_thread_id"] = thread;
+    if(chat.is_string() && chat.get_ref<const std::string&>().starts_with("-")) {
+      payload["reply_markup"]["selective"] = true;
+      payload["entities"] = Json::array({Json{{"type", "text_link"}, {"offset", 6}, {"length", 5},
+                                             {"url", "tg://user?id=" + std::to_string(card.recipient)}}});
+    }
+    Send send{0, 0, {}, std::move(payload)};
+    send.prompt = PromptTarget{card.scope, card.input, std::move(option), card.message};
+    sends.push_back(std::move(send));
+    return true;
+  }
+  void bind_prompt(PromptTarget target, Json chat, uint64_t id) {
+    for(auto& card : cards) {
+      if(card.scope != target.scope || card.message != target.message || card.input != target.input) continue;
+      discard_prompt(chat, card.prompt);
+      card.prompt = id;
+      card.selected = std::move(target.option);
+      return;
+    }
+    discard_prompt(chat, id);
   }
   bool menu(Json entries) {
     if(!entries.is_array()) return false;
@@ -278,17 +299,27 @@ struct Mount {
     auto& reply = m["reply_to_message"];
     if(!callback && reply.is_object()) {
       auto prompt = number(reply["message_id"]);
-      auto found = std::find_if(cards.begin(), cards.end(), [&](auto& card) { return card.message == prompt && !card.input.empty() && card.scope == actor; });
+      auto found = std::find_if(cards.begin(), cards.end(), [&](auto& card) { return prompt && (card.prompt == prompt || (!card.memory && card.message == prompt)) &&
+            !card.input.empty() && card.scope == actor; });
       if(found != cards.end()) {
-        if(body.empty() || body.size() > 65536 || body.find('\0') != body.npos) return true;
+        if(body.find_first_not_of(" \r\n\t") == body.npos || body.find('\0') != body.npos) return true;
+        if(found->prompt == prompt && !found->selected.empty()) body = "Option: " + found->selected + "\nUser changes: " + body;
+        if(body.size() > 65536) return true;
         auto selection = Json::array({"interaction", found->identity, found->input, body});
+        auto anchor = found->memory ? found->message : 0;
+        auto original = found->message;
+        remember_task(*found);
+        discard_prompt(chat, found->prompt);
+        auto batch = found->memory ? found->identity : std::string{};
         cards.erase(found);
-        if(!auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", prompt}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
+        if(!anchor && !auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", original}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
           return false;
-        routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump()});
+        routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)});
         return emit({{"input", Json::array({actor, key, token, std::move(selection)})}, {"target", target.dump()}});
       }
-      if(text(reply, "text").starts_with(prompt_marker)) {
+      if(text(reply, "text").starts_with(prompt_marker) || text(reply, "text").starts_with("Edit field · ") || std::ranges::any_of(cards, [&](const Card& card) {
+           return prompt && (card.prompt == prompt || (card.memory && card.message == prompt && !card.input.empty())) && card.scope.starts_with(chat + ":");
+         })) {
         address["text"] = "This prompt is unavailable. Reopen the card.";
         return auxiliary("sendMessage", std::move(address));
       }
@@ -303,19 +334,28 @@ struct Mount {
           return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}, {"text", "Decision received."}});
         }
       }
-      auto card = std::find_if(cards.begin(), cards.end(), [&](const auto& c) { return c.scope == actor && c.message == id && c.choices.contains(data); });
+      auto card = std::find_if(cards.begin(), cards.end(), [&](const auto& c) { return c.scope == actor && c.message == id && (c.choices.contains(data) || c.edits.contains(data)); });
       if(card == cards.end())
         return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}, {"text", "Selection unavailable. Reopen the menu."}});
+      if(auto edit = card->edits.find(data); edit != card->edits.end()) {
+        if(sends.size() > 62) return false;
+        return auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}}) &&
+               ask(*card, chat, thread, edit->second);
+      }
+      remember_task(*card);
+      discard_prompt(chat, card->prompt);
       auto selection = Json::array({card->tag, card->identity, card->choices.at(data), nullptr});
-      auto reuse = card->tag == "control_panel" || card->tag == "model_menu";
+      auto reuse = card->tag == "control_panel" || card->tag == "model_menu" || card->memory;
+      auto anchor = reuse ? id : 0;
+      auto batch = card->memory ? card->identity : std::string{};
       cards.erase(card);
       if(!auxiliary("answerCallbackQuery", {{"callback_query_id", correlation}, {"text", "Selection received."}})) return false;
       if(!reuse && !auxiliary("editMessageReplyMarkup", {{"chat_id", chat}, {"message_id", id}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
         return false;
-      routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), false, reuse ? id : 0});
+      routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), false, true, anchor, std::move(batch)});
       return emit({{"input", Json::array({actor, key, token, std::move(selection)})}, {"target", target.dump()}});
     }
-    routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), !body.starts_with("/")});
+    routes.emplace(key, Route{++token, std::move(address), actor, {}, target.dump(), true, body.starts_with("/")});
     Json envelope = {{"input", Json::array({chat + ":" + scope + ":" + u, key, token, body})}, {"target", target.dump()}};
     if(!body.empty()) return emit(std::move(envelope));
     if(!poll.resolve()) return false;
@@ -394,12 +434,31 @@ struct Mount {
       } else if(content.is_array() && content.size() == 2 && content[1].is_string()) {
         Card card;
         card.scope = scope;
+        card.recipient = positive(user);
         auto projection = parse(content[1].get<std::string>());
         auto kind = text(projection, "interaction_kind");
         if(!(content[0] == "memory" ? kind == "memory_candidate_approval"
                                     : ((content[0] == "resolve" || content[0] == "open") && kind.starts_with("bunshin_"))) ||
            !card.project(std::move(projection), part.payload))
           return false;
+        if(content[0] == "resolve") {
+          if(!card.choices.empty() || !card.input.empty()) return false;
+          auto same = [&](const auto& prior) { return prior.scope == scope && prior.identity == card.identity; };
+          auto pending = std::find_if(cards.begin(), cards.end(), same);
+          auto consumed = std::find_if(answered.rbegin(), answered.rend(), same);
+          auto anchor = pending != cards.end() ? pending->message : consumed != answered.rend() ? consumed->message : 0;
+          if(pending != cards.end()) {
+            discard_prompt(chat, pending->prompt);
+            cards.erase(pending);
+          }
+          std::erase_if(answered, same);
+          if(anchor && text(part.payload, "text").size() <= limit) {
+            part.method = "editMessageText";
+            part.edit_thread = positive(thread);
+            part.payload.erase("message_thread_id");
+            part.payload["message_id"] = anchor;
+          }
+        }
         part.card = std::move(card);
       } else return false;
     } else if(op == "cache" && data.size() == 4 && data[3].is_array() && data[3].size() >= 2 && data[3][1].is_string()) {
@@ -459,18 +518,34 @@ struct Mount {
     if(terminal) routes.erase(found);
     std::deque<Send> staged;
     bool oversized = false;
+    auto edit_part = [&target](Send& part) {
+      part.method = "editMessageText";
+      part.edit_thread = number(target.address["message_thread_id"]);
+      part.payload.erase("message_thread_id");
+      part.payload["message_id"] = target.edit;
+      target.edit = 0;
+    };
+    auto format_control = [this](Json& payload) {
+      auto status = StatusText::control(text(payload, "text"));
+      if(status.body.empty()) return false;
+      if(status.units <= limit && status.entities.size() <= 100) payload["entities"] = std::move(status.entities);
+      payload["text"] = std::move(status.body);
+      return true;
+    };
     auto flush = [&]() {
       if(target.partial.empty()) return;
       auto payload = target.address;
       payload["text"] = std::move(target.partial);
+      const bool control = target.check_control && format_control(payload);
       target.partial.clear();
-      if(!stage(staged, {0, 0, request, std::move(payload)}, target.rich)) oversized = true;
+      if(!stage(staged, {0, 0, request, std::move(payload)}, target.rich && !control)) oversized = true;
     };
     for(auto& item : data[3]) {
       if(!item.is_array() || item.empty()) return receipt(false);
       if(item[0] == "text" && item.size() == 2 && item[1].is_string()) target.partial += item[1].get<std::string>();
       else if(terminal && item[0] == "failure" && item.size() == 3 && item[2].is_string()) {
         target.rich = false;
+        target.check_control = false;
         target.partial += item[2].get<std::string>();
       } else if(item[0] == "message_end") flush();
       else if(terminal && item[0] == "interaction" && item.size() == 3 && item[2].is_string()) {
@@ -479,6 +554,9 @@ struct Mount {
         card.scope = target.scope;
         auto payload = target.address;
         if(!card.project(parse(item[2].get<std::string>()), payload)) return receipt(false);
+        if(card.tag == "model_menu" || card.tag == "control_panel" || card.tag == "model_confirmation") format_control(payload);
+        bool same_review = card.memory && target.edit && card.identity == target.review_batch && (item[1] == "update" || item[1] == "resolve");
+        card.recipient = positive(target.scope.substr(target.scope.rfind(':') + 1));
         if(card.tag == "reset_confirmation") {
           auto details = target.address;
           details["text"] = std::move(payload["text"]);
@@ -486,22 +564,18 @@ struct Mount {
           payload["text"] = "Reset confirmation";
         }
         if(!stage(staged, {0, 0, request, std::move(payload), "sendMessage", std::move(card)})) return receipt(false);
+        // The last segment owns the choices, even when more frames follow.
+        if(same_review) edit_part(staged.back());
       } else if(!terminal || item[0] != "complete") return receipt(false);
       if(target.partial.size() > 16 * 1024 * 1024 || staged.size() > 64) return receipt(false);
     }
     if(terminal) flush();
     if(terminal && target.edit) {
-      if(staged.empty()) {
+      if(staged.empty() || !target.review_batch.empty()) {
         if(!auxiliary("editMessageReplyMarkup",
                       {{"chat_id", target.address["chat_id"]}, {"message_id", target.edit}, {"reply_markup", {{"inline_keyboard", Json::array()}}}}))
           return receipt(false);
-      } else {
-        auto& first = staged.front();
-        first.method = "editMessageText";
-        first.edit_thread = number(target.address["message_thread_id"]);
-        first.payload.erase("message_thread_id");
-        first.payload["message_id"] = target.edit;
-      }
+      } else edit_part(staged.front());
     }
     if(oversized || sends.size() + staged.size() > 64) return receipt(false);
     if(!terminal) found->second.partial = std::move(target.partial);

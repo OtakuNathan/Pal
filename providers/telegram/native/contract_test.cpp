@@ -10,17 +10,33 @@ using namespace tg;
     }                                                                          \
   } while (false)
 int main() {
-  CHECK(Mount::rich_safe("**分两层**：`<pal_defaults key=…>` 与 `<repository_guidance>`"));
-  CHECK(Mount::rich_safe("``a ` <tag> ![demo](url)``"));
-  CHECK(Mount::rich_safe("例子\n```cpp\nstd::vector<int> x; // `\n```\n**end**"));
-  CHECK(Mount::rich_safe("  ````md\r\n```\r\n![a](b)\r\n  ````\r\n"));
-  CHECK(!Mount::rich_safe("`<safe>` <tag>"));
-  CHECK(!Mount::rich_safe("```html\n<x>\n```\n![a](b)"));
-  CHECK(!Mount::rich_safe("```html\n<x>\n``"));
-  CHECK(!Mount::rich_safe("`<unclosed>"));
-  CHECK(!Mount::rich_safe("\\`<escaped>`"));
-  CHECK(!Mount::rich_safe("`a` ![a](b)"));
-
+  for(auto body : {"**分两层**：`<pal_defaults key=…>`", "**阵风**（|raw|<0.35 时归零）", "![a](b)", "```cpp\nstd::vector<int> v;\n```"}) {
+    Send part{};
+    Mount::set_body(part, body, true);
+    CHECK(part.method == "sendRichMessage" && part.payload["rich_message"]["markdown"] == body);
+  }
+  auto status = StatusText::render("**🤖 Pal status**\n\n> **State**: in\\_turn\n> **Active**: deepseek\\-flash"
+                                   "\n\n**🧠 Context**\n\n> **Input**: 152,339 · **Output**: 335"
+                                   "\n\n**💰 Billing**\n\n> **Known cost subtotal**: &#36;0\\.000000"
+                                   "\n> **Literal**: &#38;#36; &#60;tag&#62; &#92;\\*");
+  CHECK(status.body == "🤖 Pal status\n\nState: in_turn\nActive: deepseek-flash"
+                       "\n\n🧠 Context\n\nInput: 152,339 · Output: 335"
+                       "\n\n💰 Billing\n\nKnown cost subtotal: $0.000000"
+                       "\nLiteral: &#36; <tag> \\*");
+  CHECK(status.entities.size() == 12);
+  CHECK(StatusText::render("**🤖 Pal status**\n\n> **State**: ok\nbroken").body.empty());
+  auto menu = StatusText::control("# Model\nActive: **deepseek\\-flash**\n- a\\_b — cost &#36;0\\.1\nUse `/model <endpoint>`");
+  CHECK(menu.body == "Model\nActive: deepseek-flash\n• a_b — cost $0.1\nUse /model <endpoint>");
+  CHECK(menu.entities.size() == 3 && menu.entities.back()["type"] == "code");
+  CHECK(StatusText::control("**Debug log:** **off**").body == "Debug log: off");
+  CHECK(StatusText::control("# Cache policy\nCurrent: **keep\\-alive**\n> **Lead time**: 30 seconds").body ==
+        "Cache policy\nCurrent: keep-alive\nLead time: 30 seconds");
+  CHECK(StatusText::control("**Thinking level updated**\n\nThinking level: x\\_high").body ==
+        "Thinking level updated\n\nThinking level: x_high");
+  CHECK(StatusText::control("**Model switched**\n\nActive model: a\\-b").body == "Model switched\n\nActive model: a-b");
+  CHECK(StatusText::control("# Model switch\n\nTarget model: x\\_1").body == "Model switch\n\nTarget model: x_1");
+  CHECK(StatusText::control("**LLM endpoints refreshed.**\nAdded: x\\-y").body == "LLM endpoints refreshed.\nAdded: x-y");
+  CHECK(StatusText::control("**arbitrary** &#36;").body.empty());
   Mount m(Socket{}, Socket{});
   m.endpoint = "fixture";
   m.link = 12;
@@ -81,6 +97,65 @@ int main() {
   CHECK(!f.pin(bytes));
   CHECK(unlink(path) == 0);
   CHECK(!f.pin(bytes));
+  {
+    Mount q(Socket{}, Socket{});
+    q.endpoint = "fixture";
+    q.link = 12;
+    q.binding = "chat:-100";
+    for (unsigned n : {1, 2}) {
+      auto projection = parse(R"({"interaction_kind":"bunshin_clarification","text":"Which target?",
+          "buttons":[[{"label":"Local","token":"one"},{"label":"Remote","token":"two"}]],"items":[],
+          "inputs":[{"input_id":"value","label":"Answer","multiline":true,"submit":{}}]})");
+      projection["interaction_id"] = "question" + std::to_string(n);
+      projection["inputs"][0]["submit"]["token"] = "submit" + std::to_string(n);
+      auto content = Json::array({"open", projection.dump()});
+      CHECK(q.notice("task", Json::array({n, "fixture:-100:7:200", target, "notice", content})));
+      auto &send = q.sends.back();
+      auto &kb = send.payload["reply_markup"]["inline_keyboard"];
+      CHECK(kb.size() == 3 && kb[1][1]["text"] == "Edit" && kb[2][0]["text"] == "Custom answer");
+      auto data = kb[1][1]["callback_data"];
+      CHECK(send.card && !send.card->choices.contains(data.get<std::string>()));
+      send.card->message = 20 + n;
+      q.cards.push_back(std::move(*send.card));
+      q.sends.clear();
+      auto click = parse(R"({"callback_query":{"id":"cb","from":{"id":200},"message":{"chat":{"id":-100},"message_thread_id":7}}})");
+      click["callback_query"]["message"]["message_id"] = 20 + n;
+      click["callback_query"]["data"] = data;
+      CHECK(q.ingress(click) && q.sends.size() == 2 && q.output.empty());
+      auto &send_prompt = q.sends.back();
+      CHECK(send_prompt.prompt && send_prompt.payload["reply_markup"]["force_reply"] == true);
+      CHECK(send_prompt.payload["reply_markup"]["selective"] == true && send_prompt.payload["message_thread_id"] == 7);
+      CHECK(send_prompt.payload["reply_parameters"]["message_id"] == 20 + n);
+      CHECK(text(send_prompt.payload, "text").find("Remote") != std::string::npos);
+      q.bind_prompt(*send_prompt.prompt, "-100", 30 + n);
+      q.sends.clear();
+    }
+    auto reply = parse(R"({"message":{"message_id":51,"from":{"id":201},"chat":{"id":-100},"message_thread_id":7,"text":"only after approval","reply_to_message":{"message_id":32,"text":"Pal • Reply to this card"}}})");
+    CHECK(q.ingress(reply) && q.output.empty());
+    reply["message"]["from"]["id"] = 200u;
+    reply["message"]["message_thread_id"] = 8u;
+    CHECK(q.ingress(reply) && q.output.empty());
+    reply["message"]["message_thread_id"] = 7u;
+    CHECK(q.ingress(reply) && q.cards.size() == 1 && q.cards.front().message == 21);
+    auto packet = std::string(reinterpret_cast<const char*>(q.output.bytes.data()), q.output.bytes.size());
+    CHECK(packet.find("question2") != packet.npos && packet.find("submit2") != packet.npos);
+    CHECK(packet.find("Option: Remote") != packet.npos && packet.find("only after approval") != packet.npos);
+    CHECK(packet.find("submit1") == packet.npos);
+    reply["message"]["message_id"] = 52u;
+    CHECK(q.ingress(reply) && q.serial == 1);
+    auto stale = PromptTarget{q.cards.front().scope, q.cards.front().input, {}, 21};
+    q.bind_prompt(stale, "-100", 33);
+    reply["message"]["reply_to_message"]["message_id"] = 31u;
+    CHECK(q.ingress(reply) && q.serial == 1);
+    reply["message"]["reply_to_message"]["message_id"] = 33u;
+    CHECK(q.ingress(reply) && q.serial == 2 && q.cards.empty());
+    auto closed = Json::array({"resolve", R"({"interaction_id":"question2","interaction_kind":"bunshin_clarification","text":"Done","buttons":[],"items":[],"inputs":[]})"});
+    CHECK(q.notice("task", Json::array({9u, "fixture:-100:7:200", target, "resolved", closed})));
+    CHECK(q.sends.back().method == "editMessageText" && q.sends.back().payload["message_id"] == 22);
+    CHECK(!q.sends.back().payload.contains("message_thread_id"));
+    q.bind_prompt(stale, "-100", 34);
+    CHECK(q.cards.empty() && q.sends.back().method == "deleteMessage");
+  }
   Card c;
   c.scope = "-100:7:200";
   c.message = 21;

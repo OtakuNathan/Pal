@@ -235,7 +235,7 @@ def _verify_primary(service, workflow_id, request_id=None, *, lost=False, file=F
         time.sleep(0.05)
 
 
-def _replay_task_question(root, client, peer, stream, *, before_click=None):
+def _replay_task_question(root, client, peer, stream, *, before_click=None, edited=None):
     from pal.bunshin.role_gateway import RoleAssignmentGateway
     from pal.bunshin.service import BunshinWorkflowService
     from tests.test_bunshin_checkpoint_lifecycle import launch, write_initial, write_parked
@@ -282,6 +282,9 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
     assert card["interaction_kind"] == "bunshin_clarification"
     click = dict(type="interaction_result", interaction_id=card["interaction_id"],
                  button_token=card["buttons"][0][0]["token"])
+    if edited is not None:
+        field = card["inputs"][0]
+        click.update(button_token=field["submit"]["token"], input_values={field["input_id"]: edited})
     if before_click:
         before_click()
     peer.sendall(pack_sidecar_message(dict(click, request_id="choose")))
@@ -291,7 +294,7 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
         assert frames[-1]["type"] != "error", frames
     assert any(f.get("interaction", {}).get("interaction_id") == card["interaction_id"] for f in frames)
     assert repo.interaction_waits.get(wait_id)["answer"]["clarification"]["answers"] == [
-        {"question_id": "scope", "answer": "Public"}]
+        {"question_id": "scope", "answer": edited or "Public"}]
     peer.sendall(pack_sidecar_message(dict(click, request_id="duplicate")))
     assert read_sidecar_message_sync(stream)["type"] == "error"
     if before_click:
@@ -310,7 +313,8 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
             time.sleep(.02)
 
 
-def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
+@pytest.mark.parametrize("edited", [None, "Option: Public\nUser changes: only after approval"])
+def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edited):
     from pal.bunshin.ipc import BunshinManagerClient
     from tests.native_service_fixture import installed_services
 
@@ -366,7 +370,7 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
                         assert '"status":"error"' in receipt and '"generation":3' in receipt, receipt
                         assert client.health_sync()["manager_pid"] == second
 
-                    _replay_task_question(private, client, peer, stream, before_click=busy)
+                    _replay_task_question(private, client, peer, stream, before_click=busy, edited=edited)
                     receipt = turn()
                     assert '"status":"ok"' in receipt, receipt
                     assert client.health_sync()["manager_pid"] != second

@@ -252,6 +252,19 @@ class Server {
     bool ok = row.is_object() && row["ok"] == true && row["result"].is_object() && number(row["result"]["message_id"]);
     auto item = std::move(m.sends.front());
     m.sends.pop_front();
+    // Retry only an explicit Bot API parse refusal. No second send on
+    // ambiguous delivery, rate limits, or unrelated request errors.
+    if(item.method == "sendRichMessage" && status == 400 && row.is_object() && row["ok"] == false &&
+       row["error_code"] == 400 && !row.contains("result")) {
+      auto reason = text(row, "description");
+      if(reason.starts_with("Bad Request: can't parse") || reason.starts_with("Bad Request: failed to parse")) {
+        item.method = "sendMessage";
+        item.payload["text"] = std::move(item.payload["rich_message"]["markdown"]);
+        item.payload.erase("rich_message");
+        m.sends.push_front(std::move(item));
+        return true;
+      }
+    }
     if(item.method == "editMessageText" && !ok) {
       if(stale_edit(status, row)) {
         item.method = "sendMessage";
@@ -273,12 +286,26 @@ class Server {
       else m.cleanup.retire(item.payload["chat_id"], number(row["result"]["message_id"]), "cancelled");
       return true;
     }
+    if(item.prompt) {
+      if(ok) m.bind_prompt(std::move(*item.prompt), item.payload["chat_id"], number(row["result"]["message_id"]));
+      else std::fprintf(stderr, "telegram ForceReply unconfirmed; edit remains available\n");
+      return true;
+    }
     if(ok && item.card) {
-      std::erase_if(m.cards, [&](auto& prior) { return prior.scope == item.card->scope && prior.identity == item.card->identity; });
+      std::erase_if(m.cards, [&](auto& prior) { if(prior.scope != item.card->scope || prior.identity != item.card->identity) return false;
+        m.discard_prompt(item.payload["chat_id"], prior.prompt);
+        return true; });
     }
     if(ok && item.card && (!item.card->choices.empty() || !item.card->input.empty())) {
       item.card->message = number(row["result"]["message_id"]);
-      if(m.cards.size() >= 128) m.cards.pop_front();
+      if(item.card->memory && !item.card->input.empty() &&
+         !m.ask(*item.card, item.payload["chat_id"], item.edit_thread ? item.edit_thread : number(item.payload["message_thread_id"]), {}))
+        std::fprintf(stderr, "telegram ForceReply unavailable; edit remains available\n");
+      if(m.cards.size() >= 128) {
+        auto& old = m.cards.front();
+        m.discard_prompt(old.scope.substr(0, old.scope.find(':')), old.prompt);
+        m.cards.pop_front();
+      }
       m.cards.push_back(std::move(*item.card));
     }
     if(!item.ticket) {

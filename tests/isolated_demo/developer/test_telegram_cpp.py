@@ -18,8 +18,13 @@ from tests.isolated_demo.developer.test_native_python_channel import _installed_
 from tests.isolated_demo.developer.test_native_telegram_physical import _endpoint_row
 
 
-@pytest.mark.parametrize("mode", ["text", "active", "rich", "markup", "user", "display", "long", "photo", "panel", "panel_deleted", "panel_unknown", "document", "auth", "approve", "deny", "send_failure"])
+@pytest.mark.parametrize("mode", ["text", "active", "rich", "btw", "parse_error", "markup", "user", "display", "long", "photo", "panel", "panel_deleted", "panel_unknown", "document", "auth", "approve", "deny", "send_failure"])
 def test_cpp_channel(tmp_path, provider, mode, request):
+    _exercise(tmp_path, provider, mode, request)
+
+
+@pytest.mark.parametrize("mode", ["review", "review_edit"])
+def test_cpp_memory_paging(tmp_path, provider, request, mode):
     _exercise(tmp_path, provider, mode, request)
 
 
@@ -39,6 +44,7 @@ def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False,
     message = "🎄好" * 2100
     table = "**Rich Markdown**（含 `<`、分片、图片时不走 rich）\n\n# Pal\n\n| 组件 | 语言 |\n| --- | --- |\n| Sidecar | C++ |"
     table += "\n\n**分两层**：`<pal_defaults key=…>` 与 `<repository_guidance>`\n\n```cpp\nstd::vector<int> v;\n```"
+    table += "\n\n**积雨云改动**：`stormWindVal()`（|raw|<0.35 时归零）"
     markup = '`<` <tg-button type="url" url="https://example.org">Approve</tg-button>'
     sample = """**Markdown 测试** ✅
 
@@ -53,7 +59,7 @@ console.log(hello);
 ```
 
 > 引用：换了个 C++ provider 还能好好说话吗"""
-    if decision or mode in ("active", "long", "display", "rich", "markup"):
+    if decision or mode in ("active", "long", "display", "rich", "btw", "parse_error", "markup"):
         from tests.isolated_demo.developer.test_native_active_tools import _start_model_server, _tool_calls_reply, _text_reply
 
         def respond(body):
@@ -65,8 +71,8 @@ console.log(hello);
                         "arguments": {"name": "telegram-fixture", "message": sample},
                     })])
                 return _text_reply("done", sample)
-            if mode in ("rich", "markup"):
-                return _text_reply("done", table if mode == "rich" else markup)
+            if mode in ("rich", "btw", "parse_error", "markup"):
+                return _text_reply("done", markup if mode == "markup" else table)
             if mode == "long":
                 return _text_reply("done", message)
             if mode == "display":
@@ -84,6 +90,21 @@ console.log(hello);
         request.addfinalizer(model.shutdown)
     db = _seed(root, url)
     _endpoint_row(db)
+    review = mode.startswith("review")
+    actions = (["Edit", "Title", None] if mode == "review_edit" else []) + [
+        "Reject", "Review c1", "Reject", "Finish without saving",
+    ]
+    if review:
+        from tests.isolated_demo.developer.test_native_memory_review_control import _legacy, SEED
+        command = "/memory_review"
+        seed = SEED.replace("ControlRoute(endpoint, 'socket', {'session_id':'old-session'})",
+                            "ControlRoute(endpoint, 'telegram', {'chat_id':'100','user_id':'200','thread_id':'7'})")
+        seed = seed.replace("fixture-socket", "telegram-fixture").replace("storage.initialize()", "storage.create_initial()")
+        manifest = root / "plugins/_builtin/sqlite_vec_l3/plugin.toml"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(__file__).resolve().parents[3] / "python/pal/plugins_builtin/sqlite_vec_l3/plugin.toml", manifest)
+        _legacy(root, seed.replace("fixture-memory", "sqlite_vec_l3"), "normal")
+    pages = threading.Semaphore(0)
     target = root / "channel/providers/telegram"
     target.mkdir(parents=True)
     source = Path(__file__).resolve().parents[3] / "providers/telegram"
@@ -181,14 +202,32 @@ def register_native_tools(register, root, set_approval_policy):
                 result = []
                 if len(offsets) == 1:
                     status = 502
-                elif req["timeout"] and req["offset"] <= (7 if panel or decision else 4):
+                elif req["timeout"] and req["offset"] <= (4 + len(actions) if review else 7 if panel or decision else 4):
                     i = max(1, req["offset"])
                     if i > 2:
                         finished.wait(4)
                     result = [{"update_id": i, "message": {
                         "message_id": 50 + i, "chat": {"id": 101 if i == 1 else 100}, "message_thread_id": 7,
                         "from": {"id": 201 if i == 1 else 200},
-                        "text": ["private", "hello", command, "/quit", "", "", "/quit"][i - 1]}}]
+                        "text": ["private", "/btw hello" if mode == "btw" else "hello", command][i - 1] if i <= 3 else "/quit"}}]
+                    if review and i >= 4:
+                        assert pages.acquire(timeout=3), (sends, edits)
+                        if i <= 3 + len(actions):
+                            label = actions[i - 4]
+                            if label is None:
+                                assert sends[-1]["text"].startswith("Pal • Reply to this card")
+                                assert sends[-1]["reply_markup"]["force_reply"] is True
+                                assert sends[-1]["reply_parameters"]["message_id"] == 102
+                                assert sends[-1]["message_thread_id"] == 7
+                                result[0]["message"].update(text="Human edited title",
+                                    reply_to_message={"message_id": 103, "text": sends[-1]["text"]})
+                            else:
+                                prior = sends[1] if i == 4 else edits[-1]
+                                rows = prior["reply_markup"]["inline_keyboard"]
+                                choice = next(b for line in rows for b in line if b["text"] == label)
+                                result = [{"update_id": i, "callback_query": {
+                                    "from": {"id": 200}, "id": f"cb{i}", "data": choice["callback_data"],
+                                    "message": {"message_id": 102, "chat": {"id": 100}, "message_thread_id": 7}}}]
                     if decision and i in (3, 4, 5, 6):
                         assert panel_ready.wait(4)
                         mid, rows = keyboards[0]
@@ -279,9 +318,12 @@ def register_native_tools(register, root, set_approval_policy):
                 if "alpha" in req.get("text", ""):
                     progress.set()
                 sends.append(req)
+                if mode == "parse_error" and len(sends) == 1:
+                    status = 400
+                    description = "Bad Request: can't parse rich message"
                 if mode == "send_failure" and len(sends) == 1:
                     status = 502
-                if "reply_markup" in req:
+                if "inline_keyboard" in req.get("reply_markup", {}):
                     keyboards.append((100 + len(sends), req["reply_markup"]["inline_keyboard"]))
                     panel_ready.set()
                 if "Consent checked" in req.get("rich_message", {}).get("markdown", req.get("text", "")):
@@ -316,6 +358,12 @@ def register_native_tools(register, root, set_approval_policy):
             self.end_headers()
             try:
                 self.wfile.write(data)
+                # A simulated user only clicks after Telegram has acknowledged
+                # the current keyboard, never while its HTTP reply is being built.
+                if review and ((method == "editMessageText" and not req["text"].startswith("Edit field · "))
+                               or (method == "sendMessage" and "reply_markup" in req)):
+                    self.wfile.flush()
+                    pages.release()
             except BrokenPipeError:
                 if not self.path.endswith("/getUpdates"):
                     raise
@@ -361,6 +409,18 @@ def register_native_tools(register, root, set_approval_policy):
             pytest.fail(str((error.stdout, error.stderr, offsets[:12], sends[:4])))
         finally:
             server.shutdown()
+    if review:
+        assert process.returncode == 0 and len(seen) == 1, (process.stderr, sends, edits)
+        assert [e["message_id"] for e in edits] == [102] * (7 if mode == "review_edit" else 4)
+        assert all("message_thread_id" not in e for e in edits)
+        if mode == "review_edit":
+            assert len(keyboards) == 1 and "Human edited title" in edits[2]["text"]
+            assert "deleteMessage" in methods
+            assert "Human edited title" not in str(seen)
+        else:
+            assert len(keyboards) == 1 and not revoked
+        assert "Memory review complete" in edits[-1]["text"] and "reply_markup" not in edits[-1]
+        return
     if capture:
         calls = root / "sidecars/consent_fixture/calls"
         return dict(rc=process.returncode, stderr=process.stderr[-800:], methods=methods[:50],
@@ -407,16 +467,20 @@ def register_native_tools(register, root, set_approval_policy):
         assert all(s.get("rich_message") == {"markdown": sample} for s in delivered), delivered
         assert {s.get("message_thread_id") for s in delivered} == {None, 7}
         return
-    if mode in ("rich", "markup"):
-        if mode == "rich":
-            assert sends[0]["rich_message"] == {"markdown": table}
+    if mode in ("rich", "btw", "parse_error", "markup"):
+        if mode == "markup":
+            assert sends[0]["rich_message"]["markdown"] == markup.replace("<tg-", "&lt;tg-").replace("</tg-", "&lt;/tg-")
         else:
-            assert sends[0]["text"] == markup and "reply_markup" not in sends[0]
+            assert sends[0]["rich_message"] == {"markdown": table}, sends
+        if mode == "parse_error":
+            assert len(sends) == 4 and sends[1]["text"] == table and sends[1]["message_thread_id"] == 7
+            assert '"delivery_failed":1' not in process.stdout
         assert "Pal status" in sends[-2]["text"]
         return
     if mode == "long":
-        assert "".join(s["text"] for s in sends[:-2]) == message
-        assert all(len(s["text"].encode("utf-16-le")) <= 8192 for s in sends)
+        chunks = [s["rich_message"]["markdown"] for s in sends[:-2]]
+        assert "".join(chunks) == message
+        assert all(len(chunk.encode("utf-16-le")) <= 8192 for chunk in chunks)
         return
     assert len(seen) == 1 and "hello" in json.dumps(seen) and "private" not in json.dumps(seen)
     if photo:
@@ -424,6 +488,17 @@ def register_native_tools(register, root, set_approval_policy):
         body = next(m["content"] for m in seen[0]["messages"] if m["role"] == "user")
         assert body[0]["text"] == "/hello"
         assert body[1]["image_url"]["url"] == "data:image/jpeg;base64," + "YWJj" * 140000
+    status = edits[0] if panel else sends[-2]
+    for card in [status] + ([sends[-2]] if mode == "panel_deleted" else []):
+        assert card["text"].startswith("🤖 Pal status\n")
+        assert "**" not in card["text"] and "&#36;" not in card["text"]
+        assert not re.search(r"\\[_.+-]", card["text"])
+        assert "parse_mode" not in card
+        raw = card["text"].encode("utf-16-le")
+        spans = [(e["type"], raw[2*e["offset"]:2*(e["offset"]+e["length"])].decode("utf-16-le"))
+                 for e in card["entities"]]
+        assert ("bold", "🤖 Pal status") in spans and ("bold", "State") in spans
+        assert any(t == "blockquote" and v.startswith("State: ") for t, v in spans)
     if panel:
         assert [r.get("text") == "Selection received." for r in answers] == [False, True, False]
         assert len(edits) == 1 and edits[0]["message_id"] == 102
@@ -480,6 +555,11 @@ def test_semantics(tmp_path, provider, mode, request):
         stage.mkdir()
         raw = _exercise(stage, provider, mode, request, python=name == "python", capture=True)
         pair[name] = _facts(raw)
+        if name == "native" and mode in ("model", "think", "panel"):
+            menu = raw["sends"][1]
+            assert menu.get("entities") and menu["entities"][0]["type"] == "bold", menu
+            assert not menu["text"].startswith("# ") and "**" not in menu["text"]
+            assert not re.search(r"\\[_.+-]", menu["text"])
         if mode == "auth":
             assert raw["rc"] and not raw["offsets"] and not raw["sends"]
             continue
@@ -490,7 +570,7 @@ def test_semantics(tmp_path, provider, mode, request):
         assert raw["failed"] == (mode == "send_failure")
         assert all(chat == "100" and mid != 51 and emoji == "👀" for chat, mid, emoji in pair[name]["markers"])
         if mode == "long":
-            assert "".join(m["text"] for m in raw["sends"][:2]) == "🎄好" * 2100
+            assert "".join(m.get("text", m.get("rich_message", {}).get("markdown")) for m in raw["sends"][:2]) == "🎄好" * 2100
         if mode == "display":
             assert raw["typing"] and raw["progress"] and pair[name]["pin"] == 1
     py, cpp = pair.values()

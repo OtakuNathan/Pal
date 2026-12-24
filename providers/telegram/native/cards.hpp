@@ -10,7 +10,25 @@ struct Card {
   std::string input;
   std::string scope, identity, tag, request, target;
   uint64_t message{};
+  bool memory{};
+  // Local edit handles never cross Portal. Only the original submit token does.
+  std::map<std::string, std::string> edits;
+  uint64_t prompt{};
+  std::string selected;
+  uint64_t recipient{};
   std::map<std::string, std::string> choices;
+  static std::string handle() {
+    std::array<unsigned char, 16> random{};
+    if (RAND_bytes(random.data(), random.size()) != 1)
+      return {};
+    std::string data = "pal:";
+    constexpr char digits[] = "0123456789abcdef";
+    for (auto b : random) {
+      data += digits[b >> 4];
+      data += digits[b & 15];
+    }
+    return data;
+  }
   bool buttons(Json &keyboard, Json rows) {
     if (!rows.is_array())
       return false;
@@ -20,17 +38,10 @@ struct Card {
       auto line = Json::array();
       for (auto &button : row) {
         auto title = text(button, "label"), token = text(button, "token");
-        if (title.empty() || token.empty() || choices.size() >= 100)
+        if (title.empty() || token.empty() || choices.size() + edits.size() >= 100)
           return false;
-        std::array<unsigned char, 16> random{};
-        if (RAND_bytes(random.data(), random.size()) != 1)
-          return false;
-        std::string data = "pal:";
-        constexpr char digits[] = "0123456789abcdef";
-        for (auto b : random) {
-          data += digits[b >> 4];
-          data += digits[b & 15];
-        }
+        auto data = handle();
+        if (data.empty()) return false;
         if (!choices.emplace(data, token).second)
           return false;
         line.push_back({{"text", title}, {"callback_data", data}});
@@ -41,6 +52,7 @@ struct Card {
   }
   bool project(Json row, Json &payload) {
     auto kind = text(row, "interaction_kind");
+    memory = kind == "memory_candidate_approval";
     identity = text(row, "interaction_id");
     auto body = text(row, "text");
     if (identity.empty() || body.empty() || !row["expires_at"].is_null() ||
@@ -97,8 +109,26 @@ struct Card {
       input = text(field["submit"], "token");
       if (input.empty())
         return false;
-      body = std::string(prompt_marker) + " · " + text(field, "label") + "\n" +
-             body;
+      auto edit = [&](std::string label, std::string option) {
+        auto data = handle();
+        if (data.empty() || choices.contains(data) || choices.size() + edits.size() >= 100 ||
+            !edits.emplace(data, std::move(option)).second) return Json{};
+        return Json{{"text", std::move(label)}, {"callback_data", std::move(data)}};
+      };
+      if (kind == "bunshin_clarification") {
+        auto pairs = Json::array();
+        for (auto &line : keyboard)
+          for (auto &choice : line) {
+            auto button = edit("Edit", text(choice, "text"));
+            if (button.is_null()) return false;
+            pairs.push_back(Json::array({std::move(choice), std::move(button)}));
+          }
+        keyboard = std::move(pairs);
+      }
+      auto custom = edit(kind == "bunshin_clarification" ? "Custom answer" : "Edit", {});
+      if (custom.is_null()) return false;
+      keyboard.push_back(Json::array({std::move(custom)}));
+      body = (memory ? "Edit field" : std::string(prompt_marker)) + " · " + text(field, "label") + "\n" + body;
       auto value = text(field, "value");
       if (!value.empty())
         body += "\n\n" + value;
