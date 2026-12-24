@@ -40,6 +40,10 @@ inline constexpr Section sections[] = {{"identity", "Identity", Region::system},
                                        {"priority", "Priority", Region::system},
                                        {"tool_policy", "Tool Policy", Region::system},
                                        {"mutation_policy", "Mutation Policy", Region::system},
+                                       {"core_policies", "Core Policies", Region::system},
+                                       {"repository_guidance", "Repository Guidance", Region::developer},
+                                       {"tool_guidance", "Tool Guidance", Region::developer},
+                                       {"personal_context", "Personal Context", Region::developer},
                                        {"memory_system", "Memory Context", Region::system},
                                        {"persona", "Persona Defaults", Region::developer},
                                        {"operating_guidance", "Operating Guidance", Region::developer},
@@ -73,8 +77,8 @@ inline std::string_view strip(std::string_view value) noexcept {
 }
 inline int rank(Region region, std::string_view id) noexcept {
   if(region == Region::system) {
-    constexpr std::string_view order[] = {"identity", "system_map",  "source_of_truth", "prompt_context_policy", "operating_rules",
-                                          "priority", "tool_policy", "mutation_policy", "memory_context"};
+    constexpr std::string_view order[] = {"identity", "system_map",    "source_of_truth", "prompt_context_policy", "operating_rules",
+                                          "priority", "core_policies", "tool_policy",     "mutation_policy",       "memory_context"};
     for(std::size_t i = 0; i < std::size(order); ++i)
       if(id == order[i]) return int(i);
   }
@@ -82,6 +86,8 @@ inline int rank(Region region, std::string_view id) noexcept {
     constexpr std::string_view order[] = {"persona",
                                           "system_map",
                                           "operating_guidance",
+                                          "repository_guidance",
+                                          "tool_guidance",
                                           "task_flow",
                                           "tool_routing",
                                           "tool_efficiency",
@@ -109,6 +115,7 @@ inline int rank(Region region, std::string_view id) noexcept {
     if(id == "skill_guide" || id == "skill_guidance") return 3;
     if(id == "tool_efficiency") return 4;
   }
+  if(region == Region::developer && id == "personal_context") return 1001;
   return 1000;
 }
 class Layout {

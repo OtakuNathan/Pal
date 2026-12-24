@@ -959,12 +959,12 @@ workspace_policy: {}
             "Do not use when: Do not use it for broad repository archaeology.",
             provider["description"],
         )
-        # The unchanged-marker reuse rule lives in purpose, so a family's
-        # use_when/do_not_use_when override cannot strip it from the surface.
+        # Workflow-specific guidance preserves the current file reader's purpose.
         self.assertIn(
-            "When an unchanged marker is returned, reuse the earlier result",
+            "Read lines or multiple ranges of one UTF-8 file on the selected target.",
             provider["description"],
         )
+        self.assertNotIn("unchanged marker", provider["description"])
 
     def test_workflow_tool_specs_separate_purpose_from_decision_guidance(self) -> None:
         scoped = BunshinScopedExecutionRuntime(

@@ -58,14 +58,14 @@ int main() {
   foreign.join();
   auto original = join(lane, first);
   assert(original.storage && original.snapshot.persona && original.snapshot.persona->name == "Original Pal");
-  assert(original.prompt.system == "Name: Original Pal");
+  assert(original.prompt.system == "You are Original Pal, a persistent personal AI assistant.");
   assert(lane.take(first.ticket).transport.code == p::Code::stale);
   sql(db.get(), "UPDATE pal_personas SET display_name='Updated Pal'");
   auto cached = join(lane, lane.submit(i::ReadOperation::inspect));
   assert(cached.storage && cached.snapshot.persona && cached.snapshot.persona->name == "Original Pal");
   auto updated = join(lane, lane.submit(i::ReadOperation::prompt));
   assert(updated.storage && updated.snapshot.persona && updated.snapshot.persona->name == "Updated Pal");
-  assert(updated.prompt.system == "Name: Updated Pal" && original.prompt.system == "Name: Original Pal");
+  assert(updated.prompt.system == "You are Updated Pal, a persistent personal AI assistant." && original.prompt.system == "You are Original Pal, a persistent personal AI assistant.");
   sql(db.get(), "UPDATE pal_personas SET core_policy='invalid'; UPDATE user_preferences SET timezone='Pacific/Kiritimati'");
   assert(lane.archive_timezone().timezone == "UTC");
   {

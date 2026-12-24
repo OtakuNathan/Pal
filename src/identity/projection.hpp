@@ -59,21 +59,28 @@ public:
     PromptText text;
     if(next.persona) {
       auto const& persona = *next.persona;
-      line(text.system, "Name: ", persona.name);
-      if(!persona.policies.empty()) {
-        line(text.system, "Core policy:", "");
-        for(auto const& policy : persona.policies) line(text.system, "- ", policy);
+      line(text.system, "You are ", persona.name + ", a persistent personal AI assistant.");
+      bool first = true;
+      for(auto const& policy : persona.policies) {
+        if(policy == "Never fabricate facts, memory, or runtime state." || policy == "If completion is uncertain, treat it as unconfirmed." ||
+           policy == "Verify before claiming success or repeating an action.")
+          continue;
+        if(first) text.system += "\n";
+        first = false;
+        line(text.system, "- ", policy);
       }
       line(text.developer, "Language: ", persona.language);
-      if(persona.vibe && !persona.vibe->empty()) line(text.developer, "Vibe: ", *persona.vibe);
+      if(persona.vibe && !persona.vibe->empty()) line(text.developer, "Personality: ", *persona.vibe);
       if(persona.tone && !persona.tone->empty()) line(text.developer, "Tone: ", *persona.tone);
-      if(next.preferences && next.preferences->style && !next.preferences->style->empty()) line(text.developer, "Style: ", *next.preferences->style);
+      if(next.preferences && next.preferences->style && !next.preferences->style->empty())
+        line(text.developer, "Communication style: ", *next.preferences->style);
     }
     if(next.preferences) {
       auto const& preferences = *next.preferences;
       if(preferences.timezone && !preferences.timezone->empty()) line(text.developer, "Timezone: ", *preferences.timezone);
       auto const& entries = preferences.entries;
       if(!entries.empty()) {
+        if(!text.developer.empty()) text.developer += "\n";
         line(text.developer, "User preferences:", "");
         std::vector<std::size_t> order(entries.size());
         std::iota(order.begin(), order.end(), 0);

@@ -13,7 +13,6 @@ struct DeveloperGuide {
 };
 struct ToolGuidance {
   bool discovery = false;
-  std::vector<std::string> domains{};
   std::vector<DeveloperGuide> guides{};
 };
 using ToolGuidanceSource = std::function<ToolGuidance()>;

@@ -33,6 +33,7 @@ CompiledAuthors compile_authors(std::vector<EpochContribution>& contributions, b
   if(cold) source.bodies.reserve(count);
   for(auto& item : contributions) {
     auto const& f = item.fragment;
+    if(item.lifetime == ContributionLifetime::fixed_epoch && f.section == "core_policies") source.resident_preamble = true;
     auto const& facts = item.facts;
     if(item.lifetime != ContributionLifetime::refreshable &&
        (item.lifetime != ContributionLifetime::fixed_epoch || (f.target != "system" && f.target != "developer") || f.overlay || f.protocol || !f.body ||

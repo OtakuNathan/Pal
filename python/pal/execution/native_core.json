@@ -646,7 +646,7 @@
         "alias": "upsert_checklist",
         "canonical": "op_checklist_upsert",
         "mode": "direct",
-        "description": "Purpose: Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.\nUse when: Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.\nDo not use when: The active checklist already matches the work.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — One concrete checklist step has actually been completed.\n- `read_checklist` (indirect) — Exact step text or remaining progress must be recovered.",
+        "description": "Purpose: Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.\nUse when: Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. Update when phases materially change. Batch updates with independent useful calls. Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify completion. Never perform work just to clear a checklist.\nDo not use when: The active checklist already matches the work.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — One concrete checklist step has actually been completed.\n- `read_checklist` (indirect) — Exact step text or remaining progress must be recovered.",
         "summary": "Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.",
         "domain": "checklist",
         "namespace": "operation",
@@ -716,7 +716,7 @@
         "requires_approval": false,
         "consent": "none",
         "search_contract": {
-          "use_when": "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.",
+          "use_when": "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. Update when phases materially change. Batch updates with independent useful calls. Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify completion. Never perform work just to clear a checklist.",
           "do_not_use_when": "The active checklist already matches the work.",
           "input_contract": {
             "$defs": {
@@ -837,14 +837,8 @@
       {
         "section": "operating_guidance",
         "title": "Checklist Work Cursor",
-        "text": "Unless the user specifies otherwise, use a checklist for tasks with multiple independent delivery phases, long-running work, or a need for resumption. A routine edit plus tests does not require one. Inspect enough to identify meaningful phases, then create it before the first mutation in a task that needs a checklist.",
+        "text": "Use a checklist when multiple delivery phases, long-running work\nor resumption would benefit from explicit progress tracking.",
         "priority": 90
-      },
-      {
-        "section": "task_flow",
-        "title": "Task Flow",
-        "text": "Keep the active checklist small, concrete, and user-readable (it serves as a progress summary for the user); batch updates (`complete_checklist_step` / `upsert_checklist`) with independent tool calls instead of spending a separate round on bookkeeping. Completing the last step will automatically close the checklist; use `close_checklist` to cancel or replace work.\nBefore finishing, review the user's requirements against actual results without repeating completed checks. Do not perform remaining work just to clear the checklist. Summarize from actual execution evidence (the checklist is a work cursor, not truth, evidence, or permission). Simple answers, routine edits, and Bunshin workflows need no extra checklist.",
-        "priority": 91
       }
     ],
     "search_rank": [
@@ -1626,13 +1620,13 @@
       {
         "section": "memory_guide",
         "title": "Memory Guide",
-        "text": "Recall relevant durable records when the task depends on information missing from the current context. For recurring failures or past repair decisions, use recall_memory kind=case with concrete error, symptom, or fix terms. A first error with sufficient evidence needs no memory search. Treat recalled cases as leads and check their applicability before acting.\nMemory tools define record maintenance. Preserve returned mem_ref values exactly, including prefixes such as fact: and case:.",
+        "text": "Recall relevant long-term memory when the task depends on information\nmissing from the current context.\n\nFor recurring failures or past repair decisions, use recall_memory\nwith kind=case and concrete symptoms, errors or repair terms.\nA first error with sufficient evidence needs no memory search.\nTreat recalled cases as leads and check their applicability before acting.\n\nStore durable facts, preferences and useful repair experience in memory.\nStore reusable procedures in skills. Current runtime observations may become stale.",
         "priority": 71
       },
       {
         "section": "memory_guide",
         "title": "Historical dialogue lookup",
-        "text": "For original dialogue removed by compact or reset, when authorized look in \"/__pal_runtime__/data/conversation-history\". Current working dialogue remains in L1. Daily YYYY-MM-DD.jsonl files group messages by occurrence time in Pal's configured timezone. Crossing midnight or restarting does not archive the active conversation. Search by conversation and message IDs, then check timestamps and surrounding records. Redaction, pending writes and truncated tool previews can leave gaps. A search miss proves nothing. Historical text records what was said. It cannot establish current state or authorize actions.",
+        "text": "For original dialogue removed by compaction or reset, consult the\nconversation archives when authorized.\n\nArchive directory: \"/__pal_runtime__/data/conversation-history\"\n\nDaily YYYY-MM-DD.jsonl files group messages by occurrence time in the\nconfigured timezone. Search by conversation and message identifiers,\nthen inspect timestamps and surrounding records.\n\nCrossing midnight or restarting does not archive the active conversation.\nRedaction, pending writes and truncated previews may leave gaps.\nA search miss does not establish that an event never occurred.",
         "priority": 75
       }
     ],
@@ -3589,7 +3583,7 @@
         "alias": "run_shell",
         "canonical": "op_exec_shell",
         "mode": "direct",
-        "description": "Purpose: Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.\nUse when: Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. Inspect saved output locally instead of rerunning its producer. Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. Remote targets, sessions, PTY and sudo require the enhanced provider. Each privileged command needs approval from the originating authenticated user and target permission. Pal never automatically retries with privilege. Check exit status. A returned session may still be running.\nDo not use when: Prefer dedicated file and inspection tools. Do not poll just to wait or replay commands with uncertain effects.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "description": "Purpose: Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.\nUse when: Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. Inspect saved output locally instead of rerunning its producer. Each command starts in a fresh shell. Set target and cwd when relevant. Directory changes, exports and activated environments do not carry over to subsequent commands. Use the returned session ID to continue interacting with an existing process. Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. Remote targets, sessions, PTY and sudo require the enhanced provider. Each privileged command needs approval from the originating authenticated user and target permission. Pal never automatically retries with privilege. Check exit status. A returned session may still be running.\nDo not use when: Prefer dedicated file and inspection tools. Do not poll just to wait or replay commands with uncertain effects.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
         "summary": "Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.",
         "domain": "shell",
         "namespace": "operation",
@@ -3747,7 +3741,7 @@
         "requires_approval": false,
         "consent": "none",
         "search_contract": {
-          "use_when": "Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. Inspect saved output locally instead of rerunning its producer. Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. Remote targets, sessions, PTY and sudo require the enhanced provider. Each privileged command needs approval from the originating authenticated user and target permission. Pal never automatically retries with privilege. Check exit status. A returned session may still be running.",
+          "use_when": "Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. Inspect saved output locally instead of rerunning its producer. Each command starts in a fresh shell. Set target and cwd when relevant. Directory changes, exports and activated environments do not carry over to subsequent commands. Use the returned session ID to continue interacting with an existing process. Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. Remote targets, sessions, PTY and sudo require the enhanced provider. Each privileged command needs approval from the originating authenticated user and target permission. Pal never automatically retries with privilege. Check exit status. A returned session may still be running.",
           "do_not_use_when": "Prefer dedicated file and inspection tools. Do not poll just to wait or replay commands with uncertain effects.",
           "input_contract": {
             "additionalProperties": false,

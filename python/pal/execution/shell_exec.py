@@ -46,6 +46,9 @@ SHELL_EXEC_GUIDANCE = ToolGuidance(
     use_when=(
         "Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. "
         "Inspect saved output locally instead of rerunning its producer. "
+        "Each command starts in a fresh shell. Set target and cwd when relevant. "
+        "Directory changes, exports and activated environments do not carry over to subsequent commands. "
+        "Use the returned session ID to continue interacting with an existing process. "
         "Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. "
         "Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. "
         "Remote targets, sessions, PTY and sudo require the enhanced provider. "

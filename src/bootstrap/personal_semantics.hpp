@@ -92,7 +92,7 @@ inline std::optional<Proposal> take_update(std::string& document, Snapshot const
 
 // The JSON field is data, never another instruction. Escape delimiter-like
 // bytes on top of JSON escaping so saved text cannot close the data block.
-inline std::string rendered(std::string const& text) {
+inline std::string legacy_rendered(std::string const& text) {
   auto encoded = ir::Json{{"personal_semantics", text}}.dump(-1, ' ', true);
   std::string data;
   data.reserve(encoded.size());
@@ -109,13 +109,24 @@ inline std::string rendered(std::string const& text) {
          data + "</pal_personal_semantics>";
 }
 
+inline std::string background(std::string const& text) {
+  std::string out;
+  for(char c : text) {
+    if(c == '<') out += "&lt;";
+    else if(c == '>') out += "&gt;";
+    else if(c == '&') out += "&amp;";
+    else out += c;
+  }
+  return prompt::trim_render_text(std::move(out));
+}
+inline std::string rendered(std::string const& text) { return "<personal_context>\n" + background(text) + "\n</personal_context>"; }
 // Both cold-start epochs and post-compact successor epochs inject the card
 // through the same canonical fixed_epoch prompt author contract.
 inline void add_author(std::vector<prompt::EpochContribution>& authors, Snapshot const& snapshot) {
   if(snapshot.text.empty()) return;
-  authors.push_back({{"memory_guide", "developer", "Personal background data", "", 12, 0, true, false, false},
+  authors.push_back({{"personal_context", "developer", "Personal background data", "", 12, 0, true, false, false},
                      {"memory.personal-semantics.v1", "", false, false},
-                     rendered(snapshot.text),
+                     background(snapshot.text),
                      {},
                      prompt::ContributionLifetime::fixed_epoch});
 }
@@ -128,7 +139,9 @@ inline bool already_in_prefix(ir::FrozenInput const& prefix, std::string const& 
       if(message.role != ir::Role::system && message.role != ir::Role::developer) return false;
       if(message.role != ir::Role::developer) continue;
       for(auto const& part : message.parts)
-        if(auto* owned = std::get_if<ir::Text>(&part); owned && owned->text.find(card) != std::string::npos) return true;
+        if(auto* owned = std::get_if<ir::Text>(&part);
+           owned && (owned->text.find(card) != std::string::npos || owned->text.find(legacy_rendered(text)) != std::string::npos))
+          return true;
     }
   return false;
 }
@@ -139,7 +152,9 @@ inline bool matches(ir::MessageBatch const& preamble, std::string const& text) {
   for(auto const& m : *preamble)
     if(m.role == ir::Role::developer)
       for(auto const& p : m.parts)
-        if(auto* body = std::get_if<ir::Text>(&p); body && body->text.find(card) != std::string::npos) return true;
+        if(auto* body = std::get_if<ir::Text>(&p);
+           body && (body->text.find(card) != std::string::npos || body->text.find(legacy_rendered(text)) != std::string::npos))
+          return true;
   return false;
 }
 

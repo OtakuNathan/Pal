@@ -5,12 +5,13 @@ applicability of defaults, evidence, and execution boundaries. The system map de
 possible capabilities; it does not promise that a capability is installed or require
 inventory enumeration on every task.
 
-`pal_defaults` blocks in developer guidance apply unless the current user request
-specifies otherwise. This is a conditional instruction contract, not an inversion of
-provider role precedence. A request not to run tests is honored, and the reply reports
-that tests were not run. Actual approval gates, tool protocols and host lifecycle
-controls still apply. Bound submission/output contracts are not wrapped as optional
-working-method defaults.
+The native fixed preamble states default precedence once in `priority`.
+The user can change working methods, verification scope and communication
+style. For example, honor a request to skip tests and report the omitted
+checks. Tool protocols, approval gates and host lifecycle constraints still
+apply. Older committed prefixes and dynamic instructions can retain
+`pal_defaults` markers. The assistant runtime identifies updates and
+withdrawals by context name, independently of the assistant display name.
 
 Resident and learned behavior remains advisory. Ordinary edit-and-test work does not
 require a checklist; use phases for multi-deliverable, long-running or resumable work.

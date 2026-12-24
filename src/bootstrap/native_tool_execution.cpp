@@ -122,8 +122,36 @@ ir::Json facet_payload(execution::CatalogFacets facets) {
 ir::ToolDefinition builtin_search_tools_def() {
   ir::ToolDefinition def;
   def.name = "search_tools";
-  def.description =
-      "Search available indirect tools by query, domain, or tags. Write the query in English with the tool vocabulary (purpose, objects, search terms).";
+  // Keep these examples stable across plugin generations. Only the live catalogue can report availability.
+  def.description = R"(Search available indirect tools using a short English query.
+
+Common first-party domains:
+- artifact: stored artifacts and attachments
+- browser: web page retrieval
+- channel: channel endpoints, messages and attachments
+- checklist: task progress management
+- core: runtime and module status
+- emotion: expression and reactions
+- execution: execution runtime inspection
+- failure: failure history and diagnostics
+- file: file reading and editing
+- llm: model usage, cache and costs
+- memory: recall, history, candidates and dreaming
+- plugin: plugin and package management
+- shell: commands and session management
+- skill: reusable procedures and manuals
+- proactive: scheduled tasks
+- web: web search
+- bunshin: delegated workflows
+- lsp: language server operations
+- mcp: external MCP tools
+
+Plugins may provide additional domains.
+Availability can change during a conversation.
+
+Use search_tools() to discover currently available domains.
+Use search_tools(domain=...) to browse a domain.
+Omit the domain when unsure where a capability belongs.)";
   def.input_schema = {
       {"type", "object"},
       {"properties",
@@ -1016,7 +1044,7 @@ struct NativeToolExecutionHost::Impl {
     bool const missed = tools_arr.empty();
     ir::Json result = {{"ok", true}, {"count", tools_arr.size()}, {"tools", std::move(tools_arr)}, {"domains", std::move(domains_arr)}};
     if(facets) result["facets"] = std::move(*facets);
-    if(missed) result["guidance"] = search_miss_guidance;
+    if(missed && !req.arguments.empty()) result["guidance"] = search_miss_guidance;
     return make_ok_result(req, std::move(result));
   }
 
@@ -1111,6 +1139,12 @@ struct NativeToolExecutionHost::Impl {
       if(counts.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "missing search facet record");
       result["facets"] = facet_payload(std::move(counts));
     }
+    if(req.arguments.empty()) {
+      result["available_domains"] = selected.domains;
+      result["usage_hint"] = selected.domains.empty() ? "No domains are currently available."
+                                                      : "Pass a domain alone to browse its directory, or omit the domain and search by query.";
+      return make_ok_result(req, std::move(result));
+    }
     std::string hint;
     if(alternate) {
       hint = "No hits in namespace=" + query.name_space + ". Suggestions keep all other filters. Ignore them if the namespace is required.";
@@ -1162,7 +1196,7 @@ struct NativeToolExecutionHost::Impl {
       }
       hint += " Choose a domain from available_domains and pass domain alone to browse its directory.";
     }
-    if(!total && !alternate)
+    if(!total && !alternate && !result.contains("directory"))
       hint +=
           " If rephrasing, corrected filters and the relevant directory still yield no suitable tool, report possible unavailability and uncertainty. Stop repeating discovery.";
     if(!hint.empty()) result["usage_hint"] = std::move(hint);
@@ -2141,13 +2175,6 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     if(impl->rank_->build_receipt().code != execution::CatalogCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "search rank manifest rejected"};
   }
   impl->guidance_.discovery = impl->discovery_builtins_;
-  if(impl->guidance_.discovery) {
-    for(auto const& row : merged.catalog.rows)
-      if(!row.domain.empty() && row.domain.size() <= 64 &&
-         row.domain.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == std::string::npos)
-        impl->guidance_.domains.push_back(row.domain);
-    execution::search::normalize(impl->guidance_.domains);
-  }
   // Deterministic sorted order of provider_tools for prompt-cache prefix stability!
   std::sort(merged.provider_tools.begin(), merged.provider_tools.end(), [](auto const& a, auto const& b) { return a.name < b.name; });
 

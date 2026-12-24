@@ -36,6 +36,66 @@ def test_management_declaration_requires_resident(tmp_path, monkeypatch, guard):
         assert facet.close_tool_facet(root) == 0
 
 
+def test_installed_search_examples_stay_fixed_while_domains_change():
+    requests = []
+    steps = [
+        ("search_tools", {}),
+        ("search_tools", {"domain": "checklist"}),
+        ("call_tool", {"name": "manage_plugin", "args": {"name": "checklist", "operation": "detach"}}),
+        ("search_tools", {}),
+        ("search_tools", {"domain": "checklist"}),
+        ("search_tools", {"query": "list plugins"}),
+    ]
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index == len(steps):
+            return _text_reply("finish", "Checked.")
+        name, args = steps[index]
+        return _tool_calls_reply(f"search{index}", [(f"step{index}", name, args)])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "checklist", management=True):
+                frames = _send_socket_turn(root / "pal.sock", "Check discovery.", "search")
+                assert "Checked." in str(frames), frames
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert len(requests) == len(steps) + 1
+    tools = requests[0]["tools"]
+    assert all(request["tools"] == tools for request in requests)
+    search, = [t["function"] for t in tools if t["function"]["name"] == "search_tools"]
+    description = search["description"]
+    for domain in ("artifact", "browser", "checklist", "execution", "plugin", "skill",
+                   "proactive", "web", "bunshin", "lsp", "mcp", "channel", "core", "emotion",
+                   "failure", "file", "llm", "memory", "shell"):
+        assert description.count(f"- {domain}:") == 1
+    assert "search_tools()" in description and "search_tools(domain=...)" in description
+    assert "Omit the domain" in description
+    assert "Common first-party domains" not in _message_texts(requests[0])
+
+    def result(index):
+        message, = [m for m in requests[index + 1]["messages"] if m.get("tool_call_id") == f"step{index}"]
+        return _message_texts({"messages": [message]})
+
+    assert '"available_domains"' in result(0) and '"checklist"' in result(0)
+    assert '"directory"' in result(1) and "read_checklist" in result(1)
+    assert '"attached":false' in result(2)
+    assert '"available_domains"' in result(3) and '"checklist"' not in result(3)
+    assert '"available_domains"' in result(4) and '"plugin"' in result(4)
+    assert "read_checklist" not in result(4)
+    assert "list_plugins" in result(5)
+    for index in (0, 1, 3):
+        assert "No tools matched" not in result(index)
+        assert "Stop repeating discovery" not in result(index)
+    assert "Unknown or unavailable domain" in result(4)
+
+
 def test_installed_domain_alias_follows_the_provider_generation():
     requests = []
     search = ("search_tools", {"domain": "avatar"})
@@ -621,10 +681,11 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                 assert "Ready." in replies[-1], replies
                 assert '"attached":false' in _message_texts(requests[3])
                 for request in requests[:5]:
-                    assert _message_texts(request).count("<task_flow>") == 1
+                    assert _message_texts(request).count("Use a checklist when multiple delivery phases") == 1
+                    assert "<task_flow>" not in _message_texts(request)
                     assert request["tools"] == requests[0]["tools"]
                 successor = _message_texts(requests[-1])
-                assert "Continue." in successor and "<task_flow>" not in successor
+                assert "Continue." in successor and "Use a checklist when multiple delivery phases" not in successor
                 assert successor.count("<skill_guide>") == 1
                 assert successor.count("<memory_guide>") == 1
     finally:

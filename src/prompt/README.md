@@ -5,7 +5,7 @@ It has no state machine or scheduler. The Portal boundary transfers normalized
 section/target identifiers, authored ordering facts, and source ordinals, not
 fragment body JSON. It validates section/target compatibility, default block
 identities/titles, empty protocol fragments, and stable ordering of the four
-prompt regions. System/developer grouping, default-instruction wrappers,
+prompt regions. System/developer grouping, compatibility wrappers,
 and XML section rendering are also native owning-value operations. The
 versioned text-render contract now also owns user-context text placement,
 reminder markup, attribute-label normalization, Unicode edge trimming and
@@ -130,8 +130,8 @@ only the native table/preamble identity. The caller does not author an
 epoch or return a serialized preamble. A promotion changes the cut
 revision, not the prompt epoch.
 
-A cold input supplies author-normalized fragment text. The existing
-native placement and default-wrapper rules produce sealed system and
+A cold input supplies author-normalized fragment text. Native placement and
+rendering produce sealed system and
 developer messages; `PromptPlanInput` accepts that typed batch directly.
 The durable state retains the existing canonical schema (the cold codec
 still converts the sealed messages to the persistent JSON value).
@@ -188,12 +188,10 @@ against normal native cold PromptPlan publication.
 
 ### Static repository-working contribution
 
-The canonical authored text is the packaged
-`python/pal/shared/repository_guidance.txt` resource. Python's existing
-core/software-family developer providers read it as an immutable
-resource; CMake embeds exactly the same text into the native prompt
-owner at build time. There is no Python import or runtime file read
-on the native path.
+The native human preamble uses `src/prompt/repository_guidance.txt`.
+CMake embeds the text at configure time and tracks resource changes.
+The portable Python and software-role guidance retains its existing resource.
+The resident presents repository procedures once in `repository_guidance`.
 
 `EpochContribution::lifetime` distinguishes ordinary refreshable
 contributors from an explicitly fixed epoch instruction. Fixed authors
@@ -229,26 +227,33 @@ claim that checklist items establish task completion.
 
 ### Static core system-instruction authors
 
-The capability-independent core system policies (source of truth,
-prompt-context authority, operating rules, priority and mutation
-boundaries) now have a single packaged author resource,
-`python/pal/shared/core_instruction_policy.json`. The portable Python
-provider retains exactly its existing fragments through that resource.
-CMake validates the fixed section inventory and embeds their text,
-titles and priorities as a constexpr table in the Native Prompt owner.
-No Python import, JSON decode or filesystem read occurs in the Native
-request path.
+The native human preamble is assembled from the profile, the reviewed rules
+in `src/prompt/core_instruction_policy.json`, repository guidance, Execution
+and mounted module contributions. CMake validates the section inventory
+and embeds the policies. Existing persona settings remain intact. The
+projection omits exact copies of the three original honesty defaults and
+keeps custom policy entries in order.
 
-The persisted-identity Native composition supplies these five system
-authors together with the existing repository-working developer author
-only at a new fixed epoch. They use the established native placement and
-renderer; no dynamic source update or second preamble owner is added.
-Restored fixed history is not rewritten: a warm old checkpoint continues
-using its actual committed bytes until Compact/reset/handoff creates
-the next epoch. Explicit fixture identity remains unchanged.
-This does not mount any tool capabilities or add tool availability
-claims; capability-dependent declarations remain a separate integration
-boundary.
+Each fixed section appears once per role. Contributions retain their
+layout order within the section, separated by one blank line. The
+`priority` section defines overridable methods. The fixed resident
+preamble has no nested `pal_defaults`. Explicit fixture preambles and
+dynamic context retain their own rendering contracts.
+
+The final optional developer section contains escaped UTF-8 personal
+background. Older JSON cards remain recognizable during compact and
+recovery. A restored conversation retains its committed bytes until a
+new prefix is published by compact, reset or handoff.
+
+The independent sample in
+`tests/isolated_demo/developer/resident_preamble.txt` records the decoded
+HTTP text for a synthetic identity and active Checklist, Skill and Memory.
+Only the archive directory varies. Review changes to this sample alongside
+the authoring resources. Run `tests/test_native_preamble.py` with an
+isolated installed prefix and the clean legacy memory fixture checkout.
+Responses retains both roles, Chat Completions merges them into a system
+message, Anthropic uses two system blocks and Gemini joins them in
+`system_instruction`. Protocol JSON escaping is decoded before comparison.
 
 ### Read-only model advice continuity
 
@@ -312,13 +317,15 @@ raw summary is not projected twice.
 
 For persisted identities the resident samples the installed tool generation
 when opening a cold epoch or preparing its successor. Execution supplies
-discovery instructions and domain names. The facet supplies static developer
+discovery instructions. The direct `search_tools` description gives stable
+examples of first-party domains. Use `search_tools()` for live availability,
+pass a domain alone to browse it, or omit the domain to search across
+providers. The facet supplies static developer
 contributions by value. The prompt owner assigns roles, applies the layout
 and commits the fixed preamble. Cold switch advice also uses this source.
 Explicit fixture preambles retain their own contract.
 
 A generation change can update routing immediately. A warm request reuses
 its committed preamble even if a plugin was detached. Compact builds a new
-preamble from the current generation. Never use the advertised domains or
-old guidance as execution authority. The installed fresh wizard regression
+preamble from the current generation. Never use old guidance as execution authority. The installed fresh wizard regression
 exercises this distinction through the socket and an offline provider.

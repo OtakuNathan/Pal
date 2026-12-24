@@ -120,7 +120,7 @@
       "lifecycle_access": "shared",
       "alias": "inject_skill",
       "canonical": "op_skill_inject",
-      "description": "Purpose: Inject a skill's manual text into the current context as a reference observation.\nUse when: A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.\nDo not use when: Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "description": "Purpose: Inject a skill's manual text into the current context as a reference observation.\nUse when: A known skill matches the current task and its procedure or manual is missing from context. Invoke inject_skill through call_tool. Skip read_skill when applicability is already established.\nDo not use when: Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -136,10 +136,10 @@
         "title": "SkillCapabilitiesSkillIntrospectionProviderInjectInput",
         "type": "object"
       },
-      "use_when": "A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.",
+      "use_when": "A known skill matches the current task and its procedure or manual is missing from context. Invoke inject_skill through call_tool. Skip read_skill when applicability is already established.",
       "do_not_use_when": "Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.",
       "search_contract": {
-        "use_when": "A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.",
+        "use_when": "A known skill matches the current task and its procedure or manual is missing from context. Invoke inject_skill through call_tool. Skip read_skill when applicability is already established.",
         "do_not_use_when": "Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.",
         "input_contract": {
           "additionalProperties": false,
@@ -464,7 +464,7 @@
       "lifecycle_access": "shared",
       "alias": "read_skill",
       "canonical": "op_skill_read",
-      "description": "Purpose: Read one skill's metadata and optionally its full manual text.\nUse when: Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.\nDo not use when: The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+      "description": "Purpose: Read one skill's metadata and optionally its full manual text.\nUse when: Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.\nDo not use when: When the skill applies and its manual is needed for execution, invoke inject_skill through call_tool. The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -486,10 +486,10 @@
         "type": "object"
       },
       "use_when": "Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.",
-      "do_not_use_when": "The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
+      "do_not_use_when": "When the skill applies and its manual is needed for execution, invoke inject_skill through call_tool. The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
       "search_contract": {
         "use_when": "Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.",
-        "do_not_use_when": "The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
+        "do_not_use_when": "When the skill applies and its manual is needed for execution, invoke inject_skill through call_tool. The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
         "input_contract": {
           "additionalProperties": false,
           "properties": {
@@ -1535,7 +1535,7 @@
     {
       "section": "skill_guide",
       "title": "Skill Guide",
-      "text": "Skills are reference manuals for reusable procedures, debugging, review, and platform operations. Reuse applicable loaded manuals. When you need a manual and know its ID, use inject_skill directly. Otherwise use search_skills with a concise scenario, then inject_skill for a useful match. Search results describe manuals; injection loads their contents.\nA name mention alone does not require injection. Resolve relevant runtime or platform constraints before acting; report a concrete blocker if required guidance is unavailable.",
+      "text": "Reuse applicable manuals already in context.\n\nWhen a manual is needed and its ID is known, invoke inject_skill through call_tool.\nIf the ID is unknown, first invoke search_skills through call_tool with a concise scenario.\nSearch results describe manuals. Injection loads their contents.\n\nMentioning a skill does not automatically require loading it.\nResolve relevant runtime and platform constraints before acting.\nReport a concrete blocker if required guidance is unavailable.",
       "priority": 72
     }
   ]

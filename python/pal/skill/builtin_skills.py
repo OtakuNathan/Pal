@@ -552,7 +552,8 @@ requires an external host restart.
 
 ## Route to specialist manuals
 
-Reuse the applicable manual or inject it directly by its skill ID.
+Reuse an applicable manual already in context. If its ID is known and the manual
+is missing, invoke `inject_skill` through `call_tool` with the ID as `name`.
 
 - `pal.plugin.development` covers installed plugin updates, reload and verification,
   native provider registration, legacy build_plugin/start(scope), packaging and cleanup.

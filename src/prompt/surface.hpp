@@ -118,6 +118,7 @@ struct L1SurfaceCompileInput {
   SurfaceCompileInput source;
   std::vector<std::string> bodies; // none on a warm epoch; one value per input on cold
   bool cold;
+  bool resident_preamble{};
 };
 struct HistoryStatePlacement {
   std::size_t ordinal;
@@ -152,7 +153,7 @@ inline CompiledL1Surface compile_l1_surface(Layout const& layout, L1SurfaceCompi
     }
   }
   if(input.cold)
-    for(std::size_t i = 0; i < instructions.size(); ++i) result.instructions[i] = group_blocks(std::move(instructions[i]));
+    for(std::size_t i = 0; i < instructions.size(); ++i) result.instructions[i] = group_blocks(std::move(instructions[i]), input.resident_preamble);
   return result;
 }
 

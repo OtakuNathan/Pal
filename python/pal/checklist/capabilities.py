@@ -109,7 +109,9 @@ class ChecklistIntrospectionProvider:
             purpose="Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.",
             use_when=(
                 "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs"
-                "; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist."
+                ". Keep steps short, concrete and user-readable. Update when phases materially change. "
+                "Batch updates with independent useful calls. Routine edits and Bunshin workflows need no extra checklist. "
+                "Use actual results to verify completion. Never perform work just to clear a checklist."
             ),
             do_not_use_when="The active checklist already matches the work.",
             next_tool_hints=(

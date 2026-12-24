@@ -1,5 +1,6 @@
 #pragma once
 #include "../include/pal_native/utf8_whitespace.hpp"
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,12 +33,21 @@ inline bool defaults(std::string_view id) noexcept {
 }
 // Input bodies/tags are trimmed by the Unicode authoring boundary. Grouping
 // and XML construction are pure native value transforms.
-inline RenderGroups group_blocks(RenderBlocks blocks) {
+inline RenderGroups group_blocks(RenderBlocks blocks, bool resident = false) {
   RenderGroups result;
   result.values.reserve(blocks.values.size());
   for(auto& block : blocks.values) {
     auto body = std::move(block.body);
-    if(defaults(block.id)) body = "<pal_defaults key=\"" + block.id + "\">\n" + body + "\n</pal_defaults>";
+    if(resident && body.empty()) continue;
+    if(!resident && defaults(block.id)) body = "<pal_defaults key=\"" + block.id + "\">\n" + body + "\n</pal_defaults>";
+    if(resident) {
+      auto existing = std::find_if(result.values.begin(), result.values.end(), [&](auto const& g) { return g.tag == block.tag; });
+      if(existing != result.values.end()) {
+        existing->body += "\n\n";
+        existing->body += body;
+        continue;
+      }
+    }
     if(result.values.empty() || result.values.back().tag != block.tag) result.values.push_back({std::move(block.tag), std::move(body)});
     else {
       result.values.back().body += "\n\n";

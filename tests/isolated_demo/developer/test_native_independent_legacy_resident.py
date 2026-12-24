@@ -706,7 +706,6 @@ def test_independent_installed_plugin_schemas(legacy_root):
         pytest.skip("installed private native release prefix not supplied")
     cli = Path(prefix).resolve() / "bin/pal"
     surfaces = []
-    shared_guides = []
     for artifact in (None, cli):
         fixture = OperatorProvider(first_tool="list_proactive_tasks")
         try:
@@ -722,20 +721,21 @@ def test_independent_installed_plugin_schemas(legacy_root):
                 assert fixture.requests[1][1]["input"][:2] == prefix_rows
                 assert [row["role"] for row in prefix_rows] == ["system", "developer"]
                 system, developer = (row["content"][0]["text"] for row in prefix_rows)
-                for section in ("system_map", "tool_policy"):
-                    assert system.count(f"<{section}>") == 1
-                for section in ("operating_guidance", "task_flow", "tool_routing", "tool_efficiency",
-                                "memory_guide", "skill_guide", "knowledge_storage_boundary"):
-                    assert developer.count(f"<{section}>") == 1
-                shared_guides.append([
-                    developer.split(f"<{key}>")[1].split(f"</{key}>")[0].split("</pal_defaults>")[0]
-                    for key in ("task_flow", "skill_guide", "memory_guide")
-                ])
                 if artifact:
-                    assert developer.count("Repository work (") == 1
-                    assert "man_tool(name=...)" in developer
-                    assert "call_tool(name=..., args=...)" in developer
+                    from tests.isolated_demo.developer.resident_preamble import section
+                    for key in ("system_map", "source_of_truth", "prompt_context_policy", "priority", "core_policies"):
+                        assert system.count(section(key)) == 1
+                    for key in ("operating_guidance", "repository_guidance", "tool_guidance", "skill_guide"):
+                        assert developer.count(section(key)) == 1
+                    assert developer.count("<memory_guide>") == 1
+                    assert "<pal_defaults" not in developer
                     assert str(root / "data/conversation-history") in developer
+                else:
+                    for key in ("system_map", "tool_policy"):
+                        assert system.count(f"<{key}>") == 1
+                    for key in ("operating_guidance", "task_flow", "tool_routing", "tool_efficiency",
+                                "memory_guide", "skill_guide", "knowledge_storage_boundary"):
+                        assert developer.count(f"<{key}>") == 1
                 tools = fixture.requests[0][1]["tools"]
                 assert fixture.requests[1][1]["tools"] == tools
                 assert all(body["max_output_tokens"] == 8192 for _, body in fixture.requests)
@@ -745,7 +745,6 @@ def test_independent_installed_plugin_schemas(legacy_root):
         finally:
             fixture.close()
 
-    assert shared_guides[0] == shared_guides[1]
     legacy, resident = surfaces
     assert legacy.keys() - resident.keys() == {"read_tool"}
     assert resident.keys() - legacy.keys() == {"man_tool", "read_result_snapshot"}
@@ -754,11 +753,27 @@ def test_independent_installed_plugin_schemas(legacy_root):
     assert resident["search_tools"]["parameters"]["properties"]["facets"] == (
         legacy["search_tools"]["parameters"]["properties"]["facets"]
     )
-    # Discovery controls have their own native contract. Compare every plugin
-    # parameter verbatim, without deleting titles, $defs or defaults here.
+    # The original edit contract required a published read. Model only the
+    # documented current-file change, then compare every field recursively.
+    expected_edit = json.loads(json.dumps(legacy["edit_file"]["parameters"]))
+    fields = expected_edit["$defs"]["FileEditItem"]["properties"]
+    assert "line_hint" not in fields
+    fields["line_hint"] = {
+        "anyOf": [{"maximum": 2**63 - 1, "minimum": 1, "type": "integer"}, {"type": "null"}],
+        "default": None,
+        "description": "Optional approximate 1-based line for recovery. Never selects among duplicate matches.",
+    }
+    fields["old_string"]["description"] = (
+        "Exact current text including whitespace. Include enough context for a unique match."
+    )
+    expected_edit["properties"]["edits"]["description"] = (
+        "Replacements matched against the same current file. No prior read_file call required. "
+        "Valid items apply; failed or overlapping items are reported without applying them."
+    )
+    assert resident["edit_file"]["parameters"] == expected_edit
     plugins = legacy.keys() - {"read_tool", "call_tool", "search_tools"}
     assert {"remember_memory", "update_memory", "run_shell", "show_emotion"} <= plugins
-    for alias in sorted(plugins - {"run_shell"}):
+    for alias in sorted(plugins - {"run_shell", "edit_file"}):
         assert resident[alias]["parameters"] == legacy[alias]["parameters"], alias
     # Basic and enhanced shell handlers share the frozen public route.
     # Validate the full new schema and the legacy argument subset separately.
@@ -817,6 +832,20 @@ def test_independent_installed_discovery_results(legacy_root):
     assert legacy[6]["omitted_weaker_count"] > 0
     assert legacy[7]["hits"][0]["alias"] == "observe_core"
     for query, before, after in zip(queries, legacy, resident, strict=True):
+        # Project the two intentional differences in this frozen oracle.
+        # Lifecycle access is scheduler-private. The checklist now owns its
+        # progress guidance. Keep every other result field under comparison.
+        before = json.loads(json.dumps(before))
+        for contract in [*before.get("hits", []), *(x["contract"] for x in before.get("suggestions", []))]:
+            assert contract["execution"].pop("lifecycle_access") == "shared"
+            if contract["alias"] == "upsert_checklist":
+                contract["use_when"] = (
+                    "Unless the user specifies otherwise, use before the first mutation in work with multiple "
+                    "delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. "
+                    "Update when phases materially change. Batch updates with independent useful calls. "
+                    "Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify "
+                    "completion. Never perform work just to clear a checklist."
+                )
         assert before.keys() == after.keys(), query
         for key in before:
             if key == "usage_hint":
