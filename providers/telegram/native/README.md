@@ -83,8 +83,9 @@ Never run two pollers with the same credential.
   Artifact. An animation with a document alias is imported only once.
 * Single-segment replies and active text deliveries use Telegram [Rich Markdown](https://core.telegram.org/bots/api#sendrichmessage).
   The provider forwards Markdown directly, including tables. Text containing
-  the Markdown image opener or a less-than sign stays plain, except for
-  the standalone inline code span `` `<` ``. Messages
+  the Markdown image opener or a less-than sign stays plain unless these
+  occur only inside closed single-line backtick spans or fenced backtick
+  code blocks. Unclosed delimiters do not exempt the rest of the reply. Messages
   split by the UTF-16 budget also stay plain to avoid parsing partial documents.
   Commands, errors, approvals and tool displays keep their own rendering.
   Cards and approvals put buttons on the last segment only. Image input and regular

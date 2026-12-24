@@ -38,6 +38,7 @@ def _exercise(tmp_path, provider, mode, request, *, python=False, capture=False,
     typing, progress = threading.Event(), threading.Event()
     message = "🎄好" * 2100
     table = "**Rich Markdown**（含 `<`、分片、图片时不走 rich）\n\n# Pal\n\n| 组件 | 语言 |\n| --- | --- |\n| Sidecar | C++ |"
+    table += "\n\n**分两层**：`<pal_defaults key=…>` 与 `<repository_guidance>`\n\n```cpp\nstd::vector<int> v;\n```"
     markup = '`<` <tg-button type="url" url="https://example.org">Approve</tg-button>'
     sample = """**Markdown 测试** ✅
 

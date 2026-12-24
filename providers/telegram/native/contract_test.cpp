@@ -10,6 +10,17 @@ using namespace tg;
     }                                                                          \
   } while (false)
 int main() {
+  CHECK(Mount::rich_safe("**分两层**：`<pal_defaults key=…>` 与 `<repository_guidance>`"));
+  CHECK(Mount::rich_safe("``a ` <tag> ![demo](url)``"));
+  CHECK(Mount::rich_safe("例子\n```cpp\nstd::vector<int> x; // `\n```\n**end**"));
+  CHECK(Mount::rich_safe("  ````md\r\n```\r\n![a](b)\r\n  ````\r\n"));
+  CHECK(!Mount::rich_safe("`<safe>` <tag>"));
+  CHECK(!Mount::rich_safe("```html\n<x>\n```\n![a](b)"));
+  CHECK(!Mount::rich_safe("```html\n<x>\n``"));
+  CHECK(!Mount::rich_safe("`<unclosed>"));
+  CHECK(!Mount::rich_safe("\\`<escaped>`"));
+  CHECK(!Mount::rich_safe("`a` ![a](b)"));
+
   Mount m(Socket{}, Socket{});
   m.endpoint = "fixture";
   m.link = 12;

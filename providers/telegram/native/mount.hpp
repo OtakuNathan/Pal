@@ -51,12 +51,46 @@ struct Mount {
   };
   std::map<uint64_t, Approval> approvals;
   std::deque<std::pair<api::Request, std::string>> answers;
+  // Skip only closed code. An unmatched delimiter must not hide later markup.
+  static size_t code_end(std::string_view body, size_t start) noexcept {
+    auto tail = body.substr(start);
+    auto width = tail.find_first_not_of('`');
+    if(width == tail.npos) return body.size();
+    auto line = body.rfind('\n', start) + 1;
+    auto prefix = body.substr(line, start - line);
+    if(width >= 3 && prefix.size() <= 3 && prefix.find_first_not_of(' ') == prefix.npos) {
+      auto end = tail.find('\n');
+      if(tail.substr(width, end - width).find_first_of("`<!") != tail.npos) return start + width;
+      while(end != tail.npos) {
+        auto begin = end + 1;
+        end = tail.find('\n', begin);
+        auto row = tail.substr(begin, end - begin);
+        auto indent = row.find_first_not_of(' ');
+        if(indent > 3) continue;
+        row.remove_prefix(indent);
+        auto count = row.find_first_not_of('`');
+        if(count == row.npos) count = row.size();
+        if(count >= width && row.find_first_not_of(" \t\r", count) == row.npos)
+          return end == tail.npos ? body.size() : start + end;
+      }
+    } else {
+      auto span = tail.substr(0, tail.find('\n'));
+      for(auto pos = span.find('`', width); pos != span.npos;) {
+        auto end = span.find_first_not_of('`', pos);
+        if(end == span.npos) end = span.size();
+        if(end - pos == width) return start + end;
+        pos = span.find('`', end);
+      }
+    }
+    return start + width;
+  }
   static bool rich_safe(std::string_view body) noexcept {
-    if(body.find("![") != body.npos) return false;
-    // A quoted less-than operator cannot start a Telegram tag. Check every
-    // occurrence so a subsequent real tag still forces plain text.
-    for(auto i = body.find('<'); i != body.npos; i = body.find('<', i + 1)) {
-      if(!i || body[i - 1] != '`' || i + 1 == body.size() || body[i + 1] != '`') return false;
+    if(body.find('<') == body.npos && body.find("![") == body.npos) return true;
+    for(size_t i = 0; i < body.size();) {
+      if(body[i] == '<' || body.substr(i).starts_with("![")) return false;
+      if(body[i] == '\\' && i + 1 < body.size() && (body[i + 1] == '`' || body[i + 1] == '\\')) i += 2;
+      else if(body[i] == '`') i = code_end(body, i);
+      else ++i;
     }
     return true;
   }
