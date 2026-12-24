@@ -1,5 +1,6 @@
 from __future__ import annotations
 from pal.foundation.diagnostics import exception_report
+from pal.bunshin.triage_notice import publish_triage_notice
 from pal.bunshin.effect_dispatcher import WorkflowEffectDispatcher
 from pal.bunshin.unit_of_work import BunshinUnitOfWork
 
@@ -67,6 +68,7 @@ MECHANICAL_EFFECT_TYPES = LEGACY_MECHANICAL_EFFECT_TYPES | frozenset({
     "create_architecture_revision",
     "schedule_ready_nodes",
     "notify_node_accepted",
+    "notify_triage_required",
     "publish_accepted_memory_candidate",
     "propagate_pause",
     "propagate_resume",
@@ -119,6 +121,7 @@ TRIAGE_FREEZE_EFFECT_TYPES = frozenset(
         "freeze_workflow_children",
         "freeze_epoch_nodes",
         "quiesce_role_for_triage",
+        "notify_triage_required",
     }
 )
 
@@ -293,6 +296,8 @@ class WorkflowEffects(WorkflowEffectContext):
             return {}
         if effect_type == "notify_node_accepted":
             return self._node_accepted(effect)
+        if effect_type == "notify_triage_required":
+            return publish_triage_notice(self, effect)
         if effect_type == "publish_accepted_memory_candidate":
             return self.publication.publish_memory_candidate(effect)
         if effect_type == "propagate_resume":

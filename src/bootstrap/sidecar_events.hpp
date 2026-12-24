@@ -45,11 +45,11 @@ struct Origins {
     return at->second;
   }
 };
-inline TaskResponse read_event(Json value, bool selection, Origins const* origins) {
+inline TaskResponse read_event(Json value, bool selection, Origins const* origins, bool background = false) {
   if(value.is_number_unsigned()) {
     auto code = value.get<Id>();
     if(selection) return {TaskPoll::advanced, code > 0 && code <= 3 ? static_cast<TaskDecision>(code) : TaskDecision::uncertain};
-    return {code <= 4 ? static_cast<TaskPoll>(code) : TaskPoll::failed, {}};
+    return {code <= (origins ? 4u : 5u) ? static_cast<TaskPoll>(code) : TaskPoll::failed, {}};
   }
   auto text = [](Json const& v) {
     if(!v.is_string()) return false;
@@ -57,6 +57,20 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
     return line.size() <= 16 * 1024 * 1024 && line.find('\0') == line.npos;
   };
   if(selection || !value.is_array() || value.size() != 7) return {};
+  auto& body = value[2];
+  if(background && !origins && body.is_array() && body.size() == 2 && body[0] == "observation") {
+    if(!text(body[1]) || body[1] == "" || body[1].get_ref<std::string const&>().size() > 16384) return {};
+    for(unsigned i : {0, 1})
+      if(!text(value[i]) || value[i] == "" || value[i].get_ref<std::string const&>().size() > 256) return {};
+    TaskNotice task{value[0], value[1], TaskObservation{body[1]}, {}};
+    // A missing reply binding never defaults to the last active user.
+    if(value[3] != "" || value[4] != "" || value[5] != "" || value[6] != "") {
+      for(unsigned i : {3, 4, 5, 6})
+        if(!text(value[i]) || value[i] == "") return {};
+      task.route = {value[3], value[4], value[5], value[6], {}};
+    }
+    return {std::move(task), {}};
+  }
   std::array<std::string, 7> fields;
   for(unsigned i : {0, 1, 3, 4, 5, 6}) {
     if(!text(value[i]) || value[i].get_ref<std::string const&>().empty()) return {};
@@ -112,6 +126,6 @@ inline Json event_query(TaskQuery job) {
         {"selection", Json::array({row.id, row.token, row.input ? Json(*row.input) : Json(nullptr), row.route.endpoint, row.route.channel, row.route.scope})}};
   }
   if(!job.claim.empty()) return {{"op", "settle"}, {"claim", job.claim}, {"disposition", static_cast<unsigned>(job.disposition)}};
-  return {{"op", "take"}};
+  return {{"op", "take"}, {"background", job.background}};
 }
 }

@@ -1121,7 +1121,7 @@ class DialogueTextEffects::Impl {
       return opening_result(Fault{FaultKind::schema, Extent::not_applied, "invalid native observation identity"});
     auto opening = sink_->take_observation(std::move(input));
     if(!opening) return opening_result(Fault{FaultKind::stale, Extent::not_applied, "unavailable native observation"});
-    if(opening->binding.empty() || opening->route.scope.empty() || opening->text.empty() || !ir::valid_utf8(opening->text))
+    if(opening->binding.empty() || (opening->route && opening->route->scope.empty()) || opening->text.empty() || !ir::valid_utf8(opening->text))
       return opening_result(Fault{FaultKind::schema, Extent::not_applied, "invalid native observation"});
     active_.emplace(Active{lease, std::move(opening->binding), lease.turn_id, NoRecord{}});
     auto text = std::move(opening->text);

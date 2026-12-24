@@ -27,12 +27,15 @@ struct TaskSelection {
 };
 enum class TaskDecision : unsigned { accepted = 1, refused, uncertain };
 using TaskContent = std::variant<std::string, TaskAttachment, TaskCard>;
+struct TaskObservation {
+  std::string text;
+};
 struct TaskNotice {
   std::string claim, id;
-  std::variant<TaskContent, TaskProposal> content;
+  std::variant<TaskContent, TaskProposal, TaskObservation> content;
   channel::UserRoute route;
 };
-enum class TaskPoll : unsigned { empty, advanced, retry, failed, retained };
+enum class TaskPoll : unsigned { empty, advanced, retry, failed, retained, deferred };
 enum class TaskDisposition : unsigned { accepted = 1, refused, uncertain };
 using TaskRead = std::variant<TaskPoll, TaskNotice>;
 // A descriptor can be reused immediately after retirement. Bind every
@@ -45,6 +48,7 @@ struct TaskQuery {
   std::string claim;
   TaskDisposition disposition;
   std::optional<TaskSelection> selection;
+  bool background{};
 };
 struct TaskResponse {
   TaskRead read = TaskPoll::failed;

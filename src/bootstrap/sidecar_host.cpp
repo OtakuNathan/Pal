@@ -114,10 +114,10 @@ class Directory final {
         auto port = entry->second->port();
         auto attachment = port->attachment();
         port->hold();
-        auto reply = [self, port, id, attachment, selection = bool(job.selection), done = std::move(done)](Json item) {
+        auto reply = [self, port, id, attachment, selection = bool(job.selection), background = job.background, done = std::move(done)](Json item) {
           port->release();
           if(!port->active() || port->attachment() != attachment) return done({});
-          done(read_event(std::move(item), selection, id == self->installation_.observations ? &self->origins_ : nullptr));
+          done(read_event(std::move(item), selection, id == self->installation_.observations ? &self->origins_ : nullptr, background));
         };
         EventTransfer{port, attachment, bool(job.selection), {}, std::move(reply)}.pull(event_query(std::move(job)));
       });

@@ -10,30 +10,9 @@ import tempfile
 from typing import Any, Mapping
 
 from pal.bunshin.catalog_store import atomic_write_json
+from pal.bunshin.workspace_identity import managed_workspace as managed_workspace
 from pal.bunshin.workspace_git import _git, _git_is_ancestor
 from pal.foundation.managed_workspace_io import managed_workspace_write_gate
-
-
-def managed_workspace(root: Path, workspace: Mapping[str, Any], title: str, family: str) -> dict[str, Any]:
-    value = dict(workspace)
-    if value.get("kind") != "managed_git" and not value.get("managed_git"):
-        return value
-    if family != "general":
-        raise ValueError("managed Git is currently available for general tasks")
-    root = root.resolve()
-    if title == "__PROACTIVE__":
-        path = root / "proactive"
-    else:
-        stem = re.sub(r"[^\w-]+", "-", title.casefold()).strip("-")
-        if not stem:
-            raise ValueError("managed task requires a semantic name")
-        path = root / "data" / "bunshin" / "general" / stem
-    if value.get("repo_path") and Path(value["repo_path"]).resolve() != path.resolve():
-        raise ValueError("managed workspace path is derived from the Task title")
-    if path.is_symlink() or path.resolve() != path.absolute():
-        raise ValueError("managed workspace must be a canonical directory")
-    return {**value, "kind": "existing_repo", "repo_path": str(path),
-            "project_name": title, "managed_git": True}
 
 
 def _commit(root: Path, message: str) -> None:

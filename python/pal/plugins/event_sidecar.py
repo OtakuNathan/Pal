@@ -62,7 +62,10 @@ class EventPort:
             if self.fragments:
                 raise ValueError("Previous event not consumed")
             if op == "take":
-                result = self.port.take()
+                if self.tasks and self.tasks.poll and type(request.get("background")) is bool:
+                    result = self.tasks.poll(request["background"])
+                else:
+                    result = self.port.take()
             elif op == "settle":
                 result = self.port.settle(request["claim"], request["disposition"])
             elif op == "select" and self.tasks and self.tasks.select:

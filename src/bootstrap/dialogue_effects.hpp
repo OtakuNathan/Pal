@@ -85,7 +85,7 @@ struct OpeningContext {
 // The reply binding and route never enter the model-facing text.
 struct ObservationOpening {
   std::string binding, text;
-  channel::UserRoute route;
+  std::optional<channel::UserRoute> route;
   channel::TaskDestinations destinations{};
   std::optional<ir::SnapshotRef> capture{};
 };

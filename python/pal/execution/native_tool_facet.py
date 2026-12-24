@@ -223,7 +223,7 @@ class _RegisteredTool:
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
-TaskCardPacket = tuple[str, str]  # open or resolve, public projection JSON
+TaskCardPacket = tuple[str, str]  # open/resolve projection JSON or private observation text
 TaskProposalPacket = tuple[str, str, str]  # stable batch, candidate JSON, source JSON
 TaskSelection = tuple[str, str, str | None, str, str, str]
 TaskEventPacket = tuple[str, str, str | TaskAttachment | TaskCardPacket | TaskProposalPacket, str, str, str, str]
@@ -235,6 +235,7 @@ class FacetTaskEvents:
     take: Callable[[], int | TaskEventPacket]
     settle: Callable[[str, int], int | TaskEventPacket]
     select: Callable[[TaskSelection], int] | None = None
+    poll: Callable[[bool], int | TaskEventPacket] | None = None
 
 
 @dataclass(frozen=True)

@@ -1253,3 +1253,85 @@ def test_manager_query_receipts_must_identify_the_requested_workflow():
     queries = ManagerWorkflowQueries(lambda *_: {"status": "resolved", "result": {"sha256": "invalid"}})
     with pytest.raises(RuntimeError, match="artifact reference"):
         queries.resolve_artifact_name(name="guide", actor="pal")
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_triage_waits_for_idle_and_wakes_resident_once(bound):
+    from pal.bunshin.service import BunshinWorkflowService
+    from pal.bunshin.contracts import ActionEnvelope, AggregateType
+    from tests.native_service_fixture import installed_services
+    from tests.test_bunshin_checkpoint_lifecycle import seed_workflow_delivery
+    from tests.test_bunshin_role_protocol import BunshinRoleProtocolTests
+
+    requests = []
+    role = BunshinRoleProtocolTests()
+
+    def wait_for_delivery(status):
+        deadline = time.monotonic() + 10
+        while True:
+            row = role.repository.deliveries.latest_task_delivery(
+                task_id="task-router", workflow_id="workflow-router", event_kind="workflow_triage_required",
+            )
+            if row and row["status"] == status:
+                return
+            assert time.monotonic() < deadline, (row, len(requests))
+            time.sleep(.05)
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1 and bound:
+            return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
+                "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
+                "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel",
+                "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
+            })])
+        if len(requests) == 1 + int(bound):
+            if bound:
+                task_id = BunshinWorkflowService(role.runtime_root).resolve_task_selector(selector="research", actor="pal")
+                bindings = role.repository.delivery_bindings
+                bindings.rebind_task_delivery(task_id="task-router", binding=bindings.read_task_delivery(task_id)["current"])
+            # Enter twice while the foreground model request is still open.
+            for _ in range(2):
+                role.repository.transitions.dispatch(ActionEnvelope(
+                    "ENTER_TRIAGE", "workflow-router", AggregateType.DAG_NODE_RUN, "node-router", "test",
+                    payload={"blocker": {"kind": "task_requirement", "question": "Missing router fixture?"}},
+                ))
+            wait_for_delivery("pending")
+            assert len(requests) == 1 + int(bound)
+            return _text_reply("foreground", "Foreground done.")
+        return _text_reply("observed", "Private observation handled.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "bunshin"):
+                role.initialize_role(root / "sidecars/bunshin")
+                seed_workflow_delivery(role)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                    peer.settimeout(15)
+                    peer.connect(str(root / "pal.sock"))
+                    with peer.makefile("rb") as stream:
+                        peer.sendall(pack_sidecar_message(dict(type="user_message", request_id="check",
+                                                               text="Check status", attachments=[])))
+                        frames = []
+                        while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
+                            frames.append(read_sidecar_message_sync(stream))
+                        assert "Foreground done." in "".join(f.get("text") or "" for f in frames), frames
+                        wait_for_delivery("delivered")
+                        if bound:
+                            reply = read_sidecar_message_sync(stream)
+                            assert reply["request_id"].startswith("task-notification:")
+                            assert reply["text"] == "Private observation handled."
+                            assert read_sidecar_message_sync(stream)["type"] == "done"
+                        else:
+                            assert not select.select([peer], [], [], .1)[0]
+                assert len(requests) == 2 + int(bound)
+                observation = requests[-1]["messages"][-1]
+                assert observation["role"] == "user"
+                body = _message_texts({"messages": [observation]})
+                assert body.count("<bunshin_triage_event>") == 1
+                assert "Missing router fixture?" in body and "module:router" in body
+    finally:
+        server.shutdown()
+        server.server_close()

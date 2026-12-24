@@ -248,7 +248,7 @@ class BlockingUnknownRecoveryTests(unittest.TestCase):
                 effects = [connection.execute(
                     "SELECT effect_type FROM bunshin_outbox WHERE effect_id = ?", (effect_id,),
                 ).fetchone()[0] for effect_id in result.outbox_effect_ids]
-            self.assertEqual(effects, ["quiesce_role_for_triage"])
+            self.assertEqual(effects, ["quiesce_role_for_triage", "notify_triage_required"])
             with self.repository.database.read_connection() as connection:
                 cleanup_effect = dict(connection.execute(
                     "SELECT * FROM bunshin_outbox WHERE effect_id = ?", (result.outbox_effect_ids[0],),

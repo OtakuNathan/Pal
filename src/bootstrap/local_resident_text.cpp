@@ -97,6 +97,7 @@ struct EventJob {
   std::string snapshot_root{};
   std::optional<ir::SnapshotRef> discard{};
   std::optional<TaskResponse> received{};
+  bool background{};
 };
 struct EventReply {
   std::unique_ptr<TaskEventSource> source;
@@ -197,7 +198,7 @@ public:
         }
         auto* slot = ticket.release();
         slot->ready.data = slot;
-        if(!job_->source->begin(TaskQuery{job_->claim, job_->disposition, job_->selection},
+        if(!job_->source->begin(TaskQuery{job_->claim, job_->disposition, job_->selection, job_->background},
                                 [slot](TaskResponse response) { slot->complete(std::move(response)); }))
           slot->complete({});
         return 0;
@@ -436,6 +437,7 @@ class LocalResidentTextChannel::Impl {
   TaskEventWatch event_watch_;
   bool event_job_ = false;
   bool event_retained_ = true;
+  bool event_deferred_ = false;
   std::optional<TaskSelection> task_selection_;
   void event_error(int status) noexcept {
     if(!report_.system) report_.system = status;
@@ -504,6 +506,12 @@ class LocalResidentTextChannel::Impl {
       if(notice_binding_ && (notice->id != notice_binding_->id || notice->route != notice_binding_->route)) return event_error(UV_EPROTO);
       if(phase_.state() != S::Serving) return event_work(std::move(notice->claim), TaskDisposition::refused);
       if(!notice_binding_) notice_binding_.emplace(NoticeBinding{notice->id, notice->route});
+      if(std::holds_alternative<TaskObservation>(notice->content)) {
+        auto token = notice->claim;
+        offer_observation(std::move(*notice));
+        if(!observation_ || observation_->task_claim != token) event_work(std::move(token), TaskDisposition::refused);
+        return;
+      }
       if(std::holds_alternative<TaskProposal>(notice->content)) return stage_notice(std::move(*notice));
       return send_notice(std::move(*notice));
     }
@@ -512,8 +520,9 @@ class LocalResidentTextChannel::Impl {
     if(code == TaskPoll::failed) return event_error(UV_EPROTO);
     if(phase_.state() != S::Serving) return;
     if(task_selection_) return event_work();
-    if(code == TaskPoll::empty || code == TaskPoll::retained) {
-      event_retained_ = code == TaskPoll::retained;
+    if(code == TaskPoll::empty || code == TaskPoll::retained || code == TaskPoll::deferred) {
+      event_deferred_ = code == TaskPoll::deferred;
+      event_retained_ = code != TaskPoll::empty;
       if(int rc = event_watch_.watch()) event_error(rc);
       return;
     }
@@ -599,16 +608,18 @@ class LocalResidentTextChannel::Impl {
     tool_work(std::move(notice->claim), disposition);
   }
   std::string tool_text() const { return std::get<std::string>(std::get<TaskContent>(tool_notice_->content)); }
-  void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
+  void event_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused, bool background = false) noexcept {
     if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
+    event_deferred_ = false;
     event_job_ = true;
     static constexpr auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
     EventReceiver receiver{event_mailbox_port_};
     auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
     auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
-    if(!runner(EventJob{loop_, std::move(events_), std::move(claim), disposition, std::move(selection)}))
-      event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
+    EventJob job{loop_, std::move(events_), std::move(claim), disposition, std::move(selection)};
+    job.background = background;
+    if(!runner(std::move(job))) event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
     else if(event_mailbox_.reply) wake(); // Synchronous queue refusal needs another loop check.
   }
   void delivery(LocalDeliveryReceipt receipt) noexcept {
@@ -1025,7 +1036,7 @@ class LocalResidentTextChannel::Impl {
       control_route_.emplace(ControlRoute{route, std::move(value.request_id)});
       auto selection = std::move(*value.interaction);
       task_selection_.emplace(TaskSelection{std::move(selection.id), std::move(selection.token), std::move(selection.input), std::move(*authority)});
-      if(event_job_ || notice_ || staging_notice_) return;
+      if(event_job_ || notice_ || staging_notice_ || notice_binding_) return;
       if(int rc = event_watch_.pause()) return event_error(rc);
       return event_work();
     }
@@ -1259,6 +1270,7 @@ class LocalResidentTextChannel::Impl {
     ObservationClaim claim;
     std::string binding;
     std::optional<channel::UserRoute> route;
+    std::string task_claim{};
   };
   std::optional<Observation> observation_;
   // One reserved decision and one terminal receipt, both delivered on this
@@ -1292,11 +1304,19 @@ class LocalResidentTextChannel::Impl {
       const bool saved = end && end->close && end->close->memory == MemoryStatus::closed && end->close->checkpoint == ClosePoint::saved;
       settle_tool(saved ? TaskDisposition::accepted : TaskDisposition::uncertain);
     }
+    if(observation_ && !observation_->task_claim.empty()) {
+      auto* end = std::get_if<BackgroundEnded>(&*inbox_.terminal);
+      const bool saved = end && inbox_.admitted && inbox_.admitted->owner.generation == end->owner.generation && end->close &&
+                         end->close->memory == MemoryStatus::closed && end->close->checkpoint == ClosePoint::saved;
+      event_work(std::move(observation_->task_claim), saved                      ? TaskDisposition::accepted
+                                                      : !inbox_.admitted && !end ? TaskDisposition::refused
+                                                                                 : TaskDisposition::uncertain);
+    }
     inbox_.admitted.reset();
     inbox_.terminal.reset();
     observation_.reset();
   }
-  void offer_observation() noexcept {
+  void offer_observation(std::optional<TaskNotice> task = {}) noexcept {
     if(!offer_ || !source_ || observation_ || phase_.state() != S::Serving || route_write_ || pending_ || side_route_ || control_route_ ||
        configuration_route_ || socket_->ready() || socket_->buffered_messages() || socket_->output_pending() || (configuration_ && configuration_->ready()))
       return;
@@ -1304,11 +1324,22 @@ class LocalResidentTextChannel::Impl {
     if(!view.serving || view.quiescing || view.compaction_active || view.control_hold || view.temporary_hold || view.source_scan_pending ||
        view.owner_work_active || view.pending_owner_events || pal::native_v1::admission(view, TurnKind::background) != Admission::eligible)
       return;
-    auto claim = source_();
+    ObservationClaim claim;
+    if(task) {
+      std::optional<channel::UserRoute> route;
+      if(!task->route.scope.empty()) route = std::move(task->route);
+      claim = [id = std::move(task->id), text = std::get<TaskObservation>(std::move(task->content)).text, route = std::move(route)]() mutable {
+        return ObservationOpening{"task-observation:" + id, std::move(text), std::move(route)};
+      };
+    } else claim = source_();
     if(!claim && tool_notice_) {
       claim = [this]() -> std::optional<ObservationOpening> {
         return ObservationOpening{"tool-observation:" + tool_notice_->claim, tool_text(), tool_notice_->route, {}, tool_capture_};
       };
+    }
+    if(!claim && event_deferred_) {
+      if(int rc = event_watch_.pause()) return event_error(rc);
+      return event_work({}, TaskDisposition::refused, true);
     }
     if(!claim) return;
     if(!++sequence_) {
@@ -1317,7 +1348,7 @@ class LocalResidentTextChannel::Impl {
       return;
     }
     BackgroundInput input{"observation-" + session_ + "-" + std::to_string(sequence_), sequence_};
-    observation_.emplace(Observation{input, std::move(claim), {}, {}});
+    observation_.emplace(Observation{input, std::move(claim), {}, {}, task ? std::move(task->claim) : std::string{}});
     auto result = offer_({std::move(input), [box = inbox_port_](BackgroundReceipt value) noexcept { return box->post(std::move(value)); }});
     if(result != Enqueue::queued) {
       observation_.reset();
@@ -1345,7 +1376,7 @@ class LocalResidentTextChannel::Impl {
     if(!socket_) return;
     if(phase_.state() == S::Draining) {
       if(!compact_waiters_.empty() && !control_route_ && !pending_) finish_compact_waiters(error_reply("Resident stopped before compact could complete."));
-      if(tool_job_ || (tool_notice_ && observation_)) return;
+      if(tool_job_ || (observation_ && (tool_notice_ || !observation_->task_claim.empty()))) return;
       if(tool_notice_ && !observation_) return settle_tool(TaskDisposition::refused);
       if(event_job_ || preference_.done || !attachments_.pending.empty() || notice_ || staging_notice_ || route_write_ || pending_ || control_route_ ||
          side_route_ || configuration_route_ || socket_->output_pending() || (configuration_ && configuration_->output_pending()))
@@ -1803,9 +1834,16 @@ public:
     return Enqueue::queued;
   }
   Reply::Result enqueue(DialogueTextDelivery value) noexcept {
+    if(on_owner() && socket_ && observation_ && !observation_->route && !observation_->task_claim.empty() && value.message == observation_->input.turn_id &&
+       value.binding == observation_->binding)
+      return OutboxAccepted{std::move(value.binding)};
     if(on_owner() && socket_ && observation_ && observation_->route && value.message == observation_->input.turn_id && value.binding == observation_->binding) {
       auto route = std::exchange(observation_->route, {});
       auto sent = socket_->task_notice(std::move(*route), std::move(value.message), TaskContent{std::move(value.text)});
+      if(!observation_->task_claim.empty() && sent.code == LocalDeliveryCode::wrong_route) {
+        std::fprintf(stderr, "pal-diag {\"event\":\"task_observation_route_expired\"}\n");
+        return OutboxAccepted{std::move(value.binding)};
+      }
       admission(sent);
       if(!sent.accepted()) return DeliveryRejected{"native observation outbox refused reply"};
       return OutboxAccepted{std::move(value.binding)};

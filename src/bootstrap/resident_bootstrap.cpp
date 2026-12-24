@@ -2179,7 +2179,7 @@ public:
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
-    if(package_jobs_ || observations) socket->bind_observations(std::move(background), [port = callback_] { return port->peek_package(); });
+    socket->bind_observations(std::move(background), [port = callback_] { return port->peek_package(); });
     if(observations) {
       if(int rc = socket->bind_tool_observations(std::move(observations))) {
         report({{"event", "error"}, {"stage", "tool_observation_source"}, {"system", rc}});

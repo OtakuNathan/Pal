@@ -7003,7 +7003,8 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
                 idempotency_key="cancel-recovery:resolve-triage",
             )
         )
-        asyncio.run(failing.process_once(limit=1))
+        # Claim the superseded notice and the replayed cancel together.
+        self.assertEqual(asyncio.run(failing.process_once(limit=2))["claimed"], 2)
         retriaged = service.repository.snapshots.read_snapshot(
             AggregateType.ARCHITECTURE_REVISION,
             "arch_cancel_recovery",
@@ -7025,7 +7026,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             service,
             semantic_effects=SemanticOrchestrator(service),
         )
-        asyncio.run(recovery.process_once(limit=1))
+        self.assertEqual(asyncio.run(recovery.process_once(limit=2))["claimed"], 2)
         cancelled = service.repository.snapshots.read_snapshot(
             AggregateType.ARCHITECTURE_REVISION,
             "arch_cancel_recovery",
@@ -7156,7 +7157,8 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         )
 
         processor = BunshinOutboxProcessor(service, semantic_effects=_NoopSemanticEffects())
-        asyncio.run(processor.process_once(limit=1))
+        # The notification and freeze have no ordering dependency.
+        self.assertEqual(asyncio.run(processor.process_once(limit=2))["completed"], 2)
 
         epoch = repository.snapshots.read_snapshot(
             AggregateType.EXECUTION_EPOCH,

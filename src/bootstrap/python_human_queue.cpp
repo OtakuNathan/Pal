@@ -234,7 +234,7 @@ template <> struct CheckedPython::converter<b::TaskRead> {
       if(!value || value->size() > 16 * 1024 * 1024 || value->find('\0') != value->npos) return {};
       return value;
     };
-    std::variant<b::TaskContent, b::TaskProposal> content;
+    decltype(b::TaskNotice::content) content;
     std::array<std::string, 7> fields;
     for(Py_ssize_t i = 0; i < 7; ++i) {
       auto* item = PyTuple_GET_ITEM(row, i);
