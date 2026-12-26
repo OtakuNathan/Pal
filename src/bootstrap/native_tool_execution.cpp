@@ -1113,7 +1113,7 @@ struct NativeToolExecutionHost::Impl {
     if(!query.module.empty()) filters["module_id"] = query.module;
     if(!query.tags.empty()) {
       auto tags = query.tags;
-      execution::search::normalize(tags);
+      execution::search::normalize(&tags);
       filters["tags"] = std::move(tags);
     }
     ir::Json result = {{"applied_filters", std::move(filters)},    {"returned_count", hits.size()}, {"hits", std::move(hits)}, {"total_count", total},
@@ -2171,7 +2171,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   if(impl->snapshot_reader_builtin_) add_if_absent(builtin_read_snapshot_def());
 
   if(merged.search_rank) {
-    execution::search::normalize(impl->ranked_);
+    execution::search::normalize(&impl->ranked_);
     impl->rank_.emplace(std::move(*merged.search_rank));
     if(impl->rank_->build_receipt().code != execution::CatalogCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "search rank manifest rejected"};
   }
