@@ -1055,7 +1055,8 @@ if(PAL_NATIVE_BUILD_TESTS)
         endif()
         add_executable(native_module_roster_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/module_roster_driver.cpp)
-        target_include_directories(native_module_roster_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+        target_include_directories(native_module_roster_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/history ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
         target_link_libraries(native_module_roster_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_module_roster_driver PRIVATE -UNDEBUG -fno-exceptions)
@@ -1552,7 +1553,7 @@ if(PAL_NATIVE_BUILD_IR)
                 ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/round_benchmark.cpp)
             target_include_directories(native_round_benchmark PRIVATE
                 ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
-            target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pal_native_archive_redaction pthread)
+            target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pal_native_archive_redaction ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         endif()
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
