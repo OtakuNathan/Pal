@@ -1,7 +1,6 @@
 #pragma once
 
-#include "python_edge.hpp"
-#include "resident.hpp"
+#include "fixture_contract.hpp"
 
 namespace pal::native_v1 {
 

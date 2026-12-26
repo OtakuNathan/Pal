@@ -1,10 +1,10 @@
 // Immutable offline fixture corpus: selection, verification and indexed ingress.
 //
 // This translation unit implements the corpus half of the frozen
-// include/pal_native/python_edge.hpp contract. The package bytes themselves are
+// include/pal_native/fixture_contract.hpp contract. The package bytes themselves are
 // authored by corpus/author_corpus.py; both sessions read the SAME verified file,
 // never a regenerated fixture. The C++ side exposes only the indexed ingress view
-// (fixture_input), so it verifies the digest, the selection header, stream
+// (read_fixture_input), so it verifies the digest, the selection header, stream
 // grouping and every ingress record it can expose; the Python reader verifies the
 // remaining stream schemas and correlations over the identical bytes.
 //
@@ -13,7 +13,7 @@
 // mutable index or second generator exists. PAL_NATIVE_CORPUS_ROOT (or the
 // PAL_NATIVE_CORPUS_PACKAGES compile definition) names the packages directory.
 
-#include "pal_native/python_edge.hpp"
+#include "pal_native/fixture_contract.hpp"
 
 #include <algorithm>
 #include <array>
@@ -248,9 +248,9 @@ class IngressReader final {
 public:
   IngressReader(std::string_view body, std::string where) : body_(body), where_(std::move(where)) {}
 
-  UserInput read() {
+  FixtureInput read() {
     expect("{\"message_id\":");
-    UserInput input;
+    FixtureInput input;
     input.message_id = read_string();
     expect(",\"text\":");
     input.text = read_string();
@@ -419,7 +419,7 @@ std::size_t verify_package(std::filesystem::path const& file, std::string_view s
     if(index < rank) throw std::runtime_error(line_name(file, scan.number(), "streams are not grouped in order"));
     rank = index;
     if(index == 0) {
-      UserInput input = IngressReader(line.body, line_name(file, scan.number(), "malformed ingress record")).read();
+      FixtureInput input = IngressReader(line.body, line_name(file, scan.number(), "malformed ingress record")).read();
       if(!message_ids.emplace(std::move(input.message_id)).second) { throw std::runtime_error(line_name(file, scan.number(), "duplicate ingress message_id")); }
       ++ingress;
     } else if(index == 1) {
@@ -464,7 +464,7 @@ FixtureCorpus select_fixture(ReplayInput selection) {
   return FixtureCorpus{selection, *found, digest};
 }
 
-std::optional<UserInput> fixture_input(FixtureCorpus const& corpus, std::size_t index) {
+std::optional<FixtureInput> read_fixture_input(FixtureCorpus const& corpus, std::size_t index) {
   std::string const script(script_name(corpus.selection.script));
   std::string const wire(wire_name(corpus.selection.wire));
   PackageScan scan(corpus.file);
@@ -480,7 +480,7 @@ std::optional<UserInput> fixture_input(FixtureCorpus const& corpus, std::size_t 
       if(seen == 0) { throw std::runtime_error(line_name(corpus.file, scan.number(), "package has no ingress records")); }
       break; // all six streams are grouped: the ingress view has ended.
     }
-    UserInput input = IngressReader(line.body, line_name(corpus.file, scan.number(), "malformed ingress record")).read();
+    FixtureInput input = IngressReader(line.body, line_name(corpus.file, scan.number(), "malformed ingress record")).read();
     if(seen == index) return input;
     ++seen;
   }

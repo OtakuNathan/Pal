@@ -792,9 +792,13 @@ public:
     std::visit(
         [&](auto& request) {
           using Op = std::decay_t<decltype(request.input)>;
-          auto outcome = decode(request.input);
+          // The terminal decoder takes the pending operation. Keep just the
+          // round fact needed to advance a confirmed seal.
+          bool batch = false;
+          if constexpr(std::is_same_v<Op, SealRound>) batch = std::holds_alternative<BatchRef>(request.input.round);
+          auto outcome = decode(std::move(request.input));
           if constexpr(std::is_same_v<Op, SealRound>) {
-            if(std::holds_alternative<Point>(outcome) && std::holds_alternative<BatchRef>(request.input.round)) {
+            if(std::holds_alternative<Point>(outcome) && batch) {
               if(round_ == std::numeric_limits<std::uint64_t>::max()) std::terminate();
               ++round_;
             }
@@ -819,7 +823,7 @@ public:
     });
   }
   bool complete_effect_value(std::uint64_t attempt, EffectReceiptValue receipt) {
-    return complete_with(attempt, [receipt = std::move(receipt)](auto const& input) mutable { return terminal_value(input, std::move(receipt)); });
+    return complete_with(attempt, [receipt = std::move(receipt)](auto input) mutable { return ResidentReceipts::terminal_value(std::move(input), std::move(receipt)); });
   }
   template <class Decode> bool complete_owner_with(std::uint64_t attempt, Decode decode) {
     require_consumer();

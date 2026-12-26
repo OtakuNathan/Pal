@@ -3,20 +3,20 @@
 #error Resident typed receipt relation must compile without exceptions
 #endif
 namespace pal::native_v1::live {
-template Terminal<Open> terminal_value(Open const&, EffectReceiptValue);
-template Terminal<OpenBackground> terminal_value(OpenBackground const&, EffectReceiptValue);
-template Terminal<Preflight> terminal_value(Preflight const&, EffectReceiptValue);
-template Terminal<Interject> terminal_value(Interject const&, EffectReceiptValue);
-template Terminal<Generate> terminal_value(Generate const&, EffectReceiptValue);
-template Terminal<Compact> terminal_value(Compact const&, EffectReceiptValue);
-template Terminal<Accept> terminal_value(Accept const&, EffectReceiptValue);
-template Terminal<Invoke> terminal_value(Invoke const&, EffectReceiptValue);
-template Terminal<SealRound> terminal_value(SealRound const&, EffectReceiptValue);
-template Terminal<PresentUpdate> terminal_value(PresentUpdate const&, EffectReceiptValue);
-template Terminal<Reply> terminal_value(Reply const&, EffectReceiptValue);
-template Terminal<CloseTurn> terminal_value(CloseTurn const&, EffectReceiptValue);
-template OwnerTerminal<ScanSources> terminal_owner_value(ScanSources const&, OwnerReceiptValue);
-template OwnerTerminal<DispatchOwnerEvent> terminal_owner_value(DispatchOwnerEvent const&, OwnerReceiptValue);
-template OwnerTerminal<RunTimerCallback> terminal_owner_value(RunTimerCallback const&, OwnerReceiptValue);
+template Terminal<Open> ResidentReceipts::terminal_value(Open, EffectReceiptValue);
+template Terminal<OpenBackground> ResidentReceipts::terminal_value(OpenBackground, EffectReceiptValue);
+template Terminal<Preflight> ResidentReceipts::terminal_value(Preflight, EffectReceiptValue);
+template Terminal<Interject> ResidentReceipts::terminal_value(Interject, EffectReceiptValue);
+template Terminal<Generate> ResidentReceipts::terminal_value(Generate, EffectReceiptValue);
+template Terminal<Compact> ResidentReceipts::terminal_value(Compact, EffectReceiptValue);
+template Terminal<Accept> ResidentReceipts::terminal_value(Accept, EffectReceiptValue);
+template Terminal<Invoke> ResidentReceipts::terminal_value(Invoke, EffectReceiptValue);
+template Terminal<SealRound> ResidentReceipts::terminal_value(SealRound, EffectReceiptValue);
+template Terminal<PresentUpdate> ResidentReceipts::terminal_value(PresentUpdate, EffectReceiptValue);
+template Terminal<Reply> ResidentReceipts::terminal_value(Reply, EffectReceiptValue);
+template Terminal<CloseTurn> ResidentReceipts::terminal_value(CloseTurn, EffectReceiptValue);
+template OwnerTerminal<ScanSources> terminal_owner_value(ScanSources, OwnerReceiptValue);
+template OwnerTerminal<DispatchOwnerEvent> terminal_owner_value(DispatchOwnerEvent, OwnerReceiptValue);
+template OwnerTerminal<RunTimerCallback> terminal_owner_value(RunTimerCallback, OwnerReceiptValue);
 
 }

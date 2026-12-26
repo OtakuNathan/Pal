@@ -473,6 +473,7 @@ if(PAL_NATIVE_BUILD_APP)
     add_executable(pal-native-demo
         corpus/fixture_corpus.cpp
         demo/incarnation.cpp
+        demo/launch.cpp
         demo/main.cpp
         demo/plan_driver.cpp
         demo/run.cpp
@@ -809,8 +810,14 @@ if(PAL_NATIVE_BUILD_TESTS)
         endif()
         add_test(NAME native_identity_repository_test COMMAND native_identity_repository_driver)
     endif()
-    add_executable(native_effect_values_driver live/effect_values.cpp
+    add_executable(native_effect_values_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/effect_values_driver.cpp)
+    # The independent corpus validates the inline protocol. A full build
+    # always repeats the same cases with the concrete live handles as well.
+    if(PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_LEASE_INCLUDE_DIR)
+        target_sources(native_effect_values_driver PRIVATE live/effect_values.cpp)
+        target_compile_definitions(native_effect_values_driver PRIVATE PAL_TEST_RESIDENT_PINS=1)
+    endif()
     target_include_directories(native_effect_values_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/live)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(native_effect_values_driver PRIVATE -fno-exceptions)

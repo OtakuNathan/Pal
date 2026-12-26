@@ -1,10 +1,10 @@
 // Comparable resident projection: the per-Mark v1 mapping declared in
-// pal_native/resident.hpp. The projection copies only typed observations, so a
+// pal_native/resident_trace.hpp. The projection copies only typed observations, so a
 // producer's diagnostic prose, ticket or later event can never become a status.
 
 #include "../detail/json.hpp"
 #include "evidence_format.hpp"
-#include "pal_native/resident.hpp"
+#include "pal_native/resident_trace.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -185,54 +185,54 @@ std::string project_resident(Trace const& trace) {
 
         std::string decision;
         if constexpr(mark == Mark::queued_user) {
-          append_quoted(decision, event.status); // queued message_id
+          append_quoted(&decision, event.status); // queued message_id
         } else if constexpr(mark == Mark::reserved) {
-          append_quoted(decision, turn_kind_name(subject.kind));
+          append_quoted(&decision, turn_kind_name(subject.kind));
         } else if constexpr(mark == Mark::admission_refused) {
           decision.push_back('[');
-          append_quoted(decision, turn_kind_name(event.status.requested));
+          append_quoted(&decision, turn_kind_name(event.status.requested));
           decision.push_back(',');
-          append_quoted(decision, admission_name(event.status.reason));
+          append_quoted(&decision, admission_name(event.status.reason));
           decision.push_back(']');
         } else if constexpr(mark == Mark::safe_point) {
           append_count(decision, event.status.acknowledged_prefix);
         } else if constexpr(mark == Mark::effect_submitted) {
           decision = "\"queued\"";
         } else if constexpr(mark == Mark::effect_rejected) {
-          append_quoted(decision, enqueue_name(event.status));
+          append_quoted(&decision, enqueue_name(event.status));
         } else if constexpr(mark == Mark::effect_completed) {
           decision = completion_text(event.status);
         } else if constexpr(mark == Mark::batch_accepted) {
           decision = "null"; // calls are in accepted history
         } else if constexpr(mark == Mark::result_recorded) {
           decision.push_back('[');
-          append_quoted(decision, event.status.id.value);
+          append_quoted(&decision, event.status.id.value);
           decision.push_back(',');
           decision += event.status.tool_ok ? "true" : "false";
           decision.push_back(']');
         } else if constexpr(mark == Mark::stop_latched) {
           decision = "\"stop_after_batch\"";
         } else if constexpr(mark == Mark::local_reply_accepted) {
-          append_quoted(decision, event.status.reply_id);
+          append_quoted(&decision, event.status.reply_id);
         } else if constexpr(mark == Mark::terminal_stream_accepted) {
-          append_quoted(decision, event.status.update_id);
+          append_quoted(&decision, event.status.update_id);
         } else if constexpr(mark == Mark::point_saved) {
           decision = "\"saved\"";
         } else if constexpr(mark == Mark::point_degraded) {
           decision = "\"degraded\"";
         } else if constexpr(mark == Mark::program_finished) {
-          append_quoted(decision, exit_kind_name(event.status));
+          append_quoted(&decision, exit_kind_name(event.status));
         } else if constexpr(mark == Mark::cleanup_pending) {
           decision = close_code_text(event.status);
         } else if constexpr((mark == Mark::stale) || (mark == Mark::illegal)) {
           decision = reduction_text(subject, event.status);
         } else if constexpr(mark == Mark::released) {
-          append_quoted(decision, turn_kind_name(subject.kind));
+          append_quoted(&decision, turn_kind_name(subject.kind));
         } else if constexpr(mark == Mark::failure) {
           decision.push_back('[');
-          append_quoted(decision, fault_kind_name(event.status.kind));
+          append_quoted(&decision, fault_kind_name(event.status.kind));
           decision.push_back(',');
-          append_quoted(decision, extent_name(event.status.extent));
+          append_quoted(&decision, extent_name(event.status.extent));
           decision.push_back(']');
         }
 
@@ -245,7 +245,7 @@ std::string project_resident(Trace const& trace) {
         payload.push_back(',');
         append_optional_count(payload, round);
         payload.push_back(',');
-        append_quoted(payload, mark_name(mark));
+        append_quoted(&payload, mark_name(mark));
         payload.push_back(',');
         append_optional_quoted(payload, effect_kind);
         payload.push_back(',');

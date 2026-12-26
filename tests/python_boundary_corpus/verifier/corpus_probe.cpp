@@ -1,12 +1,12 @@
 // Verifier probe for the frozen corpus C++ surface
-// (include/pal_native/python_edge.hpp: select_fixture, fixture_input).
+// (include/pal_native/fixture_contract.hpp: select_fixture, read_fixture_input).
 //
 // usage: corpus_probe <select|enumerate|enumerate_twice|index> <script> <wire> [index]
 //
 // Ingress fields are emitted as lowercase hex so that escaped, quoted, tab or
 // newline content round-trips exactly; the verifier decodes them itself.
 
-#include "pal_native/python_edge.hpp"
+#include "pal_native/fixture_contract.hpp"
 
 #include <cstddef>
 #include <cstdlib>
@@ -72,7 +72,7 @@ void emit_hex(std::string_view const bytes) {
     std::cout << text;
 }
 
-void emit_input(std::size_t const index, pal::native_v1::UserInput const& input) {
+void emit_input(std::size_t const index, pal::native_v1::FixtureInput const& input) {
     std::cout << index << '\t';
     emit_hex(input.message_id);
     std::cout << '\t';
@@ -84,8 +84,8 @@ void emit_input(std::size_t const index, pal::native_v1::UserInput const& input)
 
 // Reads the indexed envelope directly: the driver's own access pattern.
 bool fetch(pal::native_v1::FixtureCorpus const& corpus, std::size_t const index,
-           pal::native_v1::UserInput& out) {
-    std::optional<pal::native_v1::UserInput> const input = pal::native_v1::fixture_input(corpus, index);
+           pal::native_v1::FixtureInput& out) {
+    std::optional<pal::native_v1::FixtureInput> const input = pal::native_v1::read_fixture_input(corpus, index);
     if (!input) return false;
     out = *input;
     return true;
@@ -93,7 +93,7 @@ bool fetch(pal::native_v1::FixtureCorpus const& corpus, std::size_t const index,
 
 void enumerate(pal::native_v1::FixtureCorpus const& corpus) {
     for (std::size_t index = 0;; ++index) {
-        pal::native_v1::UserInput input;
+        pal::native_v1::FixtureInput input;
         if (!fetch(corpus, index, input)) {
             std::cout << "end\n";
             return;
@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
             std::size_t const index = static_cast<std::size_t>(std::strtoull(argv[4], nullptr, 10));
-            pal::native_v1::UserInput input;
+            pal::native_v1::FixtureInput input;
             if (!fetch(corpus, index, input)) {
                 std::cout << "nullopt\n";
                 return 0;

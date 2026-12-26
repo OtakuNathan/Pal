@@ -7,7 +7,7 @@
 
 #include "../detail/json.hpp"
 #include "evidence_format.hpp"
-#include "pal_native/python_edge.hpp"
+#include "pal_native/fixture_contract.hpp"
 
 #include <array>
 #include <cmath>
@@ -157,7 +157,7 @@ bool is_base64(std::string_view text) {
   return true;
 }
 
-// resident.hpp TraceOp declaration spellings; an effect_kind and an identity op
+// resident_trace.hpp TraceOp declaration spellings; an effect_kind and an identity op
 // name the same operation, so both columns validate against this one set.
 bool operation_named(JsonValue const& value) {
   return json_named(value,

@@ -4,6 +4,15 @@ This is the asynchronous transport used by the transitional native resident,
 not the fixture's blocking embedded interpreter owner. The same `Resident`
 uses the pinned FF executor and Jacquard phase relation in both transports.
 
+The live owner holds the immutable input and response handles. Its concrete
+effect types are aliases of `EffectPayloads` with those handles. Offline
+readers need only the value declarations in `fixture_contract.hpp` and
+`resident_trace.hpp`. They do not link an owner or import the Lease headers.
+The receipt relation in `receipt_validation.hpp` is shared. A build with the
+pinned headers runs the same receipt cases on both inline values and live
+handles. Rebuild C++ consumers together when these internal types change.
+The serialized corpus and Portal receipt version are unchanged.
+
 Build the opt-in Portal extension against the selected Pal Python interpreter:
 
 ```sh
