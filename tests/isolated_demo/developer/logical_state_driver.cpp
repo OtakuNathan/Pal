@@ -33,11 +33,30 @@ static_assert(CanWrite<OwnerCell<int>, WriteValue>);
 static_assert(!CanRead<OwnerCell<int>, EscapeRead>);
 static_assert(!CanWrite<OwnerCell<int>, EscapePointer>);
 static_assert(!std::is_move_constructible_v<OwnerCell<int>>);
+struct LeakScopedPointer {
+  auto operator()(auto scoped) const { return scoped.get(); }
+};
+template <class C, class F>
+concept CanInspect = requires(C const& c, F fn) { c.inspect(fn); };
+template <class C, class F>
+concept CanModify = requires(C& c, F fn) { c.modify(fn); };
+static_assert(!CanInspect<OwnerCell<int>, LeakScopedPointer>);
+static_assert(!CanModify<OwnerCell<int>, LeakScopedPointer>);
 int main() {
   OwnerCell<int> cell(4);
   check(cell.read(ReadValue{}) == 4);
   check(cell.write(WriteValue{}) == 5);
   check(cell.read(ReadValue{}) == 5);
+  check(cell.inspect([](auto view) {
+    static_assert(!std::is_copy_constructible_v<decltype(view)> && !std::is_move_constructible_v<decltype(view)>);
+    static_assert(std::is_same_v<decltype(view.get()), int const*>);
+    return *view.get();
+  }) == 5);
+  check(cell.modify([](auto view) {
+    static_assert(!std::is_copy_constructible_v<decltype(view)> && !std::is_move_constructible_v<decltype(view)>);
+    return ++*view.get();
+  }) == 6);
+  check(cell.read(ReadValue{}) == 6);
   StorePool pool;
   auto first = pool.create(), second = pool.create();
   check(first.code == Code::ok && second.code == Code::ok && first.value != second.value);
