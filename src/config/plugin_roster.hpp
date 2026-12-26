@@ -1,5 +1,6 @@
 #pragma once
 #include <string_view>
+#include <utility>
 #include <algorithm>
 #include "plugin_preferences.hpp"
 #include <filesystem>
@@ -32,6 +33,7 @@ struct RosterRow {
   bool enabled{}, removal_pending{};
   EnabledSource enabled_source{};
   std::string_view identity() const noexcept { return manifest.id; }
+  auto source_identity() const noexcept { return std::pair{manifest.source, identity()}; }
 };
 struct MissingDependency {
   std::string plugin, dependency;
