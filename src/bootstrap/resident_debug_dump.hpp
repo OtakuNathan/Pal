@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../history/turn_table.hpp"
 #include "../persistence/io.hpp"
 #include "../persistence/runtime_key.hpp"
@@ -31,8 +32,7 @@ inline Result publish(std::string root, std::string token) {
   Descriptor file(::openat(fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
   if(!file.valid()) return {"open", errno};
   int error = 0;
-  if(!persistence::write_all(file.get(), {reinterpret_cast<unsigned char const*>(token.data()), token.size()}, 0) || ::fsync(file.get()))
-    error = errno ? errno : EIO;
+  if(!persistence::write_bytes(file.get(), std::as_bytes(std::span(token)), 0) || ::fsync(file.get())) error = errno ? errno : EIO;
   auto closed = file.close();
   if(!error) error = closed;
   if(!error && ::renameat(fd, name.c_str(), fd, "resident-l1.fernet")) error = errno;
@@ -51,7 +51,7 @@ struct Capture {
     if(!derived.failure.ok()) return {"derive", static_cast<int>(derived.failure.code)};
     fern::Bytes bytes(derived.value.begin(), derived.value.end());
     OPENSSL_cleanse(derived.value.data(), derived.value.size());
-    auto key = fern::Key::from_bytes(std::move(bytes));
+    auto key = fern::Key::from_bytes(transfer::move(bytes));
     if(auto* e = std::get_if<fern::Failure>(&key)) return {"key", static_cast<int>(*e)};
     std::string json = R"({"format":"pal-resident-debug-v1","scene":)" + info.dump() + R"(,"l1_turns":[)";
     for(std::size_t i = 0; i < pin.value->turns.size(); ++i) {
@@ -63,9 +63,9 @@ struct Capture {
     json += "]}";
     const auto now = std::time(nullptr);
     if(now < 0) return {"clock", EIO};
-    auto sealed = std::get<fern::Key>(key).seal(std::move(json), static_cast<std::uint64_t>(now), fern::max_wire_plaintext);
+    auto sealed = std::get<fern::Key>(key).seal(transfer::move(json), static_cast<std::uint64_t>(now), fern::max_wire_plaintext);
     if(auto* e = std::get_if<fern::Failure>(&sealed)) return {"seal", static_cast<int>(*e)};
-    return publish(std::move(root), std::get<std::string>(std::move(sealed)));
+    return publish(std::exchange(root, {}), std::get<std::string>(transfer::move(sealed)));
   }
 };
 // The loop service outlives uv_run's work drain. Only the owner touches
@@ -73,23 +73,24 @@ struct Capture {
 class Writer {
   uv_work_t request_{};
   std::optional<Capture> capture_;
-  Result result_{"pending"};
+  std::optional<Result> result_;
 
 public:
   bool busy() const noexcept { return capture_.has_value(); }
   void submit(uv_loop_t* loop, Capture capture) {
-    capture_.emplace(std::move(capture));
+    capture_.emplace(transfer::move(capture));
     request_.data = this;
     auto code = uv_queue_work(
         loop, &request_,
         [](uv_work_t* req) {
           auto* self = static_cast<Writer*>(req->data);
-          self->result_ = self->capture_->save();
+          self->result_.emplace(self->capture_->save());
           OPENSSL_thread_stop();
         },
         [](uv_work_t* req, int status) {
           auto* self = static_cast<Writer*>(req->data);
-          report(status ? Result{"worker", status} : self->result_, self->capture_->pin.value->turns.size());
+          report(status ? Result{"worker", status} : self->result_.value_or(Result{"worker", UV_EIO}), self->capture_->pin.value->turns.size());
+          self->result_.reset();
           self->capture_.reset();
         });
     if(code) {

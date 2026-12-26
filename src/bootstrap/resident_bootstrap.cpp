@@ -1649,7 +1649,7 @@ public:
                 {"package_cleanup", cleanup.package}});
         return false;
       }
-      auto plan = installed_language_plan(root_, *admitted, std::move(installed_->ports));
+      auto plan = installed_language_plan(root_, lease::access::make_ro(std::as_const(*admitted)), std::exchange(installed_->ports, {}));
       if(auto* fault = std::get_if<InstalledLanguageFailure>(&plan)) {
         auto cleanup = admitted->close();
         report({{"event", "error"},
