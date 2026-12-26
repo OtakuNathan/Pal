@@ -69,7 +69,13 @@ struct SegmentFacts {
   std::vector<std::size_t> ends;
   replay::Summary replay;
   Size all, persistent, after_last_user;
-  std::optional<std::size_t> last_user;
+  // One past the last user/tool boundary, zero when absent. Bounded by
+  // count(), including when a boundary is the first item of a segment.
+  std::size_t user_end = 0;
+  Size tally(std::size_t begin, std::size_t end, std::size_t boundary_end) const noexcept {
+    if(boundary_end <= begin) return all;
+    return boundary_end > end ? persistent : after_last_user;
+  }
   std::size_t count() const noexcept { return ends.empty() ? facts.size() : ends.back(); }
   Fact local_fact(std::size_t index) const noexcept;
 };
@@ -104,12 +110,12 @@ inline ir::Result<Segment> segment_facts(ir::MessageRange messages) {
     if(sum(&candidate.all, fact.size)) return limit();
     if(!fact.scoped)
       if(sum(&candidate.persistent, fact.size)) return limit();
-    if(fact.user) candidate.last_user.emplace(i);
+    if(fact.user) candidate.user_end = i + 1;
     candidate.facts.push_back(transfer::move(fact));
   }
   for(std::size_t i = 0; i < candidate.facts.size(); ++i) {
     auto const* fact = &candidate.facts[i];
-    if(fact->scoped && candidate.last_user && i < *candidate.last_user) continue;
+    if(fact->scoped && i + 1 < candidate.user_end) continue;
     if(sum(&candidate.after_last_user, fact->size)) return limit();
   }
   Segment result(transfer::move(candidate));
@@ -131,7 +137,7 @@ inline ir::Result<Segment> aggregate_stable(std::vector<Segment> parts) {
     if(item->count() > std::numeric_limits<std::size_t>::max() - pos) return limit();
     if(sum(&candidate.all, item->all)) return limit();
     if(sum(&candidate.persistent, item->persistent)) return limit();
-    if(item->last_user) candidate.last_user.emplace(pos + *item->last_user);
+    if(item->user_end) candidate.user_end = pos + item->user_end;
     candidate.replay.history.merge(&item->replay.history);
     candidate.replay.efforts.insert(item->replay.efforts.begin(), item->replay.efforts.end());
     for(auto route = item->replay.routes.cbegin(); route != item->replay.routes.cend(); ++route)
@@ -149,9 +155,7 @@ inline ir::Result<Segment> aggregate_stable(std::vector<Segment> parts) {
   pos = 0;
   for(auto part = candidate.pieces.cbegin(); part != candidate.pieces.cend(); ++part) {
     auto end = pos + (*part)->count();
-    auto size = (!candidate.last_user || *candidate.last_user < pos) ? (*part)->all
-                : *candidate.last_user >= end                        ? (*part)->persistent
-                                                                     : (*part)->after_last_user;
+    auto size = (*part)->tally(pos, end, candidate.user_end);
     if(sum(&candidate.after_last_user, size)) return limit();
     pos = end;
   }
@@ -215,10 +219,10 @@ inline bool prefix_matches(Sequence const* current, Sequence const* prefix) noex
 }
 inline ir::Result<Size> measure_tail(Sequence const* value, std::size_t start) noexcept {
   if(start > value->count) return schema("invalid native budget tail");
-  std::optional<std::size_t> last_user;
+  std::size_t user_end = 0;
   std::size_t pos = 0;
   for(auto part = value->segments.cbegin(); part != value->segments.cend(); ++part) {
-    if((*part)->last_user && pos + *(*part)->last_user >= start) last_user.emplace(pos + *(*part)->last_user);
+    if((*part)->user_end && pos + (*part)->user_end > start) user_end = pos + (*part)->user_end;
     pos += (*part)->count();
   }
   Size total;
@@ -231,13 +235,13 @@ inline ir::Result<Size> measure_tail(Sequence const* value, std::size_t start) n
     }
     auto first = start > pos ? start - pos : 0;
     if(first == 0) {
-      auto batch = (!last_user || *last_user < pos) ? (*part)->all : *last_user >= end ? (*part)->persistent : (*part)->after_last_user;
+      auto batch = (*part)->tally(pos, end, user_end);
       if(sum(&total, batch)) return limit();
     } else {
       for(std::size_t i = first; i < (*part)->count(); ++i) {
         auto item = (*part)->local_fact(i);
         auto const* fact = &item;
-        if(fact->scoped && last_user && pos + i < *last_user) continue;
+        if(fact->scoped && pos + i + 1 < user_end) continue;
         if(sum(&total, fact->size)) return limit();
       }
     }

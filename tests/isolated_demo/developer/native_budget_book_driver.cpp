@@ -37,6 +37,23 @@ int main() {
   auto user = text(ir::Role::user, "u", "你好");
   auto reply = text(ir::Role::assistant, "a", "response");
   auto next = text(ir::Role::user, "next", "🐔");
+  {
+    // Independent flat measurement covers absent, first and late boundaries,
+    // including tails which skip the only boundary.
+    for(auto rows : std::vector<std::vector<ir::Message>>{{system, expired, reply}, {user, expired, reply}, {system, expired, user}, {expired, user, reply}}) {
+      std::vector<b::Segment> parts;
+      for(auto row : rows) parts.push_back(ir_test::take(b::segment_facts(ir::MessageRange(batch({std::move(row)})))));
+      b::Sequence aggregated;
+      check(!aggregated.append(ir_test::take(b::aggregate_stable(std::move(parts)))));
+      for(std::size_t first = 0; first <= rows.size(); ++first) {
+        auto tail = batch(std::vector<ir::Message>(rows.begin() + first, rows.end()));
+        auto flat = ir_test::take(b::measure_messages(&tail));
+        auto measured = ir_test::take(b::measure_tail(&aggregated, first));
+        check(flat.chars == measured.chars && flat.native_tokens == measured.native_tokens && flat.image == measured.image &&
+              flat.native_window == measured.native_window);
+      }
+    }
+  }
   auto stable = batch({system, expired});
   auto preamble = ir::Json::array().dump();
   ir::ToolDefinition tool{"read", "工具", {{"x", 1}, {"y", true}}};
