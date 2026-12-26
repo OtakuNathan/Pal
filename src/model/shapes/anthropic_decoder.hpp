@@ -262,10 +262,7 @@ class AnthropicDecoder final {
     error->ir_error.emplace(issue.kind);
     error->diagnostic.assign(transfer::move(issue).diagnostic);
   }
-  Failure failed(Failure error) {
-    std::exchange(error.evidence, std::exchange(evidence, {}));
-    return error;
-  }
+  Failure failed(Failure error) { return reported_failure(transfer::move(error), std::exchange(evidence, {})); }
   DecodeResult<ObservationBatchCore> feed_result(EndpointConfig const* config, http::SseEvent const* event, anthropic_wire::Event wire) {
     using enum anthropic_wire::Kind;
     PAL_DECODE_STATUS(event_identity_result(event, &wire.name));

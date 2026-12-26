@@ -56,6 +56,14 @@ public:
   }
   explicit operator bool() const noexcept { return bool(bytes_); }
   std::string_view bytes() const noexcept { return bytes_ ? std::string_view(bytes_->data() + offset_, size_) : std::string_view{}; }
+  // Narrow this owning pin without modifying the shared upload allocation.
+  [[nodiscard]] bool remove_prefix(std::size_t count) noexcept {
+    if(!bytes_ || count > size_) return false;
+    offset_ += count;
+    size_ -= count;
+    if(size_ && (static_cast<unsigned char>(bytes_->data()[offset_]) & 0xc0) == 0x80) utf8_proved_ = false;
+    return true;
+  }
   // A zero-copy child owns the same resident control block. The checked
   // coordinates are relative to this pin, not its full backing allocation.
   [[nodiscard]] std::optional<UploadChunk> slice(std::size_t offset, std::size_t size) const noexcept {

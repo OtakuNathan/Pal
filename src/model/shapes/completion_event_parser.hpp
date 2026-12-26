@@ -119,35 +119,30 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
     if(delta_slot->type != sw::Type::object) return sw::schema("expected provider object");
     if(!delta->allowed(sw::mask<Delta, Delta::role, Delta::content, Delta::reasoning, Delta::refusal, Delta::tool_calls>))
       return sw::schema("unsupported provider response feature");
-    DeltaValue typed;
     auto* role = delta->get(Delta::role);
     if(role->present()) {
       if(role->type != sw::Type::string || role->text != "assistant") return sw::schema("invalid completion role");
-      std::exchange(typed.assistant_role, true);
     }
     auto reasoning = text_value(std::exchange(*delta->get(Delta::reasoning), {}));
     if(std::holds_alternative<ir::Error>(reasoning)) return std::get<ir::Error>(transfer::move(reasoning));
-    std::exchange(typed.reasoning, std::get<TextValue>(transfer::move(reasoning)));
     auto content = text_value(std::exchange(*delta->get(Delta::content), {}));
     if(std::holds_alternative<ir::Error>(content)) return std::get<ir::Error>(transfer::move(content));
-    std::exchange(typed.content, std::get<TextValue>(transfer::move(content)));
     auto refusal = text_value(std::exchange(*delta->get(Delta::refusal), {}));
     if(std::holds_alternative<ir::Error>(refusal)) return std::get<ir::Error>(transfer::move(refusal));
-    std::exchange(typed.refusal, std::get<TextValue>(transfer::move(refusal)));
     auto* calls = delta->get(Delta::tool_calls);
-    std::exchange(typed.tool_calls_present, calls->type != sw::Type::absent);
     if(calls->present() && calls->type != sw::Type::array) return sw::schema("invalid completion tool deltas");
-    wire_json::replace(&typed.tool_calls, std::exchange(calls->retained, {}));
-    wire_json::replace(&typed.extras, std::exchange(envelope->delta_extras, {}));
-    event.delta.emplace(transfer::move(typed));
+    event.delta.emplace(DeltaValue{role->present(), std::get<TextValue>(transfer::move(reasoning)), std::get<TextValue>(transfer::move(content)),
+                                   std::get<TextValue>(transfer::move(refusal)), calls->type != sw::Type::absent, std::exchange(calls->retained, {}),
+                                   std::exchange(envelope->delta_extras, {})});
   } else if(choice->get(Choice::message)->type != sw::Type::absent) return sw::schema("unexpected complete message in delta stream");
   auto* finish = choice->get(Choice::finish);
   if(finish->present()) {
     if(finish->type != sw::Type::string) return sw::schema("missing or invalid provider text field");
-    std::exchange(event.finish, FinishDfa::match(finish->text));
-    if(!event.finish)
+    auto kind = FinishDfa::match(finish->text);
+    if(!kind)
       return sw::schema(official_wire::CompletionFinish::match(finish->text) ? "documented completion finish is outside the admitted profile"
                                                                              : "unknown completion finish");
+    event.finish.emplace(*kind);
   }
   event.evidence_final |= implicit_event && bool(event.finish);
   return event;

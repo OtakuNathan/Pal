@@ -1,4 +1,6 @@
 #pragma once
+#include "../../include/pal_native/transfer.hpp"
+#include "pal_native/variant_access.hpp"
 #include "pal_native/drain.hpp"
 #include <algorithm>
 #include "codec_values.hpp"
@@ -108,7 +110,7 @@ class ResponsesUsage {
   void retain(std::string_view path, ir::CounterValue value) {
     auto found = std::ranges::find(raw_, path, &ir::Counter::name);
     if(found == raw_.end()) raw_.push_back({std::string(path), value});
-    else std::exchange(found->value, value);
+    else transfer::install(&found->value, value);
   }
 
 public:

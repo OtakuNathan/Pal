@@ -95,9 +95,6 @@ public:
   ir::Usage usage() const { return usage_.snapshot(); }
   ProviderResponseEvidence facts() const { return evidence_; }
   ProviderResponseEvidence take() noexcept { return std::exchange(evidence_, {}); }
-  Failure failed(Failure error) {
-    std::exchange(error.evidence, take());
-    return error;
-  }
+  Failure failed(Failure error) { return reported_failure(transfer::move(error), take()); }
 };
 } // namespace pal::native_v1::model::shapes

@@ -144,7 +144,7 @@ template <class Converter> RecoveryResult transform(RecoveryTransform command, s
     if(command.retained.size() != 1 || !command.discarded.empty()) return invalid("invalid truncated response transform");
     auto fragment = std::exchange(command.retained.front(), {});
     if(fragment.response->finish_reason != ir::Finish::length) return invalid("truncation requires a length response");
-    auto result = *fragment.response.get();
+    auto message = fragment.response->message;
     auto sanitize = [](ir::Message* message) {
       if(!recovery_policy::committed_tools(lease::access::make_ro(std::as_const(*message)))) {
         auto removed = std::ranges::remove(message->parts, ir::Part{ir::ToolCall{}}.index(), &ir::Part::index);
@@ -159,42 +159,49 @@ template <class Converter> RecoveryResult transform(RecoveryTransform command, s
       message->state = ir::State::complete;
       return true;
     };
-    if(!sanitize(&result.message)) return invalid("truncated replay repair refused");
-    std::exchange(result.attempt_ids, std::exchange(fragment.attempt_ids, {}));
-    return seal(transfer::move(result));
+    if(!sanitize(&message)) return invalid("truncated replay repair refused");
+    auto retained = std::exchange(fragment.response, {});
+    return seal({transfer::move(message), retained->finish_reason, retained->usage, retained->provider_response_count, retained->provider_generation_id,
+                 retained->returned_model, retained->actual_provider, retained->service_tier, transfer::move(fragment).attempt_ids,
+                 retained->reasoning_context});
   }
   if(command.operation != RecoveryOperation::merge) return invalid("unknown recovery operation");
-  auto result = *command.retained.back().response.get();
-  result.message.message_id.assign(command.retained.front().response->message.message_id);
-  result.message.parts.clear();
-  result.attempt_ids.clear();
-  result.provider_response_count = 0;
+  const auto last = command.retained.back().response;
+  // Assemble the retained semantic body once; discarded attempts still count
+  // in the independent usage and provider receipt fold.
+  std::vector<ir::Part> parts;
+  std::vector<std::string> attempts;
+  std::uint64_t count = 0;
   std::vector<ir::Replay> replays;
   bool missing = false;
   for(std::size_t index = 0; index < command.retained.size(); ++index) {
     auto response = command.retained[index].response;
     for(std::size_t part = 0; part < response->message.parts.size(); ++part)
       if(index + 1 == command.retained.size() || !std::holds_alternative<ir::ToolCall>(response->message.parts[part]))
-        result.message.parts.push_back(response->message.parts[part]);
+        parts.push_back(response->message.parts[part]);
     if(response->message.replay) replays.push_back(*response->message.replay);
     else if(!response->message.parts.empty() || response->finish_reason != ir::Finish::length) missing = true;
   }
   if(missing && !replays.empty()) return invalid("recovery cannot discard partially available provider replay");
   bool has_replay = !replays.empty();
-  std::exchange(result.message.replay, joined_replay<Converter>(transfer::move(replays)));
-  if(has_replay && !result.message.replay) return invalid("recovery replay merge refused");
+  auto replay = joined_replay<Converter>(transfer::move(replays));
+  if(has_replay && !replay) return invalid("recovery replay merge refused");
   UsageFold usage;
   std::set<std::string> seen;
   for(auto* fragments : {&command.discarded, &command.retained})
     for(auto fragment = (*fragments).begin(); fragment != (*fragments).end(); ++fragment) {
-      if(!usage.add(&fragment->response->usage) ||
-         fragment->response->provider_response_count > std::numeric_limits<std::uint64_t>::max() - result.provider_response_count)
+      if(!usage.add(&fragment->response->usage) || fragment->response->provider_response_count > std::numeric_limits<std::uint64_t>::max() - count)
         return invalid("recovery usage overflow");
-      result.provider_response_count += fragment->response->provider_response_count;
+      count += fragment->response->provider_response_count;
       for(auto id = fragment->attempt_ids.begin(); id != fragment->attempt_ids.end(); ++id)
-        if(seen.insert(*id).second) result.attempt_ids.push_back(std::exchange(*id, {}));
+        if(seen.insert(*id).second) attempts.push_back(std::exchange(*id, {}));
     }
-  std::exchange(result.usage, usage.finish());
-  return seal(transfer::move(result));
+  auto const* original = &last->message;
+  ir::Message message{original->role,         transfer::move(parts),   command.retained.front().response->message.message_id,
+                      original->state,        original->semantic_kind, original->prompt_region,
+                      transfer::move(replay), original->metadata,      original->instruction_scope,
+                      original->owner,        original->controls};
+  return seal({transfer::move(message), last->finish_reason, usage.finish(), count, last->provider_generation_id, last->returned_model, last->actual_provider,
+               last->service_tier, transfer::move(attempts), last->reasoning_context});
 }
 }

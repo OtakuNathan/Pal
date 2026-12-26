@@ -1328,6 +1328,12 @@ struct Request {
   FrozenInput frozen_input{}; // Detached operation prefix, independent of generation promotion.
   ActiveInput active_input{}; // Ordered after L / detached leading input, before authored tail.
   bool has_prefix() const noexcept { return bool(left) || bool(frozen_input) || bool(active_input); }
+  // A projection keeps the endpoint contract but takes the complete input
+  // layout explicitly. No intermediate request can carry stale prefix pins.
+  [[nodiscard]] Request projected(MessageBatch tail, FrozenLeftRef stable, FrozenInput frozen, ActiveInput active) const {
+    return {transfer::move(tail),  tools, policy, model_hint, logical_scope_id, request_instructions, transfer::move(stable), transfer::move(frozen),
+            transfer::move(active)};
+  }
 
 private:
   friend class NativeValues;

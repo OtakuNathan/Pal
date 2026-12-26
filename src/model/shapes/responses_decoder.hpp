@@ -388,10 +388,7 @@ class ResponsesDecoder final {
     if(!value->is_object()) return {};
     return observe_reporting(value, final, value->contains("output"));
   }
-  Failure failed(Failure failure) {
-    std::exchange(failure.evidence, std::exchange(evidence, {}));
-    return failure;
-  }
+  Failure failed(Failure failure) { return reported_failure(transfer::move(failure), std::exchange(evidence, {})); }
   Failure provider_failed(ir::Json value, bool final) {
     // Retain the original provider refusal even when its optional reporting
     // fields are malformed; observed facts never turn failure into success.
@@ -614,7 +611,7 @@ class ResponsesDecoder final {
       observe_terminal_usage(response, &event.evidence);
       PAL_DECODE_REQUIRE(!present(response, "status") || response->at("status") == status, "responses terminal status mismatch");
       PAL_DECODE_REQUIRE(kind != completed || !responses_evidence(response, "incomplete_details"), "contradictory response status");
-      ObservationBatchCore observations;
+      std::optional<ObservationBatchCore> provisional;
       const bool explicit_length = kind == incomplete && present(response, "incomplete_details") && response->at("incomplete_details").is_object() &&
                                    present(&response->at("incomplete_details"), "reason") &&
                                    response->at("incomplete_details").at("reason") == "max_output_tokens";
@@ -636,13 +633,14 @@ class ResponsesDecoder final {
           PAL_DECODE_REQUIRE(equivalent_json(&a, &b), "responses terminal tool arguments changed");
         }
         PAL_DECODE_TRY(closed, close_item(config, *final));
-        std::exchange(observations, transfer::move(closed));
+        provisional.emplace(transfer::move(closed));
       }
       PAL_DECODE_TRY(result, settle_terminal(config, std::exchange(event.payload, {}), kind == incomplete, std::exchange(event.evidence, {})));
       // Never publish a provisional commitment if terminal validation fails.
       if(!std::holds_alternative<Completed>(result)) return ObservationBatchCore(transfer::move(result));
-      PAL_DECODE_STATUS(observations.add_result(transfer::move(result)));
-      return observations;
+      if(!provisional) return ObservationBatchCore(transfer::move(result));
+      PAL_DECODE_STATUS(provisional->add_result(transfer::move(result)));
+      return *transfer::move(provisional);
     }
     PAL_DECODE_REQUIRE(phase.state() != Phase::State::Waiting && phase.state() != Phase::State::Settled, "responses item event outside active response");
     if(event.evidence.is_object()) {

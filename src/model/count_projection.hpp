@@ -36,6 +36,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     if(std::holds_alternative<ir::Error>(batch)) return invalid(std::get<ir::Error>(batch).diagnostic);
     layout.leading.prepend(std::get<ir::MessageBatch>(transfer::move(batch)));
   }
+  std::optional<ir::FrozenInput> promoted;
   if(layout.active_input && !layout.leading.empty()) {
     std::vector<ir::MessageSlice> ranges;
     ranges.reserve(layout.leading.size());
@@ -48,12 +49,13 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     }
     auto sealed = ir::NativeValues::seal_input(transfer::move(ranges));
     if(std::holds_alternative<ir::Error>(sealed)) return invalid(std::get<ir::Error>(sealed).diagnostic);
-    std::exchange(layout.detached, std::get<ir::FrozenInput>(transfer::move(sealed)));
-    std::exchange(layout.leading, {});
+    promoted.emplace(std::get<ir::FrozenInput>(transfer::move(sealed)));
   }
+  auto leading = promoted ? ir::StableBatchList{} : std::exchange(layout.leading, {});
+  auto detached = promoted ? *transfer::move(promoted) : std::exchange(layout.detached, {});
   std::optional<ir::MessageBatch> assembled;
-  if(layout.leading.empty() && pinned.empty() && !layout.skip && !normalize) assembled.emplace(source->messages);
-  else if(layout.leading.empty() && layout.active && tail.empty()) assembled.emplace(std::exchange(layout.active, {}));
+  if(leading.empty() && pinned.empty() && !layout.skip && !normalize) assembled.emplace(source->messages);
+  else if(leading.empty() && layout.active && tail.empty()) assembled.emplace(std::exchange(layout.active, {}));
   else {
     std::vector<ir::Message> joined;
     auto total = tail.size();
@@ -63,13 +65,13 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
       return true;
     };
     if(!add(pinned.size())) return invalid("retained count extent overflow");
-    for(std::size_t i = 0; i < layout.leading.size(); ++i) {
-      auto prefix = layout.leading[i];
+    for(std::size_t i = 0; i < leading.size(); ++i) {
+      auto prefix = leading[i];
       if(!prefix || !add(prefix->size())) return invalid("invalid retained count prefix");
     }
     joined.reserve(total);
-    for(std::size_t i = 0; i < layout.leading.size(); ++i) {
-      auto prefix = layout.leading[i];
+    for(std::size_t i = 0; i < leading.size(); ++i) {
+      auto prefix = leading[i];
       joined.insert(joined.end(), prefix->begin(), prefix->end());
     }
     joined.insert(joined.end(), pinned.begin(), pinned.end());
@@ -84,16 +86,8 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     assembled.emplace(std::get<ir::MessageBatch>(transfer::move(sealed)));
   }
   auto batch = *transfer::move(assembled);
-  if(batch == source->messages && !layout.detached && !layout.active_input) return source;
-  ir::Request wire{transfer::move(batch),
-                   source->tools,
-                   source->policy,
-                   source->model_hint,
-                   source->logical_scope_id,
-                   source->request_instructions,
-                   {},
-                   std::exchange(layout.detached, {}),
-                   transfer::move(layout).active_input};
+  if(batch == source->messages && !detached && !layout.active_input) return source;
+  auto wire = source->projected(transfer::move(batch), {}, transfer::move(detached), transfer::move(layout).active_input);
   auto sealed = ir::NativeValues::seal_request(transfer::move(wire));
   if(std::holds_alternative<ir::Error>(sealed)) return invalid(std::get<ir::Error>(sealed).diagnostic);
   return std::get<ir::RequestRef>(transfer::move(sealed));

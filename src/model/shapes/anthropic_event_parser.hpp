@@ -142,11 +142,12 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
       if(root->get(Root::delta)->type != sw::Type::object) return sw::schema("missing block delta");
       auto* subtype = delta->get(Delta::type);
       if(subtype->type != sw::Type::string) return sw::schema("missing or invalid provider text field");
-      std::exchange(event.delta_kind, DeltaKindDfa::match(subtype->text));
-      if(!event.delta_kind)
+      auto kind = DeltaKindDfa::match(subtype->text);
+      if(!kind)
         return sw::schema((official_wire::AnthropicDelta::match(subtype->text) || official_wire::AnthropicBetaDelta::match(subtype->text))
                               ? "documented messages delta is outside the admitted profile"
                               : "unknown messages delta");
+      event.delta_kind.emplace(*kind);
       auto field = *event.delta_kind == DeltaKind::text        ? Delta::text
                    : *event.delta_kind == DeltaKind::thinking  ? Delta::thinking
                    : *event.delta_kind == DeltaKind::signature ? Delta::signature

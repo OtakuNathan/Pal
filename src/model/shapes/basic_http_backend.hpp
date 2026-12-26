@@ -339,7 +339,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       struct Unpublished {
         context* owner;
         std::optional<PolicyAttempt> attempt{std::in_place};
-        GenerationEvidence evidence{};
+        EvidenceDraft evidence{};
         ~Unpublished() {
           if(attempt) owner->discard_policy(&*attempt);
         }
@@ -430,7 +430,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(stateful) where->second.wire_send.emplace(WireSendReceipt{wire_bytes, bool(Converter::decoder_parent(&where->second.policy_attempt))});
 
       ++next_id;
-      return complete<GenerateResult>(transfer::move(done), StreamOpened{{id}, wire_bytes, std::exchange(unpublished.evidence, {})});
+      return complete<GenerateResult>(transfer::move(done), StreamOpened{{id}, wire_bytes, unpublished.evidence.finish()});
     }
     template <class Done> portal::async_submission execute(PrepareKeepalive cmd, Done done) {
       if constexpr(requires { Converter::prepare_keepalive(&generation_policy_owner, &cmd.ticket); }) {

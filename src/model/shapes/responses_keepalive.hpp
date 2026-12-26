@@ -27,10 +27,9 @@ inline std::optional<std::string> compact_proof_error(CacheMarkerEvidence const*
   return "Responses compact previous marker not retained";
 }
 inline ShapeResult<WirePair> assemble(ir::Json const* body, std::span<WireSplice const> splices, WireStorage* storage) {
-  RootWireEdits edits{"max_output_tokens", "input", "stream", {}, {}, {}, false};
   auto cache_options = body->find("prompt_cache_options");
   bool strip_comparison = cache_options != body->end() && cache_options->is_object() && cache_options->contains("comparison_response_id");
-  if(strip_comparison) std::exchange(edits.replace_field, "prompt_cache_options");
+  RootWireEdits edits{"max_output_tokens", "input", "stream", {}, {}, {}, false, strip_comparison ? "prompt_cache_options" : ""};
   WireWriter writer(lease::access::make_rw(*storage));
   writer.root(body, splices, &edits);
   auto result = transfer::move(writer).finish();

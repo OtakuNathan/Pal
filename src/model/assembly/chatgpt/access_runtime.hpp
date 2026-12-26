@@ -113,7 +113,7 @@ inline Failure classify_generation_failure(Failure value) {
   // Access failures retain typed, bounded code/parameter/request identity;
   // never expose unfiltered authentication or provider body content.
   wire_json::replace(&value.provider_detail, nullptr);
-  std::exchange(value.diagnostic_frames, {});
+  value.diagnostic_frames.release();
   return value;
 }
 inline void scrub_record(ir::Json* value) noexcept {

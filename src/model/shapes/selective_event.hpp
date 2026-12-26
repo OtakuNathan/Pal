@@ -117,13 +117,15 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
     return root_field_ && Traits::retain_root(*root_field_);
   }
   template <class Field, std::size_t N>
-  bool key_field(Slots<Field, N>* slots, std::optional<Field>* field, std::vector<std::string>* unknown, std::string* name) {
+  bool key_field(Slots<Field, N>* slots, std::optional<Field>* field, std::optional<Field> matched, std::vector<std::string>* unknown, std::string* name) {
     ++slots->keys;
-    if(*field) {
-      auto bit = Mask{1} << static_cast<unsigned>(**field);
+    if(matched) {
+      auto bit = Mask{1} << static_cast<unsigned>(*matched);
       if(slots->seen & bit) return refuse(schema("duplicate or missing JSON key"));
       slots->seen |= bit;
+      field->emplace(*matched);
     } else {
+      field->reset();
       for(auto prior = (*unknown).cbegin(); prior != (*unknown).cend(); ++prior)
         if(*prior == *name) return refuse(schema("duplicate or missing JSON key"));
       unknown->push_back(std::exchange(*name, {}));
@@ -133,7 +135,13 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
   template <class Field, std::size_t N> static void assign(Slots<Field, N>* slots, std::optional<Field> field, Slot value) {
     if(field) {
       if(value.nonempty) slots->nonempty |= Mask{1} << static_cast<unsigned>(*field);
-      std::exchange(*slots->get(*field), transfer::move(value));
+      // Duplicate field names have already been refused by key_field.
+      auto* destination = slots->get(*field);
+      destination->type = value.type;
+      destination->nonempty = value.nonempty;
+      if(value.counter) destination->counter.emplace(*value.counter);
+      destination->text.assign(std::exchange(value.text, {}));
+      wire_json::replace(&destination->retained, transfer::move(value).retained);
     } else slots->unknown_nonempty |= value.nonempty;
   }
   void assign_root(Slot value) { assign(&result_.root, root_field_, transfer::move(value)); }
@@ -302,17 +310,10 @@ public:
       }
       return true;
     }
-    if(scope_ == Scope::delta) {
-      std::exchange(delta_field_, Traits::DeltaDfa::match(value));
-      return key_field(&result_.delta, &delta_field_, &delta_unknown_, &value);
-    }
+    if(scope_ == Scope::delta) { return key_field(&result_.delta, &delta_field_, Traits::DeltaDfa::match(value), &delta_unknown_, &value); }
     if constexpr(has_choices<Traits>)
-      if(scope_ == Scope::choice) {
-        std::exchange(choice_field_, Traits::ChoiceDfa::match(value));
-        return key_field(&result_.choice, &choice_field_, &choice_unknown_, &value);
-      }
-    std::exchange(root_field_, Traits::RootDfa::match(value));
-    return key_field(&result_.root, &root_field_, &root_unknown_, &value);
+      if(scope_ == Scope::choice) { return key_field(&result_.choice, &choice_field_, Traits::ChoiceDfa::match(value), &choice_unknown_, &value); }
+    return key_field(&result_.root, &root_field_, Traits::RootDfa::match(value), &root_unknown_, &value);
   }
   ir::Status error() const noexcept override { return failure_; }
   ir::Result<Envelope<Traits>> finish() && {

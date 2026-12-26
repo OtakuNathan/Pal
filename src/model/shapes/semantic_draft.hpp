@@ -88,7 +88,12 @@ static_assert(SemanticDraftMachine::validate_rulebook());
 class SemanticDraftCore {
   SemanticDraftMachine phase_;
   std::optional<ir::Finish> finish_;
-  ir::Response response;
+  // A draft has no terminal usage or finish reason. Both are authoritative
+  // only at seal time.
+  struct Pending {
+    ir::Message message;
+    std::string provider_generation_id, returned_model, actual_provider, service_tier, reasoning_context;
+  } response;
   [[noreturn]] static void broken() noexcept {
     std::fputs("native semantic draft invariant\n", stderr);
     std::terminate();
@@ -102,7 +107,17 @@ class SemanticDraftCore {
   void write() noexcept {
     if(!phase_.dispatch<SemanticDraftMachine::Event::Write>()) broken();
   }
-  ir::Result<ir::ResponseRef> publish(ir::Response candidate) {
+  ir::Result<ir::ResponseRef> publish(ir::Usage usage) {
+    ir::Response candidate{std::exchange(response.message, {}),
+                           *finish_,
+                           transfer::move(usage),
+                           1,
+                           std::exchange(response.provider_generation_id, {}),
+                           std::exchange(response.returned_model, {}),
+                           std::exchange(response.actual_provider, {}),
+                           std::exchange(response.service_tier, {}),
+                           {},
+                           std::exchange(response.reasoning_context, {})};
     auto result = ir::NativeValues::seal_response(transfer::move(candidate));
     if(std::holds_alternative<ir::Error>(result)) return terminal_refusal(std::get<ir::Error>(transfer::move(result)));
     if(!phase_.dispatch<SemanticDraftMachine::Event::Seal>()) broken();
@@ -269,11 +284,9 @@ public:
       response.actual_provider.assign(std::exchange(reporting->provider, {}));
       response.service_tier.assign(std::exchange(reporting->tier, {}));
     }
-    response.finish_reason = *finish_;
     response.message.state = ir::State::complete;
     response.message.replay.emplace(ir::Replay{config->shape, config->endpoint_id, config->model_id, transfer::move(replay), transfer::move(source)});
-    std::exchange(response.usage, transfer::move(usage));
-    return publish(std::exchange(response, {}));
+    return publish(transfer::move(usage));
   }
   ir::Result<ir::ResponseRef> seal_empty_length_result(EndpointConfig const* config, ir::Json replay, ir::Usage usage,
                                                        std::optional<ProviderIdentity> reporting = {}, std::optional<ir::Json> source = {}) {
@@ -285,12 +298,10 @@ public:
       response.actual_provider.assign(std::exchange(reporting->provider, {}));
       response.service_tier.assign(std::exchange(reporting->tier, {}));
     }
-    response.finish_reason = ir::Finish::length;
     response.message.state = ir::State::complete;
     if(!replay.is_null())
       response.message.replay.emplace(ir::Replay{config->shape, config->endpoint_id, config->model_id, transfer::move(replay), transfer::move(source)});
-    std::exchange(response.usage, transfer::move(usage));
-    return publish(std::exchange(response, {}));
+    return publish(transfer::move(usage));
   }
 };
 }

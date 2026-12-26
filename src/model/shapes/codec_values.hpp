@@ -80,8 +80,7 @@ inline ir::Result<std::string> required_text(ir::Json const* object, char const*
 inline Observation response_observation(DecodeResult<ir::ResponseRef> result, ReplayProof proof, ProviderResponseEvidence evidence = {}) {
   if(auto* error = std::get_if<DecodeIssue>(&result)) {
     auto failure = protocol_issue(error->kind, std::exchange(error->diagnostic, {}));
-    std::exchange(failure.evidence, transfer::move(evidence));
-    return failure;
+    return reported_failure(transfer::move(failure), transfer::move(evidence));
   }
   evidence.usage.reset(); // terminal semantic response owns the exact same usage snapshot
   return Completed{std::get<0>(transfer::move(result)), proof, transfer::move(evidence)};

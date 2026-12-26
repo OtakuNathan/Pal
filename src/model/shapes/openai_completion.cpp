@@ -334,7 +334,7 @@ struct CompletionConverter {
   };
   using EvidenceCache = ProjectionCache<AuditConverter>;
   static ShapeStatus prepare_evidence(EvidenceCache* cache, EndpointConfig const* config, ir::Request const* request, IoPort<WireStorage> storage,
-                                      GenerationEvidence* evidence) {
+                                      EvidenceDraft* evidence) {
     if(!config->model_options.contains("cache_marker_policy")) return {};
     ShapeResult<GenerationEvidence> value;
     auto finish = [config, request](ProjectionDraft<AuditConverter> projected) {
@@ -355,11 +355,13 @@ struct CompletionConverter {
       transfer::install(&value, finish(transfer::move(draft)));
     }
     if(std::holds_alternative<Failure>(value)) return std::get<Failure>(transfer::move(value));
-    std::exchange(*evidence, std::get<0>(transfer::move(value)));
+    auto audit = std::get<0>(transfer::move(value));
+    if(audit.markers) evidence->markers.emplace(*std::exchange(audit.markers, {}));
+    if(audit.wire_description) evidence->wire_description.emplace(transfer::move(audit).wire_description);
     return {};
   }
   static ShapeStatus finalize_projection_generation(EndpointConfig const* config, ir::Request const* request, ProjectionState* state, ir::Json* payload,
-                                                    GenerationEvidence*, WireStorage* storage) {
+                                                    EvidenceDraft*, WireStorage* storage) {
     if(auto error = finalize_generation(config, request, state, payload)) return error;
     if(!state->markers) return {};
     return state->markers->finish_frozen(&state->head, &state->messages, state->marker_original_head, storage);

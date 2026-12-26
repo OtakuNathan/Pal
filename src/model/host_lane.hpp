@@ -4914,8 +4914,8 @@ private:
       auto refused = budget::reply_error(std::get<ir::Error>(transfer::move(sealed)));
       return {refused.code, refused.diagnostic, budget::SwitchStage::fixed};
     }
-    auto fixed_request = *measured.right.get();
-    std::exchange(fixed_request.messages, std::get<ir::MessageBatch>(transfer::move(sealed)));
+    auto fixed_request = measured.right->projected(std::get<ir::MessageBatch>(transfer::move(sealed)), measured.right->left, measured.right->frozen_input,
+                                                   measured.right->active_input);
     auto fixed = ir::NativeValues::seal_request(transfer::move(fixed_request));
     if(std::holds_alternative<ir::Error>(fixed)) {
       auto refused = budget::reply_error(std::get<ir::Error>(transfer::move(fixed)));

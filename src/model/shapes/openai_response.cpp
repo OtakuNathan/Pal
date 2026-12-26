@@ -1,3 +1,4 @@
+#include "../../include/pal_native/drain.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -663,7 +664,7 @@ struct ResponsesConverter {
     return compose_projection<ResponsesConverter>(config, request);
   }
   static ShapeStatus finalize_projection_generation(EndpointConfig const* config, ir::Request const* request, ProjectionState* state, ir::Json* payload,
-                                                    GenerationEvidence* evidence) {
+                                                    EvidenceDraft* evidence) {
     if(auto error = apply_cache_affinity(config, request, payload)) return error;
     if(!state->markers) return {};
     auto policy = state->markers->policy();
@@ -680,7 +681,7 @@ struct ResponsesConverter {
       if(!state->diagnostics) return invalid_shape_request("missing native wire diagnostics");
       auto description = state->diagnostics->finish(payload, state->input.frozen_items, enabled(config, "instructions_are_suffix"), state->placeholder);
       if(std::holds_alternative<Failure>(description)) return std::get<Failure>(transfer::move(description));
-      std::exchange(evidence->wire_description, std::get<0>(transfer::move(description)));
+      evidence->wire_description.emplace(std::get<0>(transfer::move(description)));
     }
     return state->markers->apply(&payload->at("input"), &state->input.frozen, state->input.frozen_items);
   }
@@ -752,7 +753,7 @@ struct ResponsesConverter {
     }
     return out;
   }
-  static void describe_cache_input(GenerationState const* owner, GenerationAttempt* attempt, GenerationEvidence const* evidence, std::size_t frozen) {
+  static void describe_cache_input(GenerationState const* owner, GenerationAttempt* attempt, EvidenceDraft const* evidence, std::size_t frozen) {
     auto* report = &*attempt->cache_report;
     wire_json::put(report, "request_id", nullptr);
     wire_json::put(report, "frozen_items", frozen);
@@ -764,7 +765,8 @@ struct ResponsesConverter {
       wire_json::put(report, "cache_key_hash", attempt->key_hash);
       if(!owner->last_key_hash.empty()) wire_json::put(report, "cache_key_changed", owner->last_key_hash != attempt->key_hash);
     }
-    std::exchange(attempt->wire, evidence->wire_description);
+    if(!evidence->wire_description) return;
+    std::exchange(attempt->wire, *evidence->wire_description);
     if(!attempt->wire) return;
     // Share frozen digest slices. Never retain input text or request headers.
     auto summary = attempt->wire->summary();
@@ -842,7 +844,7 @@ struct ResponsesConverter {
   struct HttpProjection {
     ProjectionDraft<ResponsesConverter> projected;
     ShapeResult<http::Request> prepare(EndpointConfig const* config, ir::Request const* request, bool streaming, WireStorage* storage, GenerationState* owner,
-                                       GenerationAttempt* attempt, GenerationEvidence* evidence, std::optional<responses_keepalive::Carrier> claim) {
+                                       GenerationAttempt* attempt, EvidenceDraft* evidence, std::optional<responses_keepalive::Carrier> claim) {
       auto* body = &projected.root;
       auto* state = &projected.state;
       if(auto error = finalize_projection_generation(config, request, state, body, evidence)) return *transfer::move(error);
@@ -895,8 +897,7 @@ struct ResponsesConverter {
   };
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const* config, ir::Request const* request, std::optional<GenerationCacheScope> const* scope,
                                                      GenerationContext context, bool streaming, ProjectionCache<ResponsesConverter>* projection,
-                                                     IoPort<WireStorage> storage, GenerationState* owner, GenerationAttempt* attempt,
-                                                     GenerationEvidence* evidence) {
+                                                     IoPort<WireStorage> storage, GenerationState* owner, GenerationAttempt* attempt, EvidenceDraft* evidence) {
     std::optional<responses_keepalive::Carrier> claim;
     attempt->diagnostics_enabled = attempt->diagnostics_enabled && context.purpose == GenerationPurpose::conversation &&
                                    request->logical_scope_id == "pal:resident" && !(*scope && (*scope)->compact_claim);
@@ -934,15 +935,14 @@ struct ResponsesConverter {
       if(completed->response->finish_reason != ir::Finish::error && completed->response->message.state == ir::State::complete)
         return KeepaliveCompleted{std::get<Completed>(transfer::move(result)).evidence};
       auto error = invalid_shape_response("invalid Responses keepalive completion");
-      std::exchange(error.evidence, std::get<Completed>(transfer::move(result)).evidence);
-      return error;
+      return reported_failure(transfer::move(error), std::get<Completed>(transfer::move(result)).evidence);
     }
     if(std::holds_alternative<Failure>(result)) return result;
     return invalid_shape_response("invalid Responses keepalive response");
   }
   struct SocketProjection {
     ProjectionDraft<ResponsesConverter> projected;
-    GenerationEvidence evidence{};
+    EvidenceDraft evidence{};
     std::uint32_t timeout_ms;
     ShapeResult<std::pair<ws::Send, std::uint64_t>> render(WireStorage* storage, std::span<WireSplice const> splices) const {
       auto manifest = assemble_wire(&projected.root, splices, storage);
@@ -1023,7 +1023,7 @@ struct ResponsesConverter {
       connection.url.assign(url);
       connection.headers.assign(config->headers.begin(), config->headers.end());
       connection.timeout_ms = std::min<std::uint32_t>(timeout_ms, 10000);
-      return PreparedSocketGeneration{transfer::move(connection), std::exchange(full_wire.first, {}), full_wire.second, std::exchange(evidence, {}),
+      return PreparedSocketGeneration{transfer::move(connection), std::exchange(full_wire.first, {}), full_wire.second, evidence.finish(),
                                       transfer::move(attempt)};
     }
   };
@@ -1100,7 +1100,7 @@ struct ResponsesConverter {
     if(!access->remember(transfer::move(record))) return invalid_shape_request("socket accepted parent refused");
     return {};
   }
-  static ShapeResult<http::Request> encode(EndpointConfig const* config, ir::Request const* request, bool streaming, GenerationEvidence* evidence) {
+  static ShapeResult<http::Request> encode(EndpointConfig const* config, ir::Request const* request, bool streaming, EvidenceDraft* evidence) {
     auto body_result = compose_projection_with<ResponsesConverter>(config, request, false, [config, request, evidence](ProjectionState* state, ir::Json* body) {
       return finalize_projection_generation(config, request, state, body, evidence);
     });
@@ -1213,10 +1213,8 @@ struct ResponsesConverter {
         }
       }
     } preamble;
-    std::vector<ir::FrozenLeftRef> chain;
-    for(auto left = request->left; left; std::exchange(left, left->parent())) chain.push_back(left);
-    for(auto it = chain.rbegin(); preamble.leading && it != chain.rend(); ++it) {
-      auto batch = (*it)->segment();
+    for(auto batch : transfer::Drain{left_segments(request->left)}) {
+      if(!preamble.leading) break;
       preamble.visit(ir::MessageRange(batch));
     }
     if(request->frozen_input)

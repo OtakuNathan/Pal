@@ -136,10 +136,11 @@ inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = i
       if(root->get(Root::delta)->type != sw::Type::object) return sw::schema("missing interaction delta");
       auto* subtype = delta->get(Delta::type);
       if(subtype->type != sw::Type::string) return sw::schema("missing or invalid provider text field");
-      std::exchange(event.delta_kind, DeltaKindDfa::match(subtype->text));
-      if(!event.delta_kind)
+      auto kind = DeltaKindDfa::match(subtype->text);
+      if(!kind)
         return sw::schema(official_wire::GeminiDelta::match(subtype->text) ? "documented interaction delta is outside the admitted profile"
                                                                            : "unknown interaction delta");
+      event.delta_kind.emplace(*kind);
       auto field = *event.delta_kind == DeltaKind::text         ? Delta::text
                    : *event.delta_kind == DeltaKind::summary    ? Delta::content
                    : *event.delta_kind == DeltaKind::signature  ? Delta::signature

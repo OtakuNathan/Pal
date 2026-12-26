@@ -21,9 +21,9 @@ inline ir::Result<Candidate> compile_candidate(ir::RequestRef source, ir::Respon
   if(continuation && (truncated->message.state != ir::State::complete ||
                       std::ranges::find(truncated->message.parts, ir::Part{ir::ToolCall{}}.index(), &ir::Part::index) != truncated->message.parts.end()))
     return ir::Error{ir::ErrorKind::schema, "recovery continuation requires sanitized assistant"};
-  auto next = *source.get();
-  next.policy.max_output_tokens = upper;
   if(!continuation) {
+    auto next = *source.get();
+    next.policy.max_output_tokens = upper;
     auto sealed = ir::NativeValues::seal_request(transfer::move(next));
     if(std::holds_alternative<ir::Error>(sealed)) return std::get<ir::Error>(transfer::move(sealed));
     return Candidate{std::get<ir::RequestRef>(transfer::move(sealed)), {}};
@@ -40,19 +40,19 @@ inline ir::Result<Candidate> compile_candidate(ir::RequestRef source, ir::Respon
   auto appended = ir::NativeValues::seal_messages({truncated->message, transfer::move(instruction)});
   if(std::holds_alternative<ir::Error>(appended)) return std::get<ir::Error>(transfer::move(appended));
   auto batch = std::get<ir::MessageBatch>(transfer::move(appended));
-  if(!source->messages->empty()) {
+  auto promoted = [source]() -> ir::Result<ir::ActiveInput> {
+    if(source->messages->empty()) return source->active_input;
     auto full = ir::MessageSlice::select(source->messages, 0, source->messages->size());
     if(std::holds_alternative<ir::Error>(full)) return std::get<ir::Error>(transfer::move(full));
     auto tail = ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(transfer::move(full))});
     if(std::holds_alternative<ir::Error>(tail)) return std::get<ir::Error>(transfer::move(tail));
     auto active = std::get<ir::ActiveInput>(transfer::move(tail));
-    if(source->active_input) {
-      auto combined = ir::NativeValues::join_active_input(source->active_input, transfer::move(active));
-      if(std::holds_alternative<ir::Error>(combined)) return std::get<ir::Error>(transfer::move(combined));
-      std::exchange(next.active_input, std::get<ir::ActiveInput>(transfer::move(combined)));
-    } else std::exchange(next.active_input, transfer::move(active));
-  }
-  std::exchange(next.messages, batch);
+    if(source->active_input) return ir::NativeValues::join_active_input(source->active_input, transfer::move(active));
+    return active;
+  }();
+  if(std::holds_alternative<ir::Error>(promoted)) return std::get<ir::Error>(transfer::move(promoted));
+  auto next = source->projected(batch, source->left, source->frozen_input, std::get<ir::ActiveInput>(transfer::move(promoted)));
+  next.policy.max_output_tokens = upper;
   auto sealed = ir::NativeValues::seal_request(transfer::move(next));
   if(std::holds_alternative<ir::Error>(sealed)) return std::get<ir::Error>(transfer::move(sealed));
   return Candidate{std::get<ir::RequestRef>(transfer::move(sealed)), transfer::move(batch)};

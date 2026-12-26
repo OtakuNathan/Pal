@@ -1,3 +1,5 @@
+#include "../../include/pal_native/drain.hpp"
+#include "../../include/pal_native/storage/owner.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -534,7 +536,7 @@ struct AnthropicConverter {
     anthropic_cache::SpanAudit::BoundIndex index;
     std::array<std::pair<anthropic_cache::Path, anthropic_cache::Ttl>, 4> selected{};
     ShapeStatus apply(ProjectionState* state, ir::Request const* request, std::optional<GenerationCacheScope> const* scope, EconomicPolicy policy,
-                      WireStorage* storage, GenerationState* owner, GenerationAttempt* attempt, GenerationEvidence* evidence) {
+                      WireStorage* storage, GenerationState* owner, GenerationAttempt* attempt, EvidenceDraft* evidence) {
       auto plan = owner->book.prepare({request->logical_scope_id.empty() ? "default" : request->logical_scope_id, *scope ? (*scope)->turn : ""},
                                       *scope ? (*scope)->frontier_turn : "", policy.economics, &index, cache_now());
       if(std::holds_alternative<Failure>(plan)) return std::get<Failure>(transfer::move(plan));
@@ -567,7 +569,7 @@ struct AnthropicConverter {
     std::optional<anthropic_cache::CompactBoundaries> boundaries{};
     http::Request lower{};
     ShapeResult<http::Request> render(EndpointConfig const* config, ir::Request const* request, bool streaming, EconomicPolicy policy, WireStorage* storage,
-                                      GenerationAttempt* attempt, GenerationEvidence* evidence, ProjectionState* state, ir::Json* body) {
+                                      GenerationAttempt* attempt, EvidenceDraft* evidence, ProjectionState* state, ir::Json* body) {
       wire_json::put(body, "messages", std::exchange(state->messages.tail, {}));
       if(body->contains("system")) wire_json::put(body, "system", std::exchange(state->system.tail, {}));
       if(auto error = finalize_generation(config, request, body)) return *transfer::move(error);
@@ -608,8 +610,7 @@ struct AnthropicConverter {
   };
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const* config, ir::Request const* request, std::optional<GenerationCacheScope> const* scope,
                                                      GenerationContext, bool streaming, ProjectionCache<AnthropicConverter>* projection,
-                                                     IoPort<WireStorage> storage, GenerationState* owner, GenerationAttempt* attempt,
-                                                     GenerationEvidence* evidence) {
+                                                     IoPort<WireStorage> storage, GenerationState* owner, GenerationAttempt* attempt, EvidenceDraft* evidence) {
     auto policy = economic_policy(&config->model_options.at("anthropic_cache_policy"));
     std::optional<anthropic_cache::KeepaliveCarrier> claim;
     if(*scope && (*scope)->compact_claim) {
@@ -626,7 +627,7 @@ struct AnthropicConverter {
     if(!policy) return invalid_shape_request("invalid Anthropic cache policy");
     auto description = describe_raw(config, request, storage, owner);
     if(std::holds_alternative<Failure>(description)) return std::get<Failure>(transfer::move(description));
-    std::exchange(evidence->wire_description, std::get<0>(transfer::move(description)));
+    evidence->wire_description.emplace(std::get<0>(transfer::move(description)));
     auto finish = [config, request, scope, streaming, storage, owner, attempt, evidence, policy = *policy,
                    wire = EconomicWire{transfer::move(claim)}](ProjectionDraft<AnthropicConverter> projected) mutable -> ShapeResult<http::Request> {
       return projected.render([config, request, scope, streaming, storage, owner, attempt, evidence, policy,

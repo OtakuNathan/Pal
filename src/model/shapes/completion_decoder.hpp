@@ -149,10 +149,7 @@ class CompletionDecoder final {
     if(nested != object->end()) report_object(&*nested, terminal, true);
     report_object(object, terminal, object->contains("choices") || object->contains("output") || object->contains("content") || object->contains("steps"));
   }
-  Failure failed(Failure error) {
-    std::exchange(error.evidence, std::exchange(evidence, {}));
-    return error;
-  }
+  Failure failed(Failure error) { return reported_failure(transfer::move(error), std::exchange(evidence, {})); }
   Failure provider_failed(ir::Json value) {
     bool final = false;
     if(auto choices = value.find("choices"); choices != value.end() && choices->is_array()) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../include/pal_native/json_write.hpp"
 #include "../../include/pal_native/transfer.hpp"
 #include "marker_digest.hpp"
 #include "frozen_projection.hpp"
@@ -105,9 +106,7 @@ inline ShapeResult<std::vector<http::UploadChunk>> wire_parent_suffix(std::vecto
   if(index == chunks.size()) return std::vector<http::UploadChunk>{};
   auto bytes = chunks[index].bytes();
   if(bytes[offset] != ',') return invalid_shape_request("wire parent suffix separator");
-  auto first = chunks[index].slice(offset + 1, bytes.size() - offset - 1);
-  if(!first || first->bytes().empty()) return invalid_shape_request("wire parent suffix pin");
-  std::exchange(chunks[index], *transfer::move(first));
+  if(offset + 1 >= bytes.size() || !chunks[index].remove_prefix(offset + 1)) return invalid_shape_request("wire parent suffix pin");
   chunks.erase(chunks.begin(), chunks.begin() + static_cast<std::ptrdiff_t>(index));
   return chunks;
 }

@@ -8,6 +8,7 @@
 #include "shape_validation.hpp"
 #include "wire_json.hpp"
 #include "../closed_input.hpp"
+#include "../left_segments.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -72,7 +73,7 @@ public:
   http::UploadChunk append(std::span<http::UploadChunk const> parts, http::UploadChunk const* prefix) { return (*pin_)->append(parts, prefix); }
 };
 struct CappedWireLane {
-  WireTail tail;
+  std::optional<WireTail> tail;
   std::size_t packed = 0;
   explicit operator bool() const noexcept { return bool(tail); }
 };
@@ -80,12 +81,11 @@ struct PackedWireSuffix {
   std::size_t first;
   WireTail tail;
   std::vector<http::UploadChunk> blocks;
-  bool append_block(WireTail cursor, std::span<http::UploadChunk const> parts, http::UploadChunk const* prefix) {
+  bool append_block(std::span<http::UploadChunk const> parts, http::UploadChunk const* prefix) {
     if(parts.empty() && !prefix) return false;
-    auto packed = parts.empty() ? *prefix : cursor.append(parts, prefix);
+    auto packed = parts.empty() ? *prefix : tail.append(parts, prefix);
     if(!packed) return false;
     blocks.push_back(transfer::move(packed));
-    std::exchange(tail, transfer::move(cursor));
     return true;
   }
 };
@@ -96,7 +96,7 @@ inline ShapeResult<std::optional<PackedWireSuffix>> pack_frozen_run(WireStorage*
   if(lane->packed == parts.size()) return std::optional<PackedWireSuffix>{};
   constexpr std::size_t initial = 256 * 1024;
   const auto start = lane->packed;
-  const bool extend = start && lane->tail && lane->tail.used() < ceiling && lane->tail.extends(parts[start - 1]);
+  const bool extend = start && lane->tail && lane->tail->used() < ceiling && lane->tail->extends(parts[start - 1]);
   const auto first = extend ? start - 1 : start;
   std::size_t total = 0;
   for(auto i = first; i < parts.size(); ++i) {
@@ -105,26 +105,20 @@ inline ShapeResult<std::optional<PackedWireSuffix>> pack_frozen_run(WireStorage*
     total += part->bytes().size();
   }
   if(!total) return std::optional<PackedWireSuffix>{};
-  PackedWireSuffix result{first, {}, {}};
+  PackedWireSuffix result{first, lane->tail.value_or(WireTail{}), {}};
   std::size_t at = first, offset = 0, remaining = total;
-  auto tail = lane->tail;
   http::UploadChunk const* prefix = nullptr;
-  if(extend && (total <= tail.capacity() || tail.capacity() >= ceiling)) {
+  if(extend && (total <= result.tail.capacity() || result.tail.capacity() >= ceiling)) {
     prefix = &parts[at++];
     remaining -= prefix->bytes().size();
   } else {
-    const auto previous = tail ? std::min(ceiling, tail.capacity()) : 0;
+    const auto previous = result.tail ? std::min(ceiling, result.tail.capacity()) : 0;
     const auto geometric = previous ? previous + std::min(previous, ceiling - previous) : std::min(initial, ceiling);
-    if(!tail.reserve(storage, std::min(ceiling, std::max(geometric, remaining)))) return std::optional<PackedWireSuffix>{};
+    if(!result.tail.reserve(storage, std::min(ceiling, std::max(geometric, remaining)))) return std::optional<PackedWireSuffix>{};
   }
   std::vector<http::UploadChunk> pieces;
   while(remaining) {
-    if(!tail) {
-      // The previous block reached the ceiling (or had only enough
-      // slack for part of a code point). Do not touch its backing again.
-      if(!tail.reserve(storage, ceiling)) return std::optional<PackedWireSuffix>{};
-    }
-    const auto available = tail.capacity() - tail.used();
+    const auto available = result.tail.capacity() - result.tail.used();
     auto room = available;
     pieces.clear();
     while(room && at < parts.size()) {
@@ -152,8 +146,11 @@ inline ShapeResult<std::optional<PackedWireSuffix>> pack_frozen_run(WireStorage*
         offset = 0;
       }
     }
-    if(!result.append_block(std::exchange(tail, {}), pieces, prefix)) return invalid_shape_request("capped wire append refused");
+    if(!result.append_block(pieces, prefix)) return invalid_shape_request("capped wire append refused");
     prefix = nullptr;
+    // A full block (or insufficient room for the next code point) retires
+    // this append cursor. Only the last cursor is published.
+    if(remaining && !result.tail.reserve(storage, ceiling)) return std::optional<PackedWireSuffix>{};
   }
   if(result.blocks.empty()) return std::optional<PackedWireSuffix>{};
   return std::optional<PackedWireSuffix>(transfer::move(result));
@@ -163,7 +160,7 @@ inline void commit_wire_suffix(CappedWireLane* lane, std::vector<http::UploadChu
   auto where = chunks->erase(chunks->begin() + static_cast<std::ptrdiff_t>(packed.first), chunks->begin() + static_cast<std::ptrdiff_t>(end));
   chunks->insert(where, std::make_move_iterator(packed.blocks.begin()), std::make_move_iterator(packed.blocks.end()));
   lane->packed = packed.first + packed.blocks.size();
-  std::exchange(lane->tail, transfer::move(packed).tail);
+  lane->tail.emplace(transfer::move(packed).tail);
 }
 
 inline ShapeStatus pack_closed_wire_lane(WireStorage* storage, CappedWireLane* lane, std::vector<http::UploadChunk>* chunks, bool pack_single = false) {
@@ -587,6 +584,16 @@ template <class Converter> struct ProjectionDraft {
   }
   auto describe(ir::Request const* request) const { return Converter::describe_projection(request, &state); }
 };
+// Encoding accumulates only the optional evidence this shape supports.
+// Materialize the immutable public receipt at successful stream admission.
+struct EvidenceDraft {
+  std::optional<CacheMarkerEvidence> markers;
+  std::optional<ir::WireDescriptionRef> wire_description;
+  std::optional<anthropic_cache::Evidence> anthropic;
+  GenerationEvidence finish() {
+    return {std::exchange(markers, {}), std::exchange(wire_description, {}).value_or(ir::WireDescriptionRef{}), std::exchange(anthropic, {})};
+  }
+};
 struct ProjectedBody {
   ir::Json root;
   template <class Prepare> auto prepare(EndpointConfig const* config, bool streaming, Prepare fn) { return fn(config, &root, streaming); }
@@ -606,10 +613,7 @@ template <class Converter, class Finalize>
 ShapeResult<ir::Json> compose_projection_with(EndpointConfig const* config, ir::Request const* request, bool omit_updates, Finalize finalize,
                                               ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
   ProjectionDraft<Converter> draft{projection_state<Converter>(request, omit_updates, purpose)};
-  std::vector<ir::FrozenLeftRef> chain;
-  for(auto left = request->left; left; std::exchange(left, left->parent())) chain.push_back(left);
-  for(auto i = chain.size(); i > 0; --i) {
-    auto batch = chain[i - 1]->segment();
+  for(auto batch : transfer::Drain{left_segments(request->left)}) {
     if(auto error = validate_messages(config, ir::MessageRange(batch), Converter::features)) return *transfer::move(error);
     if(auto error = draft.append(config, ir::MessageRange(batch))) return *transfer::move(error);
   }
@@ -650,7 +654,7 @@ inline std::optional<ir::Request> sealed_round_wire_layout(ir::Request const* re
   auto combined = ir::NativeValues::compose_input({{request->frozen_input, 0, request->frozen_input->count, {}}, {active, 0, sealed, {}}});
   auto* stable = std::get_if<ir::FrozenInput>(&combined);
   if(!stable) return {};
-  ir::ActiveInput right;
+  std::optional<ir::ActiveInput> right;
   if(sealed < current) {
     auto split = ir::NativeValues::compose_input({{active, sealed, current - sealed, {}}});
     auto* tail = std::get_if<ir::FrozenInput>(&split);
@@ -658,25 +662,23 @@ inline std::optional<ir::Request> sealed_round_wire_layout(ir::Request const* re
     auto selected = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(transfer::move(split)));
     auto* admitted = std::get_if<ir::ActiveInput>(&selected);
     if(!admitted) return {};
-    std::exchange(right, std::get<ir::ActiveInput>(transfer::move(selected)));
+    right.emplace(std::get<ir::ActiveInput>(transfer::move(selected)));
   }
-  auto result = *request;
-  std::exchange(result.frozen_input, std::get<ir::FrozenInput>(transfer::move(combined)));
-  std::exchange(result.active_input, transfer::move(right));
-  return result;
+  return request->projected(request->messages, request->left, std::get<ir::FrozenInput>(transfer::move(combined)),
+                            transfer::move(right).value_or(ir::ActiveInput{}));
 }
 
 template <class Converter> class ProjectionCache {
   using State = typename Converter::ProjectionState;
   struct DetachedKey {
-    ir::FrozenInput::Identity receipt;
+    std::optional<ir::FrozenInput::Identity> receipt;
     std::vector<ir::MessageSlice::Identity> ranges;
     explicit DetachedKey(ir::FrozenInput const* input) : receipt(input->identity()) {
       ranges.reserve((*input)->slices().size());
       for(auto slice : (*input)->slices()) ranges.push_back(slice.identity());
     }
     bool matches(ir::FrozenInput const* input) const noexcept {
-      return *input && (receipt.matches(*input) || (ranges.size() == (*input)->slices().size() && prefix_of(input)));
+      return *input && ((receipt && receipt->matches(*input)) || (ranges.size() == (*input)->slices().size() && prefix_of(input)));
     }
     bool prefix_of(ir::FrozenInput const* input) const noexcept {
       if(!*input || ranges.size() > (*input)->slices().size()) return false;
@@ -743,12 +745,7 @@ public:
     [[maybe_unused]] std::size_t adopted = 0;
     bool reusable = borrowing || (same_policy && (cached_->input ? cached_->input->matches(&request->frozen_input) : !request->frozen_input));
     if(!reusable || !cached_->source.matches(request->left)) {
-      std::vector<ir::FrozenLeftRef> additions;
-      auto cursor = request->left;
-      while(cursor && (!reusable || !cached_->source.matches(cursor))) {
-        additions.push_back(cursor);
-        std::exchange(cursor, cursor->parent());
-      }
+      auto additions = left_extension(request->left, reusable ? &cached_->source : nullptr);
       std::optional<State> incoming;
       auto skip = detached_append ? cached_->input->ranges.size() : 0;
       if constexpr(requires { Converter::adopt_input(config, request, &incoming, storage, skip); }) {
@@ -760,13 +757,10 @@ public:
           skip = adopted;
         }
       }
-      ProjectionDraft<Converter> candidate{incoming                                  ? *transfer::move(incoming)
-                                           : (cursor && reusable) || detached_append ? State(cached_->state)
-                                                                                     : projection_state<Converter>(request, omit_updates, purpose)};
-      for(auto i = additions.size(); i > 0; --i) {
-        // Take only the immutable owning batch pin under the read lease.
-        // Parsing and storage sealing do not extend that borrow.
-        auto batch = additions[i - 1]->segment();
+      ProjectionDraft<Converter> candidate{incoming                               ? *transfer::move(incoming)
+                                           : additions.matched || detached_append ? State(cached_->state)
+                                                                                  : projection_state<Converter>(request, omit_updates, purpose)};
+      for(auto batch : transfer::Drain{transfer::move(additions).segments}) {
         if(auto error = validate(ir::MessageRange(batch))) return *transfer::move(error);
         if(auto error = candidate.append(config, ir::MessageRange(batch))) return *transfer::move(error);
         if(auto error = candidate.freeze(storage, contiguous && !request->frozen_input)) return *transfer::move(error);
@@ -821,11 +815,11 @@ public:
           if(exchange) Converter::publish_input(config, request, &replacement->state, storage, adopted);
         cached_.emplace(*transfer::move(replacement));
         active_.reset();
-      } else if(cached_->input && !cached_->input->receipt.matches(request->frozen_input))
-        std::exchange(cached_->input->receipt, request->frozen_input.identity());
+      } else if(cached_->input && (!cached_->input->receipt || !cached_->input->receipt->matches(request->frozen_input)))
+        cached_->input->receipt.emplace(request->frozen_input.identity());
       if(active_replacement) active_.emplace(*transfer::move(active_replacement));
       else if(!request->active_input) active_.reset();
-      else if(active_) std::exchange(active_->key.receipt, request->active_input.pin().identity());
+      else if(active_) active_->key.receipt.emplace(request->active_input.pin().identity());
     }
     return result;
   }
@@ -850,7 +844,7 @@ public:
   }
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const* config, ir::Request const* request, bool streaming, WireStorage* storage, Validate validate,
-                                    GenerationEvidence* evidence = nullptr, bool permit_contiguous = false) {
+                                    EvidenceDraft* evidence = nullptr, bool permit_contiguous = false) {
     return encode_with(
         config, request, storage, transfer::move(validate),
         [streaming, request, evidence, storage](EndpointConfig const* c, State* current, ir::Json* root) -> ShapeResult<http::Request> {

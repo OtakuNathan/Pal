@@ -175,9 +175,7 @@ static_assert(Events::find("response.output_text.delta")->kind == Kind::text_del
 // fields. Scalars never pass through ir::Json. Only the retained replay
 // response/item/part are open values interpreted by the existing semantic
 // validator, which also preserves their original wire representation.
-struct Event {
-  Kind kind = Kind::bare;
-  std::string_view name; // refers to compiled schema constants, not input
+struct EventPayload {
   std::optional<std::int64_t> sequence;
   std::optional<std::string> item_id;
   std::int64_t output = 0, content = 0, summary = 0, annotation_index = 0;
@@ -185,6 +183,10 @@ struct Event {
   ir::Json logprobs; // output-text only; retained for terminal evidence
   ir::Json payload;  // response, item or part, depending on event contract
   ir::Json evidence; // only selected outer reporting subtrees; null for ordinary deltas
+};
+struct Event : EventPayload {
+  Kind kind = Kind::bare;
+  std::string_view name{}; // Compiled contract name; never borrowed from the wire.
 };
 inline ir::Error syntax(std::string_view why) { return {ir::ErrorKind::syntax, why}; }
 inline ir::Error schema(std::string_view why) { return {ir::ErrorKind::schema, why}; }
@@ -208,7 +210,7 @@ class Sink final : public ir::JsonTokenSink {
   std::size_t nodes_ = 0;
   bool root_ = false, closed_ = false;
   std::string type_;
-  Event event_;
+  EventPayload event_;
   // At most three replay subtrees in an unvalidated event. The contract
   // selects exactly one at finish; unrelated fields are not semantic facts.
   Json response_, item_, part_, annotation_;
@@ -423,7 +425,7 @@ public:
   ir::Result<Event> finish() && {
     if(!root_ || !closed_ || !nested_.empty()) return failure_.value_or(syntax("invalid canonical IR JSON"));
     if(nonnull_ & bit(Field::sequence) & ~good_) return schema("invalid responses sequence");
-    if(!(nonnull_ & bit(Field::type))) return std::exchange(event_, {}); // explicit bare-terminal compatibility
+    if(!(nonnull_ & bit(Field::type))) return Event{std::exchange(event_, {})}; // explicit bare-terminal compatibility
     if(!(good_ & bit(Field::type))) return schema("invalid responses event type");
     auto contract = Events::find(type_);
     if(!contract)
@@ -436,13 +438,11 @@ public:
     if(contract->kind == Kind::text_delta || contract->kind == Kind::text_done) {
       if((seen_ & bit(Field::logprobs)) && !(good_ & bit(Field::logprobs))) return schema("invalid responses logprobs");
     } else if(nonnull_ & bit(Field::logprobs)) return schema("responses logprobs outside output text");
-    event_.kind = contract->kind;
-    std::exchange(event_.name, contract->name);
     if(contract->required & bit(Field::response)) wire_json::replace(&event_.payload, std::exchange(response_, {}));
     else if(contract->required & bit(Field::item)) wire_json::replace(&event_.payload, std::exchange(item_, {}));
     else if(contract->required & bit(Field::part)) wire_json::replace(&event_.payload, std::exchange(part_, {}));
     else if(contract->required & bit(Field::annotation)) wire_json::replace(&event_.payload, std::exchange(annotation_, {}));
-    return std::exchange(event_, {});
+    return Event{std::exchange(event_, {}), contract->kind, contract->name};
   }
 };
 inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {

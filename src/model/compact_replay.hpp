@@ -128,7 +128,13 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
   auto created = ir::NativeValues::seal_messages(transfer::move(messages));
   if(std::holds_alternative<ir::Error>(created)) return std::get<ir::Error>(transfer::move(created));
   auto seed = std::get<ir::MessageBatch>(transfer::move(created));
-  ir::Request next{seed, base->tools, base->policy, base->model_hint, base->logical_scope_id, base->request_instructions};
+  auto seal = [base](ir::Result<ir::FrozenInput> inserted) -> ir::Result<ir::RequestRef> {
+    if(std::holds_alternative<ir::Error>(inserted)) return std::get<ir::Error>(transfer::move(inserted));
+    auto empty = ir::NativeValues::seal_messages({});
+    if(std::holds_alternative<ir::Error>(empty)) return std::get<ir::Error>(transfer::move(empty));
+    return ir::NativeValues::seal_request(
+        base->projected(std::get<ir::MessageBatch>(transfer::move(empty)), {}, std::get<ir::FrozenInput>(transfer::move(inserted)), {}));
+  };
   if(!pending) {
     // The resident owns prospective fixed instructions and may retain
     // an exact active human R. Insert the continuity between them, and
@@ -136,18 +142,12 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
     if(fixed) {
       auto layout = replay::ordinary_successor_layout(fixed);
       if(!layout) return ir::Error{ir::ErrorKind::schema, "invalid native opaque successor layout"};
-      auto inserted = ir::NativeValues::splice_input(fixed, *layout, transfer::move(seed));
-      if(std::holds_alternative<ir::Error>(inserted)) return std::get<ir::Error>(transfer::move(inserted));
-      auto empty = ir::NativeValues::seal_messages({});
-      if(std::holds_alternative<ir::Error>(empty)) return std::get<ir::Error>(transfer::move(empty));
-      std::exchange(next.messages, std::get<ir::MessageBatch>(transfer::move(empty)));
-      std::exchange(next.frozen_input, std::get<ir::FrozenInput>(transfer::move(inserted)));
+      return seal(ir::NativeValues::splice_input(fixed, *layout, transfer::move(seed)));
     }
-    return ir::NativeValues::seal_request(transfer::move(next));
+    return ir::NativeValues::seal_request(base->projected(transfer::move(seed), {}, {}, {}));
   }
-
-  auto frozen = base->frozen_input;
-  if(!frozen) {
+  auto stable = [base]() -> ir::Result<ir::FrozenInput> {
+    if(base->frozen_input) return base->frozen_input;
     std::vector<ir::MessageSlice> ranges;
     for(auto batch : transfer::Drain{left_segments(base->left)}) {
       if(!batch || batch->empty()) continue;
@@ -155,20 +155,16 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
       if(std::holds_alternative<ir::Error>(range)) return std::get<ir::Error>(transfer::move(range));
       ranges.push_back(std::get<ir::MessageSlice>(transfer::move(range)));
     }
-    auto joined = ir::NativeValues::seal_input(transfer::move(ranges));
-    if(std::holds_alternative<ir::Error>(joined)) return std::get<ir::Error>(transfer::move(joined));
-    std::exchange(frozen, std::get<ir::FrozenInput>(transfer::move(joined)));
-  }
-  if(base->active_input) {
-    auto joined = ir::NativeValues::append_active(frozen, base->active_input);
-    if(std::holds_alternative<ir::Error>(joined)) return std::get<ir::Error>(transfer::move(joined));
-    std::exchange(frozen, std::get<ir::FrozenInput>(transfer::move(joined)));
-  }
-  if(!base->messages->empty()) {
-    auto appended = ir::NativeValues::splice_input(frozen, frozen->count, base->messages);
-    if(std::holds_alternative<ir::Error>(appended)) return std::get<ir::Error>(transfer::move(appended));
-    std::exchange(frozen, std::get<ir::FrozenInput>(transfer::move(appended)));
-  }
+    return ir::NativeValues::seal_input(transfer::move(ranges));
+  }();
+  if(std::holds_alternative<ir::Error>(stable)) return std::get<ir::Error>(transfer::move(stable));
+  auto closed =
+      base->active_input ? ir::NativeValues::append_active(std::get<ir::FrozenInput>(transfer::move(stable)), base->active_input) : transfer::move(stable);
+  if(std::holds_alternative<ir::Error>(closed)) return std::get<ir::Error>(transfer::move(closed));
+  auto prefix = std::get<ir::FrozenInput>(transfer::move(closed));
+  auto complete = base->messages->empty() ? ir::Result<ir::FrozenInput>{prefix} : ir::NativeValues::splice_input(prefix, prefix->count, base->messages);
+  if(std::holds_alternative<ir::Error>(complete)) return std::get<ir::Error>(transfer::move(complete));
+  auto frozen = std::get<ir::FrozenInput>(transfer::move(complete));
   std::size_t leading = 0;
   bool found = false;
   for(auto slice : frozen->slices()) {
@@ -181,13 +177,7 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
     }
     if(found) break;
   }
-  auto inserted = ir::NativeValues::splice_input(frozen, leading, transfer::move(seed));
-  if(std::holds_alternative<ir::Error>(inserted)) return std::get<ir::Error>(transfer::move(inserted));
-  auto empty = ir::NativeValues::seal_messages({});
-  if(std::holds_alternative<ir::Error>(empty)) return std::get<ir::Error>(transfer::move(empty));
-  std::exchange(next.messages, std::get<ir::MessageBatch>(transfer::move(empty)));
-  std::exchange(next.frozen_input, std::get<ir::FrozenInput>(transfer::move(inserted)));
-  return ir::NativeValues::seal_request(transfer::move(next));
+  return seal(ir::NativeValues::splice_input(transfer::move(frozen), leading, transfer::move(seed)));
 }
 
 }

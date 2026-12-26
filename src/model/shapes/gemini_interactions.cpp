@@ -218,9 +218,9 @@ struct GeminiConverter {
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const* config, ir::Request const* request,
                                                      std::optional<GenerationCacheScope> const* cache_scope, GenerationContext context, bool streaming,
                                                      ProjectionCache<GeminiConverter>* cache, IoPort<WireStorage> storage, GenerationState* owner,
-                                                     GenerationAttempt* attempt, GenerationEvidence*) {
+                                                     GenerationAttempt* attempt, EvidenceDraft*) {
     if(*cache_scope) return invalid_shape_request("interaction continuation cannot use cache scope");
-    if(!owner->parents) std::exchange(owner->parents, (*config->continuation)->create());
+    if(!owner->parents) owner->parents.reset((*config->continuation)->create().release());
     if(!owner->parents) return invalid_shape_request("interaction model policy unavailable");
     auto finish = [config, owner, attempt, scope = request->logical_scope_id.empty() ? std::exchange(context.legacy_scope, {}) : request->logical_scope_id,
                    remember = context.purpose == GenerationPurpose::conversation, streaming,
@@ -247,12 +247,12 @@ struct GeminiConverter {
       if(!point || point->coordinate.items != parent->coordinate.items || point->coordinate.digest != parent->coordinate.digest || !point->coordinate.items ||
          point->coordinate.items >= lineage->items)
         return invalid_shape_request("interaction model returned unproved parent");
-      std::vector<http::UploadChunk> suffix;
+      std::optional<std::vector<http::UploadChunk>> suffix;
       if(point->coordinate.items < state.steps.frozen_items) {
         if(!point->cut) return invalid_shape_request("interaction frozen parent coordinate missing");
         auto sliced = wire_parent_suffix(std::exchange(state.steps.frozen, {}), *point->cut);
         if(std::holds_alternative<Failure>(sliced)) return std::get<Failure>(transfer::move(sliced));
-        std::exchange(suffix, std::get<0>(transfer::move(sliced)));
+        suffix.emplace(std::get<0>(transfer::move(sliced)));
       } else {
         auto skip = point->coordinate.items - state.steps.frozen_items;
         auto* tail = &root.at("input");
@@ -262,7 +262,7 @@ struct GeminiConverter {
       wire_json::put(&root, "previous_interaction_id", parent->provider_id);
       attempt->parent.emplace(*transfer::move(parent));
       attempt->fallback.emplace(std::get<0>(transfer::move(full)));
-      return render(config, transfer::move(root), transfer::move(suffix), state.system.frozen, streaming, storage);
+      return render(config, transfer::move(root), transfer::move(suffix).value_or(std::vector<http::UploadChunk>{}), state.system.frozen, streaming, storage);
     };
     if(request->has_prefix()) {
       if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
@@ -274,7 +274,15 @@ struct GeminiConverter {
     if(auto error = draft.populate(config, request)) return *transfer::move(error);
     return finish(transfer::move(draft));
   }
-  static void discard_attempt(GenerationState*, GenerationAttempt* attempt) noexcept { std::exchange(*attempt, {}); }
+  static void discard_attempt(GenerationState*, GenerationAttempt* attempt) noexcept {
+    attempt->input.reset();
+    attempt->items = 0;
+    attempt->scope.clear();
+    attempt->root.clear();
+    attempt->remember = true;
+    attempt->parent.reset();
+    attempt->fallback.reset();
+  }
   static ShapeStatus finish_generation(GenerationState* owner, GenerationAttempt* attempt, Completed const* completed) {
     if(!attempt->remember || !attempt->input || !attempt->items || attempt->scope.empty() || !completed->response || completed->replay != ReplayProof::exact)
       return {};
