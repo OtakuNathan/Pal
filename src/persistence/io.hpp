@@ -117,7 +117,7 @@ inline bool write_bytes(int fd, std::span<std::byte const> bytes, std::uint64_t 
 }
 inline bool write_all(int fd, std::span<unsigned char const> bytes, std::uint64_t offset) noexcept { return write_bytes(fd, std::as_bytes(bytes), offset); }
 inline bool write_text(int fd, std::string_view text, std::uint64_t offset) noexcept { return write_bytes(fd, std::as_bytes(std::span(text)), offset); }
-inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept {
+inline bool read_bytes(int fd, std::span<std::byte> bytes) noexcept {
   std::size_t done = 0;
   while(done < bytes.size()) {
     auto count = ::pread(fd, bytes.data() + done, bytes.size() - done, static_cast<off_t>(done));
@@ -130,6 +130,7 @@ inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept {
   }
   return true;
 }
+inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept { return read_bytes(fd, std::as_writable_bytes(bytes)); }
 inline Outcome<std::optional<Head>> read_head(int dir, Key const* key) {
   if(dir < 0) return {};
   Descriptor input(::openat(dir, head_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));

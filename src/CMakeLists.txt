@@ -391,7 +391,7 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
     set_target_properties(pal_native_channel_route_owner PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_channel_route_owner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/channel
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(pal_native_channel_route_owner PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto pal_native_legacy_display)
+    target_link_libraries(pal_native_channel_route_owner PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto pal_native_legacy_display ${PAL_NATIVE_LIBUV_LIBRARY})
     target_compile_definitions(pal_native_channel_route_owner PRIVATE JSON_NOEXCEPTION)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pal_native_channel_route_owner PRIVATE -fno-exceptions)
