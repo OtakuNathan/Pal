@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import time
 
 import pytest
 
@@ -70,6 +71,36 @@ def checklist_probe(directory: Path) -> Path:
     manifest = folder / "plugin.toml"
     manifest.write_text(manifest.read_text().replace("checklist", folder.name))
     return folder / "native_tools.py"
+
+
+class InstalledService(subprocess.Popen[str]):
+    """Keep the child's diagnostic sink writable while tests use the socket."""
+
+    def __init__(self, cmd, *, env, cwd, log):
+        super().__init__(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, cwd=cwd)
+        self._diagnostic_fd = log.fileno()
+        self._diagnostic_offset = 0
+
+    def wait_diagnostic(self, text: str, *, deadline: float) -> None:
+        # A positioned read leaves the child's write offset alone. Consume
+        # through this receipt only, even if the next one is already visible.
+        target = text.encode()
+        evidence = bytearray()
+        while time.monotonic() < deadline:
+            exited = self.poll() is not None
+            chunk = os.pread(self._diagnostic_fd, 65536, self._diagnostic_offset + len(evidence))
+            if chunk:
+                start = max(0, len(evidence) - len(target) + 1)
+                evidence.extend(chunk)
+                index = evidence.find(target, start)
+                if index >= 0:
+                    self._diagnostic_offset += index + len(target)
+                    return
+            elif exited:
+                break
+            else:
+                time.sleep(0.01)
+        pytest.fail(f"Missing {text!r}, last diagnostics: {bytes(evidence[-1800:])!r}")
 
 
 @contextmanager
@@ -214,32 +245,37 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
         memcheck_dir.mkdir(mode=0o700)
         report = memcheck_dir / "resident.log"
         cmd = [*memcheck_command(report), "--track-fds=yes", *cmd]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
-    started = False
-    try:
-        event = _read_ready_event(proc, timeout=90 if memcheck_dir is not None else 20)
-        started = True
-        if ready_event is not None:
-            ready_event.update(event)
-        yield proc
-        if memcheck_dir is not None:
-            images = mapped_images(proc.pid)
-            verify_images(images, prefix / "bin/pal-native", tools=True)
-    finally:
-        # A startup error is emitted before rollback completes and can
-        # precede installation of the host's signal handlers.
-        if started and proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
+    # A diagnostic pipe drained only at communicate() deadlocks the running
+    # service once checked SDK traces exceed the pipe capacity.
+    with tempfile.TemporaryFile() as log:
+        proc = InstalledService(cmd, env=env, cwd=root, log=log)
+        started = False
         try:
-            out, err = proc.communicate(timeout=90 if memcheck_dir is not None else 25)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            raise
-        if diagnostics is not None:
-            diagnostics.append(err)
-        if not started and err:
-            print("Failed startup diagnostic", err[-3000:])
+            event = _read_ready_event(proc, timeout=90 if memcheck_dir is not None else 20)
+            started = True
+            if ready_event is not None:
+                ready_event.update(event)
+            yield proc
+            if memcheck_dir is not None:
+                images = mapped_images(proc.pid)
+                verify_images(images, prefix / "bin/pal-native", tools=True)
+        finally:
+            # A startup error is emitted before rollback completes and can
+            # precede installation of the host's signal handlers.
+            if started and proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            try:
+                out, _ = proc.communicate(timeout=90 if memcheck_dir is not None else 25)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise
+            log.seek(0)
+            err = log.read().decode()
+            if diagnostics is not None:
+                diagnostics.append(err)
+            if not started and err:
+                print("Failed startup diagnostic", err[-3000:])
     if memcheck_dir is not None:
         closed = [json.loads(line) for line in out.splitlines() if line.strip()]
         assert sum(event.get("event") == "closed" for event in closed) == 1

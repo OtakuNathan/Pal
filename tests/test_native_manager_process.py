@@ -63,7 +63,6 @@ def test_manager_launch_rejection_has_no_fallback(language, tmp_path, monkeypatc
 @pytest.mark.skipif(sys.platform != "linux", reason="verifies fixture child ownership via procfs")
 @pytest.mark.parametrize("plugin", ["lsp", "mcp", "bunshin"])
 def test_installed_idle_manager_recovery(plugin):
-    import select
     import tempfile
     import time
 
@@ -100,13 +99,7 @@ def test_installed_idle_manager_recovery(plugin):
                     assert f"PPid:\t{proc.pid}" in Path(f"/proc/{service}/status").read_text().splitlines()
                     start = time.monotonic()
                     def wait_receipt(expected):
-                        evidence = b""
-                        while f"plugin {plugin} attachment {expected}".encode() not in evidence:
-                            remaining = start + delay + 10 - time.monotonic()
-                            assert remaining > 0 and select.select([proc.stderr], [], [], remaining)[0], evidence[-1800:]
-                            chunk = os.read(proc.stderr.fileno(), 4096)
-                            assert chunk, evidence[-1800:]
-                            evidence += chunk
+                        proc.wait_diagnostic(f"plugin {plugin} attachment {expected}", deadline=start + delay + 10)
 
                     os.kill(pid, signal.SIGKILL)
                     if delay == 5:

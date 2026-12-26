@@ -121,7 +121,6 @@ def test_execution_provider_switch(case):
 
 @pytest.mark.parametrize("fault", ["crash", "incompatible"])
 def test_execution_override_isolation(fault):
-    import select
     import signal
     import sys
     import time
@@ -181,14 +180,7 @@ def test_execution_override_isolation(fault):
                 if fault == "crash":
                     before = worker()
                     os.kill(before, signal.SIGKILL)
-                    deadline = time.monotonic() + 10
-                    output = b""
-                    while b"plugin remote attachment restored" not in output:
-                        left = deadline - time.monotonic()
-                        assert left > 0 and select.select([proc.stderr], [], [], left)[0], output[-1500:]
-                        chunk = os.read(proc.stderr.fileno(), 4096)
-                        assert chunk, output[-1500:]
-                        output += chunk
+                    proc.wait_diagnostic("plugin remote attachment restored", deadline=time.monotonic() + 10)
                     assert worker() != before and not seen
                 frames = _send_socket_turn(root / "pal.sock", "Check the provider.")
                 assert "Checked." in "".join(frame.get("text") or "" for frame in frames), frames
