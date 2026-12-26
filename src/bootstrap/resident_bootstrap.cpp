@@ -1912,7 +1912,7 @@ public:
               auto scope = "memory:dreaming:" + input.token;
               std::vector<PluginTextGrant> grants{{scope, "memory_dreaming_merge", input.endpoints.front()},
                                                   {scope, "memory_dreaming_review", input.endpoints.back()}};
-              return attach_text_exchange(*configuration_loop_, input.reader, std::move(port), lease::access::make_rw(effects_), std::move(grants),
+              return attach_text_exchange(configuration_loop_, input.reader, std::move(port), lease::access::make_rw(effects_), std::move(grants),
                                           [joined = std::move(joined)](TextExchangeJoin result) {
                                             if(result.code == TextExchangeCode::joined && !result.cleanup && !result.disconnect && result.outstanding.empty())
                                               return joined({});

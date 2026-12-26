@@ -911,7 +911,7 @@ token, descriptor = ready.get(timeout=5)
     check(bool(port));
     auto* state = PyEval_SaveThread();
     std::optional<b::TextExchangeJoin> joined;
-    check(b::attach_text_exchange(loop, fd, std::move(port), lease::access::make_rw(effects), {{"memory:dreaming:fixture", "review", binding}},
+    check(b::attach_text_exchange(&loop, fd, std::move(port), lease::access::make_rw(effects), {{"memory:dreaming:fixture", "review", binding}},
                                   [&](b::TextExchangeJoin result) {
                                     check(!joined);
                                     joined.emplace(std::move(result));
