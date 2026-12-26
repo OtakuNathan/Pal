@@ -1,9 +1,14 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "configuration_query.hpp"
 #include "configuration_directory_values.hpp"
 #include "../kernel/module_roster.hpp"
 #include "../kernel/port_roster.hpp"
-#include <atomic>
+#include "../detail/serial_number.hpp"
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/thread_affinity.hpp"
+#include <lease/lease.hpp>
 #include <memory>
 #include <variant>
 
@@ -58,26 +63,20 @@ class Directory final {
     ConfigurationQuery query;
   };
   const std::uint64_t identity_;
-  const std::thread::id owner_ = std::this_thread::get_id();
+  const ThreadAffinity owner_{};
   kernel::ResidentModuleRoster modules_;
   kernel::ResidentPortRoster ports_;
   std::vector<Binding> bindings_;
-  explicit Directory(std::uint64_t identity) : identity_(identity) {}
-  static std::uint64_t next_identity() noexcept {
-    // Cold allocation only; route/settlement stays resident-affine.
-    static std::atomic_uint64_t next{1};
-    auto observed = next.load(std::memory_order_relaxed);
-    do {
-      if(observed == std::numeric_limits<std::uint64_t>::max()) return 0;
-    } while(!next.compare_exchange_weak(observed, observed + 1, std::memory_order_relaxed));
-    return observed;
-  }
-  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  class CreationKey {
+    friend class Directory;
+    explicit CreationKey() = default;
+  };
+  bool on_owner() const noexcept { return owner_.here(); }
   auto find(std::uint64_t token) const { return std::ranges::find(bindings_, token, &Binding::payload); }
   static std::uint64_t contract(ConfigurationQuery query) noexcept { return static_cast<std::uint64_t>(query) + 1; }
   std::optional<Fault> validate(Binding binding) const {
     auto name = std::string(domain_name(binding.domain));
-    auto module = modules_.lookup(std::move(name));
+    auto module = modules_.lookup(transfer::move(name));
     if(module.code != kernel::ModuleCode::ok || module.ticket != binding.module || module.payload != static_cast<std::uint64_t>(binding.domain))
       return Fault{Stage::binding, kernel::ModuleCode::invalid};
     auto port = ports_.lookup(std::string(configuration_method(binding.query)));
@@ -87,19 +86,22 @@ class Directory final {
   }
 
 public:
+  Directory(CreationKey, std::uint64_t identity) : identity_(identity) {}
   Directory(Directory const&) = delete;
   Directory& operator=(Directory const&) = delete;
   using Creation = std::variant<std::unique_ptr<Directory>, Fault>;
   using Acquisition = std::variant<Lease, Fault>;
   [[nodiscard]] static Creation build(std::vector<Declaration> declarations, CacheControlMount cache = CacheControlMount::configured, bool plugins = false) {
-    auto identity = next_identity();
+    static detail::SerialNumber sequence;
+    auto identity = sequence.next();
     if(!identity) return Fault{Stage::declaration, kernel::ModuleCode::exhausted};
-    auto directory = std::unique_ptr<Directory>(new Directory(identity));
+    auto directory = storage::try_owner<Directory>(CreationKey{}, *identity);
+    if(!directory) return Fault{Stage::declaration, kernel::ModuleCode::exhausted};
     std::set<Domain> domains;
     std::set<ConfigurationQuery> queries;
     kernel::PortBatch ports;
     std::uint64_t next = 1;
-    for(auto declaration : std::move(declarations)) {
+    for(auto declaration : transfer::Drain{transfer::move(declarations)}) {
       auto name = domain_name(declaration.domain);
       if(name.empty() || declaration.queries.empty() || !domains.insert(declaration.domain).second)
         return Fault{Stage::declaration, kernel::ModuleCode::invalid};
@@ -126,7 +128,7 @@ public:
     for(auto query : configuration_queries)
       if(queries.contains(query) != (query == ConfigurationQuery::plugins_inspect ? plugins : (!cache_control_query(query) || cache_expected)))
         return Fault{Stage::declaration, kernel::ModuleCode::invalid};
-    auto published = directory->ports_.publish(std::move(ports));
+    auto published = directory->ports_.publish(transfer::move(ports));
     if(published.code != kernel::PortCode::ok) return Fault{Stage::port, kernel::ModuleCode::ok, published.code};
     for(auto binding : directory->bindings_)
       if(auto fault = directory->validate(binding)) return *fault;
@@ -134,7 +136,7 @@ public:
   }
   [[nodiscard]] bool admitted() {
     if(!on_owner() || bindings_.empty()) return false;
-    for(auto const& binding : bindings_) {
+    for(auto binding : bindings_) {
       auto observed = modules_.background({binding.module, kernel::ModuleWorkAction::inspect});
       if(observed.code != kernel::ModuleCode::ok || observed.retired) return false;
     }
@@ -156,21 +158,21 @@ public:
   }
   // Synchronous owner-local transfer only. On a refused/foreign
   // settlement the caller retains its original exact token.
-  [[nodiscard]] std::optional<Fault> settle(Lease&& lease) {
+  [[nodiscard]] std::optional<Fault> settle(lease::access::exclusive_access<Lease> token) {
     if(!on_owner()) return Fault{Stage::settlement, kernel::ModuleCode::foreign_owner};
-    if(lease.directory_ != identity_ || !lease.valid()) return Fault{Stage::settlement, kernel::ModuleCode::invalid};
-    auto found = find(lease.binding_);
-    if(found == bindings_.end() || found->module != lease.module_ || found->query != lease.query_ || found->domain != lease.domain_)
+    if(token->directory_ != identity_ || !token->valid()) return Fault{Stage::settlement, kernel::ModuleCode::invalid};
+    auto found = find(token->binding_);
+    if(found == bindings_.end() || found->module != token->module_ || found->query != token->query_ || found->domain != token->domain_)
       return Fault{Stage::settlement, kernel::ModuleCode::invalid};
     if(auto fault = validate(*found)) return fault;
-    auto closed = modules_.background({lease.module_, kernel::ModuleWorkAction::close, lease.work_});
+    auto closed = modules_.background({token->module_, kernel::ModuleWorkAction::close, token->work_});
     if(closed.code != kernel::ModuleCode::ok) return Fault{Stage::settlement, closed.code};
-    lease.work_ = 0;
+    token->work_ = 0;
     return {};
   }
   [[nodiscard]] std::optional<Fault> can_close() {
     if(!on_owner()) return Fault{Stage::retirement, kernel::ModuleCode::foreign_owner};
-    for(auto const& binding : bindings_) {
+    for(auto binding : bindings_) {
       auto work = modules_.background({binding.module, kernel::ModuleWorkAction::inspect});
       if(work.code != kernel::ModuleCode::ok) return Fault{Stage::retirement, work.code};
       if(work.active) return Fault{Stage::retirement, kernel::ModuleCode::busy};
@@ -180,17 +182,17 @@ public:
   [[nodiscard]] std::optional<Fault> close() {
     if(auto fault = can_close()) return fault;
     auto modules = modules_.read();
-    for(auto const& row : modules.rows) {
-      auto work = modules_.background({row.ticket, kernel::ModuleWorkAction::retire});
+    for(auto row = modules.rows.cbegin(); row != modules.rows.cend(); ++row) {
+      auto work = modules_.background({row->ticket, kernel::ModuleWorkAction::retire});
       if(work.code != kernel::ModuleCode::ok || !work.retired)
         return Fault{Stage::retirement, work.code == kernel::ModuleCode::ok ? kernel::ModuleCode::invalid : work.code};
     }
     auto ports = ports_.read();
     if(ports.code != kernel::PortCode::ok) return Fault{Stage::port, kernel::ModuleCode::ok, ports.code};
-    auto withdrawn = ports_.withdraw({std::move(ports.rows)});
+    auto withdrawn = ports_.withdraw({transfer::move(ports).rows});
     if(withdrawn.code != kernel::PortCode::ok) return Fault{Stage::port, kernel::ModuleCode::ok, withdrawn.code};
-    for(auto row : std::move(modules.rows)) {
-      auto released = modules_.release({std::move(row.id), row.ticket});
+    for(auto row : transfer::Drain{transfer::move(modules).rows}) {
+      auto released = modules_.release({std::exchange(row.id, {}), row.ticket});
       if(released.code != kernel::ModuleCode::ok || released.ticket != row.ticket)
         return Fault{Stage::retirement, released.code == kernel::ModuleCode::ok ? kernel::ModuleCode::invalid : released.code};
     }

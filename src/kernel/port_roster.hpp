@@ -1,12 +1,16 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
+#include "../include/pal_native/thread_affinity.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include <utility>
+#include <string_view>
+#include <lease/lease.hpp>
 #include <vector>
 #define SM_DEF "port_name_relation.inc"
 #include "jacquard/machine.hpp"
@@ -17,7 +21,7 @@ enum class PortCode { ok, invalid, conflict, foreign_owner };
 struct PortBinding {
   std::string name;
   std::uint64_t token = 0;
-  bool operator==(PortBinding const&) const = default;
+  bool operator==(PortBinding other) const noexcept { return token == other.token && name == other.name; }
 };
 struct PortBatch {
   std::vector<PortBinding> rows;
@@ -50,14 +54,14 @@ inline std::optional<PortNameRelation::State> port_name_target(PortNameRelation:
 template <bool resident_affine> class PortRoster final {
   using S = PortNameRelation::State;
   using E = PortNameRelation::Event;
-  const std::thread::id owner_ = std::this_thread::get_id();
+  const ThreadAffinity owner_{};
   std::map<std::string, std::uint64_t, std::less<>> contracts_;
   std::vector<PortBinding> bindings_;
   bool on_owner() const noexcept {
-    if constexpr(resident_affine) return owner_ == std::this_thread::get_id();
+    if constexpr(resident_affine) return owner_.here();
     return true;
   }
-  static bool valid_name(std::string const& name) noexcept { return name.find('\0') == name.npos; }
+  static bool valid_name(std::string_view name) noexcept { return name.find('\0') == name.npos; }
   static S relation(std::vector<PortBinding>::const_iterator at, std::vector<PortBinding>::const_iterator end, std::uint64_t token) noexcept {
     return at == end ? S::Vacant : at->token == token ? S::Self : S::Other;
   }
@@ -77,7 +81,7 @@ public:
     if(!valid_name(value.name) || !value.token) return {PortCode::invalid};
     auto received = lookup(value.name);
     if(received.contract && received.contract != value.token) return {PortCode::conflict, received.contract, received.payload};
-    if(!received.contract) contracts_.emplace(std::move(value.name), value.token);
+    if(!received.contract) contracts_.emplace(std::exchange(value.name, {}), value.token);
     received.contract = value.token;
     return received;
   }
@@ -86,34 +90,35 @@ public:
     std::set<std::string, std::less<>> names;
     std::set<std::uint64_t> tokens;
     // Validate the entire candidate before touching the committed roster.
-    for(auto const& row : batch.rows) {
-      if(!valid_name(row.name) || !row.token || !names.insert(row.name).second || !tokens.insert(row.token).second) return {PortCode::invalid};
-      auto occupied = std::ranges::find(bindings_, row.token, &PortBinding::token);
-      if(occupied != bindings_.end() && occupied->name != row.name) return {PortCode::conflict};
+    for(auto row_it = (batch.rows).begin(); row_it != (batch.rows).end(); ++row_it) {
+      auto* row = &*row_it;
+      if(!valid_name(row->name) || !row->token || !names.insert(row->name).second || !tokens.insert(row->token).second) return {PortCode::invalid};
+      auto occupied = std::ranges::find(bindings_, row->token, &PortBinding::token);
+      if(occupied != bindings_.end() && occupied->name != row->name) return {PortCode::conflict};
     }
     auto candidate = bindings_;
     PortReceipt result;
     result.changes.reserve(batch.rows.size());
-    for(auto& row : batch.rows) {
+    for(auto row : transfer::Drain{transfer::move(batch).rows}) {
       auto at = std::ranges::find(candidate, row.name, &PortBinding::name);
       auto before = relation(at, candidate.end(), row.token);
       if(port_name_target(before, E::Publish) != S::Self) return {PortCode::invalid};
       result.changes.push_back({row.name, at == candidate.end() ? 0 : at->token, row.token});
-      if(at == candidate.end()) candidate.push_back(std::move(row));
+      if(at == candidate.end()) candidate.push_back(transfer::move(row));
       else at->token = row.token;
     }
-    bindings_.swap(candidate);
+    lease::access::make_rw(bindings_).assign(transfer::move(candidate));
     return result;
   }
   [[nodiscard]] PortReceipt withdraw(PortBatch batch) {
     if(!on_owner()) return {PortCode::foreign_owner};
     std::set<std::string, std::less<>> names;
-    for(auto const& row : batch.rows)
-      if(!valid_name(row.name) || !names.insert(row.name).second) return {PortCode::invalid};
+    for(auto row = batch.rows.cbegin(); row != batch.rows.cend(); ++row)
+      if(!valid_name(row->name) || !names.insert(row->name).second) return {PortCode::invalid};
     auto candidate = bindings_;
     PortReceipt result;
     result.changes.reserve(batch.rows.size());
-    for(auto& row : batch.rows) {
+    for(auto row : transfer::Drain{transfer::move(batch).rows}) {
       auto at = std::ranges::find(candidate, row.name, &PortBinding::name);
       auto before = relation(at, candidate.end(), row.token);
       auto target = port_name_target(before, E::Withdraw);
@@ -123,7 +128,7 @@ public:
         candidate.erase(at);
       }
     }
-    bindings_.swap(candidate);
+    lease::access::make_rw(bindings_).assign(transfer::move(candidate));
     return result;
   }
   [[nodiscard]] PortView read() const {

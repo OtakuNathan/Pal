@@ -206,7 +206,7 @@ public:
   std::optional<ConfigurationReadWait> configuration_wait;
   ConfigurationReply settle_configuration(ConfigurationReply value) {
     if(!configuration_lease) return ConfigurationUnavailable{};
-    if(auto fault = configuration_routes->settle(std::move(*configuration_lease))) return *fault;
+    if(auto fault = configuration_routes->settle(lease::access::make_rw(*configuration_lease))) return *fault;
     configuration_lease.reset();
     configuration_wait.reset();
     return value;
@@ -594,7 +594,7 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
     return ConfigurationUnavailable{};
   };
   auto result = invoke();
-  if(auto fault = impl_->configuration_routes->settle(std::move(pin))) return *fault;
+  if(auto fault = impl_->configuration_routes->settle(lease::access::make_rw(pin))) return *fault;
   return result;
 }
 
@@ -618,7 +618,7 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
     return m::cache_configuration::Receipt{{m::settings::Code::unavailable, 0, 0, m::settings::Extent::unknown}};
   };
   auto result = invoke();
-  if(auto fault = impl_->configuration_routes->settle(std::move(pin))) return *fault;
+  if(auto fault = impl_->configuration_routes->settle(lease::access::make_rw(pin))) return *fault;
   return result;
 }
 

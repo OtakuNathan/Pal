@@ -6,7 +6,8 @@
 #include <set>
 #include <optional>
 #include <string>
-#include <thread>
+#include "../include/pal_native/thread_affinity.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include <utility>
 #include <vector>
 #define SM_DEF "module_name_relation.inc"
@@ -68,7 +69,7 @@ inline std::optional<ModuleNameRelation::State> module_name_target(ModuleNameRel
 template <bool resident_affine> class ModuleRoster final {
   using S = ModuleNameRelation::State;
   using E = ModuleNameRelation::Event;
-  const std::thread::id owner_ = std::this_thread::get_id();
+  const ThreadAffinity owner_{};
   using WorkState = ModuleBackgroundPhase::State;
   using WorkEvent = ModuleBackgroundPhase::Event;
   struct WorkOwner {
@@ -80,7 +81,7 @@ template <bool resident_affine> class ModuleRoster final {
   std::map<std::uint64_t, WorkOwner> work_;
 
   [[nodiscard]] bool on_owner() const noexcept {
-    if constexpr(resident_affine) return std::this_thread::get_id() == owner_;
+    if constexpr(resident_affine) return owner_.here();
     return true;
   }
 
@@ -99,8 +100,9 @@ public:
     if(next_ == std::numeric_limits<std::uint64_t>::max()) return {ModuleCode::exhausted};
     auto ticket = next_++;
     work_.try_emplace(ticket);
-    rows_.push_back({std::move(value.id), ticket, value.payload});
-    return {ModuleCode::ok, ticket, value.payload};
+    auto payload = value.payload;
+    rows_.push_back({transfer::move(value).id, ticket, payload});
+    return {ModuleCode::ok, ticket, payload};
   }
   [[nodiscard]] ModuleReceipt release(ModuleRelease value) {
     if(!on_owner()) return {ModuleCode::foreign_owner};
@@ -125,21 +127,21 @@ public:
     // A fully removed generation has no authority to acquire or resume
     // work, and an old close cannot touch its replacement.
     if(found == work_.end()) return {};
-    auto& owner = found->second;
-    auto receipt = [&](ModuleCode code = ModuleCode::ok, std::uint64_t token = 0) {
-      return ModuleWorkReceipt{code, token, owner.active.size(), owner.state == WorkState::Retired};
+    auto* owner = &found->second;
+    auto receipt = [owner](ModuleCode code = ModuleCode::ok, std::uint64_t token = 0) {
+      return ModuleWorkReceipt{code, token, owner->active.size(), owner->state == WorkState::Retired};
     };
     constexpr WorkEvent events[]{WorkEvent::Acquire, WorkEvent::Close, WorkEvent::Retire, WorkEvent::Resume, WorkEvent::Inspect};
-    auto target = module_work_target(owner.state, events[static_cast<unsigned>(command.action)]);
+    auto target = module_work_target(owner->state, events[static_cast<unsigned>(command.action)]);
     if(!target) return command.action == ModuleWorkAction::acquire ? receipt() : receipt(ModuleCode::invalid);
-    if(command.action == ModuleWorkAction::retire && !owner.active.empty()) return receipt(ModuleCode::busy);
+    if(command.action == ModuleWorkAction::retire && !owner->active.empty()) return receipt(ModuleCode::busy);
     std::uint64_t token = 0;
     if(command.action == ModuleWorkAction::acquire) {
       if(next_work_ == std::numeric_limits<std::uint64_t>::max()) return receipt(ModuleCode::exhausted);
       token = next_work_++;
-      owner.active.insert(token);
-    } else if(command.action == ModuleWorkAction::close) owner.active.erase(command.token);
-    owner.state = *target;
+      owner->active.insert(token);
+    } else if(command.action == ModuleWorkAction::close) owner->active.erase(command.token);
+    owner->state = *target;
     return receipt(ModuleCode::ok, token);
   }
   [[nodiscard]] ModuleReceipt lookup(std::string id) const {
