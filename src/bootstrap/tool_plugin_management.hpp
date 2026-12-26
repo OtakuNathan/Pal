@@ -1,4 +1,10 @@
 #pragma once
+#include <pal_native/interop/uv/handle.hpp>
+#include <pal_native/storage/owner.hpp>
+#include <pal_native/transfer.hpp>
+#include <pal_native/read_range.hpp>
+#include <pal_native/json_write.hpp>
+#include <span>
 #include "native_tool_execution.hpp"
 #include "plugin_override.hpp"
 #include "../persistence/io.hpp"
@@ -52,7 +58,7 @@ struct NativeToolExecutionHost::Management {
     std::optional<pb::Step> detaching{};
     struct Frame {
       std::string id;
-      pa::Step step;
+      std::optional<pa::Step> step;
     };
     std::vector<Frame> path{};
     std::uint64_t correlation{};
@@ -72,10 +78,7 @@ struct NativeToolExecutionHost::Management {
     bool idle_confirmed = false;
   };
   struct Join final : jacquard::ControlTextJoinPhase::Machine<Join> {
-    struct Rules {
-      template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Join&) const noexcept { return true; }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
   };
   struct TextLoan {
     persistence::Descriptor reader, writer;
@@ -92,17 +95,20 @@ struct NativeToolExecutionHost::Management {
   };
   struct Clock : uv_timer_t {
     std::function<void()> tick, closed;
+    explicit Clock(std::function<void()> action) : uv_timer_t{}, tick(transfer::move(action)) {}
     static void fire(uv_timer_t* timer) noexcept {
       auto invoke = static_cast<Clock*>(timer)->tick;
       invoke();
     }
     struct Close {
       void operator()(Clock* timer) const noexcept {
-        timer->tick = {};
-        uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_timer_t*>(timer)), [](uv_handle_t* raw) {
-          auto* timer = static_cast<Clock*>(reinterpret_cast<uv_timer_t*>(raw));
-          auto done = std::move(timer->closed);
-          delete timer;
+        lease::access::make_rw(timer->tick).assign(std::function<void()>{});
+        auto handle = interop::uv_handle(static_cast<uv_timer_t*>(timer));
+        uv_handle_set_data(handle, timer);
+        uv_close(handle, [](uv_handle_t* raw) {
+          auto* clock = static_cast<Clock*>(uv_handle_get_data(raw));
+          auto done = std::exchange(clock->closed, {});
+          { std::unique_ptr<Clock> retired(clock); }
           if(done) done();
         });
       }
@@ -119,6 +125,7 @@ struct NativeToolExecutionHost::Management {
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
     std::vector<std::string> order{};
+    State(lease::access::exclusive_access<NativeToolExecutionHost> owner, std::uint64_t generation) : host(transfer::move(owner)), issued(generation) {}
     struct Grant {
       std::uint64_t mount, binding, review_slot = 0;
     };
@@ -145,9 +152,9 @@ struct NativeToolExecutionHost::Management {
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
   explicit Management(lease::access::exclusive_access<NativeToolExecutionHost> host, std::uint64_t generation)
-      : state(new(std::nothrow) State{std::move(host), {}, generation, {}}) {}
+      : state(storage::try_owner<State>(transfer::move(host), generation)) {}
 
-  void fence_manager(Watch& watch, std::string id) const;
+  std::optional<std::vector<std::string>> manager_routes(std::string id) const;
   bool fenced(std::string_view alias) const {
     if(!state->current) return false;
     if(state->extension.owns(state->current->id) && state->extension.covers(alias)) return true;
@@ -155,44 +162,48 @@ struct NativeToolExecutionHost::Management {
     auto it = state->probes.find(state->current->target);
     return it != state->probes.end() && std::ranges::find(it->second, alias) != it->second.end();
   }
+  void idle_proof(std::uint64_t generation, ToolBindingOutcome result) const {
+    auto proof = std::get_if<ToolBindingIdle>(&result);
+    if(!proof || proof->generation != generation || generation != state->host->generation())
+      return idle_refused("Plugin idle check unavailable. Inspect the current attachment before retrying.");
+    if(!proof->idle) return idle_refused("Plugin busy. Finish the active sessions and settle outstanding deliveries before switching.");
+    state->current->idle_confirmed = true;
+    retired(pa::CallbackReceipt{Status::ok, {}});
+  }
   void probe_idle() const {
-    auto& tx = *state->current;
+    auto* tx = &*state->current;
     auto generation = state->host->generation();
-    auto const& entry = state->entries.find(tx.target)->second;
-    auto prefix = entry.community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
-    auto result = state->host->submit_binding(
-        ToolBindingProbe{generation, prefix + tx.target + ".native_tools"}, [port = continuation, generation](ToolBindingOutcome result) {
-          auto proof = std::get_if<ToolBindingIdle>(&result);
-          if(!proof || proof->generation != generation || generation != port->state->host->generation())
-            return port->idle_refused("Plugin idle check unavailable. Inspect the current attachment before retrying.");
-          if(!proof->idle) return port->idle_refused("Plugin busy. Finish the active sessions and settle outstanding deliveries before switching.");
-          port->state->current->idle_confirmed = true;
-          port->retired(pa::CallbackReceipt{Status::ok, {}});
-        });
+    auto* entry = &state->entries.find(tx->target)->second;
+    auto prefix = entry->community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
+    auto result =
+        state->host->submit_binding(ToolBindingProbe{generation, prefix + tx->target + ".native_tools"},
+                                    [port = continuation, generation](ToolBindingOutcome result) { port->idle_proof(generation, transfer::move(result)); });
     if(result != Enqueue::queued)
       idle_refused(result == Enqueue::full ? "Execution busy. Wait for outstanding calls and deliveries to finish."
                                            : "Plugin idle proof could not be requested.");
   }
   void idle_refused(std::string reason) const {
-    state->current->error = reason;
-    retired(pa::CallbackReceipt{Status::error, std::move(reason)});
+    state->current->error.assign(reason);
+    retired(pa::CallbackReceipt{Status::error, transfer::move(reason)});
   }
   bool lost_override(std::string_view alias) const { return state->failed_withdrawal && state->extension.covers(alias); }
   bool unavailable(std::string_view alias) const {
-    for(auto const& [id, watch] : state->watches)
-      if(!watch.blocked.empty() && std::ranges::find(watch.blocked, alias) != watch.blocked.end()) return true;
+    for(auto item = state->watches.begin(); item != state->watches.end(); ++item) {
+      auto* watch = &item->second;
+      if(std::ranges::find(watch->blocked, alias) != watch->blocked.end()) return true;
+    }
     return false;
   }
   bool supervise(uv_loop_t* loop) const {
-    auto timer = std::unique_ptr<Clock>(new(std::nothrow) Clock{});
+    auto timer = storage::try_owner<Clock>([port = continuation] { port->observe_children(); });
     if(!timer || uv_timer_init(loop, timer.get())) return false;
     std::unique_ptr<Clock, Clock::Close> pending(timer.release());
-    pending->tick = [port = continuation] { port->observe_children(); };
-    uv_unref(reinterpret_cast<uv_handle_t*>(static_cast<uv_timer_t*>(pending.get())));
+    uv_unref(interop::uv_handle(static_cast<uv_timer_t*>(pending.get())));
     if(uv_timer_start(pending.get(), Clock::fire, 250, 250)) return false;
-    state->clock = std::move(pending);
+    lease::access::make_rw(state->clock).assign(transfer::move(pending));
     return true;
   }
+  void release_continuation() const { state->host->release_continuation(); }
   void recovered(std::string id, ToolPluginReceipt receipt) const {
     namespace service = config::plugin_service;
     if(!state->clock) return;
@@ -201,70 +212,72 @@ struct NativeToolExecutionHost::Management {
       std::fputs("lost Manager watch ticket\n", stderr);
       return;
     }
-    auto& watch = tracked->second;
-    auto& life = watch.lifetime;
+    auto* watch = &tracked->second;
+    auto* life = &watch->lifetime;
     auto now = uv_now(state->clock->loop);
-    auto const& managers = state->managers;
-    auto found = managers.find(id);
-    if(receipt.ok && receipt.attached && found != managers.end()) {
-      watch.pid = found->second;
-      if(life.authenticated(life.generation(), now).action != service::Action::available)
+
+    auto found = state->managers.find(id);
+    if(receipt.ok && receipt.attached && found != state->managers.end()) {
+      watch->pid = found->second;
+      if(life->authenticated(life->generation(), now).action != service::Action::available)
         std::fprintf(stderr, "plugin %s recovery confirmation refused\n", id.c_str());
       else {
-        watch.blocked.clear();
+        watch->blocked.clear();
         std::fprintf(stderr, "plugin %s Manager attachment restored\n", id.c_str());
       }
       return;
     }
-    auto next = life.exited(life.generation(), now);
+    auto next = life->exited(life->generation(), now);
     std::fprintf(stderr, "plugin %s Manager recovery failed, retry delay %llu ms\n", id.c_str(), static_cast<unsigned long long>(next.delay_ms));
   }
   void observe_children() const {
     namespace service = config::plugin_service;
     if(state->current || state->review_pending || state->control_done || !state->replacement_job.empty()) return;
-    auto const& managers = state->managers;
+
     auto now = uv_now(state->clock->loop);
-    for(auto const& [id, pid] : managers) {
-      auto it = state->watches.find(id);
+    for(auto item = state->managers.begin(); item != state->managers.end(); ++item) {
+      auto pid = item->second;
+      auto it = state->watches.find(item->first);
       if(it != state->watches.end() && it->second.pid == pid) continue;
-      state->watches.erase(id);
-      auto& watch = state->watches.try_emplace(id).first->second;
-      watch.pid = pid;
-      auto started = watch.lifetime.launch();
-      if(watch.lifetime.authenticated(started.generation, now).action != service::Action::available)
-        std::fprintf(stderr, "plugin %s Manager watch failed\n", id.c_str());
+      state->watches.erase(item->first);
+      auto* watch = &state->watches.try_emplace(item->first).first->second;
+      watch->pid = pid;
+      auto started = watch->lifetime.launch();
+      if(watch->lifetime.authenticated(started.generation, now).action != service::Action::available)
+        std::fprintf(stderr, "plugin %s Manager watch failed\n", item->first.c_str());
     }
-    for(auto& [id, watch] : state->watches) {
-      auto binding = state->entries.find(id);
+    for(auto item = state->watches.begin(); item != state->watches.end(); ++item) {
+      auto* watch = &item->second;
+      auto binding = state->entries.find(item->first);
       if(binding == state->entries.end()) continue;
-      auto const& entry = binding->second;
-      if(!entry.enabled || !entry.suspended_by.empty() || !entry.cleanup_error.empty() || state->unconfirmed.contains(id)) continue;
-      auto& life = watch.lifetime;
-      if(life.state() == service::S::Ready) {
-        if(!entry.attached || !managers.contains(id)) continue;
+      auto* entry = &binding->second;
+      if(!entry->enabled || !entry->suspended_by.empty() || !entry->cleanup_error.empty() || state->unconfirmed.contains(item->first)) continue;
+      auto* life = &watch->lifetime;
+      if(life->state() == service::S::Ready) {
+        if(!entry->attached || !state->managers.contains(item->first)) continue;
         siginfo_t info{};
-        auto rc = ::waitid(P_PID, static_cast<id_t>(watch.pid), &info, WEXITED | WNOHANG | WNOWAIT);
+        auto rc = ::waitid(P_PID, static_cast<id_t>(watch->pid), &info, WEXITED | WNOHANG | WNOWAIT);
         if(rc < 0 && errno != ECHILD) {
-          if(errno != EINTR) std::fprintf(stderr, "plugin %s Manager observation failed (%d)\n", id.c_str(), errno);
+          if(errno != EINTR) std::fprintf(stderr, "plugin %s Manager observation failed (%d)\n", item->first.c_str(), errno);
           continue;
         }
         if(rc == 0 && !info.si_pid) continue;
-        fence_manager(watch, id);
-        auto next = life.exited(life.generation(), now);
-        std::fprintf(stderr, "plugin %s Manager exited, retry delay %llu ms\n", id.c_str(), static_cast<unsigned long long>(next.delay_ms));
+        if(auto routes = manager_routes(item->first)) lease::access::make_rw(watch->blocked).assign(transfer::move(routes).value());
+        auto next = life->exited(life->generation(), now);
+        std::fprintf(stderr, "plugin %s Manager exited, retry delay %llu ms\n", item->first.c_str(), static_cast<unsigned long long>(next.delay_ms));
       }
-      if(life.state() != service::S::Waiting) continue;
-      auto step = life.retry(life.generation(), now);
+      if(life->state() != service::S::Waiting) continue;
+      auto step = life->retry(life->generation(), now);
       if(step.code == service::Code::early) continue;
       if(step.action != service::Action::spawn || !state->host->reserve_continuation()) {
-        std::fprintf(stderr, "plugin %s Manager recovery admission refused\n", id.c_str());
+        std::fprintf(stderr, "plugin %s Manager recovery admission refused\n", item->first.c_str());
         return;
       }
-      auto done = [port = continuation, id](ToolPluginReceipt receipt) {
-        port->recovered(id, std::move(receipt));
-        port->state->host->release_continuation();
+      auto done = [port = continuation, id = item->first](ToolPluginReceipt receipt) {
+        port->recovered(id, transfer::move(receipt));
+        port->release_continuation();
       };
-      if(begin(id, entry.attached ? ToolPluginAction::reload : ToolPluginAction::attach, done, {}, true) != Enqueue::queued)
+      if(begin(item->first, entry->attached ? ToolPluginAction::reload : ToolPluginAction::attach, done, {}, true) != Enqueue::queued)
         done({false, false, false, false, 0, "manager recovery not submitted"});
       return;
     }
@@ -273,17 +286,44 @@ struct NativeToolExecutionHost::Management {
     std::uint64_t generation;
     std::string wire;
   };
-  std::uint64_t review_slot(PluginCommands const& group) const {
-    auto registration = state->control_reviews.find(group.owner);
-    if(registration != state->control_reviews.end())
-      for(auto const& action : group.actions)
-        if(action.kind == registration->second.kind && !action.require_confirmation && action.access == execution::GateMode::shared) return action.slot;
-    return 0;
+  std::uint64_t review_slot(std::string owner, std::span<PluginActionDeclaration const> actions) const {
+    auto registration = state->control_reviews.find(owner);
+    if(registration == state->control_reviews.end()) return 0;
+    auto action = read_range::first(actions.begin(), actions.end(), [kind = std::string_view(registration->second.kind)](auto const* item) {
+      return item->kind == kind && !item->require_confirmation && item->access == execution::GateMode::shared;
+    });
+    return action == actions.end() ? 0 : action->slot;
+  }
+  void timer_delivered() const { state->timer_control = false; }
+  void review_due(std::uint64_t generation, int delay, int retry, std::function<void(int)> done, ir::Json request, std::string owner, std::string text) const {
+    if(state->host->generation() != generation) return done(0);
+    auto value = ir::Json::parse(text, nullptr, false);
+    if(!value.is_object()) return done(-1);
+    if(value.contains("delay") && value["delay"].is_number_unsigned()) {
+      auto wake = value["delay"].get<std::uint64_t>();
+      if(wake > std::numeric_limits<int>::max()) return done(-1);
+      return done(!wake ? delay : !delay ? static_cast<int>(wake) : std::min(delay, static_cast<int>(wake)));
+    }
+    if(!state->replacement_job.empty() || state->review_pending || state->current || state->control_done) return done(retry);
+    auto registered = state->control_reviews.find(owner);
+    if(registered == state->control_reviews.end() || !value.contains("kind") || value["kind"] != registered->second.kind || !value.contains("scope") ||
+       value["scope"] != owner || !value.contains("review_request") || value["review_request"] != true || !value.contains("confirm") ||
+       value["confirm"] != false || !value.contains("text_endpoints") || value.contains("text_run"))
+      return done(-1);
+    wire_json::put(&request, "operation", "execute");
+    wire_json::put(&request, "action", transfer::move(value));
+    state->timer_control = true;
+    lease::access::make_rw(state->control_done)
+        .assign(PluginControlDone{[notify = continuation, done = transfer::move(done), retry](PluginControlReply result) {
+          notify->timer_delivered();
+          done(result.ok ? retry : -1);
+        }});
+    resolve_endpoints(transfer::move(request));
   }
   // Service wake is a capability of the mounted review action. It never
   // builds a human command or inherits a channel identity.
   void review_deadline(std::uint64_t generation, int delay, std::function<void(int)> done) const {
-    auto found = std::ranges::find_if(state->controls, [](auto const& entry) { return entry.second.review_slot != 0; });
+    auto found = read_range::first(state->controls.begin(), state->controls.end(), [](auto const* entry) { return entry->second.review_slot != 0; });
     if(found == state->controls.end() || delay < 0) return done(delay);
     auto retry = delay > 0 ? std::min(delay, 250) : 250;
     if(!state->replacement_job.empty() || state->review_pending || state->current || state->control_done) return done(retry);
@@ -291,65 +331,44 @@ struct NativeToolExecutionHost::Management {
     auto grant = found->second;
     ir::Json request{{"owner", owner}, {"binding", grant.binding}, {"slot", grant.review_slot}, {"operation", "review_due"}};
     auto wire = request.dump();
-    auto code = state->host->submit_lane<ControlWork, std::string>(
-        {generation, std::move(wire)}, [port = continuation, generation, delay, retry, done, request = std::move(request), owner](std::string text) mutable {
-          auto& slot = *port->state;
-          if(slot.host->generation() != generation) return done(0);
-          auto value = ir::Json::parse(text, nullptr, false);
-          if(!value.is_object()) return done(-1);
-          if(value.contains("delay") && value["delay"].is_number_unsigned()) {
-            auto wake = value["delay"].get<std::uint64_t>();
-            if(wake > std::numeric_limits<int>::max()) return done(-1);
-            return done(!wake ? delay : !delay ? static_cast<int>(wake) : std::min(delay, static_cast<int>(wake)));
-          }
-          if(!slot.replacement_job.empty() || slot.review_pending || slot.current || slot.control_done) return done(retry);
-          auto registered = slot.control_reviews.find(owner);
-          if(registered == slot.control_reviews.end() || !value.contains("kind") || value["kind"] != registered->second.kind || !value.contains("scope") ||
-             value["scope"] != owner || !value.contains("review_request") || value["review_request"] != true || !value.contains("confirm") ||
-             value["confirm"] != false || !value.contains("text_endpoints") || value.contains("text_run"))
-            return done(-1);
-          request["operation"] = "execute";
-          request["action"] = std::move(value);
-          slot.timer_control = true;
-          slot.control_done = [port, done = std::move(done), retry](PluginControlReply result) {
-            port->state->timer_control = false;
-            done(result.ok ? retry : -1);
-          };
-          port->resolve_endpoints(std::move(request));
-        });
+    auto code = state->host->submit_lane<ControlWork, std::string>({generation, transfer::move(wire)}, [port = continuation, generation, delay, retry, done,
+                                                                                                        request = transfer::move(request),
+                                                                                                        owner](std::string text) mutable {
+      port->review_due(generation, delay, retry, std::exchange(done, {}), std::exchange(request, ir::Json{}), std::exchange(owner, {}), transfer::move(text));
+    });
     if(code != Enqueue::queued) done(code == Enqueue::full ? retry : -1);
   }
   void deliver_control(PluginControlReply reply) const {
     state->captured.clear();
-    state->preview_terminal = {};
+    lease::access::make_rw(state->preview_terminal).assign(PluginControlDone{});
     auto done = std::exchange(state->control_done, {});
-    done(std::move(reply));
+    done(transfer::move(reply));
   }
   // The FF action and the libuv watcher may complete in either order.
   // Retain the command grant until both physical participants have joined.
   template <Join::Event E> void join_control() const {
     static_assert(Join::validate_rulebook());
-    auto& loan = *state->loan;
-    if(!loan.phase.dispatch<E>()) loan.failure = ControlTextFault{"Unexpected text join receipt."};
-    if(loan.phase.state() != Join::State::Joined) return;
-    auto reply = std::move(loan.reply);
-    if(loan.failure) {
+    auto* loan = &*state->loan;
+    if(!loan->phase.dispatch<E>()) loan->failure.emplace(ControlTextFault{"Unexpected text join receipt."});
+    if(loan->phase.state() != Join::State::Joined) return;
+    auto reply = std::exchange(loan->reply, {});
+    if(loan->failure) {
       reply.ok = false;
-      reply.text += "\n" + std::move(loan.failure->diagnostic);
+      reply.text += "\n" + loan->failure->diagnostic;
     }
     state->loan.reset();
-    deliver_control(std::move(reply));
+    deliver_control(transfer::move(reply));
     state->host->release_continuation();
   }
   void control_finish(PluginControlReply reply) const {
-    if(!state->loan) return deliver_control(std::move(reply));
-    auto& loan = *state->loan;
-    int writer = loan.writer.close(), reader = loan.reader.close();
+    if(!state->loan) return deliver_control(transfer::move(reply));
+    auto* loan = &*state->loan;
+    int writer = loan->writer.close(), reader = loan->reader.close();
     if(reader || writer) {
       reply.ok = false;
       reply.text += "\nText socket cleanup failed (" + std::to_string(reader) + "," + std::to_string(writer) + ").";
     }
-    loan.reply = std::move(reply);
+    lease::access::make_rw(loan->reply).assign(transfer::move(reply));
     join_control<Join::Event::Action>();
   }
   void parsed_control(PluginCommandCall call, std::string wire, bool confirmed = false) const {
@@ -362,43 +381,42 @@ struct NativeToolExecutionHost::Management {
     if(!grant) return control_finish({false, "Plugin action admission refused."});
     if(!confirmed && (grant->require_confirmation || action["confirm"].get<bool>())) {
       auto prompt = "Confirm /" + call.name + " (" + call.owner + ", " + grant->kind + ")?";
-      return control_finish({true, std::move(prompt), PluginPreparedAction{std::move(call), std::move(wire)}});
+      return control_finish({true, transfer::move(prompt), PluginPreparedAction{transfer::move(call), transfer::move(wire)}});
     }
     ir::Json request{
-        {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", std::move(action)}};
-    resolve_endpoints(std::move(request));
+        {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", transfer::move(action)}};
+    resolve_endpoints(transfer::move(request));
   }
   void resolve_endpoints(ir::Json request) const {
-    auto& payload = request["action"];
-    if(!payload.contains("text_endpoints")) return execute_control(std::move(request));
-    auto queries = std::move(payload["text_endpoints"]);
-    payload.erase("text_endpoints");
+    auto* payload = &request["action"];
+    if(!payload->contains("text_endpoints")) return execute_control(transfer::move(request));
+    auto queries = std::exchange((*payload)["text_endpoints"], nullptr);
+    payload->erase("text_endpoints");
     if(!queries.is_array() || queries.empty() || queries.size() > 2 || !state->control_captures.contains(request["owner"].get<std::string>()))
       return control_finish({false, "Plugin endpoint capture refused."});
     std::vector<std::optional<std::string>> names;
-    for(auto const& query : queries) {
-      if(query.is_null()) names.emplace_back();
-      else if(query.is_string() && !query.get_ref<std::string const&>().empty() && query.get_ref<std::string const&>().find('\0') == std::string::npos)
-        names.emplace_back(query.get<std::string>());
+    for(auto query = queries.begin(); query != queries.end(); ++query) {
+      if(query->is_null()) names.emplace_back();
+      else if(auto text = query->get_ptr<std::string const*>(); text && !text->empty() && text->find('\0') == std::string::npos) names.emplace_back(*text);
       else return control_finish({false, "Invalid plugin endpoint query."});
     }
-    request["captures"] = ir::Json::array();
-    capture_control(std::move(request), std::move(names));
+    wire_json::put(&request, "captures", ir::Json::array());
+    capture_control(transfer::move(request), transfer::move(names));
   }
 
   // The command retains its exclusive route across the asynchronous gap
   // between parse and execute. Each observation also holds a shutdown ticket.
   void capture_control(ir::Json request, std::vector<std::optional<std::string>> names) const {
-    if(names.empty()) return execute_control(std::move(request));
+    if(names.empty()) return execute_control(transfer::move(request));
     auto capture = state->control_captures.find(request["owner"].get<std::string>());
     if(capture == state->control_captures.end() || !state->host->reserve_continuation()) return control_finish({false, "Plugin endpoint capture closed."});
-    auto name = std::move(names.front());
+    auto name = std::exchange(names.front(), std::nullopt);
     names.erase(names.begin());
     auto expected = name;
-    auto code = capture->second(std::move(name), [port = continuation, request = std::move(request), names = std::move(names),
-                                                  expected = std::move(expected)](ControlTextResult result) mutable {
-      port->captured_control(std::move(request), std::move(names), std::move(expected), std::move(result));
-      port->state->host->release_continuation();
+    auto code = capture->second(transfer::move(name), [port = continuation, request = transfer::move(request), names = transfer::move(names),
+                                                       expected = transfer::move(expected)](ControlTextResult result) mutable {
+      port->captured_control(std::exchange(request, ir::Json{}), std::exchange(names, {}), std::exchange(expected, std::nullopt), transfer::move(result));
+      port->release_continuation();
     });
     if(code != Enqueue::queued) {
       control_finish({false, "Plugin endpoint capture not submitted (" + std::to_string(static_cast<int>(code)) + ")."});
@@ -406,37 +424,52 @@ struct NativeToolExecutionHost::Management {
     }
   }
   void captured_control(ir::Json request, std::vector<std::optional<std::string>> names, std::optional<std::string> expected, ControlTextResult result) const {
-    if(auto* fault = std::get_if<ControlTextFault>(&result)) return control_finish({false, std::move(fault->diagnostic)});
+    if(std::holds_alternative<ControlTextFault>(result)) return control_finish({false, std::get<ControlTextFault>(transfer::move(result)).diagnostic});
     if(std::holds_alternative<ControlTextMissing>(result) && (request["action"].contains("text_run") || request["action"].contains("review_request")))
       return control_finish({false, "Requested model endpoint unavailable. No generation was submitted."});
-    if(auto* value = std::get_if<ControlTextEndpoint>(&result)) {
-      auto binding = std::move(value->binding);
+    if(std::holds_alternative<ControlTextEndpoint>(result)) {
+      auto endpoint = std::get<ControlTextEndpoint>(transfer::move(result));
+      auto binding = std::exchange(endpoint.binding, {});
       if((expected && *expected != binding.endpoint) ||
          (!state->captured.empty() && (binding.owner != state->captured.front().owner || binding.generation != state->captured.front().generation)))
         return control_finish({false, "Model catalogue changed during endpoint capture."});
-      request["captures"].push_back(ir::Json::array({binding.endpoint, std::move(value->metadata)}));
-      state->captured.push_back(std::move(binding));
+      request["captures"].push_back(ir::Json::array({binding.endpoint, transfer::move(endpoint).metadata}));
+      state->captured.push_back(transfer::move(binding));
     }
-    capture_control(std::move(request), std::move(names));
+    capture_control(transfer::move(request), transfer::move(names));
+  }
+  void review_settled() const {
+    state->review_pending = false;
+    if(state->host->deadline_changed_) state->host->deadline_changed_(true);
+    state->host->release_continuation();
   }
   void end_review(ir::Json request, std::optional<ControlTextFault> failure) const {
-    if(!failure) {
-      state->review_pending = false;
-      if(state->host->deadline_changed_) state->host->deadline_changed_(true);
-      return state->host->release_continuation();
-    }
-    request["review_failure"] = std::move(failure->diagnostic);
+    if(!failure) return review_settled();
+    wire_json::put(&request, "review_failure", transfer::move(failure).value().diagnostic);
     auto queued = state->host->submit_lane<ControlWork, std::string>({state->host->generation(), request.dump()}, [port = continuation](std::string wire) {
       if(wire.empty()) std::fputs("Review failure recording unconfirmed.\n", stderr);
-      port->state->review_pending = false;
-      if(port->state->host->deadline_changed_) port->state->host->deadline_changed_(true);
-      port->state->host->release_continuation();
+      port->review_settled();
     });
     if(queued != Enqueue::queued) {
       std::fputs("Review failure recording unavailable.\n", stderr);
       state->review_pending = false;
       state->host->release_continuation();
     }
+  }
+  bool can_start_review() const { return !state->control_done && !state->loan && state->review_pending; }
+  void review_delivered(PluginControlReply result, ControlReviewReturn send) const {
+    auto value = std::exchange(state->review_reply, std::nullopt);
+    if(!result.ok || !value) return send(ControlTextFault{result.text.empty() ? "Review receipt unavailable" : transfer::move(result).text});
+    send(transfer::move(value).value());
+  }
+  void start_review(ir::Json request, std::vector<model::replay::CatalogBinding> bindings, std::string profile, ControlReviewReturn send) const {
+    lease::access::make_rw(state->captured).assign(transfer::move(bindings));
+    wire_json::put(&request["action"], "text_run", true);
+    wire_json::put(&request, "review_profile", transfer::move(profile));
+    lease::access::make_rw(state->control_done).assign(PluginControlDone{[port = continuation, send = transfer::move(send)](PluginControlReply result) mutable {
+      port->review_delivered(transfer::move(result), std::exchange(send, {}));
+    }});
+    execute_control(transfer::move(request));
   }
   void schedule_review(ir::Json request, ir::Json reservation) const {
     auto schedule = state->control_reviews.find(request["owner"].get<std::string>());
@@ -447,23 +480,17 @@ struct NativeToolExecutionHost::Management {
         return control_finish({false, "Invalid review reservation."});
     if(!state->host->reserve_continuation()) return control_finish({false, "Review host closing."});
     state->review_pending = true;
-    request["reservation"] = reservation;
+    wire_json::put(&request, "reservation", reservation);
     auto run = reservation["run"].get<std::string>();
-    auto settle = [port = continuation, request](std::optional<ControlTextFault> failure) mutable { port->end_review(std::move(request), std::move(failure)); };
+    auto settle = [port = continuation, request](std::optional<ControlTextFault> failure) mutable {
+      port->end_review(std::exchange(request, ir::Json{}), transfer::move(failure));
+    };
     auto code = schedule->second.schedule(
         run, reservation["source"].get<std::string>(),
-        [port = continuation, request = std::move(request), bindings = std::move(state->captured)](std::string profile, ControlReviewReturn send) mutable {
-          auto& slot = *port->state;
-          if(slot.control_done || slot.loan || !slot.review_pending) return Enqueue::full;
-          slot.captured = std::move(bindings);
-          request["action"]["text_run"] = true;
-          request["review_profile"] = std::move(profile);
-          slot.control_done = [port, send = std::move(send)](PluginControlReply result) mutable {
-            auto value = std::exchange(port->state->review_reply, {});
-            if(!result.ok || !value) return send(ControlTextFault{result.text.empty() ? "Review receipt unavailable" : std::move(result.text)});
-            send(std::move(*value));
-          };
-          port->execute_control(std::move(request));
+        [port = continuation, request = transfer::move(request), bindings = std::exchange(state->captured, {})](std::string profile,
+                                                                                                                ControlReviewReturn send) mutable {
+          if(!port->can_start_review()) return Enqueue::full;
+          port->start_review(std::exchange(request, ir::Json{}), std::exchange(bindings, {}), transfer::move(profile), transfer::move(send));
           return Enqueue::queued;
         },
         settle);
@@ -472,6 +499,51 @@ struct NativeToolExecutionHost::Management {
       return control_finish({false, "Review maintenance was not scheduled."});
     }
     control_finish({true, ir::Json{{"status", "started"}, {"run_id", run}}.dump()});
+  }
+  void watcher_done(std::optional<ControlTextFault> failure) const {
+    if(failure) state->loan->failure.emplace(transfer::move(failure).value());
+    else state->loan->failure.reset();
+    join_control<Join::Event::Watcher>();
+  }
+  void executed_control(bool reserve, bool allow_wake, bool review, ir::Json request, std::string wire) const {
+    auto response = ir::Json::parse(wire, nullptr, false);
+    if(response.is_object() && response.contains("text_failure")) {
+      auto failure = response.find("text_failure");
+      if(!failure->is_object() || !failure->contains("submission") || !failure->contains("kind") || !failure->contains("diagnostic") ||
+         !(*failure)["submission"].is_string() || !(*failure)["kind"].is_string() || !(*failure)["diagnostic"].is_string())
+        return control_finish({false, "Invalid plugin text failure receipt."});
+      auto text = "Plugin text invocation failed (" + (*failure)["submission"].get<std::string>() + ", " + (*failure)["kind"].get<std::string>() +
+                  "): " + (*failure)["diagnostic"].get<std::string>();
+      if(text.find('\0') != std::string::npos) return control_finish({false, "Invalid plugin text failure diagnostic."});
+      return control_finish({false, transfer::move(text)});
+    }
+    if(allow_wake && response.is_object() && response.contains("deadline_changed") && response["deadline_changed"] == true && state->host->deadline_changed_)
+      state->host->deadline_changed_(true);
+    if(reserve && response.is_object() && response.contains("reservation"))
+      return schedule_review(transfer::move(request), std::exchange(response["reservation"], nullptr));
+    if(review && response.is_object() && response.contains("evidence")) {
+      auto evidence = response.find("evidence");
+      if(evidence->is_null()) state->review_reply.emplace(ControlReviewUnchanged{});
+      else {
+        if(!evidence->is_object() || !evidence->contains("cursor") || !(*evidence)["cursor"].is_number_unsigned())
+          return control_finish({false, "Invalid review evidence->"});
+        for(auto key : {"candidate", "report", "before", "after"})
+          if(!evidence->contains(key) || !(*evidence)[key].is_string()) return control_finish({false, "Malformed review evidence->"});
+        state->review_reply.emplace(ControlReviewEvidence{(*evidence)["candidate"].get<std::string>(), (*evidence)["report"].get<std::string>(),
+                                                          (*evidence)["before"].get<std::string>(), (*evidence)["after"].get<std::string>(),
+                                                          (*evidence)["cursor"].get<std::uint64_t>()});
+      }
+      return control_finish({true, {}});
+    }
+    if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array()) return control_finish({false, "Plugin action failed."});
+    std::string text;
+    auto rows = response.find("replies");
+    for(auto row = rows->begin(); row != rows->end(); ++row) {
+      if(!row->is_string() || row->get_ptr<std::string const*>()->find('\0') != std::string::npos) return control_finish({false, "Invalid plugin reply."});
+      if(!text.empty()) text += '\n';
+      text += *row->get_ptr<std::string const*>();
+    }
+    control_finish({true, transfer::move(text)});
   }
   void execute_control(ir::Json request) const {
     const bool reserve = request["action"].contains("review_request") && !request.contains("reservation");
@@ -495,13 +567,10 @@ struct NativeToolExecutionHost::Management {
         return control_finish({false, "Text socket unavailable (" + std::to_string(code) + ")."});
       TextLoan loan{persistence::Descriptor(pair[0]), persistence::Descriptor(pair[1])};
       if(!state->host->reserve_continuation()) return control_finish({false, "Text session closed."});
-      request["text_loan"] = ir::Json::array({token, loan.reader.get(), loan.writer.get()});
-      state->loan.emplace(std::move(loan));
-      auto code = open->second({state->loan->reader.get(), std::move(token), std::move(state->captured), request.contains("review_profile")},
-                               [port = continuation](std::optional<ControlTextFault> failure) {
-                                 port->state->loan->failure = std::move(failure);
-                                 port->join_control<Join::Event::Watcher>();
-                               });
+      wire_json::put(&request, "text_loan", ir::Json::array({token, loan.reader.get(), loan.writer.get()}));
+      state->loan.emplace(transfer::move(loan));
+      auto code = open->second({state->loan->reader.get(), transfer::move(token), std::exchange(state->captured, {}), request.contains("review_profile")},
+                               [port = continuation](std::optional<ControlTextFault> failure) { port->watcher_done(transfer::move(failure)); });
       if(code) {
         state->loan.reset();
         control_finish({false, "Text session was not submitted (" + std::to_string(code) + ")."});
@@ -510,81 +579,46 @@ struct NativeToolExecutionHost::Management {
       }
     }
     auto input = request.dump();
+    const bool allow_wake = state->control_reviews.contains(request["owner"].get<std::string>());
+    const bool review = request.contains("review_profile");
     auto admitted = state->host->submit_lane<ControlWork, std::string>(
-        {state->host->generation(), std::move(input)},
-        [port = continuation, reserve, allow_wake = state->control_reviews.contains(request["owner"].get<std::string>()),
-         review = request.contains("review_profile"), request = reserve ? std::move(request) : ir::Json{}](std::string wire) mutable {
-          auto response = ir::Json::parse(wire, nullptr, false);
-          if(response.is_object() && response.contains("text_failure")) {
-            auto& failure = response["text_failure"];
-            if(!failure.is_object() || !failure.contains("submission") || !failure.contains("kind") || !failure.contains("diagnostic") ||
-               !failure["submission"].is_string() || !failure["kind"].is_string() || !failure["diagnostic"].is_string())
-              return port->control_finish({false, "Invalid plugin text failure receipt."});
-            auto text = "Plugin text invocation failed (" + failure["submission"].get<std::string>() + ", " + failure["kind"].get<std::string>() +
-                        "): " + failure["diagnostic"].get<std::string>();
-            if(text.find('\0') != std::string::npos) return port->control_finish({false, "Invalid plugin text failure diagnostic."});
-            return port->control_finish({false, std::move(text)});
-          }
-          if(allow_wake && response.is_object() && response.contains("deadline_changed") && response["deadline_changed"] == true &&
-             port->state->host->deadline_changed_)
-            port->state->host->deadline_changed_(true);
-          if(reserve && response.is_object() && response.contains("reservation"))
-            return port->schedule_review(std::move(request), std::move(response["reservation"]));
-          if(review && response.is_object() && response.contains("evidence")) {
-            auto& evidence = response["evidence"];
-            if(evidence.is_null()) port->state->review_reply = ControlReviewUnchanged{};
-            else {
-              if(!evidence.is_object() || !evidence.contains("cursor") || !evidence["cursor"].is_number_unsigned())
-                return port->control_finish({false, "Invalid review evidence."});
-              for(auto key : {"candidate", "report", "before", "after"})
-                if(!evidence.contains(key) || !evidence[key].is_string()) return port->control_finish({false, "Malformed review evidence."});
-              port->state->review_reply =
-                  ControlReviewEvidence{evidence["candidate"].get<std::string>(), evidence["report"].get<std::string>(), evidence["before"].get<std::string>(),
-                                        evidence["after"].get<std::string>(), evidence["cursor"].get<std::uint64_t>()};
-            }
-            return port->control_finish({true, {}});
-          }
-          if(!response.is_object() || !response.contains("replies") || !response["replies"].is_array())
-            return port->control_finish({false, "Plugin action failed."});
-          std::string text;
-          for(auto const& row : response["replies"]) {
-            if(!row.is_string() || row.get_ref<std::string const&>().find('\0') != std::string::npos)
-              return port->control_finish({false, "Invalid plugin reply."});
-            if(!text.empty()) text += '\n';
-            text += row.get_ref<std::string const&>();
-          }
-          port->control_finish({true, std::move(text)});
+        {state->host->generation(), transfer::move(input)},
+        [port = continuation, reserve, allow_wake, review, request = reserve ? transfer::move(request) : ir::Json{}](std::string wire) mutable {
+          port->executed_control(reserve, allow_wake, review, std::exchange(request, ir::Json{}), transfer::move(wire));
         });
     if(admitted != Enqueue::queued) return control_finish({false, "Plugin action was not submitted."});
     // The background preview retains the grant and text loan until both
     // participants join. Publish its start only after actual FF admission.
     if(state->preview_terminal) {
-      auto started = std::move(state->control_done);
-      state->control_done = [port = continuation, done = std::exchange(state->preview_terminal, {})](PluginControlReply result) mutable {
-        port->state->timer_control = false;
-        done(std::move(result));
-      };
+      auto started = std::exchange(state->control_done, {});
+      lease::access::make_rw(state->control_done)
+          .assign(PluginControlDone{[port = continuation, done = std::exchange(state->preview_terminal, {})](PluginControlReply result) mutable {
+            port->timer_delivered();
+            done(transfer::move(result));
+          }});
       state->timer_control = true;
       started({true, {}});
     }
   }
   std::vector<graph::Node> nodes() const {
     std::vector<graph::Node> values;
-    for(auto const& [id, e] : state->entries)
-      if(e.channel_version.empty()) values.push_back({id, e.dependencies, {}, e.attached || !e.cleanup_error.empty()});
+    for(auto item = state->entries.begin(); item != state->entries.end(); ++item) {
+      auto const* entry = &item->second;
+      if(entry->channel_version.empty()) values.push_back({item->first, entry->dependencies, {}, entry->attached || !entry->cleanup_error.empty()});
+    }
     return values;
   }
   bool configure_dependencies() const {
     auto order = graph::plan({nodes(), graph::Topological{}});
     if(order.code != graph::Code::ok || !order.missing.empty()) return false;
-    state->order = std::move(order.values);
-    for(auto const& id : state->order) {
-      auto& entry = state->entries.find(id)->second;
-      if(!entry.enabled) continue;
-      for(auto const& dependency : entry.dependencies)
-        if(!state->entries.find(dependency)->second.attached) entry.suspended_by.insert(dependency);
-      entry.attached = entry.attached && entry.suspended_by.empty();
-      if(entry.attached) entry.mount_generation = state->host->generation();
+    lease::access::make_rw(state->order).assign(transfer::move(order).values);
+    for(auto id : state->order) {
+      auto* entry = &state->entries.find(id)->second;
+      if(!entry->enabled) continue;
+      for(auto dependency : entry->dependencies)
+        if(!state->entries.find(dependency)->second.attached) entry->suspended_by.insert(dependency);
+      entry->attached = entry->attached && entry->suspended_by.empty();
+      if(entry->attached) entry->mount_generation = state->host->generation();
     }
     return true;
   }
@@ -593,25 +627,24 @@ struct NativeToolExecutionHost::Management {
     return it != state->entries.end() && it->second.cleanup_error.empty() && !state->unconfirmed.contains(id);
   }
   void finish(bool ok) const {
-    auto tx = std::move(*state->current);
-    state->current.reset();
-    auto const& entry = state->entries.find(tx.id)->second;
+    auto tx = std::exchange(state->current, std::nullopt).value();
+    auto* entry = &state->entries.find(tx.id)->second;
     if(state->extension.owns(tx.id)) {
       if(ok && !tx.reconciliation_only) state->failed_withdrawal.reset();
-      else if(tx.unloaded && !entry.attached) state->failed_withdrawal = state->host->generation();
+      else if(tx.unloaded && !entry->attached) state->failed_withdrawal.emplace(state->host->generation());
     }
-    tx.finish({ok, tx.changed, tx.unloaded, entry.attached, entry.channel_version.empty() ? state->host->generation() : entry.channel_revision,
-               std::move(tx.error), entry.enabled, tx.write_unknown, tx.reconciliation_only});
+    tx.finish({ok, tx.changed, tx.unloaded, entry->attached, entry->channel_version.empty() ? state->host->generation() : entry->channel_revision,
+               std::exchange(tx.error, {}), entry->enabled, tx.write_unknown, tx.reconciliation_only});
   }
   void failure(std::string error) const {
-    state->current->error = std::move(error);
+    state->current->error.assign(transfer::move(error));
     finish(false);
   }
   void child_done(Status status) const {
-    auto& tx = *state->current;
-    if(!tx.parent) return finish(status == Status::ok);
-    auto step = std::move(*tx.parent);
-    manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pa::CallbackReceipt{status, tx.error}}));
+    auto* tx = &*state->current;
+    if(!tx->parent) return finish(status == Status::ok);
+    auto step = std::exchange(tx->parent, std::nullopt).value();
+    manage(tx->management.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, pa::CallbackReceipt{status, tx->error}}));
   }
   struct PreferenceReply {
     pd::Status status{};
@@ -627,220 +660,224 @@ struct NativeToolExecutionHost::Management {
     PreferenceReply apply() const;
   };
   void preference_result(PreferenceReply reply) const {
-    auto& tx = *state->current;
-    auto& entry = state->entries.find(tx.id)->second;
+    auto* tx = &*state->current;
+    auto* entry = &state->entries.find(tx->id)->second;
     auto status = reply.status;
-    if(tx.reconciliation_only || status.extent == pd::Extent::unknown || (status.ok() && status.extent != pd::Extent::committed)) {
-      if(!tx.reconciliation_only)
-        tx.error = "Plugin preference commit unconfirmed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) + ").";
+    if(tx->reconciliation_only || status.extent == pd::Extent::unknown || (status.ok() && status.extent != pd::Extent::committed)) {
+      if(!tx->reconciliation_only)
+        tx->error.assign("Plugin preference commit unconfirmed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) +
+                         ").");
       if(!reply.observed) {
-        auto done = std::move(tx.finish);
-        auto diagnostic = tx.error + " Preference read failed (SQLite " + std::to_string(reply.read_error) + "). The next request will only recheck storage.";
+        auto done = std::exchange(tx->finish, {});
+        auto diagnostic = tx->error + " Preference read failed (SQLite " + std::to_string(reply.read_error) + "). The next request will only recheck storage.";
         ToolPluginReceipt receipt{false,
-                                  tx.changed,
-                                  tx.unloaded,
-                                  entry.attached,
-                                  entry.channel_version.empty() ? state->host->generation() : entry.channel_revision,
-                                  std::move(diagnostic),
-                                  entry.enabled,
+                                  tx->changed,
+                                  tx->unloaded,
+                                  entry->attached,
+                                  entry->channel_version.empty() ? state->host->generation() : entry->channel_revision,
+                                  transfer::move(diagnostic),
+                                  entry->enabled,
                                   true,
-                                  tx.reconciliation_only};
-        auto id = tx.id;
-        state->unconfirmed.emplace(std::move(id), std::move(tx));
-        state->current.reset();
-        return done(std::move(receipt));
+                                  tx->reconciliation_only};
+        auto id = tx->id;
+        state->unconfirmed.emplace(transfer::move(id), std::exchange(state->current, std::nullopt).value());
+        return done(transfer::move(receipt));
       }
-      auto step = std::move(*tx.parent);
-      auto settled = tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::WriteObserved{*reply.observed}});
+      auto step = std::exchange(tx->parent, std::nullopt).value();
+      auto settled = tx->management.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, pm::WriteObserved{*reply.observed}});
       if(settled.code != Code::ok || settled.detail.result != pm::Result::write_unconfirmed) return failure("Plugin preference observation rejected");
-      entry.enabled = *reply.observed;
-      tx.write_unknown = !tx.reconciliation_only;
-      tx.error += " " + settled.diagnostic;
-      if(tx.reconciliation_only) tx.error += " Requested action not submitted.";
-      return manage(std::move(settled));
+      entry->enabled = *reply.observed;
+      tx->write_unknown = !tx->reconciliation_only;
+      tx->error += " " + settled.diagnostic;
+      if(tx->reconciliation_only) tx->error += " Requested action not submitted.";
+      return manage(transfer::move(settled));
     }
-    auto step = std::move(*tx.parent);
+    auto step = std::exchange(tx->parent, std::nullopt).value();
     if(!status.ok()) {
-      tx.error = "Plugin preference write failed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) + ").";
-      return manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::WriteRejected{tx.error}}));
+      tx->error.assign("Plugin preference write failed (SQLite " + std::to_string(status.system) + ", cleanup " + std::to_string(status.cleanup) + ").");
+      return manage(tx->management.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, pm::WriteRejected{tx->error}}));
     }
-    entry.enabled = step.action == pm::Action::commit_enable;
-    tx.changed = true;
-    manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::Fact{true}}));
+    entry->enabled = step.action == pm::Action::commit_enable;
+    tx->changed = true;
+    manage(tx->management.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, pm::Fact{true}}));
   }
   void submit_preference(std::optional<bool> desired) const {
-    auto& tx = *state->current;
-    auto const& entry = state->entries.find(tx.id)->second;
+    auto* tx = &*state->current;
+    auto* entry = &state->entries.find(tx->id)->second;
     auto code = state->host->submit_lane<Preference, PreferenceReply>(
-        {state->database, tx.id, desired, entry.default_enabled,
-         entry.source == pm::Source::third_party ? (entry.community_version.empty() ? entry.channel_version : entry.community_version) : std::string{},
-         entry.community_version.empty() ? pd::Owner::BundleKind::channel : pd::Owner::BundleKind::observer},
-        [port = continuation](PreferenceReply reply) { port->preference_result(std::move(reply)); });
+        {state->database, tx->id, desired, entry->default_enabled,
+         entry->source == pm::Source::third_party ? (entry->community_version.empty() ? entry->channel_version : entry->community_version) : std::string{},
+         entry->community_version.empty() ? pd::Owner::BundleKind::channel : pd::Owner::BundleKind::observer},
+        [port = continuation](PreferenceReply reply) { port->preference_result(transfer::move(reply)); });
     if(code != Enqueue::queued) preference_result({{pd::Code::unavailable}, {}, SQLITE_ABORT});
   }
   void manage(pm::Step step) const {
-    auto& tx = *state->current;
+    auto* tx = &*state->current;
     if(step.code != Code::ok) return failure("plugin management receipt rejected");
-    tx.parent = step;
+    tx->parent.emplace(step);
     switch(step.action) {
     case pm::Action::done:
-      if(tx.management.close(step.ticket) != Code::ok) return failure("plugin management close rejected");
-      if(step.detail.result == pm::Result::disabled) tx.error = "Plugin is disabled. Enable it before attaching.";
+      if(tx->management.close(step.ticket) != Code::ok) return failure("plugin management close rejected");
+      if(step.detail.result == pm::Result::disabled) tx->error.assign("Plugin is disabled. Enable it before attaching.");
       return finish(step.status == Status::ok);
     case pm::Action::stage_enable:
     case pm::Action::restore_enable:
-      tx.enabling = step.action == pm::Action::stage_enable;
-      return manage(tx.management.settle({step.ticket, step.sequence, step.action, std::move(step.target), pm::Fact{true}}));
+      tx->enabling = step.action == pm::Action::stage_enable;
+      return manage(tx->management.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, pm::Fact{true}}));
     case pm::Action::commit_enable:
     case pm::Action::disable_write:
       return submit_preference(step.action == pm::Action::commit_enable);
     case pm::Action::detach:
       return withdraw();
     case pm::Action::attach:
-      if(!state->entries.find(tx.id)->second.channel_version.empty()) return channel_action(ToolPluginAction::attach);
-      return mount(start_mount(tx.id));
+      if(!state->entries.find(tx->id)->second.channel_version.empty()) return channel_action(ToolPluginAction::attach);
+      return mount(start_mount(tx->id));
     default:
       return failure("unexpected plugin preference operation");
     }
   }
   pa::Step start_mount(std::string id) const {
-    auto& tx = *state->current;
-    auto& entry = state->entries.find(id)->second;
-    tx.path.push_back({id, {}});
-    return tx.attachment.begin({++tx.correlation, std::move(id), false, false, true, entry.dependencies});
+    auto* tx = &*state->current;
+    auto* entry = &state->entries.find(id)->second;
+    tx->path.push_back({id, {}});
+    return tx->attachment.begin({++tx->correlation, transfer::move(id), false, false, true, entry->dependencies});
   }
   pa::Step mount_receipt(pa::Payload payload) const {
-    auto& tx = *state->current;
-    auto step = std::move(tx.path.back().step);
-    return tx.attachment.settle({step.ticket, step.sequence, step.action, std::move(step.target), std::move(payload)});
+    auto* tx = &*state->current;
+    auto step = std::exchange(tx->path.back().step, std::nullopt).value();
+    return tx->attachment.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, transfer::move(payload)});
   }
   // Each frame is an existing Jacquard attachment attempt. Only a
   // physical publication suspends this traversal on the FF lane.
-  void mount(pa::Step step) const {
-    auto& tx = *state->current;
+  void mount(pa::Step first) const {
+    auto* tx = &*state->current;
+    std::optional<pa::Step> next{transfer::move(first)};
     for(;;) {
-      if(step.code != Code::ok || tx.path.empty()) return failure("plugin attachment receipt rejected");
-      auto& frame = tx.path.back();
-      frame.step = step;
-      auto found = state->entries.find(step.target);
-      switch(step.action) {
+      if(!next || next->code != Code::ok || tx->path.empty()) return failure("plugin attachment receipt rejected");
+      auto* frame = &tx->path.back();
+      // Retain the exact target while a dependency is on top of this frame.
+      auto* step = &frame->step.emplace(std::exchange(next, std::nullopt).value());
+      auto found = state->entries.find(step->target);
+      switch(step->action) {
       case pa::Action::probe_dependency: {
-        bool allowed = available(step.target);
-        bool enabled = allowed && (found->second.enabled || (step.target == tx.id && tx.enabling));
-        step = mount_receipt(pa::DependencyFacts{allowed, enabled, allowed && found->second.attached, false});
+        bool allowed = available(step->target);
+        bool enabled = allowed && (found->second.enabled || (step->target == tx->id && tx->enabling));
+        next.emplace(mount_receipt(pa::DependencyFacts{allowed, enabled, allowed && found->second.attached, false}));
         break;
       }
       case pa::Action::attach_dependency:
       case pa::Action::attach_restore:
-        if(!available(step.target)) {
-          step = mount_receipt(pa::CallbackReceipt{Status::error, "Dependent requires reconciliation: " + step.target});
+        if(!available(step->target)) {
+          next.emplace(mount_receipt(pa::CallbackReceipt{Status::error, "Dependent requires reconciliation: " + step->target}));
           break;
         }
-        step = start_mount(std::move(step.target));
+        next.emplace(start_mount(step->target));
         break;
       case pa::Action::blockers: {
         pa::Names missing;
-        for(auto const& dep : found->second.dependencies)
+        for(auto dep : found->second.dependencies)
           if(!available(dep) || !state->entries.find(dep)->second.attached) missing.values.push_back(dep);
-        step = mount_receipt(std::move(missing));
+        next.emplace(mount_receipt(transfer::move(missing)));
         break;
       }
       case pa::Action::attach_self:
-        tx.target = frame.id;
-        tx.error.clear();
+        tx->target.assign(frame->id);
+        tx->error.clear();
         return stage(true);
       case pa::Action::list_restore: {
         pa::Names names;
-        for(auto const& id : state->order)
-          if(state->entries.find(id)->second.suspended_by.contains(frame.id)) names.values.push_back(id);
-        step = mount_receipt(std::move(names));
+        for(auto id : state->order)
+          if(state->entries.find(id)->second.suspended_by.contains(frame->id)) names.values.push_back(id);
+        next.emplace(mount_receipt(transfer::move(names)));
         break;
       }
       case pa::Action::probe_restore:
-        step = mount_receipt(pa::RestoreFacts{found != state->entries.end(), found != state->entries.end() && found->second.enabled});
+        next.emplace(mount_receipt(pa::RestoreFacts{found != state->entries.end(), found != state->entries.end() && found->second.enabled}));
         break;
       case pa::Action::clear_suspension: {
-        auto& entry = found->second;
+        auto* entry = &found->second;
         // A second upstream can disappear while this member is already suspended.
-        bool ready = entry.suspended_by.erase(frame.id) && entry.suspended_by.empty() && !entry.attached;
+        bool ready = entry->suspended_by.erase(frame->id) && entry->suspended_by.empty() && !entry->attached;
         if(ready) {
-          for(auto const& dep : entry.dependencies)
-            if(auto found = state->entries.find(dep); found == state->entries.end() || !found->second.attached) entry.suspended_by.insert(dep);
-          ready = entry.suspended_by.empty() && !std::ranges::any_of(tx.path, [&](auto const& parent) { return parent.id == step.target; });
-          if(ready && !available(step.target)) entry.suspended_by.insert(frame.id);
+          for(auto dep : entry->dependencies)
+            if(auto found = state->entries.find(dep); found == state->entries.end() || !found->second.attached) entry->suspended_by.insert(dep);
+          ready = entry->suspended_by.empty() &&
+                  !read_range::any(tx->path.begin(), tx->path.end(), [id = std::string_view(step->target)](auto const* parent) { return parent->id == id; });
+          if(ready && !available(step->target)) entry->suspended_by.insert(frame->id);
         }
-        step = mount_receipt(pa::Cleared{ready});
+        next.emplace(mount_receipt(pa::Cleared{ready}));
         break;
       }
       case pa::Action::done: {
-        if(step.ticket && tx.attachment.close(step.ticket) != Code::ok) return failure("plugin attachment close rejected");
-        auto detail = step.diagnostic.empty() ? std::move(tx.error) : std::move(step.diagnostic);
-        tx.path.pop_back();
-        if(tx.path.empty()) {
-          tx.error = std::move(detail);
-          return child_done(step.status);
+        if(step->ticket && tx->attachment.close(step->ticket) != Code::ok) return failure("plugin attachment close rejected");
+        auto status = step->status;
+        auto detail = step->diagnostic.empty() ? std::exchange(tx->error, {}) : std::exchange(step->diagnostic, {});
+        tx->path.pop_back();
+        if(tx->path.empty()) {
+          tx->error.assign(transfer::move(detail));
+          return child_done(status);
         }
-        tx.error.clear();
-        step = mount_receipt(pa::CallbackReceipt{step.status, std::move(detail)});
+        tx->error.clear();
+        next.emplace(mount_receipt(pa::CallbackReceipt{status, transfer::move(detail)}));
         break;
       }
       }
     }
   }
+  void channel_changed(ToolPluginReceipt receipt) const {
+    auto* tx = &*state->current;
+    auto* entry = &state->entries.find(tx->id)->second;
+    if(receipt.generation) {
+      entry->attached = receipt.attached;
+      entry->channel_revision = receipt.generation;
+    }
+    tx->changed |= receipt.changed;
+    tx->unloaded |= receipt.logical_unload_committed;
+    tx->error.assign(std::exchange(receipt.diagnostic, {}));
+    child_done(receipt.ok ? Status::ok : Status::error);
+  }
   void channel_action(ToolPluginAction action) const {
-    state->channels.change(state->current->id, action, [owner = continuation](ToolPluginReceipt receipt) {
-      auto& tx = *owner->state->current;
-      auto& entry = owner->state->entries.find(tx.id)->second;
-      if(receipt.generation) {
-        entry.attached = receipt.attached;
-        entry.channel_revision = receipt.generation;
-      }
-      tx.changed |= receipt.changed;
-      tx.unloaded |= receipt.logical_unload_committed;
-      tx.error = std::move(receipt.diagnostic);
-      owner->child_done(receipt.ok ? Status::ok : Status::error);
-    });
+    state->channels.change(state->current->id, action, [owner = continuation](ToolPluginReceipt receipt) { owner->channel_changed(transfer::move(receipt)); });
   }
   void withdraw() const {
     if(!state->entries.find(state->current->id)->second.channel_version.empty()) return channel_action(ToolPluginAction::detach);
-    auto& tx = *state->current;
-    batch(tx.batch.begin({1, pb::Mode::detach, tx.id, true, nodes()}));
+    auto* tx = &*state->current;
+    batch(tx->batch.begin({1, pb::Mode::detach, tx->id, true, nodes()}));
   }
-  void batch(pb::Step step) const {
-    auto& tx = *state->current;
-    if(step.code != pb::Code::ok) return failure("plugin retirement order rejected");
-    if(step.action == pb::Action::suspend) {
-      if(available(step.target)) state->entries.find(step.target)->second.suspended_by.insert(tx.id);
-      step = tx.batch.settle({step.ticket, step.sequence, step.action, std::move(step.target), pb::Completed{}});
-    }
+  void batch(pb::Step first) const {
+    auto* tx = &*state->current;
+    if(first.code != pb::Code::ok) return failure("plugin retirement order rejected");
+    bool suspend = first.action == pb::Action::suspend;
+    if(suspend && available(first.target)) state->entries.find(first.target)->second.suspended_by.insert(tx->id);
+    auto step = suspend ? tx->batch.settle({first.ticket, first.sequence, first.action, transfer::move(first).target, pb::Completed{}}) : transfer::move(first);
     if(step.code != pb::Code::ok) return failure("plugin suspension receipt rejected");
     if(step.action == pb::Action::done) {
-      if(tx.batch.close(step.ticket) != pb::Code::ok) return failure("plugin retirement batch close rejected");
-      if(!step.blocked_by.empty()) tx.error = "Blocked by " + step.blocked_by + ": " + step.diagnostic;
+      if(tx->batch.close(step.ticket) != pb::Code::ok) return failure("plugin retirement batch close rejected");
+      if(!step.blocked_by.empty()) tx->error.assign("Blocked by " + step.blocked_by + ": " + step.diagnostic);
       return child_done(step.status);
     }
     if(step.action != pb::Action::detach) return failure("unexpected plugin retirement operation");
     if(!available(step.target))
-      return batch(tx.batch.settle(
-          {step.ticket, step.sequence, step.action, std::move(step.target), pa::CallbackReceipt{Status::error, "Plugin requires reconciliation"}}));
-    tx.target = step.target;
-    tx.detaching.emplace(std::move(step));
-    bool active = state->entries.find(tx.target)->second.attached;
-    retire(tx.retirement.begin({1, tx.target, active ? pr::Member::generation : pr::Member::vacant, active ? state->host->generation() : 0, true, false}));
+      return batch(tx->batch.settle(
+          {step.ticket, step.sequence, step.action, transfer::move(step).target, pa::CallbackReceipt{Status::error, "Plugin requires reconciliation"}}));
+    tx->target.assign(step.target);
+    tx->detaching.emplace(transfer::move(step));
+    bool active = state->entries.find(tx->target)->second.attached;
+    retire(tx->retirement.begin({1, tx->target, active ? pr::Member::generation : pr::Member::vacant, active ? state->host->generation() : 0, true, false}));
   }
   void retired(pr::Payload payload) const {
-    auto& tx = *state->current;
-    auto step = std::move(*tx.retiring);
-    retire(tx.retirement.settle({step.ticket, step.sequence, step.action, std::move(step.target), std::move(payload)}));
+    auto* tx = &*state->current;
+    auto step = std::exchange(tx->retiring, std::nullopt).value();
+    retire(tx->retirement.settle({step.ticket, step.sequence, step.action, transfer::move(step).target, transfer::move(payload)}));
   }
   void retire(pr::Step step) const {
     if(step.code != Code::ok) return failure("plugin retirement receipt rejected");
-    auto& tx = *state->current;
-    auto& entry = state->entries.find(tx.target)->second;
-    tx.retiring = step;
+    auto* tx = &*state->current;
+    auto* entry = &state->entries.find(tx->target)->second;
+    tx->retiring.emplace(step);
     switch(step.action) {
     case pr::Action::preflight:
-      if(entry.attached && state->probes.contains(tx.target)) return probe_idle();
+      if(entry->attached && state->probes.contains(tx->target)) return probe_idle();
       break;
     case pr::Action::resume:
     case pr::Action::publish_attached_error:
@@ -852,157 +889,160 @@ struct NativeToolExecutionHost::Management {
     case pr::Action::commit:
       return publish(false);
     case pr::Action::mark_detached:
-      entry.attached = false;
-      entry.mount_generation = 0;
+      entry->attached = false;
+      entry->mount_generation = 0;
       break;
     case pr::Action::cleanup:
       return release(step.detail.membership, false, false);
     case pr::Action::retain_failure:
-      entry.cleanup_error = tx.error;
+      entry->cleanup_error.assign(tx->error);
       break;
     case pr::Action::done:
-      if(tx.retirement.close(step.ticket) != Code::ok) return failure("plugin retirement close rejected");
-      if(entry.attached) entry.suspended_by.erase(tx.id);
+      if(tx->retirement.close(step.ticket) != Code::ok) return failure("plugin retirement close rejected");
+      if(entry->attached) entry->suspended_by.erase(tx->id);
       return batch(
-          tx.batch.settle({tx.detaching->ticket, tx.detaching->sequence, tx.detaching->action, tx.target, pa::CallbackReceipt{step.status, tx.error}}));
+          tx->batch.settle({tx->detaching->ticket, tx->detaching->sequence, tx->detaching->action, tx->target, pa::CallbackReceipt{step.status, tx->error}}));
     }
     retired(pa::CallbackReceipt{Status::ok, {}});
   }
   void staged(bool attach, Status status) const {
-    auto& tx = *state->current;
-    if(tx.refresh) return finish(status == Status::ok);
-    pa::CallbackReceipt receipt{status, tx.error};
-    if(!attach) return retired(std::move(receipt));
-    mount(mount_receipt(std::move(receipt)));
+    auto* tx = &*state->current;
+    if(tx->refresh) return finish(status == Status::ok);
+    pa::CallbackReceipt receipt{status, tx->error};
+    if(!attach) return retired(transfer::move(receipt));
+    mount(mount_receipt(transfer::move(receipt)));
   }
   void stage(bool attach) const {
-    auto& tx = *state->current;
-    tx.events.reset();
+    auto* tx = &*state->current;
+    tx->events.reset();
     auto base = state->host->generation();
     state->issued = std::max(state->issued, base);
     if(state->issued == std::numeric_limits<std::uint64_t>::max()) {
-      tx.error = "plugin generation exhausted";
+      tx->error.assign("plugin generation exhausted");
       return staged(attach, Status::error);
     }
-    tx.candidate = ++state->issued;
-    auto prefix = state->entries.find(tx.target)->second.community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
+    tx->candidate = ++state->issued;
+    auto prefix = state->entries.find(tx->target)->second.community_version.empty() ? "pal.plugins_builtin." : "pal.community.";
     auto code = state->host->submit_binding(
-        ToolBindingChange{base, tx.candidate, prefix + tx.target + ".native_tools", attach, attach && tx.enabling && tx.id == tx.target, tx.refresh,
-                          state->entries.find(tx.target)->second.discovered},
-        [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, std::move(result)); });
+        ToolBindingChange{base, tx->candidate, prefix + tx->target + ".native_tools", attach, attach && tx->enabling && tx->id == tx->target, tx->refresh,
+                          state->entries.find(tx->target)->second.discovered},
+        [port = continuation, attach, base](ToolBindingOutcome result) { port->on_stage(attach, base, transfer::move(result)); });
     if(code != Enqueue::queued)
       on_stage(attach, base,
                std::string(code == Enqueue::full ? "Execution busy. Settle outstanding calls before switching." : "plugin staging not submitted"));
   }
   void on_stage(bool attach, std::uint64_t base, ToolBindingOutcome result) const {
-    auto& tx = *state->current;
-    if(auto* error = std::get_if<std::string>(&result)) {
-      tx.error = std::move(*error);
+    auto* tx = &*state->current;
+    if(std::holds_alternative<std::string>(result)) {
+      tx->error.assign(std::get<std::string>(transfer::move(result)));
       return staged(attach, Status::error);
     }
     auto* candidate = std::get_if<ToolFacetManifest>(&result);
     auto* binding = std::get_if<TaskBinding>(&result);
-    if(binding && state->task_events.plugin == tx.target && state->task_events.sink && bool(binding->source) == attach) {
+    if(binding && state->task_events.plugin == tx->target && state->task_events.sink && bool(binding->source) == attach) {
       candidate = &binding->manifest;
-      tx.events.emplace(std::move(binding->source));
+      tx->events.emplace(std::exchange(binding->source, {}));
     }
-    if(!candidate || (state->task_events.plugin == tx.target && !tx.events) || candidate->generation != tx.candidate || state->host->generation() != base) {
-      tx.error = "plugin staging generation mismatch";
-      return release(tx.candidate, attach, true);
+    if(!candidate || (state->task_events.plugin == tx->target && !tx->events) || candidate->generation != tx->candidate || state->host->generation() != base) {
+      tx->error.assign("plugin staging generation mismatch");
+      return release(tx->candidate, attach, true);
     }
-    if(state->extension.owns(tx.target)) {
-      auto& offer = candidate->extension;
-      if(!offer || offer->id != tx.target || attach != !offer->offered.empty() || (attach && !candidate->idle_probes.contains(tx.target)) ||
-         (!attach && !tx.idle_confirmed)) {
-        tx.error = "Missing execution provider declaration or idle proof";
-        return release(tx.candidate, attach, true);
+    if(state->extension.owns(tx->target)) {
+      auto* offer = candidate->extension ? &candidate->extension.value() : nullptr;
+      if(!offer || offer->id != tx->target || attach != !offer->offered.empty() || (attach && !candidate->idle_probes.contains(tx->target)) ||
+         (!attach && !tx->idle_confirmed)) {
+        tx->error.assign("Missing execution provider declaration or idle proof");
+        return release(tx->candidate, attach, true);
       }
       // The builtin owns no persistent jobs. Its calls and custody have
       // already drained under the owner-loop admission fence.
-      tx.switch_ticket = state->extension.prepare(tx.candidate, std::move(offer->offered), false);
-      if(!tx.switch_ticket) {
-        tx.error = "Execution provider contract mismatch. Verify the installed package before retrying.";
-        return release(tx.candidate, attach, true);
+      auto ticket = state->extension.prepare(tx->candidate, std::exchange(offer->offered, {}), false);
+      if(!ticket) {
+        tx->error.assign("Execution provider contract mismatch. Verify the installed package before retrying.");
+        return release(tx->candidate, attach, true);
       }
+      tx->switch_ticket.emplace(*ticket);
     } else if(candidate->extension) {
-      tx.error = "Unrelated execution provider change";
-      return release(tx.candidate, attach, true);
+      tx->error.assign("Unrelated execution provider change");
+      return release(tx->candidate, attach, true);
     }
-    tx.staged.emplace(std::move(*candidate));
+    if(binding) tx->staged.emplace(std::get<TaskBinding>(transfer::move(result)).manifest);
+    else tx->staged.emplace(std::get<ToolFacetManifest>(transfer::move(result)));
     if(attach) return publish(true);
     staged(false, Status::ok);
   }
+  void view_released(std::uint64_t old, std::string id, ToolBindingOutcome result) const {
+    auto* receipt = std::get_if<ToolBindingReleased>(&result);
+    if(receipt && receipt->generation == old) return;
+    auto* detail = std::get_if<std::string>(&result);
+    auto* error = &state->entries.find(id)->second.cleanup_error;
+    if(!error->empty()) *error += "; ";
+    *error += detail ? *detail : "catalogue retirement receipt mismatch";
+    std::fputs("tool catalogue retirement failed, provider requires reconciliation\n", stderr);
+  }
   void release_view(std::string id, std::uint64_t old) const {
-    auto settled = [port = continuation, old, id = std::move(id)](ToolBindingOutcome result) {
-      auto* receipt = std::get_if<ToolBindingReleased>(&result);
-      if(receipt && receipt->generation == old) return;
-      auto* detail = std::get_if<std::string>(&result);
-      auto& error = port->state->entries.find(id)->second.cleanup_error;
-      if(!error.empty()) error += "; ";
-      error += detail ? *detail : "catalogue retirement receipt mismatch";
-      std::fputs("tool catalogue retirement failed, provider requires reconciliation\n", stderr);
-    };
+    auto settled = [port = continuation, old, id = transfer::move(id)](ToolBindingOutcome result) { port->view_released(old, id, transfer::move(result)); };
     if(state->host->submit_binding(ToolBindingRelease{old}, settled) != Enqueue::queued) settled(std::string("catalogue retirement not submitted"));
   }
   void publish(bool attach) const {
-    auto& tx = *state->current;
-    if(tx.refresh) {
+    auto* tx = &*state->current;
+    if(tx->refresh) {
       // A sibling delivery can pin the old table until this batch completes.
       // The provider stays mounted. Its obsolete view drains independently.
-      auto error = state->host->publish_routes(state->host->generation(), std::move(*tx.staged),
-                                               [port = continuation, id = tx.id](std::uint64_t old) { port->release_view(id, old); });
+      auto error = state->host->publish_routes(state->host->generation(), std::exchange(tx->staged, std::nullopt).value(),
+                                               [port = continuation, id = tx->id](std::uint64_t old) { port->release_view(id, old); });
       if(error) {
-        tx.error = std::move(error->diagnostic);
-        return release(tx.candidate, true, true);
+        tx->error.assign(transfer::move(error).value().diagnostic);
+        return release(tx->candidate, true, true);
       }
-      tx.changed = true;
-      auto& entry = state->entries.find(tx.id)->second;
-      tx.error = entry.cleanup_error;
-      return finish(tx.error.empty());
+      tx->changed = true;
+      auto* entry = &state->entries.find(tx->id)->second;
+      tx->error.assign(entry->cleanup_error);
+      return finish(tx->error.empty());
     }
     auto error = state->host->publish_routes(
-        state->host->generation(), std::move(*tx.staged), [port = continuation, attach](std::uint64_t old) { port->published(attach, old); },
-        std::move(tx.events));
+        state->host->generation(), std::exchange(tx->staged, std::nullopt).value(),
+        [port = continuation, attach](std::uint64_t old) { port->published(attach, old); }, std::exchange(tx->events, {}));
     if(error) {
-      tx.error = std::move(error->diagnostic);
-      if(tx.switch_ticket && !state->extension.reject(*tx.switch_ticket)) tx.error += "; provider rollback refused";
-      tx.switch_ticket.reset();
-      return release(tx.candidate, attach, true);
+      tx->error.assign(transfer::move(error).value().diagnostic);
+      if(tx->switch_ticket && !state->extension.reject(*tx->switch_ticket)) tx->error += "; provider rollback refused";
+      tx->switch_ticket.reset();
+      return release(tx->candidate, attach, true);
     }
   }
   void published(bool attach, std::uint64_t old) const {
-    auto& tx = *state->current;
-    tx.changed = true;
+    auto* tx = &*state->current;
+    tx->changed = true;
     if(!attach) {
-      tx.unloaded = tx.id == tx.target;
+      tx->unloaded = tx->id == tx->target;
       return staged(false, Status::ok);
     }
-    auto& entry = state->entries.find(tx.target)->second;
-    entry.attached = true;
-    entry.mount_generation = tx.candidate;
-    entry.suspended_by.clear();
+    auto* entry = &state->entries.find(tx->target)->second;
+    entry->attached = true;
+    entry->mount_generation = tx->candidate;
+    entry->suspended_by.clear();
     release(old, true, false);
   }
   void release(std::uint64_t id, bool attach, bool rollback) const {
     auto code = state->host->submit_binding(ToolBindingRelease{id}, [port = continuation, id, attach, rollback](ToolBindingOutcome result) {
-      port->released(id, attach, rollback, std::move(result));
+      port->released(id, attach, rollback, transfer::move(result));
     });
     if(code != Enqueue::queued) released(id, attach, rollback, std::string("plugin cleanup not submitted"));
   }
   void released(std::uint64_t id, bool attach, bool rollback, ToolBindingOutcome result) const {
-    auto& tx = *state->current;
+    auto* tx = &*state->current;
     auto* receipt = std::get_if<ToolBindingReleased>(&result);
     bool ok = receipt && receipt->generation == id;
     if(!ok) {
-      if(!tx.error.empty()) tx.error += "; ";
+      if(!tx->error.empty()) tx->error += "; ";
       auto* error = std::get_if<std::string>(&result);
-      tx.error += error ? *error : "plugin cleanup receipt mismatch";
-      state->entries.find(tx.target)->second.cleanup_error = tx.error;
+      tx->error += error ? *error : "plugin cleanup receipt mismatch";
+      state->entries.find(tx->target)->second.cleanup_error.assign(tx->error);
     }
     if(attach || rollback) return staged(attach, ok && !rollback ? Status::ok : Status::error);
     pr::Errors errors;
-    if(!ok) errors.values.push_back(tx.error);
-    retired(std::move(errors));
+    if(!ok) errors.values.push_back(tx->error);
+    retired(transfer::move(errors));
   }
   // A fresh view of the same attachment borrows its callbacks and cleanup.
   // Publish with the same validation and generation drain as a new mount.
@@ -1011,17 +1051,18 @@ struct NativeToolExecutionHost::Management {
     if(!state->replacement_job.empty() || state->current || state->review_pending || state->control_done || base != state->host->generation() ||
        !available(id) || !found->second.attached || !found->second.channel_version.empty()) {
       ToolPluginReceipt refused{};
-      refused.diagnostic = "tool catalogue refresh unavailable or stale";
-      return done(std::move(refused));
+      refused.diagnostic.assign("tool catalogue refresh unavailable or stale");
+      return done(transfer::move(refused));
     }
-    auto& tx = state->current.emplace();
-    tx.refresh = true;
-    tx.id = id;
-    tx.target = std::move(id);
-    tx.finish = std::move(done);
+    auto* tx = &state->current.emplace();
+    tx->refresh = true;
+    tx->id.assign(id);
+    tx->target.assign(transfer::move(id));
+    lease::access::make_rw(tx->finish).assign(transfer::move(done));
     stage(true);
   }
   bool manages(std::string id) const { return state->entries.contains(id); }
+  void settle_channel(Finish done, ToolPluginReceipt receipt) const { state->host->settle_channel_change(transfer::move(done), transfer::move(receipt)); }
   Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job = {}, bool recovering = false) const {
     if(job != state->replacement_job || (!job.empty() && id != state->replacement_id)) return Enqueue::full;
     auto found = state->entries.find(id);
@@ -1030,36 +1071,37 @@ struct NativeToolExecutionHost::Management {
     if(found == state->entries.end()) return Enqueue::invalid;
     if(!recovering && action != ToolPluginAction::attach) state->watches.erase(id);
     bool channel = !found->second.channel_version.empty();
-    if(channel) {
-      if(!state->host->reserve_continuation()) return Enqueue::closed;
-      done = [owner = continuation, done = std::move(done)](ToolPluginReceipt receipt) mutable {
-        owner->state->host->settle_channel_change(std::move(done), std::move(receipt));
-      };
-    }
-    auto& entry = found->second;
-    state->current.emplace();
-    auto& tx = *state->current;
-    tx.id = std::move(id);
-    tx.finish = std::move(done);
-    if(auto prior = state->unconfirmed.extract(tx.id); prior) {
-      auto next = std::move(tx.finish);
-      tx = std::move(prior.mapped());
-      tx.finish = std::move(next);
-      tx.changed = tx.unloaded = false;
-      tx.reconciliation_only = true;
+    if(channel && !state->host->reserve_continuation()) return Enqueue::closed;
+    auto* entry = &found->second;
+    auto prior = state->unconfirmed.extract(id);
+    if(prior) state->current.emplace(std::exchange(prior.mapped(), Transaction{}));
+    else state->current.emplace();
+    auto* tx = &*state->current;
+    if(channel)
+      lease::access::make_rw(tx->finish).assign(Finish{[owner = continuation, done = transfer::move(done)](ToolPluginReceipt receipt) mutable {
+        owner->settle_channel(std::exchange(done, {}), transfer::move(receipt));
+      }});
+    else lease::access::make_rw(tx->finish).assign(transfer::move(done));
+    if(prior) {
+      tx->changed = false;
+      tx->unloaded = false;
+      tx->reconciliation_only = true;
       submit_preference(std::nullopt);
-    } else if(!entry.cleanup_error.empty()) failure(entry.cleanup_error);
-    else if(channel && entry.enabled && action == ToolPluginAction::reload) channel_action(action);
+      return Enqueue::queued;
+    }
+    tx->id.assign(transfer::move(id));
+    if(!entry->cleanup_error.empty()) failure(entry->cleanup_error);
+    else if(channel && entry->enabled && action == ToolPluginAction::reload) channel_action(action);
     else if(action == ToolPluginAction::detach) withdraw();
     else
-      manage(tx.management.begin(
+      manage(tx->management.begin(
           {1,
            action == ToolPluginAction::attach    ? pm::Mode::attach
            : action == ToolPluginAction::enable  ? pm::Mode::enable
            : action == ToolPluginAction::disable ? pm::Mode::disable
                                                  : pm::Mode::reload,
-           tx.id,
-           {entry.source, false, entry.enabled, entry.attached, entry.attached, false, !entry.enabled, channel || !entry.community_version.empty()}}));
+           tx->id,
+           {entry->source, false, entry->enabled, entry->attached, entry->attached, false, !entry->enabled, channel || !entry->community_version.empty()}}));
     return Enqueue::queued;
   }
 };

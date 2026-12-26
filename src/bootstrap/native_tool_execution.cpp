@@ -1845,18 +1845,15 @@ struct NativeToolExecutionHost::Impl {
 
 NativeToolExecutionHost::NativeToolExecutionHost(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
-void NativeToolExecutionHost::Management::fence_manager(Watch& watch, std::string id) const {
-  if(auto owner = state->probes.find(id); owner != state->probes.end()) {
-    watch.blocked = owner->second;
-    return;
-  }
-  auto const& catalog = state->host->impl_->catalog_;
-  if(!catalog) return;
+std::optional<std::vector<std::string>> NativeToolExecutionHost::Management::manager_routes(std::string id) const {
+  if(auto owner = state->probes.find(id); owner != state->probes.end()) return owner->second;
+  if(!state->host->impl_->catalog_) return {};
   execution::CatalogQuery query{};
-  query.module = std::move(id);
-  auto selection = catalog->select(std::move(query));
-  if(selection.code == execution::CatalogCode::ok) watch.blocked = std::move(selection.selected);
-  else std::fputs("Manager route quarantine failed\n", stderr);
+  query.module.assign(transfer::move(id));
+  auto selection = state->host->impl_->catalog_->select(transfer::move(query));
+  if(selection.code == execution::CatalogCode::ok) return transfer::move(selection).selected;
+  std::fputs("Manager route quarantine failed\n", stderr);
+  return {};
 }
 bool NativeToolExecutionHost::reserve_continuation() noexcept { return impl_->facet_owner_->calls.try_acquire(); }
 void NativeToolExecutionHost::release_continuation() noexcept {
@@ -2001,7 +1998,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
       auto found = registry.entries.find(id);
       if(found == registry.entries.end() || !found->second.attached || group.binding_generation != host->generation() || registry.controls.contains(id))
         return ToolHostError{ToolHostCode::invalid_manifest, "invalid human control owner"};
-      auto review_slot = host->management_->review_slot(group);
+      auto review_slot = host->management_->review_slot(group.owner, group.actions);
       auto published = registry.publish_controls(std::move(group), {});
       if(published.code != execution::GateCode::ok) return ToolHostError{ToolHostCode::invalid_manifest, "plugin command registration refused"};
       registry.controls.emplace(id, Management::State::Grant{published.mount, host->generation(), review_slot});
@@ -2448,7 +2445,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
       if(name != id && !seen.contains(name)) return ToolHostError{ToolHostCode::invalid_manifest, "unrelated plugin control missing"};
     if(prior != registry->controls.end()) update.previous_mount = prior->second.mount;
     if(update.previous_mount || update.binding_generation) {
-      auto review_slot = management_->review_slot(update);
+      auto review_slot = management_->review_slot(update.owner, update.actions);
       auto receipt = registry->publish_controls(std::move(update), commit_events);
       if(receipt.code != execution::GateCode::ok && !event_error) return ToolHostError{ToolHostCode::facet_error, "plugin command publication refused"};
       if(!event_error) {
