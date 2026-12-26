@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "plugin_child.hpp"
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -46,7 +47,7 @@ inline Configuration configure(nlohmann::json settings, bool continuous, bool co
       else if(*it != "off") return Failure::invalid_policy;
     } else if(it.key() == "docker_image") {
       if(!container || !it->is_string() || !pinned(it->get_ref<std::string const&>())) return Failure::invalid_policy;
-      result.docker_image = it->get<std::string>();
+      result.docker_image.assign(it->get<std::string>());
     } else if(it.key() == "idle_timeout_seconds") {
       if(!it->is_number_integer() || *it < 1 || *it > 86400) return Failure::invalid_policy;
       result.idle_timeout_seconds = it->get<unsigned>();
@@ -80,23 +81,25 @@ inline Plan docker(plugin_child::Launch command, Policy policy, Grants grants) n
     return Failure::invalid_policy;
   auto mounts = nlohmann::json::array();
   std::set<std::string> targets;
-  for(auto const& mount : grants.mounts) {
-    if(!canonical_source(mount.source) || mount.source.find_first_of(",\"\n\r") != std::string::npos) return Failure::invalid_path;
-    if(!targets.insert(mount.target).second) return Failure::conflicting_mount;
-    mounts.push_back({mount.source, mount.target, mount.writable});
+  for(auto mount = grants.mounts.cbegin(); mount != grants.mounts.cend(); ++mount) {
+    if(!canonical_source(mount->source) || mount->source.find_first_of(",\"\n\r") != std::string::npos) return Failure::invalid_path;
+    if(!targets.insert(mount->target).second) return Failure::conflicting_mount;
+    mounts.push_back({mount->source, mount->target, mount->writable});
   }
-  command.arguments.insert(command.arguments.begin(), std::move(command.image));
-  auto plan = nlohmann::json{
-      {"image", std::move(policy.docker_image)}, {"mounts", std::move(mounts)}, {"network", grants.network}, {"command", std::move(command.arguments)}};
+  command.arguments.insert(command.arguments.begin(), std::exchange(command.image, {}));
+  auto plan = nlohmann::json{{"image", std::exchange(policy.docker_image, {})},
+                             {"mounts", transfer::move(mounts)},
+                             {"network", grants.network},
+                             {"command", std::exchange(command.arguments, {})}};
   return plugin_child::Launch{
-      std::move(grants.interpreter), {"-I", "-B", std::move(grants.relay), "host", plan.dump()}, {}, command.private_fd, true, command.peer_fd};
+      std::exchange(grants.interpreter, {}), {"-I", "-B", std::exchange(grants.relay, {}), "host", plan.dump()}, {}, command.private_fd, true, command.peer_fd};
 }
 // Mount targets are private to the plugin. System libraries are supplied
 // read-only by the host. No inherited HOME, SSH agent or shell environment.
 inline Plan local(plugin_child::Launch command, Policy policy, Grants grants) noexcept {
   if(policy.sandbox == Sandbox::off) return command;
 #if defined(__APPLE__)
-  return docker(std::move(command), std::move(policy), std::move(grants));
+  return docker(transfer::move(command), transfer::move(policy), transfer::move(grants));
 #elif defined(__linux__)
   if(!canonical_source("/usr/bin/bwrap")) return Failure::unavailable;
   if(command.image.empty() || command.image[0] != '/' || command.private_fd < 0) return Failure::invalid_path;
@@ -114,22 +117,22 @@ inline Plan local(plugin_child::Launch command, Policy policy, Grants grants) no
                                    "--chdir",       "/tmp"};
   if(grants.network) args.push_back("--share-net");
   std::set<std::string> targets;
-  for(auto const& mount : grants.mounts) {
-    if(!canonical_source(mount.source) || !mount.target.starts_with("/pal/") || mount.target.size() == 5 ||
-       mount.target.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.", 5) != std::string::npos ||
-       mount.target == "/pal/." || mount.target == "/pal/..")
+  for(auto mount = grants.mounts.cbegin(); mount != grants.mounts.cend(); ++mount) {
+    if(!canonical_source(mount->source) || !mount->target.starts_with("/pal/") || mount->target.size() == 5 ||
+       mount->target.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.", 5) != std::string::npos ||
+       mount->target == "/pal/." || mount->target == "/pal/..")
       return Failure::invalid_path;
-    if(!targets.insert(mount.target).second) return Failure::conflicting_mount;
-    if(mount.target == "/pal/models") args.insert(args.end(), {"--setenv", "PAL_TASK_MODELS", mount.target});
-    if(mount.target == "/pal/inbox") args.insert(args.end(), {"--setenv", "PAL_BACKGROUND_INBOX", mount.target});
-    if(mount.target == "/pal/archive") args.insert(args.end(), {"--setenv", "PAL_SCHEDULED_ARCHIVE", mount.target});
-    if(mount.target == "/pal/memory") args.insert(args.end(), {"--setenv", "PAL_MEMORY_STORE", mount.target});
-    if(mount.target == "/pal/state") args.insert(args.end(), {"--setenv", "PAL_PLUGIN_STATE", mount.target});
-    args.insert(args.end(), {mount.writable ? "--bind" : "--ro-bind", mount.source, mount.target});
+    if(!targets.insert(mount->target).second) return Failure::conflicting_mount;
+    if(mount->target == "/pal/models") args.insert(args.end(), {"--setenv", "PAL_TASK_MODELS", mount->target});
+    if(mount->target == "/pal/inbox") args.insert(args.end(), {"--setenv", "PAL_BACKGROUND_INBOX", mount->target});
+    if(mount->target == "/pal/archive") args.insert(args.end(), {"--setenv", "PAL_SCHEDULED_ARCHIVE", mount->target});
+    if(mount->target == "/pal/memory") args.insert(args.end(), {"--setenv", "PAL_MEMORY_STORE", mount->target});
+    if(mount->target == "/pal/state") args.insert(args.end(), {"--setenv", "PAL_PLUGIN_STATE", mount->target});
+    args.insert(args.end(), {mount->writable ? "--bind" : "--ro-bind", mount->source, mount->target});
   }
-  args.insert(args.end(), {"--", std::move(command.image)});
-  for(auto& arg : command.arguments) args.push_back(std::move(arg));
-  return plugin_child::Launch{"/usr/bin/bwrap", std::move(args), {}, command.private_fd, false, command.peer_fd};
+  args.insert(args.end(), {"--", std::exchange(command.image, {})});
+  args.insert(args.end(), std::make_move_iterator(command.arguments.begin()), std::make_move_iterator(command.arguments.end()));
+  return plugin_child::Launch{"/usr/bin/bwrap", transfer::move(args), {}, command.private_fd, false, command.peer_fd};
 #else
   return Failure::unavailable;
 #endif

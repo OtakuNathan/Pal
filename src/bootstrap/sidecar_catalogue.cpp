@@ -443,9 +443,9 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
         lib,
         site};
     Declaration scoped{"role", Json{}, std::move(cmd), {launch::Residency::resident}, {}};
-    scoped.scoped_manifest = [](Json const& live) {
-      if(!authorized(live, "role", true)) return false;
-      for(auto const& [key, _] : live.items())
+    scoped.scoped_manifest = [](Json const* live) {
+      if(!authorized(*live, "role", true)) return false;
+      for(auto [key, _] : live->items())
         if(key != "tools" && key != "search_rank" && key != "protocol" && key != "provider" && key != "developer_guides") return false;
       return true;
     };
