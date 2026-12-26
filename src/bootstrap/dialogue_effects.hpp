@@ -162,7 +162,7 @@ struct IdentityPromptRead {};
 struct IdentityPromptWait {
   std::uint64_t sequence;
   int fd;
-  bool operator==(IdentityPromptWait const&) const = default;
+  bool operator==(IdentityPromptWait other) const noexcept { return sequence == other.sequence && fd == other.fd; }
 };
 struct IdentityPromptWake {
   IdentityPromptWait wait;
@@ -223,8 +223,8 @@ public:
   DialogueTextEffects();
   ~DialogueTextEffects();
   DialogueTextEffects(DialogueTextEffects const&) = delete;
-  [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
-  [[nodiscard]] bool attach(uv_loop_s&, std::unique_ptr<DialogueOwner>, std::uint64_t catalogue_generation, std::optional<DialogueTextRecipe>,
+  [[nodiscard]] bool attach(uv_loop_s*, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
+  [[nodiscard]] bool attach(uv_loop_s*, std::unique_ptr<DialogueOwner>, std::uint64_t catalogue_generation, std::optional<DialogueTextRecipe>,
                             std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   [[nodiscard]] Enqueue cancel_paid(model::PaidHeartbeatCancel, std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)>) noexcept;

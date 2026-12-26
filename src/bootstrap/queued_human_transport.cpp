@@ -1,3 +1,4 @@
+#include <utility>
 #include "queued_human_transport.hpp"
 #include "dialogue_ingress.hpp"
 #include "../control/command_lexer.hpp"
@@ -302,8 +303,8 @@ class QueuedTransport final : public HumanPhysicalTransport {
   }
 
 public:
-  QueuedTransport(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix, std::unique_ptr<HumanQueuePort> port)
-      : loop_(&loop), declaration_(std::move(declaration)), prefix_(prefix), port_(std::move(port)) {}
+  QueuedTransport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix, std::unique_ptr<HumanQueuePort> port)
+      : loop_(loop), declaration_(std::move(declaration)), prefix_(prefix), port_(std::move(port)) {}
   ~QueuedTransport() override {
     if((poll_initialized_ || deadline_initialized_) && !joined_) std::terminate();
   }
@@ -633,7 +634,7 @@ public:
   }
 };
 }
-std::unique_ptr<HumanPhysicalTransport> make_queued_human_transport(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix,
+std::unique_ptr<HumanPhysicalTransport> make_queued_human_transport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix,
                                                                     std::unique_ptr<HumanQueuePort> port) noexcept {
   if(!port) return {};
   return std::unique_ptr<HumanPhysicalTransport>(new(std::nothrow) QueuedTransport(loop, std::move(declaration), prefix, std::move(port)));

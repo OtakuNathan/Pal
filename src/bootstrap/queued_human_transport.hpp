@@ -97,6 +97,6 @@ public:
 };
 // Construction is on the resident lane; the queue port and its native
 // transport are both uniquely owned by that slot.
-std::unique_ptr<HumanPhysicalTransport> make_queued_human_transport(uv_loop_s&, channel::ExternalChannelDeclaration, std::uint64_t prefix,
+std::unique_ptr<HumanPhysicalTransport> make_queued_human_transport(uv_loop_s*, channel::ExternalChannelDeclaration, std::uint64_t prefix,
                                                                     std::unique_ptr<HumanQueuePort>) noexcept;
 }

@@ -91,7 +91,7 @@ class Consumer final : public DialogueJoiner {
     if(!socket_) return;
     while(auto receipt = socket_->take_delivery()) presentation_ok_ = delivery_diagnostic(std::move(*receipt)) && presentation_ok_;
   }
-  bool service_configuration(ConfigurationPort& owner) {
+  bool service_configuration(ConfigurationAccess* owner) {
     if(!configuration_ || stopping_ || !configuration_ok_) return false;
     // Bounded work per owner-loop service opportunity. The separate
     // listener has no path into model, History or human command dispatch.
@@ -99,9 +99,9 @@ class Consumer final : public DialogueJoiner {
       auto input = configuration_->take();
       if(auto* request = std::get_if<LocalConfigurationMessage>(&input)) {
         auto response = configuration_response(request->refresh ? ConfigurationReply{ConfigurationUnavailable{}}
-                                               : request->swap  ? owner.memory_swap_status(std::move(*request->swap), *this)
-                                               : request->cache ? owner.cache_configuration(std::move(*request->cache), *this)
-                                                                : owner.configuration(request->query, *this));
+                                               : request->swap  ? (*owner)->memory_swap_status(std::move(*request->swap), this)
+                                               : request->cache ? (*owner)->cache_configuration(std::move(*request->cache), this)
+                                                                : (*owner)->configuration(request->query, this));
         auto receipt = configuration_->deliver(request->route, std::move(request->request_id), std::move(response));
         configuration_ok_ = delivery_diagnostic(std::move(receipt)) && configuration_ok_;
       } else if(auto* received = std::get_if<LocalDeliveryReceipt>(&input)) {
@@ -139,7 +139,7 @@ class Consumer final : public DialogueJoiner {
       if(side_) preview_at(side_->route, side_->prefix, side_->paused, std::move(text));
     } else if(presentation_route_) preview_at(*presentation_route_, preview_prefix_, preview_paused_, std::move(text));
   }
-  bool service_immediate(DialogueOwner& owner, DialogueTicket ticket, HumanSideIngress* ingress, bool side_only) {
+  bool service_immediate(DialogueOwner* owner, DialogueTicket ticket, HumanSideIngress* ingress, bool side_only) {
     if(stopping_ || !socket_ || (!presentation_route_ && !side_)) return false;
     auto interrupt_allowed = ticket.operation == DialogueOperation::preflight || ticket.operation == DialogueOperation::prepare ||
                              ticket.operation == DialogueOperation::submit_generation || ticket.operation == DialogueOperation::accept_draft ||
@@ -160,7 +160,7 @@ class Consumer final : public DialogueJoiner {
       }
       channel::HumanFrames frames;
       if(request->command == HumanImmediateControl::status) {
-        auto result = owner.status();
+        auto result = owner->status();
         if(auto* refused = std::get_if<DialogueFault>(&result))
           frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, fault_json(*refused).dump()});
         else {
@@ -170,7 +170,7 @@ class Consumer final : public DialogueJoiner {
           frames.emplace_back(channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop});
         }
       } else {
-        auto stopped = owner.stop(ticket);
+        auto stopped = owner->stop(ticket);
         if(stopped) frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, fault_json(stopped).dump()});
         else {
           frames.emplace_back(channel::TextDelta{"Interrupt requested for the current turn."});
@@ -250,11 +250,12 @@ public:
   }
   [[nodiscard]] std::optional<LocalHubFailure> human_hub_start() const noexcept { return human_hub_start_; }
   [[nodiscard]] std::optional<LocalHubFailure> human_hub_close() const noexcept { return human_hub_close_; }
-  LocalSocketInput next_socket(ConfigurationPort& owner) {
+  LocalSocketInput next_socket(ConfigurationPort* owner) {
+    auto configuration = lease::access::make_rw(*owner);
     if(!socket_) return LocalSocketError::listener_failed;
     for(;;) {
       if(stopping_) return configuration_ok_ ? LocalSocketError::stopped : LocalSocketError::listener_failed;
-      auto more_configuration = service_configuration(owner);
+      auto more_configuration = service_configuration(&configuration);
       if(!configuration_ok_) return LocalSocketError::listener_failed;
       if(stopping_) return LocalSocketError::stopped;
       auto next = socket_->take();
@@ -334,16 +335,16 @@ public:
     }
     return watch.take();
   }
-  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override { return join(owner, std::move(step), {}); }
-  std::optional<DialogueStep> finish_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort& configuration) override {
-    return join(owner, std::move(step), std::ref(configuration));
+  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override { return join(owner, std::move(step), {}); }
+  std::optional<DialogueStep> finish_with_configuration(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration) override {
+    return join(owner, std::move(step), configuration);
   }
-  std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner& owner, DialogueStep step, HumanSideIngress& ingress,
-                                                             ConfigurationPort& configuration) override {
-    return join(owner, std::move(step), std::ref(configuration), socket_ ? &ingress : nullptr);
+  std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner* owner, DialogueStep step, HumanSideIngress* ingress,
+                                                             ConfigurationAccess* configuration) override {
+    return join(owner, std::move(step), configuration, socket_ ? ingress : nullptr);
   }
-  std::optional<DialogueStep> finish_side_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort& configuration) override {
-    return join(owner, std::move(step), std::ref(configuration), nullptr, true);
+  std::optional<DialogueStep> finish_side_with_configuration(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration) override {
+    return join(owner, std::move(step), configuration, nullptr, true);
   }
   // After a durable ordinary terminal, the remaining side ticket is
   // still owned by DialogueOwner, not by its now-finished human call.
@@ -352,18 +353,18 @@ public:
     if(!side_->wait) return false;
     auto wait = std::move(*side_->wait);
     side_->wait.reset();
-    auto result = host.finish_side(*this, std::move(wait));
+    auto result = host.finish_side(this, std::move(wait));
     complete_side(std::move(result));
     return presentation_ok_;
   }
-  std::optional<DialogueStep> join(DialogueOwner& owner, DialogueStep step, std::optional<std::reference_wrapper<ConfigurationPort>> configuration,
-                                   HumanSideIngress* ingress = nullptr, bool side_only = false) {
+  std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration, HumanSideIngress* ingress = nullptr,
+                                   bool side_only = false) {
     if(!ready_) return {};
     ReceiptWatch main_watch(&loop_), side_watch(&loop_);
     for(;;) {
       if(auto* opened = std::get_if<DialogueOpened>(&step)) {
         if(!side_only) (void)service_immediate(owner, opened->ticket, nullptr, false);
-        step = owner.preflight(opened->ticket);
+        step = owner->preflight(opened->ticket);
         continue;
       }
       if(auto* prepared = std::get_if<DialoguePrepared>(&step)) {
@@ -371,16 +372,16 @@ public:
         // boundary the enclosing human turn may latch one already-buffered
         // interrupt before consuming its own submission receipt.
         if(!side_only) (void)service_immediate(owner, prepared->ticket, ingress, false);
-        step = owner.submit(prepared->ticket);
+        step = owner->submit(prepared->ticket);
         continue;
       }
       if(auto* draft = std::get_if<DialogueDraft>(&step)) {
         if(!side_only) (void)service_immediate(owner, draft->ticket, ingress, false);
-        step = owner.accept(draft->ticket);
+        step = owner->accept(draft->ticket);
         continue;
       }
       if(auto* closing = std::get_if<DialogueCloseReady>(&step)) {
-        step = owner.close_turn(closing->ticket);
+        step = owner->close_turn(closing->ticket);
         continue;
       }
       auto* wait = std::get_if<DialogueWait>(&step);
@@ -405,21 +406,21 @@ public:
         if(side_watch.ready()) {
           if(side_watch.take()) return {};
           side_progress = true;
-          auto next = owner.advance(pending->ticket);
+          auto next = owner->advance(pending->ticket);
           if(auto* wait = std::get_if<DialogueWait>(&next)) side_->wait.emplace(std::move(*wait));
           else complete_side(human_text_result(std::move(next)));
         }
       }
       if(main_watch.ready()) {
         if(main_watch.take()) return {};
-        step = owner.advance(wait->ticket);
+        step = owner->advance(wait->ticket);
         continue;
       }
       if(side_progress) continue;
       // The callbacks only mark physical readiness; owner steps are
       // consumed here. Configuration may itself drive libuv, so
       // recheck both watches before sleeping.
-      auto more_configuration = configuration && service_configuration(configuration->get());
+      auto more_configuration = configuration && service_configuration(configuration);
       if(main_watch.ready() || side_watch.ready()) continue;
       auto more_human = service_immediate(owner, wait->ticket, ingress, side_only);
       if(main_watch.ready() || side_watch.ready() || more_human) {
@@ -455,7 +456,7 @@ void Consumer::complete_side(HumanReply reply) {
 
 int run_dialogue(std::string root, std::optional<std::string> manifest, bool socket) {
   Consumer consumer;
-  auto startup = HumanDialogueHost::open(root, std::move(manifest), consumer, socket);
+  auto startup = HumanDialogueHost::open(root, std::move(manifest), &consumer, socket);
   if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) return startup_error(std::move(*failure), emit);
   auto ready = std::get<HumanHostReady>(std::move(startup));
   auto session = [&]() -> int {
@@ -480,7 +481,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
       return 1;
     if(socket) {
       for(;;) {
-        auto input = consumer.next_socket(*ready.host);
+        auto input = consumer.next_socket(ready.host.get());
         if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&input)) {
           if(!delivery_diagnostic(std::move(*receipt))) return 1;
           continue;
@@ -499,7 +500,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
           continue;
         }
         if(!consumer.begin_presentation(message->envelope.route)) return error("socket_presentation");
-        auto delivery = ready.host->consume(consumer, std::move(message->envelope));
+        auto delivery = ready.host->consume(&consumer, std::move(message->envelope));
         auto [prefix, presentation_ok] = consumer.finish_presentation();
         if(auto* status = std::get_if<DialogueStatus>(&delivery.reply)) status->queued_messages = consumer.buffered_messages();
         std::vector<DisplayEvent> events;
@@ -531,7 +532,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
       if(!text) return error("stdin");
       HumanReplyRoute route{1, ++request};
       if(!route.request) return error("stdin_correlation");
-      auto delivery = ready.host->consume(consumer, {route, std::move(*text)});
+      auto delivery = ready.host->consume(&consumer, {route, std::move(*text)});
       if(delivery.route != route) return error("stdin_correlation");
       auto shown = present([](DisplayKind, Json value) { return emit(std::move(value)); }, std::move(delivery.reply));
       if(shown == DisplayResult::failed) return 1;

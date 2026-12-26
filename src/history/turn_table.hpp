@@ -4110,7 +4110,7 @@ public:
     if(!response || response->message.role != ir::Role::assistant) return {{TableCode::schema, "stream requires sealed assistant response"}, {}};
     auto value = response->message;
     auto has_calls = read_range::any(value.parts.begin(), value.parts.end(), [](ir::Part const* part) { return std::holds_alternative<ir::ToolCall>(*part); });
-    if(value.semantic_kind.empty()) value.semantic_kind = has_calls ? "assistant_tool_call" : "assistant_reply";
+    if(value.semantic_kind.empty()) value.semantic_kind.assign(has_calls ? "assistant_tool_call" : "assistant_reply");
     if(provisional && has_calls) value.state = ir::State::in_progress;
     if constexpr(owned_stamp) {
       auto stamp = conversation_stamp(std::string(id), value.message_id, ir::ConversationAnnotation{transfer::move(timestamp)});

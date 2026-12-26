@@ -375,7 +375,7 @@ int channel_generations(std::string root) {
   require(uv_loop_init(&loop) == 0);
   auto* thread = PyEval_SaveThread();
   auto mount = [&](std::string endpoint, std::uint64_t slot) {
-    auto transport = factory->create(loop, {std::move(endpoint), "fixture_provider", "fixture-provider", "1.0.0"}, slot << b::human_scope_bits);
+    auto transport = factory->create(&loop, {std::move(endpoint), "fixture_provider", "fixture-provider", "1.0.0"}, slot << b::human_scope_bits);
     require(transport && transport->start(root, {}));
     return transport;
   };
@@ -410,7 +410,7 @@ int cache_notice_port(std::string root, std::string module) {
   require(bool(ports));
   uv_loop_t loop{};
   require(uv_loop_init(&loop) == 0);
-  auto transport = b::make_queued_human_transport(loop, {"fixture-external", "fixture_provider", "fixture-provider", "1.0.0"},
+  auto transport = b::make_queued_human_transport(&loop, {"fixture-external", "fixture_provider", "fixture-provider", "1.0.0"},
                                                   std::uint64_t{1} << b::human_scope_bits, ports->create(std::move(module), "physical-1"));
   require(bool(transport));
   auto* thread = PyEval_SaveThread();

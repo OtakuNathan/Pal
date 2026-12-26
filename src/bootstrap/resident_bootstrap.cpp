@@ -1,3 +1,4 @@
+#include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "resident_bootstrap.hpp"
 #include "resident_debug_dump.hpp"
@@ -77,11 +78,11 @@ public:
       if(!uv_run(&loop_, UV_RUN_ONCE) && !joined.result) std::terminate();
     return std::exchange(joined.result, {});
   }
-  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
+  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override {
     if(!ready_) return {};
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->delta || wait_identity(wait->fd)) return {};
-      step = owner.advance(wait->ticket);
+      step = owner->advance(wait->ticket);
     }
     return step;
   }
@@ -1360,7 +1361,7 @@ class CommonTextService final {
   cache_paid::Owner::HotReceipt hot_result(HumanResidentReply value) {
     cache_paid::Owner::HotReceipt result{CacheHotOutcome::unavailable, false, !value.transport && !value.followup, {}};
     if(auto* compact = std::get_if<DialogueCompactReport>(&value.reply)) {
-      bool complete = compact_complete(*compact);
+      bool complete = compact_complete(compact);
       result.outcome = complete                                      ? CacheHotOutcome::compacted
                        : compact->extent == m::Extent::not_submitted ? CacheHotOutcome::unavailable
                                                                      : CacheHotOutcome::failed;
@@ -1675,7 +1676,7 @@ public:
       if(ready.tool_ports) tool_language_ports_ = std::move(ready.tool_ports);
     }
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
-    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
+    auto startup = HumanDialogueHost::open(root_, std::move(deployment_), &cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
                                            std::move(admitted), std::move(owners), [port = callback_] { return port->owner->effects_.tool_guidance(); });
     if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
       (void)startup_error(std::move(*failure), output_);
@@ -1815,7 +1816,7 @@ public:
     }
     for(auto const& declaration : declarations.external)
       if(declaration.opens()) channel_ids.push_back(declaration.endpoint);
-    auto graph = host_->transfer_text_graph(cold);
+    auto graph = host_->transfer_text_graph(&cold);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
       report({{"event", "error"}, {"stage", "common_text_prepare"}});
@@ -1825,7 +1826,7 @@ public:
     std::unique_ptr<TaskEventSource> events, observations;
     auto sink = std::make_unique<LocalResidentTextChannel>();
     auto* socket = sink.get(); // synchronous startup-only borrow
-    if(!effects_.attach(*loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
+    if(!effects_.attach(loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
       dialogue_ = {false, DialogueFault{DialogueCode::invariant}};
       return false;
     }

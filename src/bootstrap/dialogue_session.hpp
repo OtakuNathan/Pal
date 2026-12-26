@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "plugin_control.hpp"
 #include "configuration_directory_values.hpp"
 #include "../history/l3_inventory_values.hpp"
@@ -267,7 +268,7 @@ struct ConfigurationReadWait {
   ConfigurationQuery query;
   std::uint64_t sequence;
   int fd;
-  bool operator==(ConfigurationReadWait const&) const = default;
+  bool operator==(ConfigurationReadWait other) const noexcept { return query == other.query && sequence == other.sequence && fd == other.fd; }
 };
 struct ConfigurationReadWake {
   ConfigurationReadWait wait;
@@ -285,11 +286,11 @@ class DialogueJoiner;
 class ConfigurationPort {
 public:
   virtual ~ConfigurationPort() = default;
-  [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) = 0;
-  [[nodiscard]] virtual ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner&) {
+  [[nodiscard]] virtual ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner*) = 0;
+  [[nodiscard]] virtual ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner*) {
     return ConfigurationUnavailable{};
   }
-  [[nodiscard]] virtual ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) { return ConfigurationUnavailable{}; }
+  [[nodiscard]] virtual ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner*) { return ConfigurationUnavailable{}; }
 };
 // A scoped ordinary-text join may open a detached side request without
 // entering the normal human command dispatcher recursively. The recipe
@@ -299,26 +300,30 @@ using HumanSideStart = std::variant<DialogueStep, HumanRefused, HumanFailed>;
 class HumanSideIngress {
 public:
   virtual ~HumanSideIngress() = default;
-  [[nodiscard]] virtual HumanSideStart begin(DialogueOwner&, HumanLine) = 0;
+  [[nodiscard]] virtual HumanSideStart begin(DialogueOwner*, HumanLine) = 0;
 };
+// The owner loop holds this writer for one synchronous join. A joiner may
+// use the configuration port only inside finish_*; no uv callback retains it.
+using ConfigurationAccess = lease::access::exclusive_access<ConfigurationPort>;
 class DialogueJoiner : public IdentityReceiptJoiner {
 public:
   virtual ~DialogueJoiner() = default;
-  [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner&, DialogueStep) = 0;
+  [[nodiscard]] virtual std::optional<DialogueStep> finish(DialogueOwner*, DialogueStep) = 0;
   // Both borrows remain on the owner thread for this synchronous receipt
   // join. No adapter may retain them, including in its uv callbacks.
-  [[nodiscard]] virtual std::optional<DialogueStep> finish_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort&) {
-    return finish(owner, std::move(step));
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_with_configuration(DialogueOwner* owner, DialogueStep step, ConfigurationAccess*) {
+    return finish(owner, transfer::move(step));
   }
-  [[nodiscard]] virtual std::optional<DialogueStep> finish_side_with_configuration(DialogueOwner& owner, DialogueStep step, ConfigurationPort& configuration) {
-    return finish_with_configuration(owner, std::move(step), configuration);
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_side_with_configuration(DialogueOwner* owner, DialogueStep step,
+                                                                                   ConfigurationAccess* configuration) {
+    return finish_with_configuration(owner, transfer::move(step), configuration);
   }
-  [[nodiscard]] virtual std::optional<DialogueStep> finish_text(DialogueOwner& owner, DialogueStep step, HumanSideIngress&) {
-    return finish(owner, std::move(step));
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_text(DialogueOwner* owner, DialogueStep step, HumanSideIngress*) {
+    return finish(owner, transfer::move(step));
   }
-  [[nodiscard]] virtual std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner& owner, DialogueStep step, HumanSideIngress&,
-                                                                                   ConfigurationPort& configuration) {
-    return finish_with_configuration(owner, std::move(step), configuration);
+  [[nodiscard]] virtual std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner* owner, DialogueStep step, HumanSideIngress*,
+                                                                                   ConfigurationAccess* configuration) {
+    return finish_with_configuration(owner, transfer::move(step), configuration);
   }
 };
 using HumanTextRecipe = std::variant<DialogueTextRecipe, HumanRefused, HumanFailed>;
@@ -332,21 +337,21 @@ public:
   HumanDialogueSession(HumanDialogueSession const&) = delete;
   HumanDialogueSession& operator=(HumanDialogueSession const&) = delete;
   [[nodiscard]] bool configure_identity(std::string database, std::optional<std::string> fixture);
-  [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner&);
+  [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner*);
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands, PluginPublishBarrier = {});
   [[nodiscard]] bool admits_plugin_command(PluginCommandCall) const;
   [[nodiscard]] PluginActionResolution resolve_plugin_action(PluginActionQuery) const;
   [[nodiscard]] bool close();
-  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&);
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner*);
   [[nodiscard]] ConfigurationStep begin_configuration(ConfigurationQuery);
   [[nodiscard]] ConfigurationStep resume_configuration(ConfigurationReadWake);
-  [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine);
+  [[nodiscard]] HumanReply consume(DialogueOwner*, DialogueJoiner*, HumanLine);
   // The actual host composition supplies its full ConfigurationPort for
   // every scoped join, including in-flight ordinary human generation.
-  [[nodiscard]] HumanReply consume(DialogueOwner&, DialogueJoiner&, HumanLine, ConfigurationPort&);
-  [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner&, DialogueJoiner&);
+  [[nodiscard]] HumanReply consume(DialogueOwner*, DialogueJoiner*, HumanLine, ConfigurationPort*);
+  [[nodiscard]] HumanTextRecipe prepare_text_recipe(DialogueOwner*, DialogueJoiner*);
   [[nodiscard]] AutoProfileResult auto_profile(AutoProfileInput);
   [[nodiscard]] HumanReply active_panel();
   [[nodiscard]] HumanControlPlan classify_control(std::string) const;
@@ -360,5 +365,5 @@ public:
   [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool consuming() const noexcept;
 };
-[[nodiscard]] bool compact_complete(DialogueCompactReport const&) noexcept;
+[[nodiscard]] bool compact_complete(DialogueCompactReport const*) noexcept;
 }

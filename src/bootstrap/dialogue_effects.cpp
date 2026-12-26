@@ -1545,7 +1545,7 @@ public:
     return true;
   }
   bool supports_compaction() const noexcept { return bool(auto_profile_); }
-  bool attach(uv_loop_t& loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
+  bool attach(uv_loop_t* loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
               std::unique_ptr<DialogueTextSink> sink) noexcept {
     auto valid_recipe = [&]() {
       if(!recipe) return true;
@@ -1559,7 +1559,7 @@ public:
     owner_thread_ = std::this_thread::get_id();
     poisoned_ = false;
     last_sequence_ = 0;
-    loop_ = &loop;
+    loop_ = loop;
     owner_ = std::move(owner);
     sink_ = std::move(sink);
     catalogue_generation_ = generation;
@@ -2074,12 +2074,12 @@ public:
 };
 DialogueTextEffects::DialogueTextEffects() : impl_(std::make_unique<Impl>()) {}
 DialogueTextEffects::~DialogueTextEffects() = default;
-bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner> owner, DialogueTextRecipe recipe,
+bool DialogueTextEffects::attach(uv_loop_s* loop, std::unique_ptr<DialogueOwner> owner, DialogueTextRecipe recipe,
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
   auto generation = recipe.policy.generation;
   return impl_->attach(loop, std::move(owner), generation, std::move(recipe), std::move(sink));
 }
-bool DialogueTextEffects::attach(uv_loop_s& loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
+bool DialogueTextEffects::attach(uv_loop_s* loop, std::unique_ptr<DialogueOwner> owner, std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
   return impl_->attach(loop, std::move(owner), generation, std::move(recipe), std::move(sink));
 }

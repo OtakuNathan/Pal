@@ -309,7 +309,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
           5000,
           "UTC",
           false};
-      check(port.attach(*loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
+      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(loop, build_options(std::this_thread::get_id())));
       check(host->has_tools());
       check(port.bind_tool_port(std::move(host)));

@@ -1,3 +1,4 @@
+#include <utility>
 #include "resident_bootstrap.hpp"
 #include "queued_human_transport.hpp"
 #include <unistd.h>
@@ -213,7 +214,7 @@ class FixtureFactory final : public b::ExternalChannelFactoryPort {
 
 public:
   explicit FixtureFactory(std::string command) : command_(std::move(command)) {}
-  std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s& loop, c::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
+  std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s* loop, c::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
     if(command_ == "dialogue-external-refused" || declaration.provider != "fixture-provider" || declaration.kind != "fixture_provider") return {};
     if(command_ == "dialogue-queued-fixture")
       return b::make_queued_human_transport(loop, std::move(declaration), prefix, std::make_unique<NativeQueueFixture>());

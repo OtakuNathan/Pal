@@ -1,3 +1,4 @@
+#include <utility>
 #include "../../../src/bootstrap/queued_human_transport.hpp"
 #include <fcntl.h>
 #include <deque>
@@ -508,7 +509,7 @@ class AckFactory final : public b::ExternalChannelFactoryPort {
 
 public:
   explicit AckFactory(AckCase mode) : mode_(mode) {}
-  std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s& loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept override {
+  std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s* loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept override {
     return b::make_queued_human_transport(loop, std::move(d), prefix, std::make_unique<AckPort>(mode_));
   }
 };

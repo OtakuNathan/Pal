@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "dialogue_session.hpp"
 #include "../channel/command_menu_limits.hpp"
 #include "../prompt/core_guidance.hpp"
@@ -19,9 +20,9 @@
 namespace pal::native_v1::bootstrap {
 namespace m = model;
 
-bool compact_complete(DialogueCompactReport const& value) noexcept {
-  return value.ready && value.installed && !value.failure && !value.cleanup && !value.candidate_failure && !value.cancelled && value.reconciliation &&
-         value.checkpoint && value.checkpoint->transport.ok() && value.checkpoint->reply.failure.ok();
+bool compact_complete(DialogueCompactReport const* value) noexcept {
+  return value->ready && value->installed && !value->failure && !value->cleanup && !value->candidate_failure && !value->cancelled && value->reconciliation &&
+         value->checkpoint && value->checkpoint->transport.ok() && value->checkpoint->reply.failure.ok();
 }
 namespace {
 // Cold/control-only profile reads use the actual Identity repository and
@@ -51,7 +52,7 @@ class IdentitySource final {
   }
   using ProfileStep = std::variant<identity::PromptText, HumanIdentityEvidence, IdentityPromptWait>;
 
-  identity::ReadOutcome perform(identity::ReadOperation operation, IdentityReceiptJoiner& joiner) {
+  identity::ReadOutcome perform(identity::ReadOperation operation, IdentityReceiptJoiner* joiner) {
     if(!owner_) return identity::ServiceReply{{identity::StorageCode::unavailable}};
     auto admitted = owner_->submit(operation);
     if(!admitted.failure.ok()) return identity::ReadFailure{admitted.failure};
@@ -62,7 +63,7 @@ class IdentitySource final {
         return std::move(received.reply);
       }
       if(!received.transport.ok()) return owner_->failed_wait(admitted.ticket, received.transport.system ? received.transport.system : UV_EIO);
-      if(auto error = joiner.wait_identity(owner_->wake_fd())) return owner_->failed_wait(admitted.ticket, error);
+      if(auto error = joiner->wait_identity(owner_->wake_fd())) return owner_->failed_wait(admitted.ticket, error);
     }
   }
 
@@ -84,7 +85,7 @@ public:
     }
     return true;
   }
-  [[nodiscard]] bool initialize(bool cold, IdentityReceiptJoiner& joiner) {
+  [[nodiscard]] bool initialize(bool cold, IdentityReceiptJoiner* joiner) {
     // Existing History is the authority for its fixed preamble. A broken
     // pending profile cannot block a restored warm epoch or direct switch.
     if(!owner_ || !cold) return true;
@@ -95,7 +96,7 @@ public:
   }
   [[nodiscard]] bool persisted() const noexcept { return bool(owner_); }
   [[nodiscard]] std::string archive_timezone() const { return archive_timezone_; }
-  [[nodiscard]] std::optional<identity::PromptText> read(IdentityReceiptJoiner& joiner) {
+  [[nodiscard]] std::optional<identity::PromptText> read(IdentityReceiptJoiner* joiner) {
     if(!owner_) return current_;
     auto result = project(perform(identity::ReadOperation::prompt, joiner));
     if(auto* profile = std::get_if<identity::PromptText>(&result)) return std::move(*profile);
@@ -122,7 +123,7 @@ public:
       return finish(owner_->failed_wait(persistence::JournalNumber{wake.wait.sequence}, received.transport.system ? received.transport.system : UV_EIO));
     return wake.wait;
   }
-  ConfigurationReply configuration(bool refresh, IdentityReceiptJoiner& joiner) {
+  ConfigurationReply configuration(bool refresh, IdentityReceiptJoiner* joiner) {
     auto result = perform(refresh ? identity::ReadOperation::refresh : identity::ReadOperation::inspect, joiner);
     return std::visit([](auto value) -> ConfigurationReply { return value; }, std::move(result));
   }
@@ -167,17 +168,18 @@ public:
   [[nodiscard]] std::vector<prompt::EpochContribution> contributions(bool cold) const { return contributions(current_, cold); }
 };
 class ConfigurationJoiner final : public DialogueJoiner {
-  DialogueJoiner& target_;
-  ConfigurationPort& configuration_;
+  lease::access::exclusive_access<DialogueJoiner> target_;
+  ConfigurationAccess configuration_;
 
 public:
-  ConfigurationJoiner(DialogueJoiner& target, ConfigurationPort& owner) : target_(target), configuration_(owner) {}
-  int wait_identity(int fd) override { return target_.wait_identity(fd); }
-  std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
-    return target_.finish_with_configuration(owner, std::move(step), configuration_);
+  ConfigurationJoiner(DialogueJoiner* target, ConfigurationPort* owner)
+      : target_(lease::access::make_rw(*target)), configuration_(lease::access::make_rw(*owner)) {}
+  int wait_identity(int fd) override { return target_->wait_identity(fd); }
+  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override {
+    return target_->finish_with_configuration(owner, transfer::move(step), &configuration_);
   }
-  std::optional<DialogueStep> finish_text(DialogueOwner& owner, DialogueStep step, HumanSideIngress& ingress) override {
-    return target_.finish_text_with_configuration(owner, std::move(step), ingress, configuration_);
+  std::optional<DialogueStep> finish_text(DialogueOwner* owner, DialogueStep step, HumanSideIngress* ingress) override {
+    return target_->finish_text_with_configuration(owner, transfer::move(step), ingress, &configuration_);
   }
 };
 std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
@@ -229,22 +231,22 @@ public:
             std::vector<prompt::EpochContribution> warm, std::uint32_t timeout, bool streaming, std::uint64_t scope)
       : policy_(std::move(policy)), surface_(std::move(surface)), limits_(limits), cold_(std::move(cold)), warm_(std::move(warm)), timeout_(timeout),
         streaming_(streaming), scope_(scope) {}
-  HumanSideStart open(DialogueOwner& owner, prompt::EpochObservation epoch, std::string text, std::string now, bool transient) {
+  HumanSideStart open(DialogueOwner* owner, prompt::EpochObservation epoch, std::string text, std::string now, bool transient) {
     auto id = identifier();
     if(!id) return HumanFailed{HumanError::turn_prepare};
     auto policy = policy_;
     policy.timestamp = now;
     auto contributions = epoch.cold() ? cold_ : warm_;
-    return owner.begin({*id, *id + "-user", std::move(text), std::move(now), *id + "-assistant", "pal:resident:ordinary", std::move(epoch),
-                        std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), surface_, limits_, timeout_, streaming_, transient});
+    return owner->begin({*id, *id + "-user", std::move(text), std::move(now), *id + "-assistant", "pal:resident:ordinary", std::move(epoch),
+                         std::move(contributions), prompt::RuntimePlacement::history, std::move(policy), surface_, limits_, timeout_, streaming_, transient});
   }
-  HumanSideStart begin(DialogueOwner& owner, HumanLine input) override {
+  HumanSideStart begin(DialogueOwner* owner, HumanLine input) override {
     if(!input.scope || input.scope == scope_) return HumanFailed{HumanError::invalid_input};
     auto text = side_question(std::move(input.text));
     if(!text) return HumanRefused{HumanRefusal::unknown_command};
     auto now = dialogue_timestamp();
     if(!now) return HumanFailed{HumanError::timestamp};
-    auto observed = owner.side_epoch();
+    auto observed = owner->side_epoch();
     if(auto* failure = std::get_if<DialogueFault>(&observed)) return HumanFailed{HumanError::turn_prepare, {}, std::move(*failure)};
     return open(owner, std::get<prompt::EpochObservation>(std::move(observed)), std::move(*text), std::move(*now), true);
   }
@@ -445,12 +447,12 @@ HumanControlEvidence evidence(std::optional<DialogueStep> step) {
   if(auto* fault = std::get_if<DialogueFault>(&*step)) return {{}, std::move(*fault)};
   return {};
 }
-HumanControlEvidence control(DialogueOwner& owner, DialogueJoiner& joiner, DialogueControlInput input) {
-  return evidence(joiner.finish(owner, owner.control(std::move(input))));
+HumanControlEvidence control(DialogueOwner* owner, DialogueJoiner* joiner, DialogueControlInput input) {
+  return evidence(joiner->finish(owner, owner->control(std::move(input))));
 }
-HumanReply catalogue_exchange(DialogueOwner& owner, DialogueJoiner& joiner, HumanCatalogueOperation operation) {
+HumanReply catalogue_exchange(DialogueOwner* owner, DialogueJoiner* joiner, HumanCatalogueOperation operation) {
   auto input = std::visit([](auto value) -> DialogueControlInput { return value; }, std::move(operation.input));
-  return human_catalogue_reply(std::move(operation.expected), joiner.finish(owner, owner.control(std::move(input))));
+  return human_catalogue_reply(std::move(operation.expected), joiner->finish(owner, owner->control(std::move(input))));
 }
 }
 HumanCatalogueOperation human_catalogue_view(std::uint64_t generation) {
@@ -982,7 +984,7 @@ private:
     return discard(kind);
   }
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
-  HumanReply refresh_models(DialogueOwner& owner, DialogueJoiner& joiner) {
+  HumanReply refresh_models(DialogueOwner* owner, DialogueJoiner* joiner) {
     if(!refresh_source_) return HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable};
     auto source = refresh_source_->read();
     if(auto* failure = std::get_if<HumanRefreshSourceError>(&source)) return HumanRefreshSourceRefused{*failure};
@@ -1026,7 +1028,7 @@ private:
   }
   m::budget::Limits limits() const { return {0, 0, 0, options_.context_margin, 0, 0, false, false, false, true}; }
 
-  std::optional<DialogueFault> clear_reset(DialogueOwner& owner) { return owner.cancel_reset_offer(); }
+  std::optional<DialogueFault> clear_reset(DialogueOwner* owner) { return owner->cancel_reset_offer(); }
   struct ResetOfferPresentation {
     HumanReply reply;
     bool discard = false;
@@ -1079,10 +1081,10 @@ private:
     if(auto code = consume_draft(DraftKind::reset); code != control::PendingCode::ok) return pending_failure(code);
     return DialogueResetInput{permit.ticket, std::move(permit.request), identity_->archive_timezone(), permit.clear_personal};
   }
-  HumanReply reset_control(DialogueOwner& owner, DialogueJoiner& joiner, std::vector<std::string> args) {
+  HumanReply reset_control(DialogueOwner* owner, DialogueJoiner* joiner, std::vector<std::string> args) {
     if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
     if(auto clear_personal = reset_offer_scope(args)) {
-      auto offered = reset_offer_result(owner.offer_reset(*clear_personal));
+      auto offered = reset_offer_result(owner->offer_reset(*clear_personal));
       if(offered.discard)
         if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       return std::move(offered.reply);
@@ -1097,9 +1099,9 @@ private:
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, std::move(cleanup)};
       return HumanRefused{HumanRefusal::identity_profile};
     }
-    auto submitted = owner.reset(std::get<DialogueResetInput>(std::move(approved)));
+    auto submitted = owner->reset(std::get<DialogueResetInput>(std::move(approved)));
     if(auto* rejected = std::get_if<DialogueFault>(&submitted)) return HumanResetRefused{std::move(*rejected)};
-    return reset_result(joiner.finish(owner, std::move(submitted)), std::move(*profile));
+    return reset_result(joiner->finish(owner, std::move(submitted)), std::move(*profile));
   }
   HumanReply reset_result(std::optional<DialogueStep> step, identity::PromptText profile) {
     if(!step) return HumanFailed{HumanError::reset_wait};
@@ -1110,7 +1112,7 @@ private:
     return std::move(*report);
   }
 
-  HumanReply confirm(DialogueOwner& owner, DialogueJoiner& joiner, std::string now) {
+  HumanReply confirm(DialogueOwner* owner, DialogueJoiner* joiner, std::string now) {
     auto facts = accept_selection();
     if(facts.code == control::PendingCode::missing) return HumanRefused{HumanRefusal::no_confirmation};
     if(facts.code != control::PendingCode::ok) return pending_failure(facts.code);
@@ -1131,13 +1133,13 @@ private:
           DialogueHandoffOptions{std::move(*id), identity_->archive_timezone(), options_.compact_ms, std::move(successor), options_.review});
     }
     if(auto code = consume_draft(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
-    return selection_result(joiner.finish(owner, owner.control(std::move(confirmed))));
+    return selection_result(joiner->finish(owner, owner->control(std::move(confirmed))));
   }
 
   HumanReply selection_result(std::optional<DialogueStep> step) {
     if(!step) return HumanFailed{HumanError::selection_wait};
     if(auto* report = std::get_if<DialogueHandoffReport>(&*step)) {
-      if(report->compact && compact_complete(*report->compact)) identity_->retire_cold();
+      if(report->compact && compact_complete(&*report->compact)) identity_->retire_cold();
       return std::move(*report);
     }
     auto* returned = std::get_if<DialogueControlReceipt>(&*step);
@@ -1152,37 +1154,37 @@ private:
     return std::move(*selected);
   }
 
-  HumanReply compact(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::string timezone) {
+  HumanReply compact(DialogueOwner* owner, DialogueJoiner* joiner, std::string now, std::string timezone) {
     auto id = identifier();
     if(!id) return HumanFailed{HumanError::compact_prepare};
     auto profile = identity_->read(joiner);
     if(!profile) return HumanRefused{HumanRefusal::identity_profile};
     std::optional<std::vector<prompt::EpochContribution>> successor;
     if(identity_->persisted()) successor = persisted_authors(*profile);
-    return compact_result(joiner.finish(owner, owner.compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(),
-                                                              options_.compact_ms, std::move(successor), options_.review})));
+    return compact_result(joiner->finish(owner, owner->compact({std::move(*id), std::move(now), std::move(timezone), generation_, policy(), limits(),
+                                                                options_.compact_ms, std::move(successor), options_.review})));
   }
   HumanReply compact_result(std::optional<DialogueStep> step) {
     if(!step) return HumanFailed{HumanError::compact_wait};
     if(auto* refused = std::get_if<DialogueFault>(&*step)) return HumanCompactRefused{std::move(*refused)};
     if(auto* done = std::get_if<DialogueCompactReport>(&*step)) {
-      if(compact_complete(*done)) identity_->retire_cold();
+      if(compact_complete(done)) identity_->retire_cold();
       return std::move(*done);
     }
     return HumanFailed{HumanError::compact_result};
   }
 
-  HumanReply think(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
+  HumanReply think(DialogueOwner* owner, DialogueJoiner* joiner, std::string now, std::vector<std::string> args) {
     return catalogue_exchange(
         owner, joiner, args.empty() ? human_current_effort(generation_, std::move(now)) : human_commit_effort(generation_, std::move(args[0]), std::move(now)));
   }
 
-  HumanReply model_control(DialogueOwner& owner, DialogueJoiner& joiner, std::string now, std::vector<std::string> args) {
+  HumanReply model_control(DialogueOwner* owner, DialogueJoiner* joiner, std::string now, std::vector<std::string> args) {
     if(args.empty()) return catalogue_exchange(owner, joiner, human_catalogue_view(generation_));
     if(args.size() == 1) return catalogue_exchange(owner, joiner, human_target_effort(generation_, std::move(args[0]), std::move(now)));
     auto endpoint = std::move(args[0]);
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, endpoint, false});
-    auto work = switch_payload(std::move(endpoint), std::move(args[1]), std::move(exchange), owner.epoch());
+    auto work = switch_payload(std::move(endpoint), std::move(args[1]), std::move(exchange), owner->epoch());
     if(auto* failed = std::get_if<HumanFailed>(&work)) return std::move(*failed);
     if(auto* refused = std::get_if<HumanRefused>(&work)) return std::move(*refused);
     return switch_result(control(owner, joiner, std::get<DialogueSwitchRequest>(std::move(work))));
@@ -1249,7 +1251,7 @@ public:
     identity_ = std::move(candidate);
     return true;
   }
-  bool initialize_identity(bool cold, IdentityReceiptJoiner& joiner) {
+  bool initialize_identity(bool cold, IdentityReceiptJoiner* joiner) {
     return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold, joiner) && phase_.dispatch<E::Initialize>();
   }
   bool configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) {
@@ -1322,7 +1324,7 @@ public:
     refresh_source_.reset();
     return resident_phase_.dispatch<RE::Close>() && phase_.dispatch<E::Close>();
   }
-  ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) override {
+  ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner) override {
     if(!on_owner()) return ConfigurationUnavailable{};
     auto phase = phase_.state();
     if((phase != S::Ready && phase != S::Consuming) || !generation_ || !controls_mounted() || !identity_) return ConfigurationUnavailable{};
@@ -1362,7 +1364,7 @@ public:
     if(!on_owner() || !identity_) return ConfigurationReply{ConfigurationUnavailable{}};
     return identity_->resume_configuration(wake);
   }
-  ConfigurationReply cache_configuration(m::cache_configuration::Patch, DialogueJoiner&) override {
+  ConfigurationReply cache_configuration(m::cache_configuration::Patch, DialogueJoiner*) override {
     // The session's scoped join only services configuration while a human
     // operation is in flight. Never reenter the dialogue/control ticket.
     return m::cache_configuration::Receipt{{on_owner() && phase_.state() == S::Consuming ? m::settings::Code::busy : m::settings::Code::unavailable}};
@@ -1395,9 +1397,9 @@ public:
                          identity_->persisted()},
                         std::move(epoch)};
   }
-  PreparedTextResult prepare_text(DialogueOwner& owner, DialogueJoiner& joiner, bool transient) {
+  PreparedTextResult prepare_text(DialogueOwner* owner, DialogueJoiner* joiner, bool transient) {
     auto exchange = control(owner, joiner, m::HostCatalogueRouteQuery{generation_, {}, false});
-    return text_from_route(std::move(exchange), transient ? owner.side_epoch() : owner.epoch());
+    return text_from_route(std::move(exchange), transient ? owner->side_epoch() : owner->epoch());
   }
   AutoProfileResult auto_profile(AutoProfileInput input) {
     if(!on_owner() || phase_.state() != S::Ready || !identity_) return DialogueFault{DialogueCode::busy};
@@ -1408,14 +1410,14 @@ public:
     auto error = std::get<HumanIdentityEvidence>(std::move(reply));
     return error.transport && !error.transport->ok() ? DialogueFault{DialogueCode::storage, *error.transport} : DialogueFault{DialogueCode::prompt};
   }
-  HumanTextRecipe prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) {
+  HumanTextRecipe prepare_text_recipe(DialogueOwner* owner, DialogueJoiner* joiner) {
     if(!on_owner() || phase_.state() != S::Ready || !generation_) return HumanFailed{HumanError::not_ready};
     auto value = prepare_text(owner, joiner, false);
     if(auto* failure = std::get_if<HumanFailed>(&value)) return std::move(*failure);
     if(auto* refused = std::get_if<HumanRefused>(&value)) return std::move(*refused);
     return std::move(std::get<PreparedText>(value).recipe);
   }
-  HumanReply run_text(DialogueOwner& owner, DialogueJoiner& joiner, std::string text, std::string now, bool transient) {
+  HumanReply run_text(DialogueOwner* owner, DialogueJoiner* joiner, std::string text, std::string now, bool transient) {
     auto value = prepare_text(owner, joiner, transient);
     if(auto* failure = std::get_if<HumanFailed>(&value)) return std::move(*failure);
     if(auto* refusal = std::get_if<HumanRefused>(&value)) return std::move(*refusal);
@@ -1428,7 +1430,7 @@ public:
     if(auto* failure = std::get_if<HumanFailed>(&opening)) return std::move(*failure);
     if(auto* refusal = std::get_if<HumanRefused>(&opening)) return std::move(*refusal);
     auto initial = std::get<DialogueStep>(std::move(opening));
-    auto step = transient ? joiner.finish(owner, std::move(initial)) : joiner.finish_text(owner, std::move(initial), recipe);
+    auto step = transient ? joiner->finish(owner, std::move(initial)) : joiner->finish_text(owner, std::move(initial), &recipe);
     auto reply = human_text_result(std::move(step));
     if(auto* result = std::get_if<DialogueTurn>(&reply);
        result && result->response && result->memory_closed && result->checkpoint && !result->failure && !result->cleanup && !result->persistence)
@@ -1918,7 +1920,7 @@ public:
     if(std::holds_alternative<HumanCompactCompletion>(continuation)) {
       auto outcome = compact_result(std::move(step));
       if(auto* report = std::get_if<DialogueCompactReport>(&outcome)) {
-        if(compact_complete(*report)) {
+        if(compact_complete(report)) {
           if(!resident_phase_.dispatch<RE::CompactCommitted>())
             return resident_finish(std::move(outcome), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare});
           return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, {}, false}, HumanRecipeRebind{std::move(outcome), {}}};
@@ -1952,7 +1954,7 @@ public:
         bool selection_not_applied = !handoff->selection || (!handoff->selection->settings_committed && !handoff->selection->published &&
                                                              handoff->selection->setting.storage.extent == m::settings::Extent::not_applied);
         if(selection_not_applied) {
-          if(handoff->compact && compact_complete(*handoff->compact)) {
+          if(handoff->compact && compact_complete(&*handoff->compact)) {
             if(!resident_phase_.dispatch<RE::CompactCommitted>())
               return resident_finish(std::move(selected), DropDialogueRecipe{}, HumanFailed{HumanError::turn_prepare});
             return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, {}, false}, HumanRecipeRebind{std::move(selected), {}}};
@@ -1988,16 +1990,16 @@ public:
   }
   std::uint64_t generation() const noexcept { return on_owner() ? generation_ : 0; }
   bool consuming() const noexcept { return on_owner() && phase_.state() == S::Consuming; }
-  HumanReply consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input, ConfigurationPort& configuration) {
+  HumanReply consume(DialogueOwner* owner, DialogueJoiner* joiner, HumanLine input, ConfigurationPort* configuration) {
     if(!on_owner() || !generation_ || phase_.state() != S::Ready || !phase_.dispatch<E::Consume>()) return HumanFailed{HumanError::not_ready};
     ConfigurationJoiner scoped(joiner, configuration);
-    auto result = dispatch(owner, scoped, std::move(input));
+    auto result = dispatch(owner, &scoped, std::move(input));
     if(!phase_.dispatch<E::Finish>()) std::terminate();
     return result;
   }
 
 private:
-  HumanReply dispatch(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
+  HumanReply dispatch(DialogueOwner* owner, DialogueJoiner* joiner, HumanLine input) {
     if(!input.scope || !std::holds_alternative<std::monostate>(input.choice)) return HumanFailed{HumanError::invalid_input};
     // A pending confirmation belongs to one admitted human scope.
     // Changing scope retires it before any command is classified.
@@ -2039,7 +2041,7 @@ private:
       }
       case Command::log:
         if(auto request = log_request(std::move(args))) {
-          if(auto enabled = owner.prompt_log(request->setting)) return HumanLogState{*enabled};
+          if(auto enabled = owner->prompt_log(request->setting)) return HumanLogState{*enabled};
           return HumanFailed{HumanError::not_ready};
         }
         return HumanRefused{HumanRefusal::log_usage};
@@ -2048,7 +2050,7 @@ private:
         break;
       case Command::status:
         if(args.empty()) {
-          auto result = owner.status();
+          auto result = owner->status();
           if(auto* error = std::get_if<DialogueFault>(&result)) return HumanFailed{HumanError::status, {}, std::move(*error)};
           return std::get<DialogueStatus>(std::move(result));
         }
@@ -2092,7 +2094,7 @@ HumanDialogueSession::~HumanDialogueSession() {
 bool HumanDialogueSession::configure_identity(std::string database, std::optional<std::string> fixture) {
   return impl_->configure_identity(std::move(database), std::move(fixture));
 }
-bool HumanDialogueSession::initialize_identity(bool cold, IdentityReceiptJoiner& joiner) { return impl_->initialize_identity(cold, joiner); }
+bool HumanDialogueSession::initialize_identity(bool cold, IdentityReceiptJoiner* joiner) { return impl_->initialize_identity(cold, joiner); }
 bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) { return impl_->configure_refresh(std::move(source)); }
 PluginCommandReceipt HumanDialogueSession::publish_plugin_commands(PluginCommands update, PluginPublishBarrier barrier) {
   return impl_->publish_plugin_commands(std::move(update), std::move(barrier));
@@ -2101,16 +2103,16 @@ bool HumanDialogueSession::admits_plugin_command(PluginCommandCall call) const {
 PluginActionResolution HumanDialogueSession::resolve_plugin_action(PluginActionQuery query) const { return impl_->resolve_plugin_action(std::move(query)); }
 bool HumanDialogueSession::activate(std::uint64_t generation) { return impl_->activate(generation); }
 bool HumanDialogueSession::close() { return impl_->close(); }
-ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) { return impl_->configuration(query, joiner); }
+ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner) { return impl_->configuration(query, joiner); }
 ConfigurationStep HumanDialogueSession::begin_configuration(ConfigurationQuery query) { return impl_->begin_configuration(query); }
 ConfigurationStep HumanDialogueSession::resume_configuration(ConfigurationReadWake wake) { return impl_->resume_configuration(wake); }
-HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input) {
-  return impl_->consume(owner, joiner, std::move(input), *impl_);
+HumanReply HumanDialogueSession::consume(DialogueOwner* owner, DialogueJoiner* joiner, HumanLine input) {
+  return impl_->consume(owner, joiner, std::move(input), impl_.get());
 }
-HumanReply HumanDialogueSession::consume(DialogueOwner& owner, DialogueJoiner& joiner, HumanLine input, ConfigurationPort& configuration) {
+HumanReply HumanDialogueSession::consume(DialogueOwner* owner, DialogueJoiner* joiner, HumanLine input, ConfigurationPort* configuration) {
   return impl_->consume(owner, joiner, std::move(input), configuration);
 }
-HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner& owner, DialogueJoiner& joiner) { return impl_->prepare_text_recipe(owner, joiner); }
+HumanTextRecipe HumanDialogueSession::prepare_text_recipe(DialogueOwner* owner, DialogueJoiner* joiner) { return impl_->prepare_text_recipe(owner, joiner); }
 AutoProfileResult HumanDialogueSession::auto_profile(AutoProfileInput input) { return impl_->auto_profile(std::move(input)); }
 HumanReply HumanDialogueSession::active_panel() { return impl_->active_panel(); }
 HumanControlPlan HumanDialogueSession::classify_control(std::string text) const { return impl_->classify_control(std::move(text)); }

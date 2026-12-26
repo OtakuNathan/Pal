@@ -33,7 +33,7 @@ class RegisteredFactory final : public ExternalChannelFactoryPort {
 public:
   RegisteredFactory(std::vector<PythonProviderRegistration> value, LanguageHostAccess ports, channel::CommandMenu menu)
       : registrations_(std::move(value)), ports_(std::move(ports)), menu_(std::move(menu)) {}
-  std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s& loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
+  std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix) noexcept override {
     auto found = std::ranges::find_if(registrations_, [&](auto const& value) {
       return value.provider == declaration.provider && value.version == declaration.version &&
              std::ranges::find(value.kinds, declaration.kind) != value.kinds.end();
@@ -67,7 +67,7 @@ public:
   }
   ChannelRelease release(std::string provider, ChannelGeneration expected) noexcept override {
     auto it = generations_.find(provider);
-    if(!ports_ || it == generations_.end() || it->second != expected) return ChannelRelease::stale;
+    if(!ports_ || it == generations_.end() || !it->second.matches(expected.first_ticket)) return ChannelRelease::stale;
     auto record = std::ranges::find(registrations_, provider, &PythonProviderRegistration::provider);
     if(record == registrations_.end()) return ChannelRelease::failed;
     auto result = (*ports_)->release_channel(record->module, std::move(expected));

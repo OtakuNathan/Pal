@@ -54,7 +54,7 @@ struct HumanStartupFailure {
 // A scope must not be reused for a different connection/actor lifetime.
 struct HumanReplyRoute {
   std::uint64_t scope, request;
-  bool operator==(HumanReplyRoute const&) const = default;
+  bool operator==(HumanReplyRoute other) const noexcept { return scope == other.scope && request == other.request; }
 };
 struct HumanEnvelope {
   HumanReplyRoute route;
@@ -92,17 +92,17 @@ public:
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
-  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false,
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner*, bool stream = false,
                                              channel::LocalMountMode mode = channel::LocalMountMode::recovery,
                                              std::vector<channel::ExternalChannelKind> external = {},
                                              channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest, bool review = false,
                                              std::optional<RuntimeRootLease> admitted = {}, std::optional<InstalledOwnerRoster> installed = {},
                                              prompt::ToolGuidanceSource tool_guidance = {});
-  [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
+  [[nodiscard]] HumanDelivery consume(DialogueJoiner*, HumanEnvelope);
   // Resume only an exact, previously admitted side receipt after the
   // ordinary reply has been independently published.
-  [[nodiscard]] HumanReply finish_side(DialogueJoiner&, DialogueWait);
-  [[nodiscard]] HumanHostTextTransfer transfer_text_graph(DialogueJoiner&);
+  [[nodiscard]] HumanReply finish_side(DialogueJoiner*, DialogueWait);
+  [[nodiscard]] HumanHostTextTransfer transfer_text_graph(DialogueJoiner*);
   [[nodiscard]] std::optional<channel::CommandMenu> cold_command_menu();
   [[nodiscard]] bool join_text_graph(std::uint64_t ticket, DialogueClose);
   // The retained human controller is reachable only through the exact
@@ -135,13 +135,13 @@ public:
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
   [[nodiscard]] bool physical_admission_current() const noexcept;
-  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner&) override;
-  [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner&) override;
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner*) override;
+  [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner*) override;
 
 private:
-  [[nodiscard]] ConfigurationReply read_configuration(ConfigurationQuery, IdentityReceiptJoiner&, std::optional<memory::l3_inventory::SwapStatusQuery>);
+  [[nodiscard]] ConfigurationReply read_configuration(ConfigurationQuery, IdentityReceiptJoiner*, std::optional<memory::l3_inventory::SwapStatusQuery>);
 
 public:
-  [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner&) override;
+  [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner*) override;
 };
 }

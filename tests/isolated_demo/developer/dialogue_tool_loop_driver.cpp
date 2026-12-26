@@ -1,3 +1,4 @@
+#include <utility>
 #include "../../../src/bootstrap/dialogue.hpp"
 #include "../../../src/bootstrap/dialogue_effects.hpp"
 #include "../../../src/bootstrap/tool_execution_port.hpp"
@@ -447,7 +448,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
           false,
           tools_enabled ? make_echo_tools() : ir::ToolBatch{},
           tools_enabled};
-      check(port.attach(*loop, std::move(owner), std::move(recipe), std::make_unique<TestSink>(out)));
+      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<TestSink>(out)));
       if(tools_enabled) {
         auto tp = std::make_unique<FixtureToolPort>(loop, make_echo_tools(), tool_fn, delay_ms, hold_tools);
         raw_port = tp.get();

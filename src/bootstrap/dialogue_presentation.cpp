@@ -923,7 +923,7 @@ bool compact_result(EventSink const& output, DialogueCompactReport value) {
      !output(DisplayKind::control, {{"event", "prompt_log_failed"}, {"diagnostic_only", true}, {"diagnostic_code", static_cast<int>(value.debug_failure)}}))
     return false;
   auto sequence = compact_sequence(value);
-  bool complete = compact_complete(value);
+  bool complete = compact_complete(&value);
   Json event{{"event", complete ? "compacted" : "compact_failed"},
              {"checkpoint", std::move(sequence)},
              {"installed", value.installed},

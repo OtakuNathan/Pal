@@ -1,3 +1,4 @@
+#include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_host.hpp"
 #include "plugin_storage.hpp"
@@ -289,26 +290,28 @@ HumanDialogueHost::~HumanDialogueHost() {
   if(!result.controls_closed || !result.dialogue.closed || !result.lease.ok() || !result.memory_inspection.ok() || result.configuration_directory)
     std::fputs("native human host cleanup failed\n", stderr);
 }
-HumanDelivery HumanDialogueHost::consume(DialogueJoiner& joiner, HumanEnvelope input) {
+HumanDelivery HumanDialogueHost::consume(DialogueJoiner* joiner, HumanEnvelope input) {
   auto route = input.route;
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return {route, HumanFailed{HumanError::not_ready}};
   auto* text = std::get_if<std::string>(&input.input);
   if(!route.scope || !route.request || !text) return {route, HumanFailed{HumanError::invalid_input}};
-  return {route, impl_->human->consume(*impl_->owner, joiner, HumanLine{std::move(*text), route.scope}, *this)};
+  return {route, impl_->human->consume(impl_->owner.get(), joiner, HumanLine{std::move(*text), route.scope}, this)};
 }
-HumanReply HumanDialogueHost::finish_side(DialogueJoiner& joiner, DialogueWait wait) {
+HumanReply HumanDialogueHost::finish_side(DialogueJoiner* joiner, DialogueWait wait) {
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return HumanFailed{HumanError::not_ready};
   if(!impl_->owner->side_waiting(wait.ticket, wait.fd)) return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
-  return human_text_result(joiner.finish_side_with_configuration(*impl_->owner, DialogueStep(std::move(wait)), *this));
+  ConfigurationPort* port = this;
+  auto configuration = lease::access::make_rw(*port);
+  return human_text_result(joiner->finish_side_with_configuration(impl_->owner.get(), DialogueStep(transfer::move(wait)), &configuration));
 }
 std::optional<channel::CommandMenu> HumanDialogueHost::cold_command_menu() {
   if(!impl_->admitted()) return {};
   return impl_->human->command_menu();
 }
-HumanHostTextTransfer HumanDialogueHost::transfer_text_graph(DialogueJoiner& joiner) {
+HumanHostTextTransfer HumanDialogueHost::transfer_text_graph(DialogueJoiner* joiner) {
   if(!impl_->admitted() || impl_->text_loan || impl_->text_close || impl_->human->consuming() || impl_->configuration_routes->can_close())
     return HumanFailed{HumanError::not_ready};
-  auto prepared = impl_->human->prepare_text_recipe(*impl_->owner, joiner);
+  auto prepared = impl_->human->prepare_text_recipe(impl_->owner.get(), joiner);
   if(auto* failed = std::get_if<HumanFailed>(&prepared)) return std::move(*failed);
   if(auto* refused = std::get_if<HumanRefused>(&prepared); refused && refused->reason != HumanRefusal::no_active_model) return std::move(*refused);
   std::optional<DialogueTextRecipe> recipe;
@@ -523,8 +526,8 @@ std::optional<ReviewProviderSelection> HumanDialogueHost::review_provider_select
                                   config.embedding_ollama_local_timeout_seconds, config.embedding_ollama_remote_timeout_seconds,
                                   config.embedding_ollama_fallback_cooldown_seconds}};
 }
-ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner) { return read_configuration(query, joiner, {}); }
-ConfigurationReply HumanDialogueHost::memory_swap_status(memory::l3_inventory::SwapStatusQuery query, IdentityReceiptJoiner& joiner) {
+ConfigurationReply HumanDialogueHost::configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner) { return read_configuration(query, joiner, {}); }
+ConfigurationReply HumanDialogueHost::memory_swap_status(memory::l3_inventory::SwapStatusQuery query, IdentityReceiptJoiner* joiner) {
   if(!impl_->admitted()) return ConfigurationUnavailable{};
   auto method = swap_method(query.action);
   if(method == ConfigurationQuery::memory_swap_resume || method == ConfigurationQuery::memory_swap_start) return ConfigurationUnavailable{};
@@ -536,7 +539,7 @@ ConfigurationReply HumanDialogueHost::memory_swap_status(memory::l3_inventory::S
   }
   return read_configuration(method, joiner, std::move(query));
 }
-ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery query, IdentityReceiptJoiner& joiner,
+ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner,
                                                          std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
   if(memory_swap_query(query) != bool(swap)) return ConfigurationUnavailable{};
   if(!impl_->admitted()) return ConfigurationUnavailable{};
@@ -583,7 +586,7 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
         if(!received.transport.ok())
           return MemoryInspectionReceipt{
               query, lane.failed_wait(admission.ticket, received.transport.system ? received.transport.system : UV_EIO, memory_mutating_query(query))};
-        if(auto error = joiner.wait_identity(lane.wake_fd()))
+        if(auto error = joiner->wait_identity(lane.wake_fd()))
           return MemoryInspectionReceipt{query, lane.failed_wait(admission.ticket, error, memory_mutating_query(query))};
       }
     }
@@ -595,7 +598,7 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
   return result;
 }
 
-ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration::Patch patch, DialogueJoiner& joiner) {
+ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration::Patch patch, DialogueJoiner* joiner) {
   if(!impl_->admitted()) return ConfigurationUnavailable{};
   auto route = impl_->configuration_routes->acquire(patch.empty() ? ConfigurationQuery::cache_inspect : ConfigurationQuery::cache_configure);
   if(auto* fault = std::get_if<configuration::Fault>(&route)) return *fault;
@@ -608,7 +611,7 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
     auto admission = impl_->owner->control(m::cache_configuration::Command{std::move(patch), std::move(*now)});
     if(auto* fault = std::get_if<DialogueFault>(&admission))
       return m::cache_configuration::Receipt{{fault->code == DialogueCode::busy ? m::settings::Code::busy : m::settings::Code::unavailable}};
-    auto step = joiner.finish(*impl_->owner, std::move(admission));
+    auto step = joiner->finish(impl_->owner.get(), std::move(admission));
     if(step)
       if(auto* result = std::get_if<DialogueControlReceipt>(&*step))
         if(auto* value = std::get_if<m::HostCacheConfigurationObservation>(&result->value)) return std::move(*value);
@@ -619,7 +622,7 @@ ConfigurationReply HumanDialogueHost::cache_configuration(m::cache_configuration
   return result;
 }
 
-HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner& joiner, bool stream,
+HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::string> manifest, DialogueJoiner* joiner, bool stream,
                                          channel::LocalMountMode mode, std::vector<channel::ExternalChannelKind> external,
                                          channel::ExternalProviderSource source, bool review, std::optional<RuntimeRootLease> admitted,
                                          std::optional<InstalledOwnerRoster> installed, prompt::ToolGuidanceSource tool_guidance) {
@@ -698,7 +701,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
                                                                 PassiveArtifactDatabase{(*artifact_state / "pal.sqlite3").string()}},
                                                4);
   auto& owner = *impl.owner;
-  auto started = joiner.finish(owner, owner.start());
+  auto started = joiner->finish(&owner, owner.start());
   if(!started) return fail(Stage::restore_wait);
   if(auto* fault = std::get_if<DialogueFault>(&*started)) return fail(Stage::restore, std::move(*fault));
   auto* initial = std::get_if<DialogueStarted>(&*started);
@@ -711,7 +714,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   auto* closed = std::get_if<m::CloseResult>(&access);
   if(!closed) return fail(Stage::secret_store, std::get<DialogueFault>(std::move(access)));
   if(!std::holds_alternative<m::Joined>(*closed)) return fail(Stage::secret_store, std::move(*closed));
-  auto settings = joiner.finish(owner, owner.control(m::settings::Configure{std::move(db)}));
+  auto settings = joiner->finish(&owner, owner.control(m::settings::Configure{std::move(db)}));
   if(!settings) return fail(Stage::settings);
   if(auto* fault = std::get_if<DialogueFault>(&*settings)) return fail(Stage::settings, std::move(*fault));
   auto* setting_receipt = std::get_if<DialogueControlReceipt>(&*settings);
@@ -727,7 +730,7 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
   auto generation = published->generation;
   auto now = dialogue_timestamp();
   if(!now) return fail(Stage::timestamp);
-  auto capture = joiner.finish(owner, owner.control(m::HostCatalogueSettingsQuery{generation, false, *now}));
+  auto capture = joiner->finish(&owner, owner.control(m::HostCatalogueSettingsQuery{generation, false, *now}));
   if(!capture) return fail(Stage::selection);
   if(auto* fault = std::get_if<DialogueFault>(&*capture)) return fail(Stage::selection, std::move(*fault));
   auto* receipt = std::get_if<DialogueControlReceipt>(&*capture);

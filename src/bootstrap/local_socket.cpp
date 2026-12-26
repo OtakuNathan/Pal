@@ -1,3 +1,4 @@
+#include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include <source_location>
 #include <set>
@@ -845,8 +846,7 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route, 0, kind};
   }
-  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver const& resolver,
-                                                      bool group_busy = false) {
+  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver, bool group_busy = false) {
     if((!group_busy && !outstanding_ && !side_route_) || immediate_route_) return {};
     accept_ready();
     if(phase_.state() == S::Failed) return {};
@@ -1273,7 +1273,7 @@ public:
         transport_.take());
   }
   std::optional<LocalImmediateRequest> take_immediate(bool interrupt, bool side, HumanImmediateResolver resolver) noexcept override {
-    return transport_.take_immediate(interrupt, side, resolver, true);
+    return transport_.take_immediate(interrupt, side, transfer::move(resolver), true);
   }
   LocalDeliveryAdmission deliver(HumanReplyRoute route, std::string request, channel::HumanFrames frames) noexcept override {
     return transport_.deliver(route, std::move(request), socket_frames(std::move(frames)));
@@ -1576,7 +1576,7 @@ public:
         if(auto fault = hub.detach(&directory_, true)) return fault;
         continue;
       }
-      auto transport = external_factory_->port->create(*loop_, value, std::uint64_t(slots_.size()) << human_scope_bits);
+      auto transport = external_factory_->port->create(loop_, value, std::uint64_t(slots_.size()) << human_scope_bits);
       if(auto failure = add(root, std::move(identity), {}, std::move(transport))) return failure;
       slots_.back()->declaration.emplace(std::move(value));
     }
@@ -1647,7 +1647,7 @@ public:
     }
     return again || ready() ? LocalSocketError::again : LocalSocketError::pending;
   }
-  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver const& resolver) {
+  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver) {
     if(!admitted() || !reserved()) return {};
     for(std::size_t n = 0; n < slots_.size(); ++n) {
       auto index = (cursor_ + n) % slots_.size();
@@ -1735,7 +1735,7 @@ public:
         external.enabled = true;
         external.accepts = change.enabling || slot.declaration->accepts;
         external.detached = false;
-        candidate = external_factory_->port->create(*loop_, std::move(external), prefix << human_scope_bits);
+        candidate = external_factory_->port->create(loop_, std::move(external), prefix << human_scope_bits);
       }
       if(!candidate || slot.hub.reconnect(&directory_)) {
         change.failure = "Channel provider mount refused";
@@ -2116,8 +2116,8 @@ std::vector<LocalDeliveryAdmission> LocalHumanSocket::interject(HumanReplyRoute 
   }
   return results;
 }
-std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver const& resolver) {
-  return impl_->take_immediate(interrupt_allowed, side_allowed, resolver);
+std::optional<LocalImmediateRequest> LocalHumanSocket::take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver) {
+  return impl_->take_immediate(interrupt_allowed, side_allowed, transfer::move(resolver));
 }
 LocalDeliveryAdmission LocalHumanSocket::deliver_immediate(HumanReplyRoute route, std::string id, channel::HumanFrames frames) {
   auto* slot = impl_->select(route);
