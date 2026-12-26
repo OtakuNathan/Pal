@@ -329,7 +329,7 @@ if(PAL_NATIVE_BUILD_LIVE OR (PAL_NATIVE_BUILD_IR AND PAL_NATIVE_MODEL_NOEXCEPT A
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
     target_compile_definitions(pal_native_checklist_owner PRIVATE JSON_NOEXCEPTION)
     target_compile_options(pal_native_checklist_owner PRIVATE -fno-exceptions)
-    target_link_libraries(pal_native_checklist_owner PUBLIC nlohmann_json::nlohmann_json PRIVATE OpenSSL::Crypto)
+    target_link_libraries(pal_native_checklist_owner PUBLIC nlohmann_json::nlohmann_json PRIVATE OpenSSL::Crypto ${PAL_NATIVE_LIBUV_LIBRARY})
 endif()
 if(PAL_NATIVE_BUILD_BOOTSTRAP OR (PAL_NATIVE_MODEL_NOEXCEPT AND (PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)))
     pal_native_require(PAL_NATIVE_JACQUARD_INCLUDE_DIR "${PAL_NATIVE_JACQUARD_PIN}" "Jacquard")

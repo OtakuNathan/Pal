@@ -1,6 +1,7 @@
 #pragma once
 #include "../persistence/journal.hpp"
-#include <thread>
+#include "../include/pal_native/thread_affinity.hpp"
+#include "../include/pal_native/transfer.hpp"
 
 namespace pal::native_v1::checklist {
 // Passive progress record. These values provide no execution, proof of
@@ -35,19 +36,19 @@ class Prepared {
   template <bool> friend class BasicOwner;
   std::vector<Item> items_;
   bool valid_ = true;
-  explicit Prepared(std::vector<Item> items) : items_(std::move(items)) {}
+  explicit Prepared(std::vector<Item> items) : items_(transfer::move(items)) {}
 
 public:
-  Prepared(Prepared&& other) noexcept : items_(std::move(other.items_)), valid_(std::exchange(other.valid_, false)) {}
+  Prepared(Prepared&& other) noexcept : items_(std::exchange(other.items_, {})), valid_(std::exchange(other.valid_, false)) {}
   Prepared& operator=(Prepared&&) = delete;
   Prepared(Prepared const&) = delete;
 };
 template <bool OwnerAffine> class BasicOwner final {
-  const std::thread::id owner_ = std::this_thread::get_id();
-  // Empty means no active record. A completed plan is returned as detached
+  ThreadAffinity owner_;
+  // Disengaged means no active record. A completed plan is returned as detached
   // evidence, but is not retained in the owner.
-  std::vector<Item> active_;
-  [[nodiscard]] bool on_owner() const noexcept { return !OwnerAffine || owner_ == std::this_thread::get_id(); }
+  std::optional<std::vector<Item>> active_;
+  [[nodiscard]] bool on_owner() const noexcept { return !OwnerAffine || owner_.here(); }
   [[nodiscard]] static Snapshot render(std::vector<Item> items, bool active);
   [[nodiscard]] static Outcome<Prepared> prepare(std::vector<ProposedItem>);
 
