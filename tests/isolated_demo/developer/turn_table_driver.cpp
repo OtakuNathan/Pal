@@ -1465,7 +1465,7 @@ void selected_seed_contract() {
   check(bool(selected.outcome));
   auto facts = table.selected_seed_facts(selected.token, ProjectionScope::ordinary);
   check(facts && facts->selected && !facts->duplicate && facts->head);
-  auto project = [](auto const& seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };
+  auto project = [](auto const* seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };
   auto query = [&](SubmissionPosition cut, std::optional<ProjectionHead> active = {}) {
     return table.project_selected_request_seed({true, *facts, "seed", cut, std::move(active), false}, project);
   };
@@ -1663,7 +1663,7 @@ void checkpoint_owner_graph() {
     check(meta.code == ledger::Code::ok && state.context_epoch == 8 && state.background_ids == std::vector<std::string>{"background"});
     auto refs = read_packed_recovery_references(admitted.history);
     check(bool(refs.outcome) && refs.count == 2 && refs.references.empty() && !refs.legacy);
-    auto prepared = prepare_detached_checkpoint_packed(table, admitted.history, "", admitted.history_root);
+    auto prepared = prepare_detached_checkpoint_packed(&table, admitted.history, "", admitted.history_root);
     check(table.index().keys.empty());
     if(sequence == 2) {
       check(prepared.records.outcome.code == TableCode::schema && !prepared.records.ticket.value && !prepared.stamp);
@@ -1675,11 +1675,11 @@ void checkpoint_owner_graph() {
     auto old = legacy.prepare_cold_snapshot({{turn("left", "settled", 2, "saved"), turn("right", "settled", 3, "tail")}}, "", root_value.value.dump());
     check(bool(old.records.outcome) && old.stamp == prepared.stamp && old.records.tokens == prepared.records.tokens);
     TurnTable packed;
-    auto whole =
-        prepare_packed_checkpoint(packed, ir::Json::to_msgpack(ir::Json::array({ir::Json::from_msgpack(admitted.history, true, false), root_value.value})), "");
+    auto whole = prepare_packed_checkpoint(
+        &packed, ir::Json::to_msgpack(ir::Json::array({ir::Json::from_msgpack(admitted.history, true, false), root_value.value})), "");
     check(bool(whole.records.outcome) && whole.stamp == prepared.stamp);
     check(bool(packed.abort(whole.records.ticket)) && packed.index().keys.empty());
-    auto malformed = prepare_detached_checkpoint_packed(packed, {0xc1}, "", {0xc1});
+    auto malformed = prepare_detached_checkpoint_packed(&packed, {0xc1}, "", {0xc1});
     check(malformed.records.outcome.code == TableCode::syntax);
     check(bool(table.publish(prepared.records.ticket)) && bool(legacy.publish(old.records.ticket)));
     check(table.index().keys == legacy.index().keys && table.index().keys.size() == 2);
@@ -1687,7 +1687,7 @@ void checkpoint_owner_graph() {
     check(composed.memory->records->read_base("left", composed.memory->records->lookup("left").token).payload ==
           table.read_base("left", table.lookup("left").token).payload);
     check(table.read_base("left", table.lookup("left").token).payload == legacy.read_base("left", legacy.lookup("left").token).payload);
-    check(prepare_detached_checkpoint_packed(table, admitted.history, "", admitted.history_root).records.outcome.code == TableCode::invalid);
+    check(prepare_detached_checkpoint_packed(&table, admitted.history, "", admitted.history_root).records.outcome.code == TableCode::invalid);
   }
   // Additional real journal receipts exercise the complete owner graph,
   // including the explicit legacy no-cut migration and owner facts that
@@ -1873,7 +1873,7 @@ void exact_control_projection() {
     for(auto& message : messages) out["messages"].push_back(std::get<ir::Json>(ir::encode_message(&message)));
     return out.dump();
   };
-  auto project = [](auto const& seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };
+  auto project = [](auto const* seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };
   ir::Message seed;
   seed.role = ir::Role::assistant;
   seed.message_id = "summary";

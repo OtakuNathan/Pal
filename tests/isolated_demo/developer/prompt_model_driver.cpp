@@ -86,7 +86,7 @@ public:
     return std::move(*result);
   }
   void save(b::MemoryCheckpoint& owner, e::OwnerCell<b::ColdMemory>& memory, std::uint64_t sequence) {
-    auto opening = memory.write([&](b::ColdMemory& state) { return owner.begin_save(state, "resident_checkpoint"); });
+    auto opening = memory.write([&](b::ColdMemory& state) { return owner.begin_save(&state, "resident_checkpoint"); });
     check(opening.code == b::MemoryCheckpointCode::ok);
     wait(opening.fd, [&] {
       auto got = owner.take_save(opening.ticket);

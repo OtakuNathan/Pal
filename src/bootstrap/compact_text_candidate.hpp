@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "../history/compact_checkpoint.hpp"
 #include "compact_proposal_draft.hpp"
 
@@ -22,8 +24,8 @@ using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFai
 [[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw, bool accepts_candidates = true) {
   namespace checkpoint = history::checkpoint;
   if(raw.size() > 1024 * 1024) return CompactCandidateFailure{checkpoint::Code::validation, "compact checkpoint exceeds text bound"};
-  auto candidate = checkpoint::validate(std::move(raw), std::string(checkpoint::schema), "pal", accepts_candidates, "[]");
-  if(candidate.code != checkpoint::Code::ok) return CompactCandidateFailure{candidate.code, std::move(candidate.diagnostic)};
+  auto candidate = checkpoint::validate(transfer::move(raw), std::string(checkpoint::schema), "pal", accepts_candidates, "[]");
+  if(candidate.code != checkpoint::Code::ok) return CompactCandidateFailure{candidate.code, std::exchange(candidate.diagnostic, {})};
   auto parsed = ir::parse_json(candidate.payload);
   auto* document = std::get_if<ir::Json>(&parsed);
   if(!document || !document->is_object()) return CompactCandidateFailure{checkpoint::Code::capture, "invalid validated compact document"};
@@ -44,7 +46,10 @@ using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFai
   document->erase("kind");
   document->erase("memory_candidates");
   document->erase("compaction_diagnostics");
-  return CompactTextCandidate{
-      std::move(*identity), std::move(candidate.rendered), {ir::TextSummaryKind::pal, std::move(*document)}, std::move(proposal), diagnostic_count};
+  return CompactTextCandidate{std::get<std::string>(transfer::move(digest)),
+                              transfer::move(candidate).rendered,
+                              {ir::TextSummaryKind::pal, std::get<ir::Json>(transfer::move(parsed))},
+                              transfer::move(proposal),
+                              diagnostic_count};
 }
 }

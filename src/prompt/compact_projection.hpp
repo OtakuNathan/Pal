@@ -61,7 +61,7 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
     next_preamble.emplace(std::get<h::FixedPreambleCommit>(std::move(prepared)));
   }
   auto successor =
-      h::project_owned_compact_successor(table, captured.pin, next_preamble ? next_preamble->messages : std::move(preamble), model::replay::window_schema);
+      h::project_owned_compact_successor(&table, &captured.pin, next_preamble ? next_preamble->messages : std::move(preamble), model::replay::window_schema);
   if(!successor.outcome) return successor.outcome;
   return CompactProjection{std::move(stamp),         std::move(epoch),         std::move(captured.pin), std::move(source),
                            std::move(successor.pin), std::move(next_preamble), std::move(active_tail)};

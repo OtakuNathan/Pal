@@ -220,14 +220,14 @@ public:
     auto cached = table_.read([&id, token, &head](Table const& table) { return table.cached_request_seed(id, token, &head); });
     if(cached) return std::move(*cached);
     return write_owner([&id, token, &head](Table& table) {
-      return table.project_request_seed(id, token, &head, [](auto const& seed) {
+      return table.project_request_seed(id, token, &head, [](auto const* seed) {
         return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
       });
     });
   }
   auto project_selected_request_seed(::pal::native_v1::history::SelectedSeedRequest input) {
     return write_owner([input = std::move(input)](Table& table) mutable {
-      return table.project_selected_request_seed(std::move(input), [](auto const& seed) {
+      return table.project_selected_request_seed(std::move(input), [](auto const* seed) {
         return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
       });
     });
@@ -295,7 +295,7 @@ public:
   }
   auto project_compact_successor(::pal::native_v1::history::FrozenSpanPin pin, std::string stable) const {
     return read_owner([&](Table const& table) {
-      return ::pal::native_v1::history::project_compact_successor(table, pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
+      return ::pal::native_v1::history::project_compact_successor(&table, &pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
     });
   }
   auto capture_mixed_source(TableNumber whole, TableNumber intra, std::string suffix, ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
@@ -372,7 +372,7 @@ public:
   }
   auto control_projection(TableNumber token, TableNumber whole, TableNumber intra) {
     return write_owner([token, whole, intra](Table& table) {
-      return table.control_projection(token, {whole.value, intra.value}, [](auto const& seed) {
+      return table.control_projection(token, {whole.value, intra.value}, [](auto const* seed) {
         return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
       });
     });
@@ -485,7 +485,7 @@ public:
   auto prepare_cold_snapshot_packed(::pal::native_v1::persistence::PackedValue input, std::string repair_root) {
     using namespace ::pal::native_v1;
     return write_owner([input = std::move(input), repair_root = std::move(repair_root)](Table& table) mutable -> history::TableColdSnapshotPrepared {
-      return history::prepare_packed_checkpoint(table, std::move(input.bytes), std::move(repair_root));
+      return history::prepare_packed_checkpoint(&table, std::move(input.bytes), std::move(repair_root));
     });
   }
   auto prepare_cold_recovery_packed(::pal::native_v1::persistence::PackedValue records, std::string repair_root,
@@ -493,7 +493,7 @@ public:
     using namespace ::pal::native_v1;
     return write_owner([records = std::move(records), repair_root = std::move(repair_root),
                         root = std::move(root)](Table& table) mutable -> history::TableColdSnapshotPrepared {
-      return history::prepare_detached_checkpoint_packed(table, std::move(records.bytes), std::move(repair_root), std::move(root.bytes));
+      return history::prepare_detached_checkpoint_packed(&table, std::move(records.bytes), std::move(repair_root), std::move(root.bytes));
     });
   }
   auto publish(TableNumber ticket) noexcept {

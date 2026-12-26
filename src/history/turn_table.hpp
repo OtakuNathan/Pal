@@ -2238,7 +2238,7 @@ public:
 
 private:
   template <class Project> TableSeedProjection seal_request_seed(Record* record, TableNumber token, std::size_t position, Project project) {
-    auto message = project(*(*record->turn.messages)[position]);
+    auto message = project((*record->turn.messages)[position]);
     if(std::holds_alternative<TableOutcome>(message)) return {{std::get<TableOutcome>(transfer::move(message))}};
     std::vector<ir::Message> single;
     single.push_back(std::get<ir::Message>(transfer::move(message)));
@@ -3001,7 +3001,7 @@ public:
       if(!seed.raw || !seed.wire.messages || seed.wire.ids.size() != 1) return {{TableCode::schema, "invalid control continuity receipt"}};
       return {{}, control.handoff || seed.wire.facts.native_window, control.unbound_opaque, transfer::move(seed)};
     }
-    auto projected = project(*source);
+    auto projected = project(source);
     if(std::holds_alternative<TableOutcome>(projected)) return {std::get<TableOutcome>(transfer::move(projected))};
     std::optional<ir::Message> adjusted(std::get<ir::Message>(transfer::move(projected)));
     std::string anchor;
@@ -3247,7 +3247,7 @@ public:
     for(auto it = position_at(cut.whole); it != current_->records.end(); ++it) {
       auto end = visible_extent(&*it);
       if(begin < end)
-        if(auto status = visit(it->turn.metadata, pin_span(&*it, begin, end), it->turn.state); !status) return status;
+        if(auto status = visit(&it->turn.metadata, pin_span(&*it, begin, end), it->turn.state); !status) return status;
       begin = 0;
     }
     return {};

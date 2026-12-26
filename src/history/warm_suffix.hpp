@@ -30,10 +30,10 @@ inline Receipt plan(Input input) {
     auto const model_seed = "continuity:" + input.continuity_source;
     bool matched = false;
     for(std::size_t i = 0; i < input.left->size(); ++i) {
-      auto const& raw = (*input.left)[i];
-      auto const& model = !input.continuity_source.empty() && raw == input.continuity_source ? model_seed : raw;
-      if(i >= input.prefix->size() || (*input.prefix)[i] != model) return {Code::coverage, {}};
-      if(model == input.anchor) {
+      auto const* raw = &(*input.left)[i];
+      auto const* model = &(!input.continuity_source.empty() && *raw == input.continuity_source ? model_seed : *raw);
+      if(i >= input.prefix->size() || (*input.prefix)[i] != *model) return {Code::coverage, {}};
+      if(*model == input.anchor) {
         if(input.prefix->size() != i + 1) return {Code::coverage, {}};
         suffix_start = i + 1;
         matched = true;
@@ -48,20 +48,20 @@ inline Receipt plan(Input input) {
   bool found = false;
   std::size_t covered = 0;
   for(std::size_t ordinal = 0; ordinal < input.batches.size(); ++ordinal) {
-    auto pin = std::move(input.batches[ordinal]);
+    auto pin = std::exchange(input.batches[ordinal], {});
     std::size_t position = 0;
     auto visit = [&](auto messages) {
       for(auto const& message : messages) {
         const auto pos = position++;
-        auto const& id = message.message_id;
-        if(input.left && !allowed.contains(id)) continue;
-        if(id.empty()) return Code::invalid;
-        if(!seen.emplace(id).second) return Code::coverage;
+        auto const* id = &message.message_id;
+        if(input.left && !allowed.contains(*id)) continue;
+        if(id->empty()) return Code::invalid;
+        if(!seen.emplace(*id).second) return Code::coverage;
         if(!found) {
-          found = id == input.anchor;
+          found = *id == input.anchor;
           continue;
         }
-        if(input.left && (covered >= input.left->size() - suffix_start || (*input.left)[suffix_start + covered] != id)) return Code::coverage;
+        if(input.left && (covered >= input.left->size() - suffix_start || (*input.left)[suffix_start + covered] != *id)) return Code::coverage;
         ++covered;
         if(!result.ranges.empty() && result.ranges.back().batch == ordinal && result.ranges.back().first + result.ranges.back().count == pos)
           ++result.ranges.back().count;

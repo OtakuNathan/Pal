@@ -235,7 +235,7 @@ inline p::Json encode(l::StateBundle bundle, std::vector<ir::SnapshotRef> refere
                                  {"current_user_turn", context.turn},
                                  {"retention_user_turns", context.retention}});
   auto rows = p::Json::array();
-  for(auto const& ref : references) rows.push_back(snapshot_row(ref));
+  for(auto const& ref : references) rows.push_back(snapshot_row(&ref));
   p::Json snapshots{{"refs", std::move(rows)}};
   if(!pending.empty()) snapshots["pending_retirements"] = std::move(pending);
   return {{"logical_execution", {{"sessions", std::move(sessions)}}}, {"turn_contexts", std::move(contexts)}, {"result_snapshots", std::move(snapshots)}};

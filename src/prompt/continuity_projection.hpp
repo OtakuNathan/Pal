@@ -7,7 +7,7 @@ namespace pal::native_v1::prompt {
 // Ordinary settled projection excludes raw summary messages. Supply the
 // exact closed continuity seal; the selected model history places it.
 [[nodiscard]] inline history::TableSeedProjection project_continuity(history::TurnTable& table) {
-  return table.project_summary_seed([](auto const& message) { return history::compact_continuity(message, model::replay::window_schema); });
+  return table.project_summary_seed([](auto const* message) { return history::compact_continuity(message, model::replay::window_schema); });
 }
 // Common detached text-only history view for human advice and one-shot
 // side questions. Neither view publishes an anchor or consumes active R.
@@ -29,7 +29,7 @@ using ClosedContinuityResult = std::variant<ClosedContinuity, history::TableOutc
     return history::TableOutcome{history::TableCode::invalid, "closed continuity cut outside native range"};
   auto result =
       table.closed_continuity_projection(selected.selection, {static_cast<std::size_t>(observed.stamp->whole), static_cast<std::size_t>(observed.stamp->intra)},
-                                         view, [](auto const& seed) { return history::compact_continuity(seed, model::replay::window_schema); });
+                                         view, [](auto const* seed) { return history::compact_continuity(seed, model::replay::window_schema); });
   if(!result.outcome) return result.outcome;
   ClosedContinuity closed{std::move(selected.series), {}, selected.handoff || result.handoff, selected.incompatible || result.unbound_opaque};
   if(result.seed) {

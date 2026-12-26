@@ -358,9 +358,11 @@ std::optional<PassiveModuleFault> PassiveCheckpointPlan::bind_turn_captures(Pass
   if(previous.table && previous.table != table) return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
   auto rows = slot->owner->snapshot_history_records();
   auto prior = std::ranges::find(rows, incoming.turn, &SnapshotHistoryRecord::turn);
-  if(prior != rows.end() && (prior->references.size() > incoming.references.size() ||
-                             !std::equal(prior->references.begin(), prior->references.end(), incoming.references.begin(), same_snapshot_content)))
-    return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
+  if(prior != rows.end()) {
+    if(prior->references.size() > incoming.references.size()) return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
+    for(std::size_t i = 0; i < prior->references.size(); ++i)
+      if(!same_snapshot_content(&prior->references[i], &incoming.references[i])) return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
+  }
   if(prior != rows.end() && prior->token >= incoming.token) {
     if(prior->token != incoming.token || prior->references.size() != incoming.references.size())
       return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
@@ -442,7 +444,7 @@ PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_snapsh
   if(found == current.impl_->slots.end() || !found->owner) return failure("execution", PassiveStage::prepare, tx::Code::invalid);
   auto protected_history = found->owner->protected_snapshot_history();
   if(protected_history.references.empty() && protected_history.turns.empty()) protected_history.table = cut.before.table;
-  if(!same_snapshot_custody(protected_history, cut.before)) return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
+  if(!same_snapshot_custody(&protected_history, &cut.before)) return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
   auto retained = found->owner->snapshot_history_records();
   std::erase_if(retained, [&](auto const& row) { return !cut.after.turns.contains(row.turn); });
   SnapshotCustodyFacts retained_facts{cut.after.table};
@@ -450,10 +452,10 @@ PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_snapsh
     if(!retained_facts.turns.emplace(row.turn, row.token).second) return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
     for(auto const& ref : row.references) {
       auto [prior, inserted] = retained_facts.references.emplace(ref.snapshot_id, ref);
-      if(!inserted && !same_snapshot_content(prior->second, ref)) return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
+      if(!inserted && !same_snapshot_content(&prior->second, &ref)) return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
     }
   }
-  if(!same_snapshot_custody(retained_facts, cut.after)) return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
+  if(!same_snapshot_custody(&retained_facts, &cut.after)) return snapshot_failure(PassiveStage::prepare, snapshots::Code::stale);
   auto captured = current.capture();
   if(auto* refused = std::get_if<PassiveModuleFault>(&captured)) return std::move(*refused);
   auto source = std::get<PassiveContributions>(std::move(captured));
@@ -468,7 +470,7 @@ PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_snapsh
       if(!actual) return failure("execution", PassiveStage::prepare, tx::Code::invalid);
       for(auto const& [id, ref] : cut.before.references) {
         auto existing = std::ranges::find(actual->references, id, &ir::SnapshotRef::snapshot_id);
-        if(existing == actual->references.end() || !same_snapshot_content(*existing, ref) || actual->pending_retirements.contains(id))
+        if(existing == actual->references.end() || !same_snapshot_content(&*existing, &ref) || actual->pending_retirements.contains(id))
           return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
         if(!cut.after.references.contains(id)) actual->pending_retirements.insert(id);
       }
@@ -518,7 +520,7 @@ PassiveOutcome<PassiveSnapshotResetCandidate> PassiveCheckpointPlan::prepare_sna
   auto pending = std::move(actual->pending_retirements);
   for(auto const& [id, ref] : source.references) {
     auto existing = std::ranges::find(actual->references, id, &ir::SnapshotRef::snapshot_id);
-    if(existing == actual->references.end() || !same_snapshot_content(*existing, ref))
+    if(existing == actual->references.end() || !same_snapshot_content(&*existing, &ref))
       return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
     pending.insert(id);
   }

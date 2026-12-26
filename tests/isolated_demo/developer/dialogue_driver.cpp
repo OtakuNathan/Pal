@@ -292,7 +292,7 @@ void private_head(std::string directory, bool active, bool checklist = false, bo
       modules.push_back(take<p::ModuleContribution>(notes.capture()));
     }
   }
-  auto saved = writer.begin_save(*memory, "resident_checkpoint", std::move(modules));
+  auto saved = writer.begin_save(&*memory, "resident_checkpoint", std::move(modules));
   wait(saved);
   auto joined = writer.take_save(saved.ticket);
   check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() && joined.reply.sequence == 1 && writer.close().ok());
@@ -1316,27 +1316,27 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto projection = take<pr::CompactProjection>(pr::capture_compact_projection(*memory->records, *memory->cut));
   auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin};
   auto const run = std::string("private-compact-archive");
-  check(storage.begin_install_compact_text(*memory, source, run, "absent-candidate", "{}", std::string(when)).admission.code ==
+  check(storage.begin_install_compact_text(&*memory, source, run, "absent-candidate", "{}", std::string(when)).admission.code ==
         b::MemoryCheckpointCode::archive);
-  check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
+  check(storage.begin_compact_archive(&*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
   check(memory->cut->open_run(run, &source.stamp) == h::Status::ok);
-  check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
+  check(storage.begin_compact_archive(&*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
   auto generated = compact_model_candidate(directory, db, std::move(query), projection, run);
   auto document = std::move(generated.document);
   auto candidate = std::move(generated.value.identity);
   check(memory->cut->ready_run(run, candidate) == h::Status::ok);
-  auto active_archive = storage.begin_archive_reconcile(*memory);
+  auto active_archive = storage.begin_archive_reconcile(&*memory);
   check(active_archive.code == b::MemoryCheckpointCode::cut && active_archive.cut == h::Status::busy);
-  check(storage.begin_compact_archive(*memory, source, run, "foreign-candidate", "UTC").cut == h::Status::candidate_conflict);
+  check(storage.begin_compact_archive(&*memory, source, run, "foreign-candidate", "UTC").cut == h::Status::candidate_conflict);
   auto foreign = source;
   foreign.stamp.cut_id += "-wrong";
-  check(storage.begin_compact_archive(*memory, foreign, run, candidate, "UTC").cut == h::Status::stale);
+  check(storage.begin_compact_archive(&*memory, foreign, run, candidate, "UTC").cut == h::Status::stale);
   auto stale_pin = source;
   stale_pin.pin.stamp += "-wrong";
-  auto refused = storage.begin_compact_archive(*memory, stale_pin, run, candidate, "UTC");
+  auto refused = storage.begin_compact_archive(&*memory, stale_pin, run, candidate, "UTC");
   check(refused.code == b::MemoryCheckpointCode::history && refused.history.code == h::TableCode::stale);
 
-  auto wrong_zone = storage.begin_compact_archive(*memory, source, run, candidate, "Not/A-Timezone");
+  auto wrong_zone = storage.begin_compact_archive(&*memory, source, run, candidate, "Not/A-Timezone");
   check(wrong_zone.code == b::MemoryCheckpointCode::history && wrong_zone.history.code == h::TableCode::schema);
   auto nonexistent = std::filesystem::path(directory) / "data/core/history-outbox";
   std::error_code ec;
@@ -1347,7 +1347,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     unfinished << R"({"schema_version":1,"phase":"prepared"})";
     check(bool(unfinished));
   }
-  auto unfinished = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  auto unfinished = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC");
   wait(unfinished);
   auto old_layout = storage.take_compact_archive(unfinished.ticket);
   check(old_layout.ready && old_layout.transport.ok() && old_layout.storage && old_layout.storage->code == archive::Code::invalid && !old_layout.staged &&
@@ -1355,7 +1355,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   check(std::filesystem::remove(marker, ec) && !ec);
   auto legacy_directory = std::filesystem::path(directory) / "data/conversation-history";
   check(std::filesystem::create_directory(legacy_directory, ec) && !ec);
-  auto old_archive = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  auto old_archive = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC");
   wait(old_archive);
   auto legacy_refused = storage.take_compact_archive(old_archive.ticket);
   check(legacy_refused.ready && legacy_refused.transport.ok() && legacy_refused.storage && legacy_refused.storage->code == archive::Code::invalid &&
@@ -1368,7 +1368,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     obstacle << "fixture obstruction";
     check(bool(obstacle));
   }
-  auto blocked = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+  auto blocked = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC");
   wait(blocked);
   auto failure = storage.take_compact_archive(blocked.ticket);
   check(failure.ready && failure.transport.ok() && failure.storage && failure.storage->code != archive::Code::ok &&
@@ -1380,14 +1380,14 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto next_preamble = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(source.stamp, std::move(authors)));
   auto wrong_preamble = next_preamble;
   wrong_preamble.epoch = "wrong-epoch";
-  auto invalid_preamble = storage.begin_compact_archive(*memory, source, run, candidate, "UTC", std::move(wrong_preamble));
+  auto invalid_preamble = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC", std::move(wrong_preamble));
   check(invalid_preamble.code == b::MemoryCheckpointCode::history && invalid_preamble.history.code == h::TableCode::schema);
-  auto pending = storage.begin_compact_archive(*memory, source, run, candidate, "UTC", next_preamble);
+  auto pending = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC", next_preamble);
   check(pending.code == b::MemoryCheckpointCode::ok && pending.fd >= 0);
   check(storage.take_compact_archive(pending.ticket + 1).transport.code == p::Code::stale &&
         storage.take_save(pending.ticket).transport.code == p::Code::stale && storage.begin_restore().code == b::MemoryCheckpointCode::busy &&
-        storage.begin_save(*memory, "resident_checkpoint").code == b::MemoryCheckpointCode::busy &&
-        storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::busy && storage.close().code == p::Code::busy);
+        storage.begin_save(&*memory, "resident_checkpoint").code == b::MemoryCheckpointCode::busy &&
+        storage.begin_compact_archive(&*memory, source, run, candidate, "UTC").code == b::MemoryCheckpointCode::busy && storage.close().code == p::Code::busy);
   wait(pending);
   auto joined = storage.take_compact_archive(pending.ticket);
   check(joined.staged && joined.staged->next_preamble && joined.staged->next_preamble->messages == next_preamble.messages);
@@ -1423,11 +1423,11 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   check(contents == std::vector<std::string>{"first question", "private first answer", "second question", "private second answer"});
   check(!std::filesystem::exists(std::filesystem::path(directory) / "data/conversation-history", ec) && !ec);
   auto original = memory->records->index().keys;
-  auto invalid = storage.begin_install_compact_text(*memory, source, run, candidate, "{}", std::string(when));
+  auto invalid = storage.begin_install_compact_text(&*memory, source, run, candidate, "{}", std::string(when));
   check(!invalid.installed && invalid.candidate_failure && invalid.admission.code == b::MemoryCheckpointCode::history);
   auto modified = document;
   modified.replace(modified.find("was summarized"), std::string_view("was summarized").size(), "is a different summary");
-  auto conflict = storage.begin_install_compact_text(*memory, source, run, candidate, modified, std::string(when));
+  auto conflict = storage.begin_install_compact_text(&*memory, source, run, candidate, modified, std::string(when));
   check(!conflict.installed && conflict.admission.cut == h::Status::candidate_conflict);
   // A different candidate cannot consume the already staged semantic
   // archive, even if its caller copies the current READY identity.
@@ -1445,13 +1445,13 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto opaque = take<b::CompactOpaqueCandidate>(b::prepare_compact_opaque(synthetic));
   check(opaque.identity != candidate);
   opaque.identity = candidate;
-  auto wrong_kind = storage.begin_install_compact_opaque(*memory, source, run, candidate, std::move(opaque), std::string(when));
+  auto wrong_kind = storage.begin_install_compact_opaque(&*memory, source, run, candidate, std::move(opaque), std::string(when));
   check(!wrong_kind.installed && wrong_kind.admission.cut == h::Status::candidate_conflict);
   synthetic.payload["_pal_compaction"].erase("input_token_upper_bound");
-  auto missing = storage.begin_install_compact_opaque(*memory, source, run, candidate, {candidate, std::move(synthetic)}, std::string(when));
+  auto missing = storage.begin_install_compact_opaque(&*memory, source, run, candidate, {candidate, std::move(synthetic)}, std::string(when));
   check(!missing.installed && missing.candidate_failure && missing.admission.code == b::MemoryCheckpointCode::history);
   check(memory->records->index().keys == original && memory->cut->read().stamp == source.stamp);
-  auto installed = storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when));
+  auto installed = storage.begin_install_compact_text(&*memory, source, run, candidate, document, std::string(when));
   check(installed.installed && installed.admission.code == b::MemoryCheckpointCode::ok && installed.cut &&
         installed.cut->generation == source.stamp.generation + 1 && installed.cut->revision == source.stamp.revision + 1 && installed.cut->whole == 1 &&
         installed.retired == std::vector<std::string>{"first", "second"});
@@ -1468,18 +1468,18 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto metadata = memory->metadata->read();
   check(metadata.code == p::memory_metadata::Code::ok && metadata.context_epoch == 1 && metadata.receipts.size() == 1 &&
         metadata.receipts.front().op_id == run && metadata.receipts.front().removed_turn_ids == installed.retired);
-  check(storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when)).admission.code == b::MemoryCheckpointCode::busy);
+  check(storage.begin_install_compact_text(&*memory, source, run, candidate, document, std::string(when)).admission.code == b::MemoryCheckpointCode::busy);
   wait(installed.admission);
   auto durable = storage.take_save(installed.admission.ticket);
   check(durable.ready && durable.transport.ok() && durable.reply.failure.ok() && durable.reply.sequence == 3 && storage.view().sequence == 3);
-  auto stale = storage.begin_install_compact_text(*memory, source, run, candidate, document, std::string(when));
+  auto stale = storage.begin_install_compact_text(&*memory, source, run, candidate, document, std::string(when));
   check(!stale.installed && stale.admission.code == b::MemoryCheckpointCode::archive);
   // The exact current journal fence must physically be acquired before
   // any archive effect. Another writer holding the core lock is a
   // known not-applied busy refusal, not a retry or partial publish.
   auto exclusive = p::directory(directory, true);
   check(exclusive.failure.ok() && exclusive.value.valid());
-  auto locked = storage.begin_archive_reconcile(*memory);
+  auto locked = storage.begin_archive_reconcile(&*memory);
   wait(locked);
   auto refused_lock = storage.take_archive_reconcile(locked.ticket);
   check(refused_lock.ready && refused_lock.transport.ok() && refused_lock.checkpoint.code == p::Code::busy && !refused_lock.archive &&
@@ -1504,16 +1504,16 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     changed.background_ids.push_back("private-concurrent-checkpoint");
     check(fresh.recovery->memory->metadata->replace({changed.context_epoch, std::move(changed.background_ids), std::move(changed.receipts), {}}).code ==
           p::memory_metadata::Code::ok);
-    auto saving = external.begin_save(*fresh.recovery->memory, "resident_checkpoint");
+    auto saving = external.begin_save(&*fresh.recovery->memory, "resident_checkpoint");
     wait(saving);
     auto saved = external.take_save(saving.ticket);
     check(saved.ready && saved.transport.ok() && saved.reply.failure.ok() && saved.reply.sequence == 4 && external.close().ok());
   }
-  auto obsolete = storage.begin_archive_reconcile(*memory);
+  auto obsolete = storage.begin_archive_reconcile(&*memory);
   wait(obsolete);
   auto mismatched = storage.take_archive_reconcile(obsolete.ticket);
   check(mismatched.ready && mismatched.transport.ok() && mismatched.checkpoint.code == p::Code::stale && !mismatched.archive && !storage.view().sequence);
-  check(storage.begin_archive_reconcile(*memory).code == b::MemoryCheckpointCode::unobserved);
+  check(storage.begin_archive_reconcile(&*memory).code == b::MemoryCheckpointCode::unobserved);
   check(archive::inventory(directory).names.size() == 1);
   auto reread = storage.begin_restore();
   wait(reread);
@@ -1529,16 +1529,16 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     obstacle << "fixture calendar obstruction";
     check(bool(obstacle));
   }
-  auto failing = storage.begin_archive_reconcile(*memory);
+  auto failing = storage.begin_archive_reconcile(&*memory);
   check(failing.code == b::MemoryCheckpointCode::ok && storage.close().code == p::Code::busy &&
-        storage.begin_save(*memory, "resident_checkpoint").code == b::MemoryCheckpointCode::busy &&
+        storage.begin_save(&*memory, "resident_checkpoint").code == b::MemoryCheckpointCode::busy &&
         storage.take_archive_reconcile(failing.ticket + 1).transport.code == p::Code::stale);
   wait(failing);
   auto failed = storage.take_archive_reconcile(failing.ticket);
   check(failed.ready && failed.transport.ok() && failed.checkpoint.ok() && failed.archive && failed.archive->stage != archive::ReconcileStage::complete &&
         archive::inventory(directory).names.size() == 1);
   check(std::filesystem::remove(calendar, ec) && !ec);
-  auto publishing = storage.begin_archive_reconcile(*memory);
+  auto publishing = storage.begin_archive_reconcile(&*memory);
   wait(publishing);
   auto completed = storage.take_archive_reconcile(publishing.ticket);
   if(completed.archive && completed.archive->stage != archive::ReconcileStage::complete) {
@@ -1574,7 +1574,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     }
   }
   check(daily_ids == std::set<std::string>{"first-user", "first-assistant", "second-user", "second-assistant"});
-  auto repeated = storage.begin_archive_reconcile(*memory);
+  auto repeated = storage.begin_archive_reconcile(&*memory);
   wait(repeated);
   auto no_change = storage.take_archive_reconcile(repeated.ticket);
   check(no_change.ready && no_change.transport.ok() && no_change.checkpoint.ok() && no_change.archive &&
@@ -2325,10 +2325,11 @@ void passive_snapshot_custody() {
       changed.digest = std::string(64, 'f');
       check(plan->bind_turn_captures(*active, 123, {"active", 12, {first, changed}}).has_value());
       auto after = take<b::PassiveCheckpointCapture>(active->capture_checkpoint());
-      auto expected = ir::Json::array({ir::Json(b::snapshot_row(first)), ir::Json(b::snapshot_row(second))});
-      check(after.snapshots && after.snapshots->matches(expected, after.values, 123, std::vector<h::TurnKey>{{"active", 11}}));
+      auto expected = ir::Json::array({ir::Json(b::snapshot_row(&first)), ir::Json(b::snapshot_row(&second))});
+      auto active_keys = std::vector<h::TurnKey>{{"active", 11}};
+      check(after.snapshots && after.snapshots->matches(&expected, &after.values, 123, &active_keys));
     }
-    modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(first));
+    modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(&first));
     auto restore = [&](std::vector<ir::SnapshotRef> original, std::vector<b::SnapshotHistoryRecord> history) {
       auto packed = p::encode_value({{"modules", modules}});
       check(packed.failure.ok());
@@ -2338,41 +2339,41 @@ void passive_snapshot_custody() {
     check(candidate->has_snapshot_records());
     auto captured = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
     check(captured.snapshots.has_value());
-    auto refs = ir::Json::array({ir::Json(b::snapshot_row(first)), ir::Json(b::snapshot_row(second))});
+    auto refs = ir::Json::array({ir::Json(b::snapshot_row(&first)), ir::Json(b::snapshot_row(&second))});
     std::vector<h::TurnKey> keys{{"turn-one", 1}, {"turn-two", 2}};
-    check(captured.snapshots->matches(refs, captured.values, 123, keys));
+    check(captured.snapshots->matches(&refs, &captured.values, 123, &keys));
     auto duplicate = refs;
     duplicate.push_back(refs[0]);
     duplicate.back()["coverage"] = "another historical description";
-    check(captured.snapshots->matches(duplicate, captured.values, 123, keys));
+    check(captured.snapshots->matches(&duplicate, &captured.values, 123, &keys));
     duplicate.back()["digest"] = std::string(64, 'c');
-    check(!captured.snapshots->matches(duplicate, captured.values, 123, keys));
+    check(!captured.snapshots->matches(&duplicate, &captured.values, 123, &keys));
     auto wrong_keys = keys;
     ++wrong_keys[1].token;
-    check(!captured.snapshots->matches(refs, captured.values, 123, wrong_keys));
-    check(!captured.snapshots->matches(refs, captured.values, 124, keys));
+    check(!captured.snapshots->matches(&refs, &captured.values, 123, &wrong_keys));
+    check(!captured.snapshots->matches(&refs, &captured.values, 124, &keys));
     auto missing = refs;
     missing.erase(missing.begin());
-    check(!captured.snapshots->matches(missing, captured.values, 123, keys));
+    check(!captured.snapshots->matches(&missing, &captured.values, 123, &keys));
     auto wrong = refs;
     wrong[0]["digest"] = std::string(64, 'c');
-    check(!captured.snapshots->matches(wrong, captured.values, 123, keys));
+    check(!captured.snapshots->matches(&wrong, &captured.values, 123, &keys));
     wrong = refs;
     wrong[0]["coverage"] = "different";
-    check(captured.snapshots->matches(wrong, captured.values, 123, keys));
+    check(captured.snapshots->matches(&wrong, &captured.values, 123, &keys));
     auto changed = captured.values;
     changed[1].payload.bytes.clear();
-    check(!captured.snapshots->matches(refs, changed, 123, keys));
+    check(!captured.snapshots->matches(&refs, &changed, 123, &keys));
     auto packed = p::decode_value(captured.values[1].payload.bytes);
-    check(packed.failure.ok() && packed.value["result_snapshots"]["refs"] == p::Json::array({b::snapshot_row(first), b::snapshot_row(second)}));
+    check(packed.failure.ok() && packed.value["result_snapshots"]["refs"] == p::Json::array({b::snapshot_row(&first), b::snapshot_row(&second)}));
     check(!candidate->record_user("next-private-turn"));
     auto advanced = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
-    check(advanced.snapshots && advanced.snapshots->matches(refs, advanced.values, 123, keys));
-    check(!captured.snapshots->matches(refs, advanced.values, 123, keys));
+    check(advanced.snapshots && advanced.snapshots->matches(&refs, &advanced.values, 123, &keys));
+    check(!captured.snapshots->matches(&refs, &advanced.values, 123, &keys));
     // A reset transfers only exact history-owned references into debt.
     // All unrelated unbound references remain conserved in the successor.
     auto unrelated = reference('c');
-    modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(unrelated));
+    modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(b::snapshot_row(&unrelated));
     auto reset_source = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {second}}}));
     check(!reset_source->record_user("old-turn"));
     auto live_before = take<b::PassiveContributions>(reset_source->capture());
@@ -2381,15 +2382,17 @@ void passive_snapshot_custody() {
                                        {123, {{"turn-one", 1}, {"turn-two", 2}}, {{first.snapshot_id, first}, {second.snapshot_id, second}}},
                                        {123, {{"turn-two", 2}}, {{second.snapshot_id, second}}}};
     auto physical = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(*reset_source, compact_cut, physical_cut));
-    check(physical.snapshots && physical.snapshots->matches(physical_cut) && physical.snapshots->matches_contributions(physical.contributions));
+    check(physical.snapshots && physical.snapshots->matches(&physical_cut) && physical.snapshots->matches_contributions(&physical.contributions));
     auto bad_cut = physical_cut;
     ++bad_cut.after.turns["turn-two"];
-    check(!physical.snapshots->matches(bad_cut));
+    check(!physical.snapshots->matches(&bad_cut));
     check(take<b::PassiveModuleFault>(plan->prepare_snapshot_compact(*reset_source, compact_cut, bad_cut)).stage == b::PassiveStage::prepare);
-    check(!physical.snapshots->matches_contributions(changed));
+    check(!physical.snapshots->matches_contributions(&changed));
     check(physical.modules->pending_snapshot_retirements() == 1 && reset_source->pending_snapshot_retirements() == 0);
     auto survivor = physical.snapshots->retained();
-    check(survivor && survivor->matches(ir::Json::array({b::snapshot_row(second)}), physical.contributions, 123, std::vector<h::TurnKey>{{"turn-two", 2}}));
+    auto second_rows = ir::Json::array({b::snapshot_row(&second)});
+    auto second_keys = std::vector<h::TurnKey>{{"turn-two", 2}};
+    check(survivor && survivor->matches(&second_rows, &physical.contributions, 123, &second_keys));
     auto physical_state = p::decode_value(physical.contributions[1].payload.bytes);
     check(physical_state.failure.ok() && physical_state.value["result_snapshots"]["refs"].size() == 3 &&
           physical_state.value["result_snapshots"]["pending_retirements"] == p::Json::array({first.snapshot_id}));
@@ -2399,20 +2402,20 @@ void passive_snapshot_custody() {
     auto shared_cut = physical_cut;
     shared_cut.after.references.emplace(first.snapshot_id, first);
     auto shared = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(*shared_source, compact_cut, shared_cut));
-    check(shared.modules->pending_snapshot_retirements() == 0 && shared.snapshots->matches(shared_cut));
+    check(shared.modules->pending_snapshot_retirements() == 0 && shared.snapshots->matches(&shared_cut));
     h::LogicalResultCut cut{123, 17, {}, {"old-result"}, {"old-result"}};
     auto reset = take<b::PassiveSnapshotResetCandidate>(plan->prepare_snapshot_reset(*reset_source, cut));
-    check(reset.logical.matches(cut) && reset.logical.matches_contributions(reset.contributions));
-    check(reset.snapshots.pending() == 2 && reset.snapshots.matches(refs, reset.contributions, 123, keys));
-    check(!reset.snapshots.matches(missing, reset.contributions, 123, keys));
-    check(!reset.snapshots.matches(refs, reset.contributions, 124, keys));
-    check(!reset.snapshots.matches(refs, changed, 123, keys));
+    check(reset.logical.matches(&cut) && reset.logical.matches_contributions(&reset.contributions));
+    check(reset.snapshots.pending() == 2 && reset.snapshots.matches(&refs, &reset.contributions, 123, &keys));
+    check(!reset.snapshots.matches(&missing, &reset.contributions, 123, &keys));
+    check(!reset.snapshots.matches(&refs, &reset.contributions, 124, &keys));
+    check(!reset.snapshots.matches(&refs, &changed, 123, &keys));
     check(reset.modules->pending_snapshot_retirements() == 2);
     auto next = p::decode_value(reset.contributions[1].payload.bytes);
     check(next.failure.ok() && next.value["logical_execution"]["sessions"].empty() && next.value["turn_contexts"].empty());
     auto& saved_refs = next.value["result_snapshots"];
     check(saved_refs["refs"].size() == 3 && saved_refs["pending_retirements"] == p::Json::array({first.snapshot_id, second.snapshot_id}));
-    check(std::ranges::find(saved_refs["refs"], b::snapshot_row(unrelated)) != saved_refs["refs"].end());
+    check(std::ranges::find(saved_refs["refs"], b::snapshot_row(&unrelated)) != saved_refs["refs"].end());
     auto unchanged = take<b::PassiveContributions>(reset_source->capture());
     check(unchanged[1].payload.bytes == live_before[1].payload.bytes);
     auto previous = modules["execution"]["payload"];
@@ -2426,7 +2429,7 @@ void passive_snapshot_custody() {
     auto predecessor = p::decode_value(command.source);
     auto successor = p::decode_value(command.successor);
     check(predecessor.failure.ok() && predecessor.value == next.value && successor.failure.ok());
-    check(successor.value["result_snapshots"] == p::Json{{"refs", p::Json::array({b::snapshot_row(unrelated)})}});
+    check(successor.value["result_snapshots"] == p::Json{{"refs", p::Json::array({b::snapshot_row(&unrelated)})}});
     check(debt->pending_snapshot_retirements() == 2);
     check(take<b::PassiveModuleFault>(plan->prepare_snapshot_cleanup(*prepared_cleanup.modules)).stage == b::PassiveStage::prepare);
     // A prior debt may coexist with a current History reference after
@@ -2434,8 +2437,9 @@ void passive_snapshot_custody() {
     auto with_history = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({unrelated}, {{"new-turn", 4, {unrelated}}}));
     auto preserved = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*with_history));
     auto preserved_capture = take<b::PassiveCheckpointCapture>(preserved.modules->capture_checkpoint());
-    check(preserved_capture.snapshots && preserved_capture.snapshots->matches(ir::Json::array({b::snapshot_row(unrelated)}), preserved_capture.values, 123,
-                                                                              std::vector<h::TurnKey>{{"new-turn", 4}}));
+    auto preserved_rows = ir::Json::array({b::snapshot_row(&unrelated)});
+    auto preserved_keys = std::vector<h::TurnKey>{{"new-turn", 4}};
+    check(preserved_capture.snapshots && preserved_capture.snapshots->matches(&preserved_rows, &preserved_capture.values, 123, &preserved_keys));
     check(with_history->pending_snapshot_retirements() == 2);
 
     check(take<b::PassiveModuleFault>(restore({first}, {{"turn-one", 1, {first}}})).stage == b::PassiveStage::install);
@@ -2457,7 +2461,7 @@ void passive_snapshot_custody() {
     std::string hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     first.digest = second.digest = hash;
     first.size_bytes = second.size_bytes = 3;
-    next.value["result_snapshots"]["refs"] = p::Json::array({b::snapshot_row(first), b::snapshot_row(second), b::snapshot_row(unrelated)});
+    next.value["result_snapshots"]["refs"] = p::Json::array({b::snapshot_row(&first), b::snapshot_row(&second), b::snapshot_row(&unrelated)});
     modules["execution"]["payload"] = next.value;
     auto pending = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
     auto prepare = [&] { return take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*pending)); };
@@ -2621,14 +2625,14 @@ void passive_execution_clock() {
 
   h::LogicalResultCut cut{123, 9, 1, {"fixture-result", "retained"}, {"fixture-result"}};
   auto retirement = take<b::PassiveRetirementCandidate>(plan->prepare_result_retirement(*restored, cut));
-  check(retirement.proof.matches(cut));
+  check(retirement.proof.matches(&cut));
   auto wrong = cut;
   ++wrong.epoch;
-  check(!retirement.proof.matches(wrong));
-  check(retirement.proof.matches_contributions(retirement.contributions));
+  check(!retirement.proof.matches(&wrong));
+  check(retirement.proof.matches_contributions(&retirement.contributions));
   auto modified = retirement.contributions;
   modified[1].payload.bytes.clear();
-  check(!retirement.proof.matches_contributions(modified));
+  check(!retirement.proof.matches_contributions(&modified));
   auto live = take<b::PassiveContributions>(restored->capture());
   check(retirement.matches_source(live));
   auto live_state = p::decode_value(live[1].payload.bytes);
@@ -3021,9 +3025,9 @@ int main(int argc, char** argv) {
       action.reason = "independent recovery";
       auto closure = memory->records->prepare_record_action("unfinished", std::move(action), false);
       check(closure.outcome && closure.changed && memory->records->publish(closure.ticket));
-      auto prefix = b::promote_closed_prefix(*memory);
+      auto prefix = b::promote_closed_prefix(&*memory);
       check(prefix.history && prefix.cut == h::Status::ok);
-      auto saving = independent.begin_save(*memory, "restart_recovery");
+      auto saving = independent.begin_save(&*memory, "restart_recovery");
       check(saving.code == b::MemoryCheckpointCode::ok && wait_identity_fixture(saving.fd) == 0);
       auto saved = independent.take_save(saving.ticket);
       check(saved.ready && saved.transport.ok() && saved.reply.failure.ok() && saved.reply.sequence == 2 && independent.close().ok());

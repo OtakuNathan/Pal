@@ -1,4 +1,5 @@
 #pragma once
+#include "transfer.hpp"
 #include "host_pin.hpp"
 #include "json_write.hpp"
 #include "pal_native/prompt_ir.hpp"
@@ -30,8 +31,9 @@ struct MessageSlot {
   std::string message_id;
   MessageBodyPins body;
 };
-inline ir::Status attach_compact_payload(ir::Json* shell, ir::Json const* output, std::optional<ir::Json> prefix, CompactMarkerPin sealed = {},
-                                         std::string_view endpoint = {}, std::string_view model = {}) {
+template <class Output>
+inline ir::Status materialize_compact_payload(ir::Json* shell, Output output, std::optional<ir::Json> prefix, CompactMarkerPin sealed = {},
+                                              std::string_view endpoint = {}, std::string_view model = {}) {
   if(!shell->is_object() || shell->size() != 1 || !shell->contains("_pal_compaction"))
     return ir::Error{ir::ErrorKind::schema, "invalid pinned compact seed envelope"};
   auto* marker = &shell->at("_pal_compaction");
@@ -47,20 +49,25 @@ inline ir::Status attach_compact_payload(ir::Json* shell, ir::Json const* output
     wire_json::replace(&*slot, *transfer::move(prefix));
   }
   auto full = ir::Json::object();
-  wire_json::put(&full, "output", *output);
+  wire_json::put(&full, "output", output());
   wire_json::put(&full, "_pal_compaction", std::exchange(*marker, ir::Json{}));
   shell->swap(full);
   return {};
 }
-inline ir::Status attach_compact_envelope(ir::Json* replay, ir::Json const* output, std::optional<ir::Json> prefix, CompactMarkerPin sealed = {}) {
+inline ir::Status attach_compact_payload(ir::Json* shell, ir::Json const* output, std::optional<ir::Json> prefix, CompactMarkerPin sealed = {},
+                                         std::string_view endpoint = {}, std::string_view model = {}) {
+  return materialize_compact_payload(shell, [output] { return *output; }, transfer::move(prefix), transfer::move(sealed), endpoint, model);
+}
+template <class Output>
+inline ir::Status attach_compact_envelope(ir::Json* replay, Output output, std::optional<ir::Json> prefix, CompactMarkerPin sealed = {}) {
   auto payload = replay->find("payload");
   if(payload == replay->end()) return ir::Error{ir::ErrorKind::schema, "missing compact replay payload"};
-  if(!sealed.value) return attach_compact_payload(&*payload, output, transfer::move(prefix));
+  if(!sealed.value) return materialize_compact_payload(&*payload, transfer::move(output), transfer::move(prefix));
   auto ep = replay->find("endpoint_id"), id = replay->find("model_id");
   if(ep == replay->end() || !ep->is_string() || id == replay->end() || !id->is_string())
     return ir::Error{ir::ErrorKind::schema, "missing compact replay route"};
-  return attach_compact_payload(&*payload, output, transfer::move(prefix), transfer::move(sealed), *ep->get_ptr<const ir::Json::string_t*>(),
-                                *id->get_ptr<const ir::Json::string_t*>());
+  return materialize_compact_payload(&*payload, transfer::move(output), transfer::move(prefix), transfer::move(sealed),
+                                     *ep->get_ptr<const ir::Json::string_t*>(), *id->get_ptr<const ir::Json::string_t*>());
 }
 // Decode the small authored shell, then adopt native semantic fields in IR
 // rather than emitting and parsing their JSON representations again.

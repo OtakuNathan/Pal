@@ -908,7 +908,7 @@ class DialogueOwner::Impl {
       return report_terminal(false);
     }
     turn.report.memory_closed = true;
-    auto promoted = memory_->write([](ColdMemory& memory) { return promote_closed_prefix(memory); });
+    auto promoted = memory_->write([](ColdMemory& memory) { return promote_closed_prefix(&memory); });
     if(!promoted.history || promoted.cut != h::Status::ok) {
       turn.report.persistence = fault(DialogueCode::history, std::move(promoted));
       return report_terminal(false);
@@ -924,7 +924,7 @@ class DialogueOwner::Impl {
     }
     auto captured = std::get<PassiveCheckpointCapture>(std::move(modules));
     auto receipt = memory_->write([&](ColdMemory& state) {
-      return journal_->begin_save(state, "resident_checkpoint", std::move(captured.values), false, std::move(captured.snapshots));
+      return journal_->begin_save(&state, "resident_checkpoint", std::move(captured.values), false, std::move(captured.snapshots));
     });
     auto operation = storage_operation<E::Save>(DialogueOperation::save, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) {
@@ -1803,7 +1803,7 @@ class DialogueOwner::Impl {
     if(!available_ticket()) return finish_compact(true, fault(DialogueCode::exhausted));
     stage_personal(current);
     auto receipt = memory_->read([&](ColdMemory const& state) {
-      return journal_->begin_compact_archive(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
+      return journal_->begin_compact_archive(&state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
                                              std::move(identity), current.input.timezone, std::move(current.source.next_preamble));
     });
     auto operation = storage_operation<E::ArchiveCompact>(DialogueOperation::compact_archive, receipt);
@@ -1829,12 +1829,12 @@ class DialogueOwner::Impl {
     }
     auto install = memory_->write([&](ColdMemory& state) -> MemoryCompactInstall {
       if(auto* text = std::get_if<SemanticCompactCandidate>(&current.candidate))
-        return journal_->begin_install_compact_text(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
+        return journal_->begin_install_compact_text(&state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
                                                     text->value.identity, std::move(text->document), current.input.timestamp,
                                                     std::get<PassiveContributions>(std::move(modules)), std::move(proof), std::move(snapshots));
       if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current.candidate)) {
         auto identity = opaque->identity;
-        return journal_->begin_install_compact_opaque(state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
+        return journal_->begin_install_compact_opaque(&state, {current.source.stamp, current.source.source_pin, current.source.active_tail}, current.input.run,
                                                       std::move(identity), std::move(*opaque), current.input.timestamp,
                                                       std::get<PassiveContributions>(std::move(modules)), std::move(proof), std::move(snapshots));
       }
@@ -1889,7 +1889,7 @@ class DialogueOwner::Impl {
       current.cleanup_candidate = std::move(result.modules);
       cleanup.emplace(transfer::move(result).plan);
     }
-    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state, std::move(cleanup)); });
+    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(&state, std::move(cleanup)); });
     auto operation = storage_operation<E::ReconcileCompact>(DialogueOperation::compact_reconcile, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) return finish_compact(false, std::move(*error));
     return std::get<DialogueWait>(std::move(operation));
@@ -1921,7 +1921,7 @@ class DialogueOwner::Impl {
       candidate = std::move(result.modules);
       cleanup.emplace(transfer::move(result).plan);
     }
-    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state, std::move(cleanup)); });
+    auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(&state, std::move(cleanup)); });
     auto operation = storage_operation<E::ReconcileRestored>(DialogueOperation::restore_reconcile, receipt);
     if(auto* error = std::get_if<DialogueFault>(&operation)) return restore_fault(std::move(*error));
     cleanup_candidate_ = std::move(candidate);
@@ -1979,7 +1979,7 @@ class DialogueOwner::Impl {
       ++interrupted;
     }
     if(interrupted) {
-      auto promoted = promote_closed_prefix(*memory);
+      auto promoted = promote_closed_prefix(&*memory);
       if(!promoted.history || promoted.cut != h::Status::ok) return restore_fault(fault(DialogueCode::history, std::move(promoted)));
     }
     // Bind the actual surviving per-turn snapshot inventory only after the
@@ -2038,7 +2038,7 @@ class DialogueOwner::Impl {
     if(auto* failed = std::get_if<DialogueFault>(&modules)) return std::move(*failed);
     auto captured = std::get<PassiveCheckpointCapture>(std::move(modules));
     auto receipt = memory_->write(
-        [&](ColdMemory& state) { return journal_->begin_save(state, std::move(stage), std::move(captured.values), false, std::move(captured.snapshots)); });
+        [&](ColdMemory& state) { return journal_->begin_save(&state, std::move(stage), std::move(captured.values), false, std::move(captured.snapshots)); });
     return storage_operation<Event>(operation, receipt);
   }
   MemorySaveJoin take_checkpoint(std::uint64_t ticket) {
@@ -2397,7 +2397,7 @@ public:
       cleanup.emplace(transfer::move(result).plan);
     }
     auto offered = memory_->write([&](ColdMemory& state) {
-      return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof),
+      return journal_->begin_reset(&state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof),
                                    std::move(snapshot_proof), std::move(cleanup));
     });
     auto submitted = storage_operation<E::Reset>(DialogueOperation::reset_commit, offered);
@@ -2532,7 +2532,7 @@ public:
     auto cut = std::get<h::LogicalResultCut>(std::move(plan));
     if(passive_modules_->has_snapshot_records()) {
       if(!passive_plan_) return fault(DialogueCode::invariant);
-      auto facts = memory_->read([&](ColdMemory const& state) { return snapshot_compact_cut(state, result_cut); });
+      auto facts = memory_->read([&](ColdMemory const& state) { return snapshot_compact_cut(&state, result_cut); });
       if(auto* failed = std::get_if<h::TableOutcome>(&facts)) return history_fault(std::move(*failed));
       auto prepared = passive_plan_->prepare_snapshot_compact(*passive_modules_, std::move(cut), std::get<SnapshotCompactCut>(std::move(facts)));
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
@@ -2546,7 +2546,7 @@ public:
       retirement = std::get<PassiveRetirementCandidate>(std::move(prepared));
       proof = retirement->proof;
     }
-    auto references = memory_->read([&](ColdMemory const& state) { return reference_retirement_admission(state, result_cut, proof, snapshots); });
+    auto references = memory_->read([&](ColdMemory const& state) { return reference_retirement_admission(&state, result_cut, &proof, &snapshots); });
     if(references.code != MemoryCheckpointCode::ok) return fault(DialogueCode::storage, std::move(references));
     input.policy.level.reset();
     input.policy.selection = ir::ThinkingSelection::configured;
@@ -2916,7 +2916,7 @@ public:
       if(auto* failed = std::get_if<DialogueFault>(&modules)) return round_point<E::RoundSaveRefused>(std::move(*failed));
       auto captured = std::get<PassiveCheckpointCapture>(std::move(modules));
       auto receipt = memory_->write([&](ColdMemory& state) {
-        return journal_->begin_round_save_queued(state, "round", std::move(captured.values), false, std::move(captured.snapshots));
+        return journal_->begin_round_save_queued(&state, "round", std::move(captured.values), false, std::move(captured.snapshots));
       });
       if(receipt.code == MemoryCheckpointCode::ok && receipt.queued) return round_point<E::QueueRound>(DialogueRoundQueued{});
       if(receipt.code != MemoryCheckpointCode::ok) return round_point<E::RoundSaveRefused>(fault(DialogueCode::storage, receipt));

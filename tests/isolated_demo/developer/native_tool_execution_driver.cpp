@@ -1071,8 +1071,9 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
   check(shell.failure.ok());
   auto refs = shell.value["modules"]["execution"]["payload"]["result_snapshots"]["refs"];
   check(refs.size() == 1);
-  auto expected = b::snapshot_row(
-      {captured_id, snap_dir + "/" + captured_id + ".txt", "18dddc2bca7538080ba73116e9b6f06580da6227226aedd43e602dc25b20ab3f", payload.size(), "cs1", "full"});
+  ir::SnapshotRef captured_ref{
+      captured_id, snap_dir + "/" + captured_id + ".txt", "18dddc2bca7538080ba73116e9b6f06580da6227226aedd43e602dc25b20ab3f", payload.size(), "cs1", "full"};
+  auto expected = b::snapshot_row(&captured_ref);
   check(refs[0] == expected);
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
