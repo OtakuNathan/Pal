@@ -3,16 +3,27 @@
 #include "../include/pal_native/transfer.hpp"
 #include "model_projection.hpp"
 #include "epoch.hpp"
+#include "../include/pal_native/static_flow.hpp"
 
 namespace pal::native_v1::prompt {
 // Read-only side projection. Holds immutable semantic L and a separately
 // sealed R, never an active history record, mutable table borrow or write authority.
 class TransientProjection {
-  model::HostCataloguePreparation preparation_;
-  model::CountProjection layout_;
+  // Both views derive their active suffix from one pin. An append publishes
+  // only after sealing succeeds, so count and generation cannot diverge.
+  model::HostGenerationPolicyQuery policy_;
+  model::budget::Surface surface_;
+  model::budget::Limits limits_;
+  ir::StableBatchList leading_;
+  ir::ToolBatch tools_;
+  ir::FrozenInput prefix_;
+  flux_foundry::inplace_t<ir::ActiveInput> active_;
+  bool require_active_;
   std::optional<std::uint64_t> captured_owner_{};
-  TransientProjection(model::HostCataloguePreparation preparation, model::CountProjection layout)
-      : preparation_(transfer::move(preparation)), layout_(transfer::move(layout)) {}
+  TransientProjection(model::HostGenerationPolicyQuery policy, model::budget::Surface surface, model::budget::Limits limits, ir::StableBatchList leading,
+                      ir::ToolBatch tools, ir::FrozenInput prefix, ir::ActiveInput active, bool require_active)
+      : policy_(transfer::move(policy)), surface_(transfer::move(surface)), limits_(limits), leading_(transfer::move(leading)), tools_(transfer::move(tools)),
+        prefix_(transfer::move(prefix)), active_(transfer::move(active)), require_active_(require_active) {}
 
 public:
   using Result = std::variant<TransientProjection, history::TableOutcome, EpochFailure>;
@@ -128,24 +139,12 @@ private:
     auto right = std::get<ir::ActiveInput>(transfer::move(active));
 
     auto leading = prefix ? ir::StableBatchList{} : transfer::move(stable);
-    model::budget::Input budget{.key = {policy.endpoint, surface.logical_scope_id},
-                                .boundary = model::budget::BoundaryProfile{policy.generation, policy.digest},
-                                .preamble = "[]",
-                                .stable = leading,
-                                .right = "",
-                                .frozen_tools = transfer::move(tools),
-                                .frozen_input = prefix.value_or(ir::FrozenInput{}),
-                                .surface = transfer::move(surface),
-                                .active_input = right};
-    model::CountProjection layout{
-        0, prefix ? "" : "[]", transfer::move(leading), {}, transfer::move(prefix).value_or(ir::FrozenInput{}), transfer::move(right)};
-    model::HostCataloguePreparation preparation{transfer::move(policy), {transfer::move(budget), limits}, false, true, true, true};
-    preparation.require_active_route = require_active;
-    return TransientProjection(transfer::move(preparation), transfer::move(layout));
+    return TransientProjection(transfer::move(policy), transfer::move(surface), limits, transfer::move(leading), transfer::move(tools),
+                               transfer::move(prefix).value_or(ir::FrozenInput{}), transfer::move(right), require_active);
   }
 
 public:
-  [[nodiscard]] bool has_tools() const noexcept { return bool(preparation_.budget.request.frozen_tools); }
+  [[nodiscard]] bool has_tools() const noexcept { return bool(tools_); }
   // Re-measure the exact same L and tool batch with a privately extended R.
   [[nodiscard]] bool append_round(ir::Message assistant, std::vector<ir::AuthoredToolResult> results) {
     std::vector<ir::Message> messages;
@@ -169,20 +168,31 @@ public:
     if(!std::holds_alternative<ir::FrozenInput>(frozen)) return false;
     auto active = ir::NativeValues::as_active_input(std::get<ir::FrozenInput>(transfer::move(frozen)));
     if(!std::holds_alternative<ir::ActiveInput>(active)) return false;
-    auto joined = ir::NativeValues::join_active_input(layout_.active_input, std::get<ir::ActiveInput>(transfer::move(active)));
+    auto joined = ir::NativeValues::join_active_input(active_.get(), std::get<ir::ActiveInput>(transfer::move(active)));
     if(!std::holds_alternative<ir::ActiveInput>(joined)) return false;
-    auto next = std::get<ir::ActiveInput>(transfer::move(joined));
-    // Retire the prior pins only after the new round is fully sealed.
-    std::exchange(layout_.active_input, next);
-    std::exchange(preparation_.budget.request.active_input, transfer::move(next));
+    active_.emplace(std::get<ir::ActiveInput>(transfer::move(joined)));
     return true;
   }
-  [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
+  [[nodiscard]] model::HostCataloguePreparation preparation() const {
+    model::budget::Input budget{.key = {policy_.endpoint, surface_.logical_scope_id},
+                                .boundary = model::budget::BoundaryProfile{policy_.generation, policy_.digest},
+                                .preamble = "[]",
+                                .stable = leading_,
+                                .right = "",
+                                .frozen_tools = tools_,
+                                .frozen_input = prefix_,
+                                .surface = surface_,
+                                .active_input = active_.get()};
+    model::HostCataloguePreparation preparation{policy_, {transfer::move(budget), limits_}, false, true, true, true};
+    preparation.require_active_route = require_active_;
+    return preparation;
+  }
   // The admitted history snapshot is deliberately retained, not re-read
   // after the main turn publishes another record. Model binding is checked
   // against the exact measured input and actual selected catalogue.
   [[nodiscard]] ModelProjection::BoundBinding bind(model::HostCataloguePrepared receipt, std::uint32_t timeout, bool poll) const {
-    auto bound = ModelProjection::bind_receipt(preparation_.policy, layout_.active_input, layout_, transfer::move(receipt), timeout, poll);
+    model::CountProjection layout{0, prefix_ ? "" : "[]", leading_, {}, prefix_, active_.get()};
+    auto bound = ModelProjection::bind_receipt(policy_, active_.get(), transfer::move(layout), transfer::move(receipt), timeout, poll);
     if(auto* opening = std::get_if<model::BoundGenerateOpening>(&bound);
        opening && captured_owner_ && (!opening->seed.catalog || opening->seed.catalog->owner != *captured_owner_))
       return model::host_failure(model::FailureKind::invalid_request, model::Extent::not_submitted, "isolated endpoint owner changed");

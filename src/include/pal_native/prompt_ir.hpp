@@ -1420,6 +1420,8 @@ public:
 [[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
 [[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>,
                                                             std::size_t reserve_hint = 0, ActiveInput active = {});
+// A pinned replay tail has already been decoded. No wire suffix may accompany it.
+[[nodiscard]] Result<RequestRef> decode_request_with_tail(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>, ActiveInput);
 [[nodiscard]] Result<Json> encode_request(Request const*);
 [[nodiscard]] Result<ResponseRef> decode_response(Json);
 [[nodiscard]] Result<Json> encode_response(Response const*);

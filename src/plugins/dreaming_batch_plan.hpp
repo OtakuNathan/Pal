@@ -20,8 +20,8 @@ class Plan final : public BatchPlan {
     std::string id, kind;
     std::vector<std::string> refs;
   };
-  std::vector<Group> groups_;
-  Candidates candidates_;
+  std::optional<std::vector<Group>> groups_;
+  std::optional<Candidates> candidates_;
   std::vector<Range> retry_;
   std::size_t limit_{}, next_{}, item_{};
   Range batch_{};
@@ -37,26 +37,29 @@ class Plan final : public BatchPlan {
     bool review = *target == State::ReviewBudget || *target == State::Review;
     bool submit = *target == State::Merge || *target == State::Review;
     if(review || submit || *target == State::Probe || *target == State::Budget) {
-      if(range.first >= range.last || range.last > groups_.size()) return invalid();
+      if(!groups_ || range.first >= range.last || range.last > groups_->size()) return invalid();
       wire_json::put(&step, "request",
-                     {{"kind", groups_[range.first].kind}, {"review", review}, {"submit", submit}, {"correction", transfer::move(correction)}});
+                     {{"kind", (*groups_)[range.first].kind}, {"review", review}, {"submit", submit}, {"correction", transfer::move(correction)}});
     }
-    if(review) wire_json::put(&step, "candidate", candidates_[item_ - batch_.first]);
+    if(review) {
+      if(!candidates_ || item_ < batch_.first || item_ - batch_.first >= candidates_->size()) return invalid();
+      wire_json::put(&step, "candidate", (*candidates_)[item_ - batch_.first]);
+    }
     phase_ = *target;
     ++ticket_;
     return {Status::ok, step.dump()};
   }
   Receipt commit(Event event, Range range, J record, std::string keep = {}) {
     if(advance(phase_, event) != State::Commit) return {Status::unavailable, "Dreaming disposition refused"};
-    if(range.first >= range.last || range.last > groups_.size()) return invalid();
-    if(keep.empty() && (range.last != range.first + 1 || range.first - batch_.first >= candidates_.size())) return invalid();
+    if(!groups_ || range.first >= range.last || range.last > groups_->size()) return invalid();
+    if(keep.empty() && (!candidates_ || range.last != range.first + 1 || range.first - batch_.first >= candidates_->size())) return invalid();
     phase_ = State::Commit;
     J step{{"ticket", ++ticket_}, {"op", "commit"}, {"begin", range.first}, {"end", range.last}, {"progress", false}};
     wire_json::put(&step, "record", transfer::move(record));
     auto results = J::array();
     for(auto i = range.first; i < range.last; ++i) {
-      auto* group = &groups_[i];
-      if(keep.empty()) results.push_back(std::exchange(candidates_[i - batch_.first], {}));
+      auto* group = &(*groups_)[i];
+      if(keep.empty()) results.push_back(std::exchange((*candidates_)[i - batch_.first], {}));
       else results.push_back(keep_result(group->id, std::exchange(group->refs, {}), keep));
     }
     wire_json::put(&step, "results", transfer::move(results));
@@ -65,10 +68,10 @@ class Plan final : public BatchPlan {
   Range one() const { return {item_, item_ + 1}; }
   Receipt inspect(Event event) {
     auto offset = item_ - batch_.first;
-    if(offset >= candidates_.size() || advance(phase_, event) != State::Inspect) return invalid();
+    if(!candidates_ || offset >= candidates_->size() || advance(phase_, event) != State::Inspect) return invalid();
     phase_ = State::Inspect;
     corrections_ = 0;
-    if(candidates_[offset].at("merges").empty()) return commit(Event::Unchanged, one(), {{"no_changes", true}});
+    if((*candidates_)[offset].at("merges").empty()) return commit(Event::Unchanged, one(), {{"no_changes", true}});
     return issue(Event::Candidate, "review_budget", one());
   }
   Receipt correct(std::string detail) {
@@ -92,7 +95,7 @@ class Plan final : public BatchPlan {
     if(!clusters.is_array() || clusters.size() != batch_.last - batch_.first) return invalid();
     for(std::size_t i = 0; i < clusters.size(); ++i) {
       auto index = batch_.first + i;
-      auto const* group = &groups_[index];
+      auto const* group = &(*groups_)[index];
       auto* cluster = &clusters[i];
       if(!cluster->is_object() || (*cluster)["cluster_id"] != group->id || (*cluster)["kind"] != group->kind) return invalid();
       auto* members = &(*cluster)["members"];
@@ -105,12 +108,12 @@ class Plan final : public BatchPlan {
       if(failure->status == Status::invalid) return correct(std::exchange(failure->text, {}));
       return std::get<Receipt>(transfer::move(output));
     }
-    std::exchange(candidates_, std::get<Candidates>(transfer::move(output)));
+    candidates_.emplace(std::get<Candidates>(transfer::move(output)));
     return inspect(Event::Parsed);
   }
   Receipt pack(bool progress) {
     next_ = batch_.last;
-    if(next_ < groups_.size() && batch_.last - batch_.first < limit_ && groups_[next_].kind == groups_[batch_.first].kind)
+    if(next_ < groups_->size() && batch_.last - batch_.first < limit_ && (*groups_)[next_].kind == (*groups_)[batch_.first].kind)
       return issue(Event::Extend, "probe", {batch_.first, next_ + 1}, "", progress);
     return issue(Event::Measure, "budget", batch_, "", progress);
   }
@@ -122,7 +125,7 @@ class Plan final : public BatchPlan {
       retry_.pop_back();
       return issue(Event::Measure, "budget", batch_, "", progress);
     }
-    if(next_ == groups_.size()) return issue(Event::Finish, "done", {}, "", progress);
+    if(next_ == groups_->size()) return issue(Event::Finish, "done", {}, "", progress);
     batch_.first = next_;
     batch_.last = next_ + 1;
     return pack(progress);
@@ -131,7 +134,7 @@ class Plan final : public BatchPlan {
     auto target = advance(phase_, event);
     if(target != State::Ready) return {Status::unavailable, "Dreaming batch handoff refused"};
     phase_ = *target;
-    candidates_.clear();
+    candidates_.reset();
     return select(progress);
   }
 
@@ -160,7 +163,7 @@ public:
           if(*ref == "" || !seen.insert(ref->get<std::string>()).second) return invalid();
         groups.push_back({transfer::move(id), kind->get<std::string>(), refs->get<std::vector<std::string>>()});
       }
-      std::exchange(groups_, transfer::move(groups));
+      groups_.emplace(transfer::move(groups));
       limit_ = value["limit"].get<std::size_t>();
       return select(false);
     }

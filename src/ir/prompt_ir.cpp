@@ -190,6 +190,7 @@ struct RecordReader {
                  "unknown IR field");
     return {};
   }
+  Status request_fields() { return fields({"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}); }
   // Only used after fields() has established this required key.
   Json* field(char const* key) { return &*source.find(key); }
   Result<std::string> text(char const* k) { return take_string(field(k)); }
@@ -1278,14 +1279,9 @@ Result<ToolBatch> decode_surface(Json* tools, ToolBatch frozen) {
   return NativeValues::seal_tools(transfer::move(decoded));
 }
 }
-Result<RequestRef> decode_request_with_policy(Json document, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::optional<ResolvedPolicy> policy,
-                                              std::size_t hint, ActiveInput active) {
-  RecordReader v{transfer::move(document)};
-  IR_REQUIRE(!input || !prefix, "conflicting native input pins");
-  IR_REQUIRE(!active || !prefix, "conflicting native active pins");
-  IR_STATUS(v.fields({"messages", "tools", "policy", "model_hint", "logical_scope_id", "metadata", "request_instructions"}));
-
-  IR_TRY(messages, decode_suffix(v.take("messages"), transfer::move(prefix), hint));
+namespace {
+Result<RequestRef> seal_envelope(RecordReader v, MessageBatch messages, ToolBatch frozen, FrozenInput input, std::optional<ResolvedPolicy> policy,
+                                 ActiveInput active) {
   IR_TRY(tools, decode_surface(v.field("tools"), transfer::move(frozen)));
   IR_TRY(settings, decode_policy(v.take("policy"), policy));
   IR_TRY(model, v.optional_text("model_hint"));
@@ -1302,6 +1298,25 @@ Result<RequestRef> decode_request_with_policy(Json document, MessageBatch prefix
                                             {},
                                             transfer::move(input),
                                             transfer::move(active)});
+}
+}
+Result<RequestRef> decode_request_with_policy(Json document, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::optional<ResolvedPolicy> policy,
+                                              std::size_t hint, ActiveInput active) {
+  RecordReader v{transfer::move(document)};
+  IR_REQUIRE(!input || !prefix, "conflicting native input pins");
+  IR_REQUIRE(!active || !prefix, "conflicting native active pins");
+  IR_STATUS(v.request_fields());
+
+  IR_TRY(messages, decode_suffix(v.take("messages"), transfer::move(prefix), hint));
+  return seal_envelope(transfer::move(v), transfer::move(messages), transfer::move(frozen), transfer::move(input), policy, transfer::move(active));
+}
+Result<RequestRef> decode_request_with_tail(Json document, MessageBatch tail, ToolBatch frozen, FrozenInput input, std::optional<ResolvedPolicy> policy,
+                                            ActiveInput active) {
+  RecordReader v{transfer::move(document)};
+  IR_STATUS(v.request_fields());
+  auto suffix = v.take("messages");
+  IR_REQUIRE(suffix.is_array() && suffix.empty(), "conflicting wire messages and pinned replay tail");
+  return seal_envelope(transfer::move(v), transfer::move(tail), transfer::move(frozen), transfer::move(input), policy, transfer::move(active));
 }
 namespace {
 Result<Json> encode_request_impl(Request const* request, OwnerEncoding owner_encoding) {

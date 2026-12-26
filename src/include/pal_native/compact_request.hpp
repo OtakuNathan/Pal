@@ -152,11 +152,7 @@ inline ir::Result<ir::RequestRef> decode_request_envelope(std::string_view bytes
   if(std::holds_alternative<ir::Error>(decoded)) return std::get<ir::Error>(transfer::move(decoded));
 
   auto batch = std::get<ir::MessageBatch>(transfer::move(decoded));
-  if(!input && !active) return ir::decode_request_with_policy(transfer::move(envelope), transfer::move(batch), transfer::move(tools), {}, policy, 0);
-  auto request = ir::decode_request_with_policy(transfer::move(envelope), {}, transfer::move(tools), transfer::move(input), policy, 0, transfer::move(active));
-  if(std::holds_alternative<ir::Error>(request)) return std::get<ir::Error>(transfer::move(request));
-  auto value = *std::get<ir::RequestRef>(request).get();
-  std::exchange(value.messages, transfer::move(batch));
-  return ir::NativeValues::seal_request(transfer::move(value));
+  return ir::decode_request_with_tail(transfer::move(envelope), transfer::move(batch), transfer::move(tools), transfer::move(input), policy,
+                                      transfer::move(active));
 }
 }
