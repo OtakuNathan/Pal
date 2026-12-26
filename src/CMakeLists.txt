@@ -433,7 +433,7 @@ if(PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER)
     set_target_properties(pal_native_manifest PROPERTIES POSITION_INDEPENDENT_CODE ON)
     target_include_directories(pal_native_manifest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
-    target_link_libraries(pal_native_manifest PUBLIC nlohmann_json::nlohmann_json pal_native_runtime_key PRIVATE OpenSSL::Crypto pal_native_cctz pal_native_legacy_display pthread)
+    target_link_libraries(pal_native_manifest PUBLIC nlohmann_json::nlohmann_json pal_native_runtime_key ${PAL_NATIVE_LIBUV_LIBRARY} PRIVATE OpenSSL::Crypto pal_native_cctz pal_native_legacy_display pthread)
     target_compile_definitions(pal_native_manifest PRIVATE JSON_NOEXCEPTION FLUX_FOUNDRY_NO_EXCEPTION_STRICT=1)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pal_native_manifest PRIVATE -fno-exceptions)

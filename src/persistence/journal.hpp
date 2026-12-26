@@ -244,7 +244,7 @@ public:
     if(phase_.state() == JournalMachine::State::Faulted) return reply(fault_);
     auto raw = decode_history_shell(std::move(shell));
     if(!raw.failure.ok()) return reply(raw.failure);
-    if(metadata && !memory_metadata::attach_payload(raw.value, std::move(*metadata))) return reply({Code::invalid});
+    if(metadata && !memory_metadata::attach_payload(&raw.value, std::move(*metadata))) return reply({Code::invalid});
     auto candidate = index_snapshot(std::move(raw.value));
     if(!candidate.failure.ok()) return reply(candidate.failure);
     auto exported = decode_value(std::move(capture.bytes));
