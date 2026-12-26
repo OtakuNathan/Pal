@@ -1,11 +1,12 @@
 """A checked SDK can emit more diagnostics than a pipe holds during a turn."""
 
 import os
+import subprocess
 import sys
 import tempfile
 import time
 
-from tests.native_service_fixture import InstalledService
+from tests.native_service_fixture import ServiceDiagnostics
 
 
 def test_installed_service_preserves_busy_stderr_and_consecutive_receipts(tmp_path):
@@ -16,11 +17,14 @@ def test_installed_service_preserves_busy_stderr_and_consecutive_receipts(tmp_pa
         "print('done', flush=True)\n"
     )
     with tempfile.TemporaryFile() as log:
-        with InstalledService([sys.executable, "-I", "-c", emit], env=os.environ, cwd=tmp_path, log=log) as proc:
+        with subprocess.Popen([sys.executable, "-I", "-c", emit], env=os.environ, cwd=tmp_path,
+                              stdout=subprocess.PIPE, stderr=log, text=True) as proc:
+            receipts = ServiceDiagnostics()
+            receipts.bind(proc, log)
             try:
                 deadline = time.monotonic() + 10
-                proc.wait_diagnostic("first", deadline=deadline)
-                proc.wait_diagnostic("second", deadline=deadline)
+                receipts.wait("first", deadline=deadline)
+                receipts.wait("second", deadline=deadline)
                 out, _ = proc.communicate(timeout=10)
                 assert proc.returncode == 0 and out == "done\n"
             finally:

@@ -73,28 +73,32 @@ def checklist_probe(directory: Path) -> Path:
     return folder / "native_tools.py"
 
 
-class InstalledService(subprocess.Popen[str]):
-    """Keep the child's diagnostic sink writable while tests use the socket."""
+class ServiceDiagnostics:
+    """Read ordered receipts without draining or seeking the child's log."""
 
-    def __init__(self, cmd, *, env, cwd, log):
-        super().__init__(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, cwd=cwd)
-        self._diagnostic_fd = log.fileno()
-        self._diagnostic_offset = 0
+    def __init__(self):
+        self._source = None
 
-    def wait_diagnostic(self, text: str, *, deadline: float) -> None:
+    def bind(self, process, log) -> None:
+        self._source = (process, log)
+        self._offset = 0
+
+    def wait(self, text: str, *, deadline: float) -> None:
+        assert self._source is not None, "service diagnostics have not been bound"
+        process, log = self._source
         # A positioned read leaves the child's write offset alone. Consume
         # through this receipt only, even if the next one is already visible.
         target = text.encode()
         evidence = bytearray()
         while time.monotonic() < deadline:
-            exited = self.poll() is not None
-            chunk = os.pread(self._diagnostic_fd, 65536, self._diagnostic_offset + len(evidence))
+            exited = process.poll() is not None
+            chunk = os.pread(log.fileno(), 65536, self._offset + len(evidence))
             if chunk:
                 start = max(0, len(evidence) - len(target) + 1)
                 evidence.extend(chunk)
                 index = evidence.find(target, start)
                 if index >= 0:
-                    self._diagnostic_offset += index + len(target)
+                    self._offset += index + len(target)
                     return
             elif exited:
                 break
@@ -107,7 +111,7 @@ class InstalledService(subprocess.Popen[str]):
 def installed_services(root, url, *plugins, restart=False, management=False, execution=False, shell_execution=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
                        passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None,
-                       expected_unresolved_effects=None):
+                       expected_unresolved_effects=None, live_diagnostics=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -248,13 +252,15 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
     # A diagnostic pipe drained only at communicate() deadlocks the running
     # service once checked SDK traces exceed the pipe capacity.
     with tempfile.TemporaryFile() as log:
-        proc = InstalledService(cmd, env=env, cwd=root, log=log)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, cwd=root)
         started = False
         try:
             event = _read_ready_event(proc, timeout=90 if memcheck_dir is not None else 20)
             started = True
             if ready_event is not None:
                 ready_event.update(event)
+            if live_diagnostics is not None:
+                live_diagnostics.bind(proc, log)
             yield proc
             if memcheck_dir is not None:
                 images = mapped_images(proc.pid)

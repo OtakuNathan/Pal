@@ -9,7 +9,7 @@ import pytest
 from tests.isolated_demo.developer.test_native_active_tools import (
     _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
-from tests.native_service_fixture import installed_services
+from tests.native_service_fixture import ServiceDiagnostics, installed_services
 
 
 pytestmark = pytest.mark.skipif(os.getenv("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed enhanced Shell")
@@ -167,7 +167,8 @@ def test_execution_override_isolation(fault):
             root = Path(directory)
             marker = root / "invoked"
             resource = root / "plugins/community/remote/pal_shell_native/native_direct.json"
-            with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare) as proc:
+            receipts = ServiceDiagnostics()
+            with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare, live_diagnostics=receipts) as proc:
                 def worker():
                     children = {Path("/proc") / pid for node in Path(f"/proc/{proc.pid}/task").glob("*/children")
                                 for pid in node.read_text().split()}
@@ -180,7 +181,7 @@ def test_execution_override_isolation(fault):
                 if fault == "crash":
                     before = worker()
                     os.kill(before, signal.SIGKILL)
-                    proc.wait_diagnostic("plugin remote attachment restored", deadline=time.monotonic() + 10)
+                    receipts.wait("plugin remote attachment restored", deadline=time.monotonic() + 10)
                     assert worker() != before and not seen
                 frames = _send_socket_turn(root / "pal.sock", "Check the provider.")
                 assert "Checked." in "".join(frame.get("text") or "" for frame in frames), frames
