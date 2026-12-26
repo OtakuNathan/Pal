@@ -76,6 +76,7 @@ using Digest = std::unique_ptr<EVP_MD_CTX, DigestDeleter>;
 struct OpenRequest {
   std::string root, identity, origin, coverage;
 };
+struct StreamRange;
 class OpenWriter;
 using Writer = std::unique_ptr<OpenWriter>;
 using Opened = Outcome<Writer>;
@@ -150,20 +151,31 @@ public:
   }
   // Each append consumes its prior owner. Any failure explicitly aborts
   // that capture, so an incomplete or incorrectly hashed copy cannot publish.
-  static Opened append(Writer writer, std::string bytes) noexcept {
-    if(!writer) return {{FileCode::invalid, FileStage::write}};
-    if(bytes.size() > std::numeric_limits<std::uint64_t>::max() - writer->size_) return {writer->fail({FileCode::overflow, FileStage::write})};
+private:
+  // The streaming path holds the sole owner across chunks. Both entry points
+  // report a failed append only after cleanup, without returning a writer.
+  friend Opened append_streams(Writer, std::vector<StreamRange>);
+  [[nodiscard]] Failure write_chunk(std::string_view bytes) noexcept {
+    if(bytes.size() > std::numeric_limits<std::uint64_t>::max() - size_) return fail({FileCode::overflow, FileStage::write});
     std::size_t offset = 0;
     while(offset < bytes.size()) {
       auto count = std::min(bytes.size() - offset, static_cast<std::size_t>(SSIZE_MAX));
-      auto wrote = ::write(writer->output_.get(), bytes.data() + offset, count);
+      auto wrote = ::write(output_.get(), bytes.data() + offset, count);
       if(wrote < 0 && errno == EINTR) continue;
-      if(wrote < 0) return {writer->fail(system_failure(FileStage::write))};
-      if(!wrote) return {writer->fail(system_failure(FileStage::write, EIO))};
+      if(wrote < 0) return fail(system_failure(FileStage::write));
+      if(!wrote) return fail(system_failure(FileStage::write, EIO));
       offset += static_cast<std::size_t>(wrote);
     }
-    if(EVP_DigestUpdate(writer->digest_.get(), bytes.data(), bytes.size()) != 1) return {writer->fail(crypto_failure())};
-    writer->size_ += bytes.size();
+    if(EVP_DigestUpdate(digest_.get(), bytes.data(), bytes.size()) != 1) return fail(crypto_failure());
+    size_ += bytes.size();
+    return {};
+  }
+
+public:
+  static Opened append(Writer writer, std::string bytes) noexcept {
+    if(!writer) return {{FileCode::invalid, FileStage::write}};
+    auto result = writer->write_chunk(bytes);
+    if(!result.ok()) return {result};
     return {{}, transfer::move(writer)};
   }
   static Outcome<Ref> finish(Writer writer) {

@@ -36,10 +36,10 @@ class Connections final {
   }
   static void send(Endpoint endpoint, Id link, int descriptor, Json message, Notify result) noexcept {
     if(!endpoint->transfer(descriptor, link)) return result(UV_EPIPE);
-    endpoint->request<sidecar::Links>(message.dump(), 5000, [result = std::move(result)](transport::Response response) mutable {
-      auto* rc = std::get_if<sidecar::Receipt>(&response);
-      result(rc && rc->accepted ? 0 : UV_EPROTO);
-    });
+    endpoint->request<sidecar::Links>(message.dump(), 5000, transport::ResponsePort{[result = std::move(result)](transport::Response response) mutable {
+                                        auto* rc = std::get_if<sidecar::Receipt>(&response);
+                                        result(rc && rc->accepted ? 0 : UV_EPROTO);
+                                      }});
   }
 
 public:
@@ -72,17 +72,17 @@ public:
                         {"id", link},
                         {"consumer_generation", current.consumer},
                         {"provider_generation", current.provider}};
-    send(server, link, *current.channel.child, description, [self = self_, key, link, body = description](int rc) mutable {
-      auto item = self->links_.find(key);
-      if(item == self->links_.end() || item->second.id != link) return;
-      auto client = std::move(*item->second.client);
-      item->second.client.reset();
-      auto server = std::move(*item->second.server);
-      item->second.server.reset();
-      if(rc || !server->active() || !client->active() || item->second.consumer != client->attachment() || item->second.provider != server->attachment())
-        return self->settle(key, link, rc ? rc : UV_ECANCELED);
-      send(client, link, *item->second.channel.host, std::move(body), [self, key, link](int code) { self->settle(key, link, code); });
-    });
+    send(server, link, *current.channel.child, description, Notify{[self = self_, key, link, body = description](int rc) mutable {
+           auto item = self->links_.find(key);
+           if(item == self->links_.end() || item->second.id != link) return;
+           auto client = std::move(*item->second.client);
+           item->second.client.reset();
+           auto server = std::move(*item->second.server);
+           item->second.server.reset();
+           if(rc || !server->active() || !client->active() || item->second.consumer != client->attachment() || item->second.provider != server->attachment())
+             return self->settle(key, link, rc ? rc : UV_ECANCELED);
+           send(client, link, *item->second.channel.host, std::move(body), Notify{[self, key, link](int code) { self->settle(key, link, code); }});
+         }});
   }
 
 public:
@@ -118,13 +118,13 @@ private:
     if(todo.empty()) return done(0);
     auto [key, server] = std::move(todo.back());
     todo.pop_back();
-    server->activate([self = self_, client, server, key = std::move(key), todo = std::move(todo), done = std::move(done)](int rc) mutable {
+    server->activate(Notify{[self = self_, client, server, key = std::move(key), todo = std::move(todo), done = std::move(done)](int rc) mutable {
       if(rc) return done(rc);
-      self->pair(std::move(key), client, server, [self, client, todo = std::move(todo), done = std::move(done)](int error) mutable {
-        if(error) return done(error);
-        self->next(client, std::move(todo), std::move(done));
-      });
-    });
+      self->pair(std::move(key), client, server, Notify{[self, client, todo = std::move(todo), done = std::move(done)](int error) mutable {
+                   if(error) return done(error);
+                   self->next(client, std::move(todo), std::move(done));
+                 }});
+    }});
   }
 };
 }

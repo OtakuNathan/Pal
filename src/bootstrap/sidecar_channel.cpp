@@ -167,9 +167,9 @@ class Queue final : public HumanQueuePort {
     if(!stream_) return LocalDeliveryCode::wrong_route;
     auto body = Json{{"ticket", ticket_}, {"op", op}, {"data", std::move(data)}}.dump();
     if(body.size() > 1048576) return LocalDeliveryCode::frame_limit;
-    bool posted = post_({name_, sidecar::Deliver::id, std::move(body)}, [](Reply reply) {
-      if(!reply || *reply != "0") std::fputs("channel delivery admission not confirmed\n", stderr);
-    });
+    bool posted = post_({name_, sidecar::Deliver::id, std::move(body)}, DeviceDone{[](Reply reply) {
+                          if(!reply || *reply != "0") std::fputs("channel delivery admission not confirmed\n", stderr);
+                        }});
     return posted ? LocalDeliveryCode::ok : LocalDeliveryCode::busy;
   }
   bool configure(std::string text) {

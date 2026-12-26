@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include <utility>
 #include "tool_snapshot.hpp"
 #include "native_tool_execution.hpp"
@@ -1652,7 +1653,7 @@ struct NativeToolExecutionHost::Impl {
       }
       return submit_lane<NativeDelivery, ToolCallOutcome>({std::move(work), std::move(output)}, std::move(finish));
     }
-    auto result = std::get<NativeToolHandler>(operation)(req);
+    auto result = std::get<NativeToolHandler>(operation)(transfer::move(req));
     return defer([finish = std::move(finish), output = std::move(output), result = std::move(result)]() mutable { finish(output.deliver(std::move(result))); });
   }
 
@@ -2352,17 +2353,19 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
   return Enqueue::queued;
 }
 
-std::uint64_t NativeToolExecutionHost::parallel_generation(ir::ToolCall const& call) const noexcept {
-  if(!impl_->dispatch_ || !call.arguments.is_object() || ir::validate_wire_json(&call.arguments)) return 0;
-  auto alias = call.name;
+std::uint64_t NativeToolExecutionHost::parallel_generation(ReadToolCall call) const noexcept {
+  if(!impl_->dispatch_ || !call->arguments.is_object() || call->check_arguments()) return 0;
+  auto alias = call->name;
   auto mode = execution::Mode::direct;
   if(alias == "call_tool") {
     if(!impl_->discovery_builtins_) return 0;
-    auto const& a = call.arguments;
-    bool named = a.contains("name");
+
+    bool named = call->arguments.contains("name");
     auto key = named ? "name" : "alias", args = named ? "args" : "arguments";
-    if(!a.contains(key) || !a[key].is_string() || a.size() != 1u + a.contains(args) || (a.contains(args) && !a[args].is_object())) return 0;
-    alias = trim_whitespace(a[key].get<std::string>());
+    if(!call->arguments.contains(key) || !call->arguments[key].is_string() || call->arguments.size() != 1u + call->arguments.contains(args) ||
+       (call->arguments.contains(args) && !call->arguments[args].is_object()))
+      return 0;
+    alias.assign(trim_whitespace(call->arguments[key].get<std::string>()));
     mode = execution::Mode::indirect;
   }
   if(!impl_->parallel_.contains(alias) || !impl_->dispatch_->resolve(alias, mode).outcome) return 0;
@@ -2494,13 +2497,15 @@ bool NativeToolExecutionHost::begin_turn(std::string turn_id, std::optional<chan
   if(!impl_->facet_owner_ || !impl_->facet_owner_->facet) return true;
   return impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::begin_turn, std::move(turn_id), std::move(route), std::move(destinations));
 }
-void NativeToolExecutionHost::seal_batch(std::string const& turn_id) noexcept {
-  if(impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet) (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch, turn_id);
+void NativeToolExecutionHost::seal_batch(std::string turn_id) noexcept {
+  if(impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet)
+    (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch, transfer::move(turn_id));
 }
-void NativeToolExecutionHost::interrupt_turn(std::string const& turn_id) noexcept {
-  if(impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet) (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn, turn_id);
+void NativeToolExecutionHost::interrupt_turn(std::string turn_id) noexcept {
+  if(impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet)
+    (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn, transfer::move(turn_id));
 }
-void NativeToolExecutionHost::end_turn(std::string const& turn_id) noexcept {
+void NativeToolExecutionHost::end_turn(std::string turn_id) noexcept {
   auto state = impl_->facet_owner_->access;
   if(state->facet) (void)state->facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id);
   state->discard_transforms(turn_id);

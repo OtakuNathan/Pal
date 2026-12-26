@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <algorithm>
 #include <vector>
+#include <list>
 #include <functional>
 #include <pal_native/sidecar.hpp>
 #include <memory>
@@ -69,13 +70,15 @@ struct Watch final : uv_poll_t {
     Bytes bytes;
     std::size_t sent{};
     Done done;
-    ResponsePort typed;
+    std::optional<ResponsePort> typed;
     void fail(Trouble error) noexcept {
-      if(typed) typed(error);
+      if(typed) (*typed)(error);
       else done(error);
     }
   };
-  std::vector<Pending> pending;
+  // Correlations are single-use. Removing one cannot move-assign over
+  // another live continuation. At most 32 requests are admitted.
+  std::list<Pending> pending;
   int disconnect_code{};
   std::uint64_t attachment{}, last{}, last_demand{};
   Demand demand;
@@ -98,8 +101,8 @@ struct Watch final : uv_poll_t {
     while(self->socket) {
       auto it = std::ranges::find_if(self->pending, [now](auto const& c) { return c.deadline && *c.deadline <= now; });
       if(it == self->pending.end()) break;
-      auto done = std::move(it->done);
-      auto typed = std::move(it->typed);
+      auto done = it->done.take();
+      auto typed = it->typed ? it->typed->take() : ResponsePort{};
       const bool submitted = it->sent != 0;
       // Finish any partial frame. Keep its bounded correlation slot until the
       // peer replies or disconnects. Drop only this callback, never its peers.
@@ -192,8 +195,8 @@ struct Watch final : uv_poll_t {
     if(it == self->pending.end() || !it->bytes.empty() || it->method != response.method_id || it->revision != response.revision ||
        it->fingerprint != response.fingerprint)
       return self->fail(UV_EPROTO, wire::errc::incompatible_schema);
-    auto notify = std::move(it->done);
-    auto typed = std::move(it->typed);
+    auto notify = it->done.take();
+    auto typed = it->typed ? it->typed->take() : ResponsePort{};
     self->pending.erase(it);
     Bytes result;
     if(notify) result = std::move(self->inbound);
@@ -229,7 +232,7 @@ class Channel final {
       watch_->fail(rc);
       return rc;
     }
-    if(typed) watch_->pending.back().typed = std::move(*typed);
+    if(typed) watch_->pending.back().typed.emplace(typed->take());
     return 0;
   }
 

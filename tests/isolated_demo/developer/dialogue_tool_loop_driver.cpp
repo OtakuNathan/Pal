@@ -303,9 +303,9 @@ public:
     began.push_back(std::move(turn_id));
     return true;
   }
-  void seal_batch(std::string const& turn_id) noexcept override { sealed.push_back(turn_id); }
-  void interrupt_turn(std::string const& turn_id) noexcept override { interrupted.push_back(turn_id); }
-  void end_turn(std::string const& turn_id) noexcept override { ended.push_back(turn_id); }
+  void seal_batch(std::string turn_id) noexcept override { sealed.push_back(turn_id); }
+  void interrupt_turn(std::string turn_id) noexcept override { interrupted.push_back(turn_id); }
+  void end_turn(std::string turn_id) noexcept override { ended.push_back(turn_id); }
 
   n::Enqueue submit_call(b::ToolCallRequest request, std::function<void(b::ToolCallOutcome)> finish) noexcept override {
     seen_calls.push_back(request);

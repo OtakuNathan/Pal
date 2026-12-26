@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "tool_transform.hpp"
 #include "../prompt/tool_guidance.hpp"
 #include "../history/turn_table.hpp"
@@ -73,10 +74,12 @@ struct ToolCallResult {
   std::string echo_tag{};   // pinned by the invocation's mounted descriptor
   std::string echo_alias{}; // resolved by execution, independent of the model's outer call_tool name
   void settle(ToolFacetDeliveryAction action, DeliveryDone reply) const {
-    auto const& local = action == ToolFacetDeliveryAction::commit ? commit_delivery : action == ToolFacetDeliveryAction::abort ? abort_delivery : acknowledge;
-    bool ok = !local || local();
+    auto const* local = action == ToolFacetDeliveryAction::commit  ? &commit_delivery
+                        : action == ToolFacetDeliveryAction::abort ? &abort_delivery
+                                                                   : &acknowledge;
+    bool ok = !*local || (*local)();
     if(!physical_delivery || (!ok && action == ToolFacetDeliveryAction::commit)) return reply(ok);
-    physical_delivery(action, [ok, done = std::move(reply)](bool delivered) { done(ok && delivered); });
+    physical_delivery(action, [ok, done = transfer::move(reply)](bool delivered) { done(ok && delivered); });
   }
   bool publishes_full_result() const noexcept {
     return full_publication && result.value.ok && result.value.snapshot_refs.empty() && result.structured_json &&
@@ -88,6 +91,7 @@ using ToolCallOutcome = std::variant<ToolCallResult, Fault, ToolTransform>;
 // Resident-affine asynchronous tool execution boundary.
 // submit_call must never block the FF/libuv loop; completion delivers
 // exactly once on the owner loop.
+using ReadToolCall = lease::access::shared_access<ir::ToolCall const>;
 class ToolExecutionPort {
 public:
   virtual ir::ToolBatch frozen_tools() const noexcept = 0;
@@ -95,12 +99,12 @@ public:
   virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
   virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
   [[nodiscard]] virtual bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept { return true; }
-  virtual std::uint64_t parallel_generation(ir::ToolCall const&) const noexcept { return 0; }
+  virtual std::uint64_t parallel_generation(ReadToolCall) const noexcept { return 0; }
   virtual std::size_t source_width(std::string_view) const noexcept { return 1; }
   virtual Enqueue submit_call(ToolCallRequest, std::function<void(ToolCallOutcome)> finish) noexcept = 0;
-  virtual void seal_batch(std::string const& turn_id) noexcept { (void)turn_id; }
-  virtual void interrupt_turn(std::string const& turn_id) noexcept { (void)turn_id; }
-  virtual void end_turn(std::string const& turn_id) noexcept { (void)turn_id; }
+  virtual void seal_batch(std::string) noexcept {}
+  virtual void interrupt_turn(std::string) noexcept {}
+  virtual void end_turn(std::string) noexcept {}
   // Owner-loop shutdown barrier. Completion follows every admitted physical
   // worker and callback handle; the port remains alive through completion.
   virtual void quiesce(std::function<void()> joined) noexcept {

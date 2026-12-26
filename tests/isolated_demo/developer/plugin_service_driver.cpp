@@ -51,43 +51,43 @@ void round_trip(std::string executable) {
   Bytes describe, probe;
   assert(rpc::encode_request<api::Describe>(describe, limits) == wire::errc::ok);
   assert(rpc::encode_request<api::ProbeIdle>(probe, limits, Number{1}) == wire::errc::ok);
-  assert(port.send(describe, 10000, [&](Reply reply) {
-    auto description = rpc::decode_response<api::Describe>(wire::view(std::get<Bytes>(reply)), limits);
-    assert(description && description.value.direct == std::string(512 * 1024, 'x'));
-    assert(owner.authenticate(description.value.attachment, uv_now(&loop)).action == Action::available);
-    assert(!port.send(probe, 10000, [&](Reply answer) {
-      auto idle = rpc::decode_response<api::ProbeIdle>(wire::view(std::get<Bytes>(answer)), limits);
-      assert(idle && !idle.value.busy && idle.value.attachment == 1 && idle.value.ticket == 1);
-      assert(!port.send(probe, 10000, [&](Reply missing) {
-        auto error = std::get<Trouble>(missing);
-        assert(error.submitted && error.system == UV_EOF);
-        assert(port.send(probe, 1000, [](Reply) { assert(false); }) == UV_ENOTCONN);
-        port.close();
-        lost = true;
-      }));
-    }));
-  }) == 0);
-  assert(port.send(describe, 10000, [](Reply) { assert(false); }) == UV_EBUSY);
+  assert(port.send(describe, 10000, Done{[&](Reply reply) {
+                     auto description = rpc::decode_response<api::Describe>(wire::view(std::get<Bytes>(reply)), limits);
+                     assert(description && description.value.direct == std::string(512 * 1024, 'x'));
+                     assert(owner.authenticate(description.value.attachment, uv_now(&loop)).action == Action::available);
+                     assert(!port.send(probe, 10000, Done{[&](Reply answer) {
+                                         auto idle = rpc::decode_response<api::ProbeIdle>(wire::view(std::get<Bytes>(answer)), limits);
+                                         assert(idle && !idle.value.busy && idle.value.attachment == 1 && idle.value.ticket == 1);
+                                         assert(!port.send(probe, 10000, Done{[&](Reply missing) {
+                                                             auto error = std::get<Trouble>(missing);
+                                                             assert(error.submitted && error.system == UV_EOF);
+                                                             assert(port.send(probe, 1000, Done{[](Reply) { assert(false); }}) == UV_ENOTCONN);
+                                                             port.close();
+                                                             lost = true;
+                                                           }}));
+                                       }}));
+                   }}) == 0);
+  assert(port.send(describe, 10000, Done{[](Reply) { assert(false); }}) == UV_EBUSY);
   assert(!uv_run(&loop, UV_RUN_DEFAULT));
   assert(lost && joined);
   auto silent = std::get<Pair>(open_pair());
   assert(!port.bind(&loop, std::move(silent.host)));
   bool timed = false;
-  assert(!port.send(describe, 50, [&](Reply timeout) {
-    assert(std::get<Trouble>(timeout).system == UV_ETIMEDOUT);
-    timed = true;
-    port.close();
-  }));
+  assert(!port.send(describe, 50, Done{[&](Reply timeout) {
+                      assert(std::get<Trouble>(timeout).system == UV_ETIMEDOUT);
+                      timed = true;
+                      port.close();
+                    }}));
   assert(!uv_run(&loop, UV_RUN_DEFAULT));
   assert(timed);
   auto pending = std::get<Pair>(open_pair());
   assert(!port.bind(&loop, std::move(pending.host)));
   bool cancelled = false;
-  assert(!port.send(describe, 5000, [&](Reply reply) {
-    auto error = std::get<Trouble>(reply);
-    assert(error.system == UV_ECANCELED && !error.submitted);
-    cancelled = true;
-  }));
+  assert(!port.send(describe, 5000, Done{[&](Reply reply) {
+                      auto error = std::get<Trouble>(reply);
+                      assert(error.system == UV_ECANCELED && !error.submitted);
+                      cancelled = true;
+                    }}));
   port.close();
   assert(cancelled);
   assert(!uv_run(&loop, UV_RUN_DEFAULT));

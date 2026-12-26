@@ -18,12 +18,12 @@ struct Fixture {
   bool exited{};
   std::vector<api::Receipt> results;
   template <class M> void start(std::string payload = {}, transport::Deadline timeout = 6000) {
-    assert(!port.request<M>(std::move(payload), timeout, [this](Reply reply) {
-      assert(std::holds_alternative<Bytes>(reply));
-      auto result = rpc::decode_response<M>(wire::view(std::get<Bytes>(reply)), limits);
-      assert(result && result.value.attachment == process.generation());
-      results.push_back(std::move(result.value));
-    }));
+    assert(!port.request<M>(std::move(payload), timeout, Done{[this](Reply reply) {
+                              assert(std::holds_alternative<Bytes>(reply));
+                              auto result = rpc::decode_response<M>(wire::view(std::get<Bytes>(reply)), limits);
+                              assert(result && result.value.attachment == process.generation());
+                              results.push_back(std::move(result.value));
+                            }}));
   }
   template <class M> api::Receipt call(std::string payload = {}, bool accepted = true) {
     auto prior = results.size();
@@ -155,24 +155,24 @@ struct Fixture {
       host::Session session(port, plugin);
       int opened = 0;
       for(unsigned i = 0; i < 8; ++i)
-        session.activate([&](int rc) {
+        session.activate(host::Notify{[&](int rc) {
           assert(!rc);
           ++opened;
-        });
+        }});
       while(opened < 8) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       auto first = session.attachment();
       assert(session.active() && first == 1);
       bool notified = false;
-      session.request<api::Invoke>(invoke("quick"), std::nullopt, [&](Response response) {
-        assert(std::get<api::Receipt>(response).accepted);
-        notified = true;
-      });
+      session.request<api::Invoke>(invoke("quick"), std::nullopt, transport::ResponsePort{[&](Response response) {
+                                     assert(std::get<api::Receipt>(response).accepted);
+                                     notified = true;
+                                   }});
       while(!notified) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       session.hold();
-      session.probe([](int rc) { assert(rc == UV_EBUSY); });
+      session.probe(host::Notify{[](int rc) { assert(rc == UV_EBUSY); }});
       session.release();
       assert(session.reserve("pending"));
-      session.probe([](int rc) { assert(rc == UV_EBUSY); });
+      session.probe(host::Notify{[](int rc) { assert(rc == UV_EBUSY); }});
       session.settle("pending");
       auto end = owner.now() + 1050;
       while(owner.now() < end) {
@@ -181,23 +181,23 @@ struct Fixture {
       }
       session.tick();
       while(!session.dormant()) assert(uv_run(&owner.loop, UV_RUN_ONCE) || session.dormant());
-      session.activate([&](int rc) {
+      session.activate(host::Notify{[&](int rc) {
         assert(!rc);
         ++opened;
-      });
+      }});
       while(opened < 9) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       assert(session.active() && session.attachment() != first);
-      session.retire([&](int rc) {
+      session.retire(host::Notify{[&](int rc) {
         assert(!rc);
         --opened;
-      });
+      }});
       while(opened > 8) assert(uv_run(&owner.loop, UV_RUN_ONCE) || opened == 8);
       plugin.contract["tools"][0]["description"] = "stale";
       host::Session stale(port, plugin);
-      stale.activate([&](int rc) {
+      stale.activate(host::Notify{[&](int rc) {
         assert(rc == UV_EPROTO);
         --opened;
-      });
+      }});
       uv_run(&owner.loop, UV_RUN_DEFAULT);
       assert(stale.dormant() && opened == 7);
     }
@@ -217,8 +217,8 @@ void reject_bad_correlation(bool stale) {
     assert(trouble.submitted && trouble.system == UV_EPROTO);
     ++failed;
   };
-  assert(!port.request<api::Invoke>("one", 3000, done));
-  assert(!port.request<api::Invoke>("two", 3000, done));
+  assert(!port.request<api::Invoke>("one", 3000, Done{done}));
+  assert(!port.request<api::Invoke>("two", 3000, Done{done}));
   for(int i = 0; i < 2; ++i) {
     assert(uv_run(&loop, UV_RUN_ONCE));
     Bytes frame(rpc::header_size);
@@ -234,7 +234,7 @@ void reject_bad_correlation(bool stale) {
   assert(::write(*pair.child, bad.data(), bad.size()) == ssize_t(bad.size()));
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(failed == 2 && port.disconnect_code() == UV_EPROTO);
-  assert(port.request<api::Invoke>("", 1000, done) == UV_ENOTCONN);
+  assert(port.request<api::Invoke>("", 1000, Done{done}) == UV_ENOTCONN);
   port.close();
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(!uv_loop_close(&loop));
@@ -250,13 +250,13 @@ void isolated_deadline() {
     assert(std::get<api::Receipt>(reply).accepted);
     ++completed;
   };
-  assert(port.exchange<api::Invoke>("slow", std::nullopt, done) == 1);
-  assert(port.exchange<api::ProbeIdle>("", 100, [&](Response reply) {
-    auto error = std::get<Trouble>(reply);
-    assert(error.submitted && error.system == UV_ETIMEDOUT);
-    ++expired;
-    assert(port.exchange<api::Decision>("resume", std::nullopt, done) == 3);
-  }) == 2);
+  assert(port.exchange<api::Invoke>("slow", std::nullopt, ResponsePort{done}) == 1);
+  assert(port.exchange<api::ProbeIdle>("", 100, ResponsePort{[&](Response reply) {
+                                         auto error = std::get<Trouble>(reply);
+                                         assert(error.submitted && error.system == UV_ETIMEDOUT);
+                                         ++expired;
+                                         assert(port.exchange<api::Decision>("resume", std::nullopt, ResponsePort{done}) == 3);
+                                       }}) == 2);
   while(!expired) assert(uv_run(&loop, UV_RUN_ONCE));
   assert(port.connected() && !port.disconnect_code() && !completed);
   assert(uv_run(&loop, UV_RUN_ONCE));
@@ -286,10 +286,10 @@ void pressure() {
     assert(!error.submitted && error.system == UV_ECANCELED);
     ++calls;
   };
-  for(int i = 0; i < 28; ++i) assert(!port.request<api::Invoke>("", 1000, done));
-  assert(port.request<api::Invoke>("", 1000, done) == UV_EBUSY);
-  for(int i = 0; i < 4; ++i) assert(!port.request<api::Cancel>("1", 1000, done));
-  assert(port.request<api::Cancel>("1", 1000, done) == UV_EBUSY);
+  for(int i = 0; i < 28; ++i) assert(!port.request<api::Invoke>("", 1000, Done{done}));
+  assert(port.request<api::Invoke>("", 1000, Done{done}) == UV_EBUSY);
+  for(int i = 0; i < 4; ++i) assert(!port.request<api::Cancel>("1", 1000, Done{done}));
+  assert(port.request<api::Cancel>("1", 1000, Done{done}) == UV_EBUSY);
   port.close();
   assert(calls == 32);
   uv_run(&loop, UV_RUN_DEFAULT);

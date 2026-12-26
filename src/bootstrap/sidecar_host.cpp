@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "sidecar_host.hpp"
 #include "mounted_review.hpp"
 #include "sidecar_approval.hpp"
@@ -46,10 +47,10 @@ class Directory final {
     if(tally != acquisitions_.end() && !--tally->second) acquisitions_.erase(tally);
     auto it = sessions_.find(key);
     if(it == sessions_.end() || !it->second->active() || it->second->attachment() != attachment) return;
-    it->second->request<sidecar::Links>(Json{{"demand", ticket}, {"ready", !rc}}.dump(), 5000, [](transport::Response result) {
-      auto* receipt = std::get_if<sidecar::Receipt>(&result);
-      if(!receipt || !receipt->accepted) std::fputs("peer acquisition receipt unavailable\n", stderr);
-    });
+    it->second->request<sidecar::Links>(Json{{"demand", ticket}, {"ready", !rc}}.dump(), 5000, transport::ResponsePort{[](transport::Response result) {
+                                          auto* receipt = std::get_if<sidecar::Receipt>(&result);
+                                          if(!receipt || !receipt->accepted) std::fputs("peer acquisition receipt unavailable\n", stderr);
+                                        }});
   }
   bool admitted(Grant const& key) const noexcept {
     if(generations_.empty() || !uv_is_active(reinterpret_cast<uv_handle_t const*>(&timer_))) return false;
@@ -87,12 +88,13 @@ class Directory final {
       if(!self->admitted(key) || sink == self->sessions_.end() || !sink->second->offers(key.service)) return done(UV_EACCES);
       auto server = sink->second->port();
       auto provider = key.provider;
-      self->start_bound(provider, server, [self, key = std::move(key), attachment = req.attachment, server, done](int rc) mutable {
-        auto current = self->sessions_.find(key.consumer);
-        if(rc || current == self->sessions_.end() || current->second->attachment() != attachment || !current->second->active() || !self->admitted(key))
-          return done(rc ? rc : UV_ECANCELED);
-        self->links_.pair(std::move(key), current->second->port(), server, done, true);
-      });
+      self->start_bound(provider, server, Notify{[self, key = std::move(key), attachment = req.attachment, server, done](int rc) mutable {
+                          auto current = self->sessions_.find(key.consumer);
+                          if(rc || current == self->sessions_.end() || current->second->attachment() != attachment || !current->second->active() ||
+                             !self->admitted(key))
+                            return done(rc ? rc : UV_ECANCELED);
+                          self->links_.pair(std::move(key), current->second->port(), server, Notify{done}, true);
+                        }});
     });
   }
   void revoke(std::string const& id) const {
@@ -119,7 +121,7 @@ class Directory final {
           if(!port->active() || port->attachment() != attachment) return done({});
           done(read_event(std::move(item), selection, id == self->installation_.observations ? &self->origins_ : nullptr, background));
         };
-        EventTransfer{port, attachment, bool(job.selection), {}, std::move(reply)}.pull(event_query(std::move(job)));
+        EventTransfer{port, attachment, bool(job.selection), {}, Once<Json>{transfer::move(reply)}}.pull(event_query(std::move(job)));
       });
     };
     return std::make_unique<EventSource>(transport::Socket(new int(fd)), std::move(request));
@@ -191,7 +193,7 @@ class Directory final {
     for(auto const& name : mounted_)
       if(ordered_.contains(name) && sessions_.contains(name)) chain.insert(name);
     for(auto const& [id, entry] : sessions_)
-      if(!chain.contains(id)) entry->retire([self = access_](int rc) { self->reaped(rc); });
+      if(!chain.contains(id)) entry->retire(Notify{[self = access_](int rc) { self->reaped(rc); }});
     retire_dependency();
   }
   void reaped(int rc) const noexcept {
@@ -203,10 +205,10 @@ class Directory final {
       auto name = std::move(mounted_.back());
       mounted_.pop_back();
       if(ordered_.contains(name) && sessions_.contains(name)) {
-        sessions_.at(name)->retire([self = access_](int rc) {
+        sessions_.at(name)->retire(Notify{[self = access_](int rc) {
           self->reaped(rc);
           self->retire_dependency();
-        });
+        }});
         return;
       }
     }
@@ -215,35 +217,36 @@ class Directory final {
     views_.erase({id, revision});
     auto process = sessions_.find(id);
     if(process == sessions_.end() || !process->second->active()) return;
-    process->second->request<sidecar::Projection>(Json{{"release", revision}}.dump(), 5000, [](transport::Response response) {
-      auto* ack = std::get_if<sidecar::Receipt>(&response);
-      if(!ack || !ack->accepted) std::fputs("plugin projection release unconfirmed\n", stderr);
-    });
+    process->second->request<sidecar::Projection>(Json{{"release", revision}}.dump(), 5000, transport::ResponsePort{[](transport::Response response) {
+                                                    auto* ack = std::get_if<sidecar::Receipt>(&response);
+                                                    if(!ack || !ack->accepted) std::fputs("plugin projection release unconfirmed\n", stderr);
+                                                  }});
   }
   void start_bound(std::string const& id, Endpoint endpoint, Notify done) const noexcept {
     if(id != installation_.tasks || !installation_.model_access) return endpoint->activate(std::move(done));
-    sessions_.at(".access")->activate([endpoint, done = std::move(done)](int rc) mutable {
+    sessions_.at(".access")->activate(Notify{[endpoint, done = std::move(done)](int rc) mutable {
       if(rc) return done(rc);
       endpoint->activate(std::move(done));
-    });
+    }});
   }
   void project(std::string id, Id revision, Notify done) const noexcept {
     auto endpoint = sessions_.find(id)->second->port();
-    start_bound(id, endpoint, [self = access_, endpoint, id, revision, done = std::move(done)](int rc) mutable {
-      if(rc || !self->installation_.grants.find(id)->second.spec.contract.contains("projection")) return done(rc);
-      endpoint->request<sidecar::Projection>(Json{{"revision", revision}}.dump(), 15000,
-                                             [self, id, revision, done = std::move(done)](transport::Response result) mutable {
-                                               auto* receipt = std::get_if<sidecar::Receipt>(&result);
-                                               if(!receipt || !receipt->accepted) return done(UV_EPROTO);
-                                               auto proposal = Json::parse(receipt->body, nullptr, false);
-                                               if(!valid_view(proposal, id)) {
-                                                 self->discard_view(id, revision);
-                                                 return done(UV_EINVAL);
-                                               }
-                                               self->views_.emplace(std::pair{id, revision}, std::move(proposal));
-                                               done(0);
-                                             });
-    });
+    start_bound(id, endpoint, Notify{[self = access_, endpoint, id, revision, done = std::move(done)](int rc) mutable {
+                  if(rc || !self->installation_.grants.find(id)->second.spec.contract.contains("projection")) return done(rc);
+                  endpoint->request<sidecar::Projection>(
+                      Json{{"revision", revision}}.dump(), 15000,
+                      transport::ResponsePort{[self, id, revision, done = std::move(done)](transport::Response result) mutable {
+                        auto* receipt = std::get_if<sidecar::Receipt>(&result);
+                        if(!receipt || !receipt->accepted) return done(UV_EPROTO);
+                        auto proposal = Json::parse(receipt->body, nullptr, false);
+                        if(!valid_view(proposal, id)) {
+                          self->discard_view(id, revision);
+                          return done(UV_EINVAL);
+                        }
+                        self->views_.emplace(std::pair{id, revision}, std::move(proposal));
+                        done(0);
+                      }});
+                }});
   }
   void run() noexcept {
     auto& loop = clock_->loop;
@@ -300,26 +303,26 @@ class Directory final {
     }
     auto open_session = [&](std::string const& id) {
       ++remaining_;
-      project(id, 1, [self = access_, id](int code) {
-        if(!code) {
-          --self->remaining_;
-          return;
-        }
-        auto const& definition = self->installation_.grants.at(id);
-        auto const& service = definition.spec;
-        if(!definition.entry.empty() && !service.scoped_manifest && !service.contract.contains("execution_surface") && !service.contract.contains("tasks") &&
-           !service.contract.contains("tool_observations")) {
-          self->unavailable_.insert(id);
-          std::fprintf(stderr, "plugin %s startup handshake failed (%s), left detached for repair\n", id.c_str(), uv_strerror(code));
-          self->sessions_.at(id)->retire([self, id](int retired) {
-            --self->remaining_;
-            if(retired) std::fprintf(stderr, "plugin %s startup cleanup failed (%s)\n", id.c_str(), uv_strerror(retired));
-          });
-          return;
-        }
-        --self->remaining_;
-        if(self->activation_error_.empty()) self->activation_error_ = "startup handshake failed for " + id;
-      });
+      project(id, 1, Notify{[self = access_, id = std::string(id)](int code) {
+                if(!code) {
+                  --self->remaining_;
+                  return;
+                }
+                auto const& definition = self->installation_.grants.at(id);
+                auto const& service = definition.spec;
+                if(!definition.entry.empty() && !service.scoped_manifest && !service.contract.contains("execution_surface") &&
+                   !service.contract.contains("tasks") && !service.contract.contains("tool_observations")) {
+                  self->unavailable_.insert(id);
+                  std::fprintf(stderr, "plugin %s startup handshake failed (%s), left detached for repair\n", id.c_str(), uv_strerror(code));
+                  self->sessions_.at(id)->retire(Notify{[self, id](int retired) {
+                    --self->remaining_;
+                    if(retired) std::fprintf(stderr, "plugin %s startup cleanup failed (%s)\n", id.c_str(), uv_strerror(retired));
+                  }});
+                  return;
+                }
+                --self->remaining_;
+                if(self->activation_error_.empty()) self->activation_error_ = "startup handshake failed for " + id;
+              }});
     };
     for(auto const& [id, p] : sessions_)
       if(p->resident() && members.contains(id) && !ordered_.contains(id)) open_session(id);
@@ -386,18 +389,18 @@ class Directory final {
                     .dump();
     transport::Deadline timeout;
     if(deadline) timeout = static_cast<Id>(permit->remaining() * 1000) + 3000;
-    auto serial = owner->second->request<sidecar::Decision>(std::move(card), timeout,
-                                                            [self = access_, display, key, permit = std::move(permit), operation = std::move(operation),
-                                                             prompt = std::move(prompt), done = std::move(done)](transport::Response response) mutable {
-                                                              auto call = self->calls_.find(key);
-                                                              if(call != self->calls_.end()) call->second.card.reset();
-                                                              auto turn = self->turns_.find(key.first);
-                                                              auto result =
-                                                                  self->live(key) && turn != self->turns_.end() && self->pin(turn->second.origin) == display
-                                                                      ? decision_body(permit->identity(), std::move(response))
-                                                                      : Consent::cancelled;
-                                                              done(permit->settle(permit->identity(), std::move(operation), std::move(prompt), result));
-                                                            });
+    auto serial = owner->second->request<sidecar::Decision>(
+        std::move(card), timeout,
+        transport::ResponsePort{[self = access_, display, key, permit = std::move(permit), operation = std::move(operation), prompt = std::move(prompt),
+                                 done = std::move(done)](transport::Response response) mutable {
+          auto call = self->calls_.find(key);
+          if(call != self->calls_.end()) call->second.card.reset();
+          auto turn = self->turns_.find(key.first);
+          auto result = self->live(key) && turn != self->turns_.end() && self->pin(turn->second.origin) == display
+                            ? decision_body(permit->identity(), std::move(response))
+                            : Consent::cancelled;
+          done(permit->settle(permit->identity(), std::move(operation), std::move(prompt), result));
+        }});
     if(serial) calls_.at(key).card.emplace(std::move(display), serial);
   }
   using DiskResult = flux_foundry::result_t<snapshot_io::Completion, snapshot_io::FlowFailure>;
@@ -438,30 +441,33 @@ class Directory final {
     auto decoded = decode(id, port, std::move(result));
     if(auto* invalid = std::get_if<RejectedDelivery>(&decoded)) {
       auto token = std::move(invalid->token);
-      return (void)port->request<sidecar::Abort>(token, 5000, [port, token, id = std::move(id), done = std::move(done)](auto result) mutable {
-        auto* ack = std::get_if<sidecar::Receipt>(&result);
-        if(ack && ack->accepted) {
-          port->settle(token);
-          return done->finish(failure(id, "invalid_plugin_reply", "Invalid plugin receipt. Verify the effect before retrying.", true));
-        }
-        done->finish(failure(id, "plugin_abort_unconfirmed", "Invalid plugin receipt. Cleanup was not confirmed. Inspect plugin state before retrying.", true));
-      });
+      return (void)port->request<sidecar::Abort>(
+          token, 5000, transport::ResponsePort{[port, token, id = std::move(id), done = std::move(done)](auto result) mutable {
+            auto* ack = std::get_if<sidecar::Receipt>(&result);
+            if(ack && ack->accepted) {
+              port->settle(token);
+              return done->finish(failure(id, "invalid_plugin_reply", "Invalid plugin receipt. Verify the effect before retrying.", true));
+            }
+            done->finish(
+                failure(id, "plugin_abort_unconfirmed", "Invalid plugin receipt. Cleanup was not confirmed. Inspect plugin state before retrying.", true));
+          }});
     }
     auto reply = std::get<ToolFacetInvokeReply>(std::move(decoded));
     if(!reply.transport_ok || !reply.delivery_token || reply.captures.empty()) return done->finish(std::move(reply));
     snapshot_io::AdoptBatch job{installation_.root, std::move(id), {}};
     for(auto const& c : reply.captures) job.expected.push_back({c.id, {}, c.digest, c.bytes, key.second, c.coverage});
-    snapshot_work(std::move(job), [self = access_, reply = std::move(reply), done = std::move(done)](snapshot_io::Completion result) mutable {
-      if(result.adopted) self->adopted_.emplace(*reply.delivery_token, std::move(*result.adopted));
-      if(!written(result) || !result.adopted) {
-        reply.transport_ok = false;
-        reply.diagnostic = "private snapshot transfer failed at stage " + std::to_string(int(result.failure.stage)) + " (code " +
-                           std::to_string(int(result.failure.code)) + ", io " +
-                           std::to_string(result.backend_status ? result.backend_status : result.failure.system_error) + ", cleanup " +
-                           std::to_string(result.failure.cleanup_error) + ")";
-      }
-      done->finish(std::move(reply));
-    });
+    snapshot_work(std::move(job),
+                  Once<snapshot_io::Completion>{[self = access_, reply = std::move(reply), done = std::move(done)](snapshot_io::Completion result) mutable {
+                    if(result.adopted) self->adopted_.emplace(*reply.delivery_token, std::move(*result.adopted));
+                    if(!written(result) || !result.adopted) {
+                      reply.transport_ok = false;
+                      reply.diagnostic = "private snapshot transfer failed at stage " + std::to_string(int(result.failure.stage)) + " (code " +
+                                         std::to_string(int(result.failure.code)) + ", io " +
+                                         std::to_string(result.backend_status ? result.backend_status : result.failure.system_error) + ", cleanup " +
+                                         std::to_string(result.failure.cleanup_error) + ")";
+                    }
+                    done->finish(std::move(reply));
+                  }});
   }
   void deny(Call key, std::string id, ToolReplyOwner done, Consent result) const noexcept {
     auto call = calls_.extract(key);
@@ -471,10 +477,11 @@ class Directory final {
   void resume(Call key, std::string id, Endpoint endpoint, ToolReplyOwner done, Id serial, Consent answer) const noexcept {
     if(!live(key)) return deny(key, std::move(id), std::move(done), Consent::cancelled);
     auto payload = Json{{"op", "resume"}, {"serial", serial}, {"decision", decision_text(answer)}}.dump();
-    endpoint->request<sidecar::Decision>(std::move(payload), std::nullopt,
-                                         [self = access_, key, id = std::move(id), endpoint, done = std::move(done)](transport::Response result) mutable {
-                                           self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done), std::move(result));
-                                         });
+    endpoint->request<sidecar::Decision>(
+        std::move(payload), std::nullopt,
+        transport::ResponsePort{[self = access_, key, id = std::move(id), endpoint, done = std::move(done)](transport::Response result) mutable {
+          self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done), std::move(result));
+        }});
   }
   void dispatch(Call key, std::string id, Endpoint endpoint, std::string body, bool delegated, ToolReplyOwner done) const noexcept {
     if(!live(key)) return deny(key, std::move(id), std::move(done), Consent::cancelled);
@@ -483,20 +490,21 @@ class Directory final {
     // knows its execution budget. Cancellation travels on its own serial.
     auto serial = endpoint->request<sidecar::Invoke>(
         std::move(body), std::nullopt,
-        [self = access_, key, id = std::move(id), endpoint, done = std::move(done), binding = std::move(binding)](transport::Response result) mutable {
-          auto* receipt = std::get_if<sidecar::Receipt>(&result);
-          if(!binding.empty() && receipt && !receipt->accepted && receipt->body.starts_with("approval:")) {
-            auto request = Json::parse(receipt->body.substr(9), nullptr, false);
-            auto resume = [self, key, id = std::move(id), endpoint, done = std::move(done), serial = receipt->serial](Consent answer) mutable {
-              self->resume(key, std::move(id), endpoint, std::move(done), serial, answer);
-            };
-            if(!request.is_array() || request.size() != 2 || !request[0].is_string() || (!request[1].is_number() && !request[1].is_null()))
-              return resume(Consent::unavailable);
-            return self->present(key, std::move(binding), request[0].get<std::string>(),
-                                 request[1].is_null() ? std::nullopt : std::optional{request[1].get<double>()}, std::move(resume));
-          }
-          self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done), std::move(result));
-        });
+        transport::ResponsePort{
+            [self = access_, key, id = std::move(id), endpoint, done = std::move(done), binding = std::move(binding)](transport::Response result) mutable {
+              auto* receipt = std::get_if<sidecar::Receipt>(&result);
+              if(!binding.empty() && receipt && !receipt->accepted && receipt->body.starts_with("approval:")) {
+                auto request = Json::parse(receipt->body.substr(9), nullptr, false);
+                auto resume = [self, key, id = std::move(id), endpoint, done = std::move(done), serial = receipt->serial](Consent answer) mutable {
+                  self->resume(key, std::move(id), endpoint, std::move(done), serial, answer);
+                };
+                if(!request.is_array() || request.size() != 2 || !request[0].is_string() || (!request[1].is_number() && !request[1].is_null()))
+                  return resume(Consent::unavailable);
+                return self->present(key, std::move(binding), request[0].get<std::string>(),
+                                     request[1].is_null() ? std::nullopt : std::optional{request[1].get<double>()}, Decide{std::move(resume)});
+              }
+              self->finish_invocation(std::move(key), std::move(id), endpoint, std::move(done), std::move(result));
+            }});
     if(serial) calls_.at(key).serial = serial;
   }
   void authorize(Call key, std::string id, Endpoint endpoint, Json body, execution::admission::Rule rule, ToolReplyOwner done, bool allowed) const noexcept {
@@ -512,10 +520,10 @@ class Directory final {
     auto prompt = "Allow " + body["alias"].get<std::string>() + " once?\n" + body["arguments"].dump(-1, ' ', true);
     auto binding = std::to_string(endpoint->attachment()) + ":" + body.dump();
     present(key, std::move(binding), std::move(prompt), std::nullopt,
-            [self = access_, key, id = std::move(id), endpoint, body = std::move(body), done = std::move(done)](Consent answer) mutable {
+            Decide{[self = access_, key, id = std::move(id), endpoint, body = std::move(body), done = std::move(done)](Consent answer) mutable {
               if(answer != Consent::approved) return self->deny(key, std::move(id), std::move(done), answer);
               self->dispatch(key, std::move(id), endpoint, body.dump(), false, std::move(done));
-            });
+            }});
   }
   void submit(std::string id, Endpoint endpoint, ToolFacetInvokeRequest input, ToolReplyOwner reply) const noexcept {
     auto args = Json::parse(input.arguments_json, nullptr, false);
@@ -562,12 +570,12 @@ class Directory final {
     if(!rule.plugin_policy) return authorize(key, std::move(id), endpoint, std::move(body), std::move(rule), std::move(reply), true);
     auto request = Json{{"op", "policy"}, {"call", body}}.dump();
     endpoint->request<sidecar::Decision>(std::move(request), 5000,
-                                         [self = access_, key, id = std::move(id), endpoint, body = std::move(body), rule = std::move(rule),
-                                          done = std::move(reply)](transport::Response result) mutable {
+                                         transport::ResponsePort{[self = access_, key, id = std::move(id), endpoint, body = std::move(body),
+                                                                  rule = std::move(rule), done = std::move(reply)](transport::Response result) mutable {
                                            auto* answer = std::get_if<sidecar::Receipt>(&result);
                                            self->authorize(key, std::move(id), endpoint, std::move(body), std::move(rule), std::move(done),
                                                            answer && answer->accepted && answer->body == "true");
-                                         });
+                                         }});
   }
   void publish(Compiled compiled, BindReply reply, std::string changed) const noexcept {
     if(auto* error = std::get_if<std::string>(&compiled)) return reply->finish(std::move(*error));
@@ -630,12 +638,12 @@ class Directory final {
     auto const& definition = installation_.grants.find(id)->second;
     if(request.attach && definition.spec.contract.contains("projection")) {
       project(id, request.generation,
-              [self = access_, id, revision = request.generation, members = std::move(members), reply = std::move(reply)](int rc) mutable {
+              Notify{[self = access_, id, revision = request.generation, members = std::move(members), reply = std::move(reply)](int rc) mutable {
                 if(rc) return reply->finish(std::string("plugin projection refused: ") + uv_strerror(rc));
                 auto prepared = compile(self->installation_, std::move(members), revision, self->views_);
                 if(std::holds_alternative<std::string>(prepared)) self->discard_view(id, revision);
                 self->publish(std::move(prepared), std::move(reply), id);
-              });
+              }});
       return;
     }
     auto candidate = compile(installation_, std::move(members), request.generation, views_, id);
@@ -645,10 +653,10 @@ class Directory final {
     }
     auto& process = sessions_.find(id)->second;
     if(!request.attach || !process->resident() || std::holds_alternative<std::string>(candidate)) return publish(std::move(candidate), std::move(reply), id);
-    start_bound(id, process->port(), [self = access_, id, proposal = std::move(candidate), answer = std::move(reply)](int rc) mutable {
-      if(rc) return answer->finish(std::string("plugin activation failed: ") + uv_strerror(rc));
-      self->publish(std::move(proposal), std::move(answer), id);
-    });
+    start_bound(id, process->port(), Notify{[self = access_, id, proposal = std::move(candidate), answer = std::move(reply)](int rc) mutable {
+                  if(rc) return answer->finish(std::string("plugin activation failed: ") + uv_strerror(rc));
+                  self->publish(std::move(proposal), std::move(answer), id);
+                }});
   }
   void change(ToolBindingProbe request, BindReply reply) const noexcept {
     auto id = provider(request.provider);
@@ -656,10 +664,10 @@ class Directory final {
     if(id.empty() || current == generations_.end() || !current->second.installed.contains(id))
       return reply->finish(std::string("idle probe generation unavailable"));
     if(auto local = builtin_.find(id); local != builtin_.end()) return reply->finish(ToolBindingIdle{request.generation, local->second->idle()});
-    sessions_.find(id)->second->probe([gen = request.generation, answer = std::move(reply)](int rc) mutable {
+    sessions_.find(id)->second->probe(Notify{[gen = request.generation, answer = std::move(reply)](int rc) mutable {
       if(rc && rc != UV_EBUSY) return answer->finish(std::string("plugin idle probe failed"));
       answer->finish(ToolBindingIdle{gen, !rc});
-    });
+    }});
   }
   void change(ToolBindingRelease request, BindReply reply) const noexcept {
     auto past = generations_.find(request.generation);
@@ -679,14 +687,14 @@ class Directory final {
       if(std::ranges::any_of(generations_, [&](auto const& g) { return g.second.installed.contains(id); })) continue;
       if(builtin_.erase(id)) continue;
       links_.revoke(id);
-      sessions_.find(id)->second->retire([self = access_, id, gen = request.generation, answer = std::move(reply)](int rc) mutable {
+      sessions_.find(id)->second->retire(Notify{[self = access_, id = std::string(id), gen = request.generation, answer = std::move(reply)](int rc) mutable {
         auto finish = [id, rc, gen, answer = std::move(answer)](int cleanup) mutable {
           if(rc || cleanup) return answer->finish(std::string("plugin cleanup failed for ") + id + ": " + uv_strerror(rc ? rc : cleanup));
           answer->finish(ToolBindingReleased{gen});
         };
-        if(id == self->installation_.tasks && self->installation_.model_access) self->sessions_.at(".access")->retire(std::move(finish));
+        if(id == self->installation_.tasks && self->installation_.model_access) self->sessions_.at(".access")->retire(Notify{std::move(finish)});
         else finish(0);
-      });
+      }});
       return;
     }
     reply->finish(ToolBindingReleased{request.generation});
@@ -747,11 +755,11 @@ public:
       }
       call.launch.reset();
       auto port = entry->second->port();
-      port->activate([self = access_, call = std::move(call), port, done = std::move(done)](int rc) mutable {
+      port->activate(Notify{[self = access_, call = std::move(call), port, done = std::move(done)](int rc) mutable {
         if(rc) return done({});
         if(!self->snapshot_.empty() && self->observing_.contains(call.key)) self->event(call.key, port, self->snapshot_);
         self->device(std::move(call), std::move(done));
-      });
+      }});
       return;
     }
     if(entry == sessions_.end()) return done({});
@@ -762,13 +770,13 @@ public:
       std::erase_if(presenters_, [&](auto const& item) { return item.second.session == key; });
       overflow_.erase(key);
       links_.revoke(key);
-      port->retire([self = access_, key, done = std::move(done)](int rc) mutable {
+      port->retire(Notify{[self = access_, key, done = std::move(done)](int rc) mutable {
         auto it = self->sessions_.find(key);
         if(it == self->sessions_.end()) return done({});
         self->retired_.push_back(std::move(it->second));
         self->sessions_.erase(it);
         done(rc ? Reply{} : Reply{"0"});
-      });
+      }});
       return;
     }
     if(!port->active() || (call.stream && !port->transfer(*call.stream, call.link)) || (call.echo && !port->transfer(*call.echo, call.link))) return done({});
@@ -793,7 +801,7 @@ public:
     switch(call.method) {
 #define DEVICE_METHOD(M)                                                                                                                                       \
   case sidecar::M::id:                                                                                                                                         \
-    port->request<sidecar::M>(std::move(call.message), call.deadline, std::move(finish));                                                                      \
+    port->request<sidecar::M>(std::move(call.message), call.deadline, transport::ResponsePort{transfer::move(finish)});                                        \
     break
       DEVICE_METHOD(Configure);
       DEVICE_METHOD(Deliver);
@@ -818,12 +826,13 @@ public:
       overflow_[id] = snapshot_;
       return;
     }
-    port->request<sidecar::Observation>(std::move(wire), 5000, [self = access_, id, port](transport::Response response) {
-      auto* receipt = std::get_if<sidecar::Receipt>(&response);
-      if(!receipt || !receipt->accepted) std::fputs("plugin observation not accepted\n", stderr);
-      if(auto pending = self->overflow_.extract(id); !pending.empty() && !pending.mapped().empty() && self->observing_.contains(id))
-        self->event(id, port, std::move(pending.mapped()));
-    });
+    port->request<sidecar::Observation>(
+        std::move(wire), 5000, transport::ResponsePort{[self = access_, id = std::string(id), port](transport::Response response) {
+          auto* receipt = std::get_if<sidecar::Receipt>(&response);
+          if(!receipt || !receipt->accepted) std::fputs("plugin observation not accepted\n", stderr);
+          if(auto pending = self->overflow_.extract(id); !pending.empty() && !pending.mapped().empty() && self->observing_.contains(id))
+            self->event(id, port, std::move(pending.mapped()));
+        }});
   }
   void observe(std::string wire) const noexcept {
     auto item = Json::parse(wire, nullptr, false);
@@ -856,18 +865,18 @@ public:
     auto port = sessions_.find(id)->second->port();
     if(port->unavailable())
       return reply->finish(failure(id, "provider_unavailable", "Plugin attachment unavailable. Check recovery status before retrying.", false));
-    port->activate([self = access_, id, port, input = std::move(input), reply = std::move(reply)](int rc) mutable {
+    port->activate(Notify{[self = access_, id, port, input = std::move(input), reply = std::move(reply)](int rc) mutable {
       if(rc) return reply->finish(failure(id, "plugin_unavailable", "Plugin unavailable. Inspect the installed attachment before retrying.", false));
       auto current = self->generations_.find(input.generation);
       if(current == self->generations_.end()) return reply->finish(failure(id, "stale_generation", "Check the installed plugin generation.", false));
       self->links_.prepare(id, self->installation_.links, current->second.installed, self->sessions_,
-                           [self, id, port, input = std::move(input), reply = std::move(reply)](int rc) mutable {
+                           Notify{[self, id, port, input = std::move(input), reply = std::move(reply)](int rc) mutable {
                              if(rc)
                                return reply->finish(
                                    failure(id, "peer_unavailable", "A granted service is unavailable. Inspect its attachment before retrying.", false));
                              self->submit(std::move(id), port, std::move(input), std::move(reply));
-                           });
-    });
+                           }});
+    }});
   }
   void deadline(Id generation, std::string wire, DeadlineReplyOwner reply, size_t next = 0, int earliest = 0) const noexcept {
     auto current = generations_.find(generation);
@@ -879,27 +888,28 @@ public:
     if(!endpoint->active()) return reply->finish(-1);
     bool destinations = installation_.grants.at(name).spec.contract.contains("turn_destinations");
     endpoint->begin_sweep();
-    links_.prepare(name, installation_.links, current->second.installed, sessions_,
-                   [self = access_, endpoint, generation, next, earliest, destinations, wire = std::move(wire), done = std::move(reply)](int rc) mutable {
-                     if(rc || !endpoint->active()) {
-                       endpoint->end_sweep();
-                       return done->finish(-1);
-                     }
-                     auto body = destinations ? wire : std::string("[]");
-                     endpoint->request<sidecar::Deadline>(
-                         std::move(body), 30000,
-                         [self, endpoint, generation, next, earliest, wire = std::move(wire), done = std::move(done)](transport::Response result) mutable {
-                           endpoint->end_sweep();
-                           auto* value = std::get_if<sidecar::Receipt>(&result);
-                           if(!value || !value->accepted) return done->finish(-1);
-                           int delay = -1;
-                           auto end = value->body.data() + value->body.size();
-                           auto parsed = std::from_chars(value->body.data(), end, delay);
-                           if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) return done->finish(-1);
-                           if(delay && (!earliest || delay < earliest)) earliest = delay;
-                           self->deadline(generation, std::move(wire), std::move(done), next + 1, earliest);
-                         });
-                   });
+    links_.prepare(
+        name, installation_.links, current->second.installed, sessions_,
+        Notify{[self = access_, endpoint, generation, next, earliest, destinations, wire = std::move(wire), done = std::move(reply)](int rc) mutable {
+          if(rc || !endpoint->active()) {
+            endpoint->end_sweep();
+            return done->finish(-1);
+          }
+          auto body = destinations ? wire : std::string("[]");
+          endpoint->request<sidecar::Deadline>(std::move(body), 30000,
+                                               transport::ResponsePort{[self, endpoint, generation, next, earliest, wire = std::move(wire),
+                                                                        done = std::move(done)](transport::Response result) mutable {
+                                                 endpoint->end_sweep();
+                                                 auto* value = std::get_if<sidecar::Receipt>(&result);
+                                                 if(!value || !value->accepted) return done->finish(-1);
+                                                 int delay = -1;
+                                                 auto end = value->body.data() + value->body.size();
+                                                 auto parsed = std::from_chars(value->body.data(), end, delay);
+                                                 if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) return done->finish(-1);
+                                                 if(delay && (!earliest || delay < earliest)) earliest = delay;
+                                                 self->deadline(generation, std::move(wire), std::move(done), next + 1, earliest);
+                                               }});
+        }});
   }
   void start_deadline(Id generation, channel::TaskDestinations defaults, DeadlineReplyOwner reply) const noexcept {
     deadline(generation, routes(defaults).dump(), std::move(reply));
@@ -915,7 +925,7 @@ public:
        !installation_.grants.at(pos->first).spec.contract.contains("controls"))
       return reply->finish({});
     auto port = sessions_.find(pos->first)->second->port();
-    port->activate([self = access_, port, id = pos->first, data = std::move(data), reply = std::move(reply)](int rc) mutable {
+    port->activate(Notify{[self = access_, port, id = pos->first, data = std::move(data), reply = std::move(reply)](int rc) mutable {
       if(rc) return reply->finish({});
       std::string loan;
       if(data.contains("text_loan")) {
@@ -928,20 +938,21 @@ public:
         if(!link || !self->loans_.emplace(loan, std::pair{id, port->attachment()}).second) return reply->finish({});
         if(!port->transfer(request[1].get<int>(), link) || !port->transfer(request[2].get<int>(), link)) {
           self->loans_.erase(loan);
-          port->retire([](int status) {
+          port->retire(Notify{[](int status) {
             if(status) std::fputs("incomplete text transfer retirement failed\n", stderr);
-          });
+          }});
           return reply->finish({});
         }
         request = Json::array({request[0], link});
       }
       auto timeout = loan.empty() ? 30000U : 3600000U;
-      port->request<sidecar::Control>(data.dump(), timeout, [self, loan = std::move(loan), answer = std::move(reply)](transport::Response response) mutable {
-        if(!loan.empty()) self->loans_.erase(loan);
-        auto* result = std::get_if<sidecar::Receipt>(&response);
-        answer->finish(result && result->accepted ? std::move(result->body) : std::string{});
-      });
-    });
+      port->request<sidecar::Control>(data.dump(), timeout,
+                                      transport::ResponsePort{[self, loan = std::move(loan), answer = std::move(reply)](transport::Response response) mutable {
+                                        if(!loan.empty()) self->loans_.erase(loan);
+                                        auto* result = std::get_if<sidecar::Receipt>(&response);
+                                        answer->finish(result && result->accepted ? std::move(result->body) : std::string{});
+                                      }});
+    }});
   }
   void settled(std::string key, ToolFacetDeliveryAction action, Settlement reply, bool ok) const noexcept {
     if(action != ToolFacetDeliveryAction::commit) {
@@ -950,7 +961,8 @@ public:
         // No publication took place. Retract only our exact copy, including
         // when the old attachment exited before receiving Abort.
         return snapshot_work(std::move(detached.mapped()),
-                             [ok, reply = std::move(reply)](snapshot_io::Completion result) mutable { reply->finish(ok && written(result) ? 0 : -1); });
+                             Once<snapshot_io::Completion>{
+                                 [ok, reply = std::move(reply)](snapshot_io::Completion result) mutable { reply->finish(ok && written(result) ? 0 : -1); }});
       }
     }
     reply->finish(ok ? 0 : -1);
@@ -970,12 +982,12 @@ public:
     auto token = key.substr(next + 1);
     if(key.substr(sep + 1, next - sep - 1) != std::to_string(port->attachment()) || !port->reserved(token))
       return settled(std::move(key), action, std::move(reply), false);
-    transport::ResponsePort complete = [self = access_, key = std::move(key), port, action, token,
-                                        reply = std::move(reply)](transport::Response result) mutable {
-      auto* rc = std::get_if<sidecar::Receipt>(&result);
-      if(rc && action != ToolFacetDeliveryAction::commit) port->settle(token);
-      self->settled(std::move(key), action, std::move(reply), rc && rc->accepted);
-    };
+    transport::ResponsePort complete =
+        transport::ResponsePort{[self = access_, key = std::move(key), port, action, token, reply = std::move(reply)](transport::Response result) mutable {
+          auto* rc = std::get_if<sidecar::Receipt>(&result);
+          if(rc && action != ToolFacetDeliveryAction::commit) port->settle(token);
+          self->settled(std::move(key), action, std::move(reply), rc && rc->accepted);
+        }};
     switch(action) {
     case ToolFacetDeliveryAction::commit:
       port->request<sidecar::Commit>(std::move(token), 5000, std::move(complete));
@@ -1003,14 +1015,15 @@ public:
         auto const& display = call.card->display;
         auto it = sessions_.find(display.session);
         if(it != sessions_.end() && it->second->attachment() == display.attachment)
-          it->second->request<sidecar::Cancel>(std::to_string(call.card->serial), 2500, [](transport::Response answer) {
-            if(!std::holds_alternative<sidecar::Receipt>(answer)) std::fputs("approval cancellation unconfirmed\n", stderr);
-          });
+          it->second->request<sidecar::Cancel>(std::to_string(call.card->serial), 2500, transport::ResponsePort{[](transport::Response answer) {
+                                                 if(!std::holds_alternative<sidecar::Receipt>(answer))
+                                                   std::fputs("approval cancellation unconfirmed\n", stderr);
+                                               }});
       }
       if(call.serial && call.endpoint->attachment() == call.attachment)
-        call.endpoint->request<sidecar::Cancel>(std::to_string(call.serial), 2500, [](transport::Response reply) {
-          if(!std::holds_alternative<sidecar::Receipt>(reply)) std::fputs("plugin cancellation unconfirmed\n", stderr);
-        });
+        call.endpoint->request<sidecar::Cancel>(std::to_string(call.serial), 2500, transport::ResponsePort{[](transport::Response reply) {
+                                                  if(!std::holds_alternative<sidecar::Receipt>(reply)) std::fputs("plugin cancellation unconfirmed\n", stderr);
+                                                }});
     }
   }
 };

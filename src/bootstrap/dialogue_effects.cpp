@@ -1282,7 +1282,7 @@ class DialogueTextEffects::Impl {
       item.result.emplace(std::move(out));
       resume();
     };
-    if(tool_port_->parallel_generation(call) != group_->generation)
+    if(tool_port_->parallel_generation(lease::access::make_ro(call)) != group_->generation)
       return done(Fault{FaultKind::stale, Extent::not_applied, "tool generation changed before admission"});
     ToolCallRequest req{active_->lease.turn_id, call.call_id, call.name, call.arguments, active_->round_index, pos};
     if(tool_port_->submit_call(std::move(req), done) != Enqueue::queued)
@@ -1308,7 +1308,7 @@ class DialogueTextEffects::Impl {
     const bool resumed_once = resumed.has_value();
     if(!resumed_once) {
       if(group_) return consume_slot(ticket, part_index, position);
-      auto gen = tool_port_->parallel_generation(call);
+      auto gen = tool_port_->parallel_generation(lease::access::make_ro(call));
       if(gen) {
         auto const& batch = *active_->batch;
         std::vector<GroupJob> jobs;
@@ -1317,7 +1317,7 @@ class DialogueTextEffects::Impl {
           auto const& parts = batch.response->message.parts;
           if(loc.part_index >= parts.size()) break;
           auto* item = std::get_if<ir::ToolCall>(&parts[loc.part_index]);
-          if(!item || item->call_id != loc.call_id || tool_port_->parallel_generation(*item) != gen) break;
+          if(!item || item->call_id != loc.call_id || tool_port_->parallel_generation(lease::access::make_ro(std::as_const(*item))) != gen) break;
           jobs.emplace_back([port = delivery_callback_, n, position](std::function<void()> resume) {
             port->owner->launch_member(n, {position.index + n, position.count, position.sequence + n}, std::move(resume));
           });

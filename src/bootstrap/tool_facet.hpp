@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "plugin_control.hpp"
 #include "tool_execution_port.hpp"
 #include "task_event.hpp"
@@ -22,15 +23,15 @@ enum class ToolFacetLifecycleKind : unsigned { begin_turn = 1, seal_batch = 2, i
 
 enum class ContentPurpose { tool_output, prompt_context };
 
-inline bool scheduling_valid(ir::Json const& row) {
-  if(!row.contains("is_parallel_safe") || !row["is_parallel_safe"].is_boolean() || !row.contains("lifecycle_access")) return false;
-  auto const& access = row["lifecycle_access"];
-  if(access != "shared" && access != "exclusive" && access != "owner_managed") return false;
-  if(access != "shared" && row["is_parallel_safe"] == true) return false;
-  if(row.contains("search_contract") && row["search_contract"].contains("execution")) {
-    auto const& meta = row["search_contract"]["execution"];
+inline bool scheduling_valid(ir::Json const* row) {
+  if(!row->contains("is_parallel_safe") || !(*row)["is_parallel_safe"].is_boolean() || !row->contains("lifecycle_access")) return false;
+  auto const* access = &(*row)["lifecycle_access"];
+  if(*access != "shared" && *access != "exclusive" && *access != "owner_managed") return false;
+  if(*access != "shared" && (*row)["is_parallel_safe"] == true) return false;
+  if(row->contains("search_contract") && (*row)["search_contract"].contains("execution")) {
+    auto const* meta = &(*row)["search_contract"]["execution"];
     for(auto key : {"is_parallel_safe", "lifecycle_access"})
-      if(meta.contains(key) && meta[key] != row[key]) return false;
+      if(meta->contains(key) && (*meta)[key] != (*row)[key]) return false;
   }
   return true;
 }
@@ -179,18 +180,18 @@ class ToolFacet {
 public:
   virtual std::variant<ToolFacetManifest, std::string> describe() noexcept = 0;
   virtual ToolBindingOutcome bindings(ToolBindingWork) noexcept { return std::string("tool generation changes unavailable"); }
-  virtual void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept { reply->finish(bindings(std::move(work))); }
+  virtual void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept { reply->finish(bindings(transfer::move(work))); }
   // A relative one-shot deadline in milliseconds. Zero disarms, negative reports failure.
   virtual int service_deadline(std::uint64_t, channel::TaskDestinations) noexcept { return 0; }
   virtual std::string control(std::uint64_t, std::string) noexcept { return {}; }
   virtual void start_deadline(std::uint64_t generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept {
-    reply->finish(service_deadline(generation, std::move(routes)));
+    reply->finish(service_deadline(generation, transfer::move(routes)));
   }
   virtual void start_control(std::uint64_t generation, std::string wire, ControlReplyOwner reply) noexcept {
-    reply->finish(control(generation, std::move(wire)));
+    reply->finish(control(generation, transfer::move(wire)));
   }
   virtual ToolFacetInvokeReply invoke(ToolFacetInvokeRequest) noexcept { return {}; }
-  virtual void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept { reply->finish(invoke(std::move(input))); }
+  virtual void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept { reply->finish(invoke(transfer::move(input))); }
   virtual bool lifecycle(ToolFacetLifecycleKind, std::string turn_id, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept = 0;
   virtual bool asynchronous_delivery() const noexcept { return false; }
   virtual void start_delivery(std::string, ToolFacetDeliveryAction, FacetReplyOwner<int> reply) noexcept { reply->finish(-1); }
@@ -211,7 +212,7 @@ struct ToolFacetScope {
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).
-using NativeToolHandler = std::function<ToolCallOutcome(ToolCallRequest const&)>;
+using NativeToolHandler = std::function<ToolCallOutcome(ToolCallRequest)>;
 
 // Preparation is resident-affine. Only the detached work value crosses to FF.
 // Never capture a resident callback or a borrowed generation in a job.
@@ -231,8 +232,8 @@ struct NativeToolSpec {
   NativeToolSpec() = delete;
   NativeToolSpec(ToolSchedule policy, ir::ToolDefinition def, std::string key, std::string category, std::string brief, std::vector<std::string> keywords,
                  execution::Mode visibility, NativeOperation op)
-      : schedule(policy), definition(std::move(def)), canonical(std::move(key)), domain(std::move(category)), summary(std::move(brief)),
-        tags(std::move(keywords)), mode(visibility), handler(std::move(op)) {}
+      : schedule(policy), definition(transfer::move(def)), canonical(transfer::move(key)), domain(transfer::move(category)), summary(transfer::move(brief)),
+        tags(transfer::move(keywords)), mode(visibility), handler(transfer::move(op)) {}
   explicit NativeToolSpec(ToolSchedule schedule) : schedule(schedule) {}
   ToolSchedule schedule;
   ir::ToolDefinition definition;

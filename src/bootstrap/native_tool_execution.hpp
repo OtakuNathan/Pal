@@ -163,11 +163,11 @@ public:
   [[nodiscard]] prompt::ToolGuidance guidance() const override;
   [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept override;
   [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept override;
-  void seal_batch(std::string const& turn_id) noexcept override;
-  void interrupt_turn(std::string const& turn_id) noexcept override;
-  void end_turn(std::string const& turn_id) noexcept override;
+  void seal_batch(std::string turn_id) noexcept override;
+  void interrupt_turn(std::string turn_id) noexcept override;
+  void end_turn(std::string turn_id) noexcept override;
   void quiesce(std::function<void()> joined) noexcept override;
-  std::uint64_t parallel_generation(ir::ToolCall const&) const noexcept override;
+  std::uint64_t parallel_generation(ReadToolCall) const noexcept override;
   std::size_t source_width(std::string_view name) const noexcept override { return name == "read_file" ? 4 : 1; }
   [[nodiscard]] Enqueue submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept override;
 };

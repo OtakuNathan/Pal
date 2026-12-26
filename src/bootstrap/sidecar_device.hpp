@@ -25,12 +25,12 @@ class Rendezvous final {
 
 public:
   Reply call(DevicePost const& post, DeviceCall message) const noexcept {
-    if(!post(std::move(message), [wait = std::optional{self_}](Reply reply) mutable {
-         (*wait)->reply_ = std::move(reply);
-         auto* signal = &(*wait)->ready_;
-         wait.reset();
-         signal->release();
-       }))
+    if(!post(std::move(message), DeviceDone{[wait = std::optional{self_}](Reply reply) mutable {
+               (*wait)->reply_ = std::move(reply);
+               auto* signal = &(*wait)->ready_;
+               wait.reset();
+               signal->release();
+             }}))
       return {};
     ready_.acquire();
     return std::move(reply_);

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../execution/gate_contract.hpp"
 #include <cstdint>
 #include <functional>
@@ -68,11 +69,11 @@ class ConfirmedPluginAction final {
   friend class PluginConfirmation;
   friend class NativeToolExecutionHost;
   PluginPreparedAction payload_;
-  explicit ConfirmedPluginAction(PluginPreparedAction payload) : payload_(std::move(payload)) {}
+  explicit ConfirmedPluginAction(PluginPreparedAction payload) : payload_(transfer::move(payload)) {}
 
 public:
   ConfirmedPluginAction(ConfirmedPluginAction&&) noexcept = default;
-  ConfirmedPluginAction& operator=(ConfirmedPluginAction&&) noexcept = default;
+  ConfirmedPluginAction& operator=(ConfirmedPluginAction&&) noexcept = delete;
 };
 using PluginControlInput = std::variant<PluginCommandCall, ConfirmedPluginAction>;
 struct PluginControlReply {
