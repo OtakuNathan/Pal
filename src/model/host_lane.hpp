@@ -890,14 +890,18 @@ class ModelHostState {
   template <class R>
   inline static const auto invocation_flow = flux_foundry::make_blueprint<BoundInvocation<R>, portal::async_error>() |
                                              ff_static::await_inline<portal::ff::invocation_awaitable<BoundInvocation<R>>>() | flux_foundry::end();
-  template <class R, class Handler> struct InlineInvocationReceiver {
+  template <class R, class Done> struct InvocationReceiver {
     using value_type = flux_foundry::result_t<R, portal::async_error>;
-    Handler handler;
-    void emplace(value_type value) noexcept { handler(transfer::move(value)); }
+    Extent extent;
+    Done done;
+    void emplace(value_type value) noexcept {
+      if(value.has_value()) done(transfer::move(value).value());
+      else done(R(portal_failure(transfer::move(value).error(), extent)));
+    }
   };
-  // Move-only continuations live in reusable owner cells. FF's required
-  // noexcept-copyable receiver contains just the exact ticket, not a
-  // shared handler. Take the handler before resuming any next BP.
+  // FF may copy a receiver. For move-only completions keep the receiver
+  // in one owner cell and pass FF its ticket. Release the cell before
+  // resuming so the callback can start another invocation immediately.
   struct InvocationTicket {
     std::size_t slot;
     std::uint64_t incarnation;
@@ -934,34 +938,28 @@ class ModelHostState {
   using InvocationAccess = lease::access::shared_access<InvocationPort const>;
   InvocationAccess invocation_access_ = lease::access::make_ro(std::as_const(invocation_port_));
   std::uint64_t next_invocation_ = 1;
-  template <class R, class Handler> struct TicketInvocationReceiver {
-    using value_type = flux_foundry::result_t<R, portal::async_error>;
+  template <class Receiver> struct TicketInvocationReceiver {
+    using value_type = typename Receiver::value_type;
     InvocationAccess mailbox;
     InvocationTicket ticket;
     void emplace(value_type result) noexcept {
-      auto handler = mailbox->template take<Handler>(ticket);
-      handler(transfer::move(result));
+      auto receiver = mailbox->template take<Receiver>(ticket);
+      receiver.emplace(transfer::move(result));
     }
   };
   template <class R, class Done> void invoke(BoundInvocation<R> operation, Extent extent, Done done) {
-    // This refusal precedes Portal submission, including for pull/close.
-    if constexpr(!std::is_nothrow_copy_constructible_v<Done>) {
+    using Receiver = InvocationReceiver<R, Done>;
+    if constexpr(std::is_nothrow_copy_constructible_v<Receiver>) {
+      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, Receiver{extent, transfer::move(done)});
+      runner(transfer::move(operation));
+    } else {
+      // Refuse before Portal submission, including for pull/close.
       if(next_invocation_ == std::numeric_limits<std::uint64_t>::max()) {
         done(R(host_failure(FailureKind::unavailable, Extent::not_submitted, "native invocation ticket exhausted")));
         return;
       }
-    }
-    auto handler = [extent, done = transfer::move(done)](flux_foundry::result_t<R, portal::async_error> value) mutable noexcept {
-      if(value.has_value()) done(transfer::move(value).value());
-      else done(R(portal_failure(transfer::move(value).error(), extent)));
-    };
-    using Handler = decltype(handler);
-    if constexpr(std::is_nothrow_copy_constructible_v<Handler>) {
-      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, InlineInvocationReceiver<R, Handler>{transfer::move(handler)});
-      runner(transfer::move(operation));
-    } else {
-      auto ticket = invocation_access_->retain(next_invocation_++, transfer::move(handler));
-      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, TicketInvocationReceiver<R, Handler>{invocation_access_, ticket});
+      auto ticket = invocation_access_->retain(next_invocation_++, Receiver{extent, transfer::move(done)});
+      auto runner = flux_foundry::make_fast_runner_view(invocation_flow<R>, TicketInvocationReceiver<Receiver>{invocation_access_, ticket});
       runner(transfer::move(operation));
     }
   }
