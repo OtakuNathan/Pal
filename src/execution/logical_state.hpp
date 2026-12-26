@@ -1,5 +1,6 @@
 #pragma once
 #include <utility>
+#include <type_traits>
 #include "../include/pal_native/transfer.hpp"
 #include "logical_delivery.hpp"
 #include "owner_cell.hpp"
@@ -170,19 +171,23 @@ using SessionMap = std::map<std::string, Session, std::less<>>;
 class Store {
   LifetimeMachine lifecycle_;
   std::uint64_t revision_ = 0;
-  SessionMap sessions_;
-  Contexts turn_contexts_;
+  // A validated restore replaces both indexes in one non-throwing publication.
+  struct Contents {
+    SessionMap sessions;
+    Contexts contexts;
+  };
+  static_assert(std::is_nothrow_move_constructible_v<Contents>);
+  std::optional<Contents> current_{std::in_place};
   std::map<std::string, std::vector<std::string>, std::less<>> visible_;
   struct Prepared {
     RestoreMachine lifecycle;
     CandidateNumber id;
-    SessionMap sessions;
-    Contexts contexts;
+    Contents contents;
   };
   std::optional<Prepared> prepared_;
   std::uint64_t next_ = 1;
   // Prepare a missing node off-map. Only this lane can mutate the store.
-  // The row stays at one address when its node is transferred into sessions_.
+  // The row stays at one address when its node is transferred into current_->sessions.
   struct SessionSlot {
     SessionMap prepared;
     lease::access::exclusive_access<Session> row;
@@ -232,8 +237,8 @@ public:
   Receipt<std::vector<std::string>> apply(RetireResults request) { return retire_results(transfer::move(request)); }
   Receipt<Context> apply(BeginTurn request) { return begin_turn(transfer::move(request)); }
   [[nodiscard]] bool file_session_live(std::string_view session) const noexcept {
-    auto found = sessions_.find(session);
-    return found != sessions_.end() && !found->second.retired();
+    auto found = current_->sessions.find(session);
+    return found != current_->sessions.end() && !found->second.retired();
   }
   [[nodiscard]] Status publish_read(std::uint64_t expected, FileQuery query, Line lines, bool invalidate_old, bool remember) {
     if(query.session.empty() || query.file.empty() || query.digest.empty() || lines < 0) return {Code::invalid};
@@ -242,8 +247,8 @@ public:
     if(!invalidate_old && !remember) return {Code::ok, true};
     Snapshots prepared;
     if(remember) {
-      auto found = sessions_.find(query.session);
-      if(found == sessions_.end() || found->second.retired()) return {Code::retired};
+      auto found = current_->sessions.find(query.session);
+      if(found == current_->sessions.end() || found->second.retired()) return {Code::retired};
       auto const* state = &found->second;
       if(state->turn > std::numeric_limits<Turn>::max() - state->retention) return {Code::overflow};
       prepared.emplace(query.file, Snapshot{query.file, query.digest, lines, true, state->turn, state->turn + state->retention, SnapshotSource::mutation});
@@ -251,8 +256,8 @@ public:
     // Every allocation precedes mutation. Erase and insertion of the prepared
     // map node do not allocate; no partial read authority is published on OOM.
     if(!mutating()) return {Code::stale};
-    auto found = sessions_.find(query.session);
-    if(found == sessions_.end()) return {Code::ok, true};
+    auto found = current_->sessions.find(query.session);
+    if(found == current_->sessions.end()) return {Code::ok, true};
     auto* state = &found->second;
     if(invalidate_old) {
       state->snapshots.erase(query.file);
@@ -271,14 +276,14 @@ public:
   [[nodiscard]] Code close() noexcept {
     if(retired()) return Code::ok;
     if(!discard() || !lifecycle_.dispatch<LifetimeMachine::Event::Retire>()) return Code::stale;
-    sessions_.clear();
-    turn_contexts_.clear();
+    current_->sessions.clear();
+    current_->contexts.clear();
     visible_.clear();
     return Code::ok;
   }
   [[nodiscard]] Receipt<Context> begin(Begin request) {
     if(request.session.empty() || request.input.empty() || !request.retention) return {Code::invalid};
-    SessionSlot slot(&sessions_, request.session);
+    SessionSlot slot(&current_->sessions, request.session);
     auto facts = slot.row.borrow_ro()->plan_input(request.input);
     if(facts.code != Code::ok) return {facts.code};
     std::map<std::string, Turn, std::less<>> input;
@@ -286,17 +291,17 @@ public:
     Context result{request.session, request.input, facts.next, request.retention};
     if(!mutating()) return {Code::stale};
     slot.row->accept_input(request.retention, facts.next, transfer::move(input));
-    slot.publish(&sessions_);
+    slot.publish(&current_->sessions);
     return {Code::ok, transfer::move(result)};
   }
   [[nodiscard]] Receipt<Context> context(std::string id) {
     if(id.empty()) return {Code::invalid};
-    auto found = sessions_.find(id);
-    if(found != sessions_.end()) return {Code::ok, found->second.describe(transfer::move(id))};
-    SessionSlot slot(&sessions_, id);
+    auto found = current_->sessions.find(id);
+    if(found != current_->sessions.end()) return {Code::ok, found->second.describe(transfer::move(id))};
+    SessionSlot slot(&current_->sessions, id);
     auto result = slot.row.borrow_ro()->describe(transfer::move(id));
     if(!mutating()) return {Code::stale};
-    slot.publish(&sessions_);
+    slot.publish(&current_->sessions);
     return {Code::ok, transfer::move(result)};
   }
   [[nodiscard]] Receipt<Context> begin_turn(BeginTurn request) {
@@ -306,21 +311,21 @@ public:
     if(receipt.code != Code::ok) return receipt;
     if(!prepared.empty()) {
       prepared.begin()->second.turn = receipt.value.turn;
-      turn_contexts_.erase(request.turn_id);
-      turn_contexts_.insert(prepared.extract(prepared.begin()));
+      current_->contexts.erase(request.turn_id);
+      current_->contexts.insert(prepared.extract(prepared.begin()));
     }
     return receipt;
   }
   [[nodiscard]] Receipt<Context> context_for_turn(TurnQuery q) {
     auto const* id = &q.turn_id;
     if(id->empty() || !q.retention) return {Code::invalid};
-    auto found = turn_contexts_.find(*id);
-    if(found != turn_contexts_.end()) return context(found->second.session);
+    auto found = current_->contexts.find(*id);
+    if(found != current_->contexts.end()) return context(found->second.session);
     return begin_turn({*id, {"local:" + *id, *id, q.retention}});
   }
   [[nodiscard]] Status forget_turn(std::string id) {
     if(!mutating()) return {Code::stale};
-    turn_contexts_.erase(id);
+    current_->contexts.erase(id);
     return {Code::ok, true};
   }
   [[nodiscard]] Status set_visible(VisibleResults q) {
@@ -345,7 +350,7 @@ public:
   }
   [[nodiscard]] Receipt<Context> record(DeliveryRequest request) {
     if(request.session.empty()) return {Code::invalid};
-    SessionSlot slot(&sessions_, request.session);
+    SessionSlot slot(&current_->sessions, request.session);
     auto facts = slot.row.borrow_ro()->plan_receipt(transfer::move(request));
     if(facts.code != Code::ok) return {facts.code};
     auto plan = std::exchange(facts.plan, {});
@@ -362,17 +367,17 @@ public:
     }
     if(!mutating()) return {Code::stale};
     slot.row->accept_receipt(transfer::move(leases), transfer::move(snapshots));
-    slot.publish(&sessions_);
+    slot.publish(&current_->sessions);
     return {Code::ok, transfer::move(facts).result};
   }
   [[nodiscard]] Receipt<std::optional<Grant>> file_grant(GrantQuery q) const {
-    auto found = sessions_.find(q.file.session);
-    if(found == sessions_.end() || found->second.retired()) return {Code::ok, {}};
+    auto found = current_->sessions.find(q.file.session);
+    if(found == current_->sessions.end() || found->second.retired()) return {Code::ok, {}};
     return {Code::ok, grant(&found->second.leases, std::exchange(q.file.file, {}), std::exchange(q.file.digest, {}), std::exchange(q.visible, std::nullopt))};
   }
   [[nodiscard]] Receipt<std::optional<Snapshot>> file_snapshot(FileQuery q) const {
-    auto found = sessions_.find(q.session);
-    if(found == sessions_.end() || found->second.retired()) return {Code::ok, {}};
+    auto found = current_->sessions.find(q.session);
+    if(found == current_->sessions.end() || found->second.retired()) return {Code::ok, {}};
     auto const* s = &found->second;
     auto snapshot = s->snapshots.find(q.file);
     if(snapshot == s->snapshots.end() || s->turn >= snapshot->second.expires || (!q.digest.empty() && snapshot->second.digest != q.digest))
@@ -381,7 +386,7 @@ public:
   }
   [[nodiscard]] Status set_snapshot(SnapshotRequest q) {
     if(q.total_lines < 0) return {Code::invalid};
-    SessionSlot slot(&sessions_, q.file.session);
+    SessionSlot slot(&current_->sessions, q.file.session);
     auto receipt = slot.row.borrow_ro()->plan_snapshot(transfer::move(q));
     if(receipt.code != Code::ok) return {receipt.code};
     Snapshots prepared;
@@ -389,13 +394,13 @@ public:
     prepared.emplace(transfer::move(key), transfer::move(receipt).value);
     if(!mutating()) return {Code::stale};
     slot.row->accept_receipt({}, transfer::move(prepared));
-    slot.publish(&sessions_);
+    slot.publish(&current_->sessions);
     return {Code::ok, true};
   }
   [[nodiscard]] Status invalidate(FileKey q) { return invalidate_file(q.session, q.file); }
   [[nodiscard]] Status invalidate_file(std::string session, std::string file) {
-    auto found = sessions_.find(session);
-    if(found == sessions_.end()) return {Code::ok, true};
+    auto found = current_->sessions.find(session);
+    if(found == current_->sessions.end()) return {Code::ok, true};
     if(!mutating()) return {Code::stale};
     auto* s = &found->second;
     s->snapshots.erase(file);
@@ -406,15 +411,15 @@ public:
     return {Code::ok, true};
   }
   [[nodiscard]] Status retire_session(std::string id) {
-    SessionSlot slot(&sessions_, id);
+    SessionSlot slot(&current_->sessions, id);
     if(!mutating()) return {Code::stale};
     auto code = slot.row->retire() ? Code::ok : Code::stale;
-    slot.publish(&sessions_);
+    slot.publish(&current_->sessions);
     return {code, true};
   }
   [[nodiscard]] Receipt<std::vector<std::string>> retire_results(RetireResults request) {
-    auto found = sessions_.find(request.session);
-    if(found == sessions_.end()) return {Code::ok, {}};
+    auto found = current_->sessions.find(request.session);
+    if(found == current_->sessions.end()) return {Code::ok, {}};
     auto* s = &found->second;
     std::vector<std::string> retired;
     for(auto id = request.results.cbegin(); id != request.results.cend(); ++id)
@@ -427,14 +432,14 @@ public:
   }
   [[nodiscard]] Receipt<StateData> snapshot() const {
     StateData result;
-    result.reserve(sessions_.size());
-    for(auto item = sessions_.cbegin(); item != sessions_.cend(); ++item) {
+    result.reserve(current_->sessions.size());
+    for(auto item = current_->sessions.cbegin(); item != current_->sessions.cend(); ++item) {
       auto const* row = &item->second;
       result.push_back({item->first, row->turn, row->retention, row->inputs, row->snapshots, row->leases, row->retired()});
     }
     return {Code::ok, transfer::move(result)};
   }
-  [[nodiscard]] Receipt<StateBundle> bundle() const { return {Code::ok, {snapshot().value, turn_contexts_}}; }
+  [[nodiscard]] Receipt<StateBundle> bundle() const { return {Code::ok, {snapshot().value, current_->contexts}}; }
   [[nodiscard]] Receipt<CandidateNumber> prepare(StateBundle data) {
     SessionMap candidate;
     for(auto raw = data.sessions.begin(); raw != data.sessions.end(); ++raw) {
@@ -463,16 +468,14 @@ public:
     if(!next_) return {Code::overflow};
     if(!discard()) return {Code::stale};
     auto id = CandidateNumber{next_++};
-    prepared_.emplace(Prepared{{}, id, transfer::move(candidate), transfer::move(data).contexts});
+    prepared_.emplace(Prepared{{}, id, {transfer::move(candidate), transfer::move(data).contexts}});
     return {Code::ok, id};
   }
   [[nodiscard]] Status install(CandidateNumber id) noexcept {
     if(!prepared_ || prepared_->id != id) return {Code::stale};
     if(revision_ == std::numeric_limits<std::uint64_t>::max()) return {Code::overflow};
     if(!prepared_->lifecycle.dispatch<RestoreMachine::Event::Publish>()) return {Code::stale};
-    auto next = *std::exchange(prepared_, std::nullopt);
-    std::exchange(sessions_, std::exchange(next.sessions, {}));
-    std::exchange(turn_contexts_, transfer::move(next).contexts);
+    current_.emplace((*std::exchange(prepared_, std::nullopt)).contents);
     visible_.clear();
     ++revision_;
     return {Code::ok, true};
@@ -483,8 +486,8 @@ public:
   }
   [[nodiscard]] Status reset() noexcept {
     if(!mutating()) return {Code::stale};
-    sessions_.clear();
-    turn_contexts_.clear();
+    current_->sessions.clear();
+    current_->contexts.clear();
     visible_.clear();
     return {Code::ok, true};
   }

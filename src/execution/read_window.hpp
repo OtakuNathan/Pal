@@ -9,10 +9,8 @@
 
 namespace pal::native_v1::execution::read_window {
 struct Phase final : jacquard::ReadWindowPhase::Machine<Phase> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Phase::validate_rulebook());
 enum class Isolation { exclusive, detached };

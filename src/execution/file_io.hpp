@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "file_commit.hpp"
 #include <cstring>
 #include <new>
@@ -7,10 +8,8 @@
 namespace pal::native_v1::execution::file_io {
 using file_commit::require;
 struct Phase final : jacquard::FileIoPhase::Machine<Phase> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Phase::validate_rulebook());
 enum class Mode : std::uint64_t { read, stat, mkdir };
@@ -35,40 +34,39 @@ struct State {
   Request request;
   Phase phase;
   Result result;
-  explicit State(Request value) noexcept : request(std::move(value)) {}
+  explicit State(Request value) noexcept : request(transfer::move(value)) {}
 };
-inline void fail(State& state, Stage stage, int error) noexcept {
-  state.result.stage = stage;
-  state.result.error = error;
+inline void fail(Result* result, Stage stage, int error) noexcept {
+  result->stage = stage;
+  result->error = error;
   // Encoding failure retains only the bytes needed to construct the exact
   // Python UnicodeDecodeError. I/O/allocation failure never publishes a prefix.
-  if(stage != Stage::encoding) state.result.data = {};
+  if(stage != Stage::encoding) result->data.clear();
 }
-inline bool metadata(State& state, uv_stat_t const& info) noexcept {
-  state.result.kind = file_commit::regular(info) ? Kind::file : file_commit::directory(info) ? Kind::directory : Kind::other;
+inline bool metadata(Result* result, uv_stat_t const* info) noexcept {
+  result->kind = file_commit::regular(info) ? Kind::file : file_commit::directory(info) ? Kind::directory : Kind::other;
   constexpr auto scale = std::int64_t{1000000000};
-  auto seconds = info.st_mtim.tv_sec;
-  auto nanos = info.st_mtim.tv_nsec;
+  auto seconds = info->st_mtim.tv_sec;
+  auto nanos = info->st_mtim.tv_nsec;
   constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
   if(seconds < std::numeric_limits<std::int64_t>::min() / scale || seconds > maximum / scale || nanos < 0 || nanos >= scale ||
      seconds * scale > maximum - nanos) {
-    fail(state, Stage::metadata, UV_EOVERFLOW);
+    fail(result, Stage::metadata, UV_EOVERFLOW);
     return false;
   }
-  state.result.mtime_ns = seconds * scale + nanos;
-  state.result.file_size = info.st_size;
+  result->mtime_ns = seconds * scale + nanos;
+  result->file_size = info->st_size;
   return true;
 }
-inline void read(State& state) noexcept {
-  state.result.work_started = true;
+inline void read(std::string const* path, Result* result) noexcept {
+  result->work_started = true;
   int flags = O_RDONLY;
 #ifdef O_NONBLOCK
   flags |= O_NONBLOCK;
 #endif
-  auto code = file_commit::fs(
-      [&](uv_fs_t* request) noexcept { return uv_fs_open(nullptr, request, state.request.path.value.c_str(), file_commit::binary_flags(flags), 0, nullptr); });
+  auto code = file_commit::fs(uv_fs_open, path->c_str(), file_commit::binary_flags(flags), 0);
   if(code < 0) {
-    fail(state, Stage::open, code);
+    fail(result, Stage::open, code);
     return;
   }
   file_commit::Descriptor descriptor(code);
@@ -77,61 +75,62 @@ inline void read(State& state) noexcept {
   const auto info = inspected.statbuf;
   uv_fs_req_cleanup(&inspected);
   if(code < 0) {
-    fail(state, Stage::metadata, code);
+    fail(result, Stage::metadata, code);
     return;
   }
-  if(!metadata(state, info)) return;
-  if(state.result.kind != Kind::file) {
-    fail(state, Stage::kind, state.result.kind == Kind::directory ? UV_EISDIR : UV_EINVAL);
+  if(!metadata(result, &info)) return;
+  if(result->kind != Kind::file) {
+    fail(result, Stage::kind, result->kind == Kind::directory ? UV_EISDIR : UV_EINVAL);
     return;
   }
   std::array<char, 65536> bytes;
   file_commit::Utf8 utf8;
   for(;;) {
     auto buffer = uv_buf_init(bytes.data(), static_cast<unsigned>(bytes.size()));
-    const auto count = file_commit::fs([&](uv_fs_t* request) noexcept { return uv_fs_read(nullptr, request, descriptor.value, &buffer, 1, -1, nullptr); });
+    const auto count = file_commit::fs(uv_fs_read, descriptor.value, &buffer, 1u, -1);
     if(count == UV_EINTR) continue;
     if(count < 0) {
-      fail(state, Stage::read, static_cast<int>(count));
+      fail(result, Stage::read, static_cast<int>(count));
       break;
     }
     if(count == 0) {
-      if(utf8.left) fail(state, Stage::encoding, UV_EILSEQ);
+      if(utf8.left) fail(result, Stage::encoding, UV_EILSEQ);
       break;
     }
     const auto length = static_cast<std::size_t>(count);
-    if(length > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) - state.result.data.size) {
-      fail(state, Stage::capacity, UV_EFBIG);
+    if(length > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) - result->data.size) {
+      fail(result, Stage::capacity, UV_EFBIG);
       break;
     }
-    if(!state.result.data.append(bytes.data(), length)) {
-      fail(state, Stage::allocation, UV_ENOMEM);
+    if(!result->data.append(bytes.data(), length)) {
+      fail(result, Stage::allocation, UV_ENOMEM);
       break;
     }
     for(std::size_t index = 0; index < length; ++index) utf8.consume(static_cast<unsigned char>(bytes[index]));
     if(!utf8.valid) {
-      fail(state, Stage::encoding, UV_EILSEQ);
+      fail(result, Stage::encoding, UV_EILSEQ);
       break;
     }
   }
-  if(auto closed = descriptor.close(); closed < 0) fail(state, Stage::close, closed);
+  if(auto closed = descriptor.close(); closed < 0) fail(result, Stage::close, closed);
 }
-inline void perform(State& state) {
-  require(state.phase.dispatch<Phase::Event::Start>());
-  auto const& request = state.request;
-  if(request.mode > static_cast<std::uint64_t>(Mode::mkdir) || request.path.value.empty() || request.path.value.find('\0') != std::string::npos ||
-     !file_commit::native_path(request.path.value).is_absolute())
+inline void fail(State* state, Stage stage, int error) noexcept { fail(&state->result, stage, error); }
+inline void perform(State* state) {
+  require(state->phase.dispatch<Phase::Event::Start>());
+  auto const* request = &state->request;
+  if(request->mode > static_cast<std::uint64_t>(Mode::mkdir) || request->path.value.empty() || request->path.value.find('\0') != std::string::npos ||
+     !file_commit::native_path(request->path.value).is_absolute())
     fail(state, Stage::invalid, UV_EINVAL);
-  else if(request.mode == static_cast<std::uint64_t>(Mode::read)) read(state);
-  else if(request.mode == static_cast<std::uint64_t>(Mode::stat)) {
+  else if(request->mode == static_cast<std::uint64_t>(Mode::read)) read(&request->path.value, &state->result);
+  else if(request->mode == static_cast<std::uint64_t>(Mode::stat)) {
     uv_stat_t info{};
-    const auto code = file_commit::stat(request.path.value, info);
+    const auto code = file_commit::stat(&request->path.value, &info);
     if(code < 0) fail(state, Stage::metadata, code);
-    else (void)metadata(state, info);
+    else (void)metadata(&state->result, &info);
   } else {
-    const auto code = file_commit::mkdirs(file_commit::native_path(request.path.value), 0777);
+    const auto code = file_commit::mkdirs(file_commit::native_path(request->path.value), 0777);
     if(code < 0) fail(state, Stage::mkdir, code);
   }
-  require(state.phase.dispatch<Phase::Event::Finish>());
+  require(state->phase.dispatch<Phase::Event::Finish>());
 }
 }

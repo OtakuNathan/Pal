@@ -21,6 +21,8 @@ NATIVE = (
     'execution/logical_restore_phase.inc', 'detail/blocking_replies.hpp',
     'detail/lane_credits.hpp', 'detail/atomic/lane_credits.inc', 'detail/atomic/reply_permit.inc',
     'include/pal_native/transfer.hpp', 'include/pal_native/storage/owner.hpp',
+    'include/pal_native/storage/scratch_list.hpp',
+    'include/pal_native/interop/uv/handle.hpp', 'include/pal_native/interop/octets/character.hpp',
     'execution/file_registry.hpp', 'execution/file_registry_phase.inc',
     'execution/file_commit.hpp', 'execution/file_commit_awaitable.hpp', 'execution/file_commit_phase.inc',
     'execution/file_cancellation.hpp', 'execution/file_backend_awaitable.hpp', 'execution/file_io.hpp', 'execution/file_io_awaitable.hpp', 'execution/file_io_phase.inc',

@@ -1,6 +1,8 @@
 #pragma once
 #include <Python.h>
 #include <memory>
+#include <cstring>
+#include <limits>
 
 namespace portal::image {
 // Own exactly one CPython new reference until an API explicitly steals it.
@@ -9,6 +11,15 @@ struct Decref {
   void operator()(PyObject* value) const noexcept { Py_DECREF(value); }
 };
 using Object = std::unique_ptr<PyObject, Decref>;
+// An empty Py_BuildValue format supplies an owned None on all supported CPython versions.
+inline Object none() noexcept { return Object(Py_BuildValue("")); }
+// Allocate the Python-owned byte string once, filling it before publication.
+inline Object copy_bytes(std::unique_ptr<char[]> source, std::size_t count) noexcept {
+  if(count > static_cast<std::size_t>(PY_SSIZE_T_MAX)) return Object(PyErr_NoMemory());
+  Object result(PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(count)));
+  if(result && count) std::memcpy(PyBytes_AS_STRING(result.get()), source.get(), count);
+  return result;
+}
 
 // CPython keeps the module definition for the module lifetime. Place it
 // in the exporting image and give each import a new owning reference.

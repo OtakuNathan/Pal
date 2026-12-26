@@ -39,9 +39,9 @@ class Service final {
     auto host = host_;
     auto task = work.task;
     if(auto* read = std::get_if<file_read::Request>(&work.request)) {
-      auto check = [host](file_read::Request const& request) { return host.read_check(host.life.route, request); };
-      auto authorize = [host](file_read::Source const& source) { return host.read_authorize(host.life.route, source); };
-      auto publish = [host](file_read::Result const& result) { return host.read_publish(host.life.route, result); };
+      auto check = [host](file_read::Request const* request) { return host.read_check(host.life.route, *request); };
+      auto authorize = [host](file_read::Source const* source) { return host.read_authorize(host.life.route, *source); };
+      auto publish = [host](file_read::Result const* result) { return host.read_publish(host.life.route, *result); };
       auto sink = [this, task](logical::Receipt<file_read::Result> result) noexcept {
         complete(task, {result.code, file_registry::Error::none, std::move(result.value)});
       };
@@ -49,8 +49,8 @@ class Service final {
       return;
     }
     auto request = std::move(std::get<file_mutation::Request>(work.request));
-    auto authorize = [host](file_mutation::Context& value) { return host.mutation_authorize(host.life.route, value); };
-    auto admit = [host](file_mutation::Context& value) { return host.mutation_admit(host.life.route, value); };
+    auto authorize = [host](file_mutation::Context* value) { return host.mutation_authorize(host.life.route, *value); };
+    auto admit = [host](file_mutation::Context* value) { return host.mutation_admit(host.life.route, *value); };
     if(work.helper) {
       auto prepared = [this, host, task, control = work.control](logical::Receipt<file_mutation::Result> result) mutable noexcept {
         if(result.code != logical::Code::ok) {
@@ -64,7 +64,7 @@ class Service final {
       };
       file_mutation::prepare(host.loop, std::move(request), std::move(authorize), std::move(admit), std::move(prepared), std::move(work.control));
     } else {
-      auto publish = [host](file_mutation::Context& value) { return host.mutation_publish(host.life.route, value); };
+      auto publish = [host](file_mutation::Context* value) { return host.mutation_publish(host.life.route, *value); };
       auto sink = [this, host, task](logical::Receipt<file_mutation::Result> result) noexcept {
         if(result.value.context) host.retain(host.life.route, *result.value.context, false);
         complete(task, {result.code, file_registry::Error::none, std::move(result.value)});

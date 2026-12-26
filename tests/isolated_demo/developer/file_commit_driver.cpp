@@ -22,7 +22,7 @@ cas::Result run(cas::Request request) {
   pal::native_v1::execution::OwnerCell<cas::State> owner(std::move(request));
   return owner.write([](cas::State& state) {
     CHECK(state.phase.dispatch<cas::Phase::Event::Queue>());
-    cas::perform(state);
+    cas::perform(&state);
     CHECK(state.phase.state() == cas::Phase::State::Ready);
     CHECK(state.phase.dispatch<cas::Phase::Event::Join>());
     return state.result;

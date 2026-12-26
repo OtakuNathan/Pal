@@ -22,7 +22,7 @@ io::Result run(fs::path path, io::Mode mode = io::Mode::read) {
       io::Request{{pal::native_v1::execution::file_commit::path_bytes(path)}, static_cast<std::uint64_t>(mode)});
   return owner.write([](io::State& state) {
     CHECK(state.phase.dispatch<io::Phase::Event::Queue>());
-    io::perform(state);
+    io::perform(&state);
     CHECK(state.phase.state() == io::Phase::State::Ready);
     CHECK(state.phase.dispatch<io::Phase::Event::Join>());
     return std::move(state.result);

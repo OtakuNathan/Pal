@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "local_process_io.hpp"
 #include "file_backend_awaitable.hpp"
 #define SM_DEF "local_process_phase.inc"
@@ -6,10 +9,8 @@
 
 namespace pal::native_v1::execution::local_process {
 struct Phase final : jacquard::LocalProcessPhase::Machine<Phase> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Phase::validate_rulebook());
 using file_commit::require;
@@ -22,32 +23,31 @@ template <bool Launch> struct Operation {
   using Io = file_io::Phase;
   struct State {
     Payload task;
-    Io phase;
+    Io phase{};
   };
-  static auto prepare(Request request) noexcept { return std::unique_ptr<State>(new(std::nothrow) State{std::move(request), {}}); }
-  static void queue(State& s) noexcept { require(s.phase.template dispatch<Io::Event::Queue>()); }
-  static void perform(State& s) noexcept {
-    require(s.phase.template dispatch<Io::Event::Start>());
-    if constexpr(Launch) s.task->error = s.task->launch();
-    else s.task->collect();
-    require(s.phase.template dispatch<Io::Event::Finish>());
+  static void queue(State* s) noexcept { require(s->phase.template dispatch<Io::Event::Queue>()); }
+  static void perform(State* s) noexcept {
+    require(s->phase.template dispatch<Io::Event::Start>());
+    if constexpr(Launch) s->task->error = s->task->launch();
+    else s->task->collect();
+    require(s->phase.template dispatch<Io::Event::Finish>());
   }
-  static void allocation_failed(State& s) noexcept {
-    s.task->error = ENOMEM;
-    require(s.phase.template dispatch<Io::Event::Finish>());
+  static void allocation_failed(State* s) noexcept {
+    s->task->error = ENOMEM;
+    require(s->phase.template dispatch<Io::Event::Finish>());
   }
-  static void joined(State& s, int status) noexcept {
-    if(s.phase.state() == Io::State::Queued) require(s.phase.template dispatch<Io::Event::Refuse>());
-    if(status && !s.task->error) s.task->error = -status;
-    require(s.phase.template dispatch<Io::Event::Join>());
+  static void joined(State* s, int status) noexcept {
+    if(s->phase.state() == Io::State::Queued) require(s->phase.template dispatch<Io::Event::Refuse>());
+    if(status && !s->task->error) s->task->error = -status;
+    require(s->phase.template dispatch<Io::Event::Join>());
   }
-  static void refused(State& s, int status) noexcept { joined(s, status); }
-  static void cancelled(State& s, file_cancellation::Kind) noexcept {
+  static void refused(State* s, int status) noexcept { joined(s, status); }
+  static void cancelled(State* s, file_cancellation::Kind) noexcept {
     // A launch already in progress can still return an owned process.
-    if(s.task->pid < 0 && !s.task->error) s.task->error = ECANCELED;
+    if(s->task->pid < 0 && !s->task->error) s->task->error = ECANCELED;
   }
   static Result cancelled_result(file_cancellation::Kind) noexcept { return {}; }
-  static Result consume(State& s) noexcept { return std::move(s.task); }
+  static Result consume(State* s) noexcept { return std::exchange(s->task, {}); }
 };
 
 struct Poll {
@@ -59,11 +59,9 @@ class ReturnPort {
   mutable lease::access::exclusive_access<Receipt> slot_;
 
 public:
-  explicit ReturnPort(lease::access::exclusive_access<Receipt> slot) noexcept : slot_(std::move(slot)) {}
-  void send(Receipt value) const noexcept { slot_.assign(std::move(value)); }
-  Receipt take() noexcept {
-    return slot_.write([](auto& slot) { return std::exchange(slot, Receipt{logical::Code::indeterminate}); });
-  }
+  explicit ReturnPort(lease::access::exclusive_access<Receipt> slot) noexcept : slot_(transfer::move(slot)) {}
+  void send(Receipt value) const noexcept { slot_.assign(transfer::move(value)); }
+  Receipt take() noexcept { return {std::exchange(slot_->code, logical::Code::indeterminate), std::exchange(slot_->value, {})}; }
 };
 
 // This Portal object is pinned by the facet coroutine. Only the owner
@@ -76,24 +74,33 @@ class LocalProcess {
   std::string root_;
   uv_loop_t loop_{};
   bool initialized_ = false;
-  file_cancellation::Control launching_;
+  std::optional<file_cancellation::Control> launching_;
   Receipt returned_{logical::Code::indeterminate};
   ReturnPort port_{lease::access::make_rw(returned_)};
+  lease::access::shared_access<ReturnPort> route_{lease::access::make_ro(port_)};
   Payload work_;
-  Result facts_;
+  struct Progress {
+    int error = 0;
+    bool started = false;
+    std::optional<int> status;
+    bool expired = false, cancelled = false, signalled = false;
+  } facts_;
   int ready_ = -1;
   template <bool Launch> void dispatch() noexcept {
     using Op = Operation<Launch>;
-    auto sink = [route = lease::access::make_ro(port_)](Receipt receipt) { route.read([&](auto const& port) { port.send(std::move(receipt)); }); };
-    file_backend::start<Op>(&loop_, std::move(work_), file_backend::Receiver<Op, decltype(sink)>{std::move(sink)},
-                            Launch ? launching_ : file_cancellation::Control{});
+    auto sink = [route = route_](Receipt receipt) { route->send(transfer::move(receipt)); };
+    file_backend::start<Op>(&loop_, std::exchange(work_, {}), file_backend::Receiver<Op, decltype(sink)>{transfer::move(sink)},
+                            Launch ? *launching_ : file_cancellation::Control{});
   }
   Poll finish(int error) noexcept {
     if(error && !facts_.error) facts_.error = error;
     if(phase_.state() == S::Collecting) require(phase_.dispatch<E::Deliver>());
     else require(phase_.dispatch<E::Refuse>());
+    auto captures = work_ && work_->collected ? *std::exchange(work_->collected, std::nullopt) : Work::Capture{};
     work_.reset();
-    return {-1, -1, std::move(facts_)};
+    return {-1, -1,
+            Result{facts_.error, facts_.started, facts_.status, facts_.expired, facts_.cancelled, facts_.signalled, std::exchange(captures.out, {}),
+                   transfer::move(captures).err}};
   }
   int collect_status() noexcept {
     int status = 0;
@@ -102,8 +109,8 @@ class LocalProcess {
     while(code < 0 && errno == EINTR);
     if(!code) return 0;
     if(code < 0) facts_.error = errno;
-    else if(WIFEXITED(status)) facts_.status = WEXITSTATUS(status);
-    else if(WIFSIGNALED(status)) facts_.status = -WTERMSIG(status);
+    else if(WIFEXITED(status)) facts_.status.emplace(WEXITSTATUS(status));
+    else if(WIFSIGNALED(status)) facts_.status.emplace(-WTERMSIG(status));
     else return 0;
     work_->pid = -1;
     if(ready_ >= 0) ::close(std::exchange(ready_, -1));
@@ -113,30 +120,30 @@ class LocalProcess {
   }
 
 public:
-  explicit LocalProcess(std::string root) noexcept : root_(std::move(root)) {}
+  explicit LocalProcess(std::string root) noexcept : root_(transfer::move(root)) {}
   LocalProcess(LocalProcess const&) = delete;
   ~LocalProcess() {
     if(!initialized_) return;
     // Interpreter abandonment only. The work payload reaps an unclaimed
     // child after its FF callback has physically returned.
-    if(phase_.state() == S::Launching && launching_) launching_->cancel();
+    if(phase_.state() == S::Launching && launching_) (*launching_)->cancel();
     if(uv_loop_alive(&loop_)) uv_run(&loop_, UV_RUN_DEFAULT);
     if(ready_ >= 0) ::close(ready_);
     require(uv_loop_close(&loop_) == 0);
   }
   unsigned start(Input input) noexcept {
     if(phase_.state() != S::Ready) return EALREADY;
-    input.root = std::move(root_);
-    auto invalid = [](auto const& s) { return s.find(char{}) != std::string::npos; };
+    input.root.assign(std::exchange(root_, {}));
+    auto invalid = [](std::string_view s) { return s.find(char{}) != std::string::npos; };
     int code = 0;
     if(input.argv.empty() || input.argv.front().empty() || input.root.empty() || input.root.front() != '/' || invalid(input.root) || invalid(input.cwd) ||
        std::any_of(input.argv.begin(), input.argv.end(), invalid) || !input.timeout || input.timeout > 600000)
       code = EINVAL;
-    else if(!(launching_ = file_cancellation::make())) code = ENOMEM;
+    else if(!launching_.emplace(file_cancellation::make())) code = ENOMEM;
     else if(auto rc = uv_loop_init(&loop_)) code = -rc;
     else {
       initialized_ = true;
-      work_.reset(new(std::nothrow) Work(std::move(input)));
+      work_.reset(storage::try_owner<Work>(transfer::move(input)).release());
       if(!work_) code = ENOMEM;
     }
     if(code) {
@@ -151,23 +158,19 @@ public:
     if(phase_.state() == S::Ready || phase_.state() == S::Settled) {
       Result refused;
       refused.error = EINVAL;
-      return {-1, -1, std::move(refused)};
+      return {-1, -1, transfer::move(refused)};
     }
     if(cancel && !facts_.expired && !facts_.cancelled) {
       facts_.cancelled = true;
-      if(phase_.state() == S::Launching) launching_->cancel();
+      if(phase_.state() == S::Launching) (*launching_)->cancel();
     }
     for(;;) {
       if(phase_.state() == S::Launching || phase_.state() == S::Collecting) {
         if(uv_run(&loop_, UV_RUN_NOWAIT)) return {uv_backend_fd(&loop_), -1};
         auto reply = port_.take();
         if(reply.code != logical::Code::ok || !reply.value) return finish(facts_.cancelled ? ECANCELED : ENOMEM);
-        work_ = std::move(reply.value);
-        if(phase_.state() == S::Collecting) {
-          facts_.out = std::move(work_->stdout_value);
-          facts_.err = std::move(work_->stderr_value);
-          return finish(work_->error);
-        }
+        work_.reset(reply.value.release());
+        if(phase_.state() == S::Collecting) return finish(work_->error);
         if(work_->pid <= 0) return finish(work_->error ? work_->error : EIO);
         require(phase_.dispatch<E::Spawn>());
         facts_.started = true;
@@ -177,7 +180,7 @@ public:
 #endif
       }
       if(collect_status()) continue;
-      auto remaining = std::chrono::ceil<std::chrono::milliseconds>(work_->deadline - Clock::now()).count();
+      auto remaining = std::chrono::ceil<std::chrono::milliseconds>(*work_->deadline - Clock::now()).count();
       if(phase_.state() == S::Running && (facts_.cancelled || remaining <= 0 || facts_.error)) {
         facts_.expired = !facts_.cancelled && remaining <= 0;
         require(phase_.dispatch<E::Stop>());

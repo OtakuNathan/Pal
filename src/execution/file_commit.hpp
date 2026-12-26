@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "owner_cell.hpp"
 #include "file_cancellation.hpp"
 #include "file_buffer.hpp"
@@ -25,10 +27,8 @@
 
 namespace pal::native_v1::execution::file_commit {
 struct Phase final : jacquard::FileCommitPhase::Machine<Phase> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Phase::validate_rulebook());
 struct Bytes {
@@ -84,7 +84,7 @@ struct Result {
 inline void require(bool value) noexcept {
   if(!value) std::terminate();
 }
-inline std::string path_bytes(std::filesystem::path const& path) {
+inline std::string path_bytes(std::filesystem::path const path) {
 #ifdef _WIN32
   auto bytes = path.u8string();
   return {reinterpret_cast<char const*>(bytes.data()), bytes.size()};
@@ -92,7 +92,7 @@ inline std::string path_bytes(std::filesystem::path const& path) {
   return path.native();
 #endif
 }
-inline std::filesystem::path native_path(std::string const& value) {
+inline std::filesystem::path native_path(std::string_view value) {
 #ifdef _WIN32
   return std::filesystem::u8path(value);
 #else
@@ -104,53 +104,56 @@ struct State {
   std::string parent, temporary_pattern, lock_path;
   Phase phase;
   Result result;
-  explicit State(Request input) : request(std::move(input)) {
+  explicit State(Request input) : request(transfer::move(input)) {
     auto path = native_path(request.path.value);
-    parent = path_bytes(path.parent_path());
-    temporary_pattern = path_bytes(path.parent_path() / native_path("." + path_bytes(path.filename()) + ".pal-XXXXXX"));
+    parent.assign(path_bytes(path.parent_path()));
+    temporary_pattern.assign(path_bytes(path.parent_path() / native_path("." + path_bytes(path.filename()) + ".pal-XXXXXX")));
     auto digits = std::to_string(request.bucket);
-    lock_path = path_bytes(native_path(request.lock_root.value) /
-                           native_path("bucket-" + std::string(digits.size() < 3 ? 3 - digits.size() : 0, '0') + digits + ".lock"));
+    lock_path.assign(path_bytes(native_path(request.lock_root.value) /
+                                native_path("bucket-" + std::string(digits.size() < 3 ? 3 - digits.size() : 0, '0') + digits + ".lock")));
   }
 };
-template <class F> inline auto fs(F function) noexcept {
+template <class F, class... Args> inline auto fs(F function, Args... args) noexcept {
   uv_fs_t request{};
-  const auto code = function(&request);
+  const auto code = function(nullptr, &request, args..., nullptr);
   uv_fs_req_cleanup(&request);
   return code;
 }
-inline int stat(std::string const& path, uv_stat_t& result) noexcept {
+inline int stat(std::string const* path, uv_stat_t* result) noexcept {
   uv_fs_t request{};
-  const int code = uv_fs_stat(nullptr, &request, path.c_str(), nullptr);
-  if(code == 0) result = request.statbuf;
+  const int code = uv_fs_stat(nullptr, &request, path->c_str(), nullptr);
+  if(code == 0) {
+    static_assert(std::is_trivially_copyable_v<uv_stat_t>);
+    std::memcpy(result, &request.statbuf, sizeof(*result));
+  }
   uv_fs_req_cleanup(&request);
   return code;
 }
-inline bool directory(uv_stat_t const& info) noexcept {
+inline bool directory(uv_stat_t const* info) noexcept {
 #ifdef _WIN32
-  return (info.st_mode & _S_IFMT) == _S_IFDIR;
+  return (info->st_mode & _S_IFMT) == _S_IFDIR;
 #else
-  return S_ISDIR(info.st_mode);
+  return S_ISDIR(info->st_mode);
 #endif
 }
-inline bool regular(uv_stat_t const& info) noexcept {
+inline bool regular(uv_stat_t const* info) noexcept {
 #ifdef _WIN32
-  return (info.st_mode & _S_IFMT) == _S_IFREG;
+  return (info->st_mode & _S_IFMT) == _S_IFREG;
 #else
-  return S_ISREG(info.st_mode);
+  return S_ISREG(info->st_mode);
 #endif
 }
-inline int mkdirs(std::filesystem::path const& path, int mode) {
+inline int mkdirs(std::filesystem::path const path, int mode) {
   const auto name = path_bytes(path);
   uv_stat_t info{};
-  const auto existing = stat(name, info);
-  if(existing == 0) return directory(info) ? 0 : UV_EEXIST;
+  const auto existing = stat(&name, &info);
+  if(existing == 0) return directory(&info) ? 0 : UV_EEXIST;
   if(existing != UV_ENOENT) return existing;
   auto parent = path.parent_path();
   if(parent != path && !parent.empty())
     if(auto code = mkdirs(parent, 0777)) return code == UV_EEXIST ? UV_ENOTDIR : code;
-  auto code = fs([&](uv_fs_t* request) noexcept { return uv_fs_mkdir(nullptr, request, name.c_str(), mode, nullptr); });
-  if(code == UV_EEXIST) return stat(name, info) == 0 && directory(info) ? 0 : UV_EEXIST;
+  auto code = fs(uv_fs_mkdir, name.c_str(), mode);
+  if(code == UV_EEXIST) return stat(&name, &info) == 0 && directory(&info) ? 0 : UV_EEXIST;
   return code;
 }
 inline int binary_flags(int flags) noexcept {
@@ -162,9 +165,7 @@ inline int binary_flags(int flags) noexcept {
 #endif
   return flags;
 }
-inline int close_fd(uv_file descriptor) noexcept {
-  return fs([descriptor](uv_fs_t* request) noexcept { return uv_fs_close(nullptr, request, descriptor, nullptr); });
-}
+inline int close_fd(uv_file descriptor) noexcept { return fs(uv_fs_close, descriptor); }
 struct Descriptor {
   uv_file value = -1;
   explicit Descriptor(uv_file fd = -1) noexcept : value(fd) {}
@@ -180,8 +181,8 @@ struct Temporary {
   bool created = false;
   Temporary() = default;
   Temporary(Temporary const&) = delete;
-  int open(std::string const& pattern) noexcept {
-    const int code = uv_fs_mkstemp(nullptr, &creation, pattern.c_str(), nullptr);
+  int open(std::string const* pattern) noexcept {
+    const int code = uv_fs_mkstemp(nullptr, &creation, pattern->c_str(), nullptr);
     if(code >= 0) {
       descriptor.value = code;
       created = true;
@@ -191,7 +192,7 @@ struct Temporary {
   int remove() noexcept {
     if(!created) return 0;
     created = false;
-    const auto code = fs([this](uv_fs_t* request) noexcept { return uv_fs_unlink(nullptr, request, creation.path, nullptr); });
+    const auto code = fs(uv_fs_unlink, creation.path);
     return code == UV_ENOENT ? 0 : code;
   }
   ~Temporary() {
@@ -256,19 +257,17 @@ struct Utf8 {
     } else valid = false;
   }
 };
-inline Stage compare(std::string const& path, std::string_view expected) noexcept {
-  const auto opened = fs([&](uv_fs_t* request) noexcept {
-    int flags = O_RDONLY;
+inline Stage compare(std::string const* path, std::string_view expected) noexcept {
+  int flags = O_RDONLY;
 #ifdef O_NONBLOCK
-    flags |= O_NONBLOCK;
+  flags |= O_NONBLOCK;
 #endif
-    return uv_fs_open(nullptr, request, path.c_str(), binary_flags(flags), 0, nullptr);
-  });
+  const auto opened = fs(uv_fs_open, path->c_str(), binary_flags(flags), 0);
   if(opened < 0) return Stage::unreadable;
   Descriptor descriptor(opened);
   uv_fs_t metadata{};
   const auto inspected = uv_fs_fstat(nullptr, &metadata, descriptor.value, nullptr);
-  const bool file = inspected == 0 && regular(metadata.statbuf);
+  const bool file = inspected == 0 && regular(&metadata.statbuf);
   uv_fs_req_cleanup(&metadata);
   if(!file) return Stage::unreadable;
   std::array<char, 65536> bytes;
@@ -277,7 +276,7 @@ inline Stage compare(std::string const& path, std::string_view expected) noexcep
   bool equal = true;
   for(;;) {
     auto buffer = uv_buf_init(bytes.data(), static_cast<unsigned>(bytes.size()));
-    const auto count = fs([&](uv_fs_t* request) noexcept { return uv_fs_read(nullptr, request, descriptor.value, &buffer, 1, -1, nullptr); });
+    const auto count = fs(uv_fs_read, descriptor.value, &buffer, 1u, -1);
     if(count == UV_EINTR) continue;
     if(count < 0) return Stage::unreadable;
     if(count == 0) break;
@@ -294,32 +293,32 @@ inline Stage compare(std::string const& path, std::string_view expected) noexcep
   if(descriptor.close() < 0 || !utf8.valid || utf8.left) return Stage::unreadable;
   return equal && offset == expected.size() ? Stage::none : Stage::changed;
 }
-inline void error(State& state, Stage stage, int code, bool system = false) noexcept {
-  state.result.stage = stage;
-  state.result.system_error = system ? code : 0;
-  state.result.uv_error = system ? 0 : code;
+inline void error(State* state, Stage stage, int code, bool system = false) noexcept {
+  state->result.stage = stage;
+  state->result.system_error = system ? code : 0;
+  state->result.uv_error = system ? 0 : code;
 }
-inline void transaction(State& state, Temporary& temporary) {
-  const auto& input = state.request;
-  if(input.create_parents)
-    if(auto code = mkdirs(native_path(state.parent), 0777)) {
+inline void transaction(State* state, Temporary* temporary) {
+  const auto* input = &state->request;
+  if(input->create_parents)
+    if(auto code = mkdirs(native_path(state->parent), 0777)) {
       error(state, Stage::parent_create, code);
       return;
     }
   uv_stat_t info{};
-  auto code = stat(state.parent, info);
-  if(code < 0 || !directory(info)) {
+  auto code = stat(&state->parent, &info);
+  if(code < 0 || !directory(&info)) {
     error(state, Stage::parent_kind, UV_ENOTDIR);
     return;
   }
-  if((code = temporary.open(state.temporary_pattern)) < 0) {
+  if((code = temporary->open(&state->temporary_pattern)) < 0) {
     error(state, Stage::temporary_open, code);
     return;
   }
-  auto bytes = input.native_payload ? file_buffer::view(input.planned) : std::string_view(input.replacement.value);
+  auto bytes = input->native_payload ? file_buffer::view(&input->planned) : std::string_view(input->replacement.value);
   for(std::size_t offset = 0; offset < bytes.size();) {
     auto buffer = uv_buf_init(const_cast<char*>(bytes.data() + offset), static_cast<unsigned>(std::min<std::size_t>(bytes.size() - offset, 65536)));
-    auto count = fs([&](uv_fs_t* request) noexcept { return uv_fs_write(nullptr, request, temporary.descriptor.value, &buffer, 1, -1, nullptr); });
+    auto count = fs(uv_fs_write, temporary->descriptor.value, &buffer, 1u, -1);
     if(count == UV_EINTR) continue;
     if(count <= 0) {
       error(state, Stage::temporary_write, count < 0 ? static_cast<int>(count) : UV_EIO);
@@ -327,18 +326,18 @@ inline void transaction(State& state, Temporary& temporary) {
     }
     offset += static_cast<std::size_t>(count);
   }
-  if((code = fs([&](uv_fs_t* request) noexcept { return uv_fs_fsync(nullptr, request, temporary.descriptor.value, nullptr); })) < 0) {
+  if((code = fs(uv_fs_fsync, temporary->descriptor.value)) < 0) {
     error(state, Stage::temporary_sync, code);
     return;
   }
-  if((code = temporary.descriptor.close()) < 0) {
+  if((code = temporary->descriptor.close()) < 0) {
     error(state, Stage::temporary_close, code);
     return;
   }
-  require(state.phase.dispatch<Phase::Event::Write>());
-  code = stat(input.path.value, info);
-  if(input.expected) {
-    if(code == UV_ENOENT || code == UV_ENOTDIR || (code == 0 && !regular(info))) {
+  require(state->phase.dispatch<Phase::Event::Write>());
+  code = stat(&input->path.value, &info);
+  if(input->expected) {
+    if(code == UV_ENOENT || code == UV_ENOTDIR || (code == 0 && !regular(&info))) {
       error(state, Stage::disappeared, 0);
       return;
     }
@@ -346,18 +345,16 @@ inline void transaction(State& state, Temporary& temporary) {
       error(state, Stage::source_mode, code);
       return;
     }
-    if(auto mismatch = compare(input.path.value, input.native_payload ? file_buffer::view(input.observed) : std::string_view(input.expected->value));
+    if(auto mismatch = compare(&input->path.value, input->native_payload ? file_buffer::view(&input->observed) : std::string_view(input->expected->value));
        mismatch != Stage::none) {
       error(state, mismatch, 0);
       return;
     }
-    if((code = stat(input.path.value, info)) < 0) {
+    if((code = stat(&input->path.value, &info)) < 0) {
       error(state, Stage::source_mode, code);
       return;
     }
-    if((code = fs([&](uv_fs_t* request) noexcept {
-          return uv_fs_chmod(nullptr, request, temporary.creation.path, static_cast<int>(info.st_mode & 07777), nullptr);
-        })) < 0) {
+    if((code = fs(uv_fs_chmod, temporary->creation.path, static_cast<int>(info.st_mode & 07777))) < 0) {
       error(state, Stage::temporary_mode, code);
       return;
     }
@@ -371,71 +368,69 @@ inline void transaction(State& state, Temporary& temporary) {
       return;
     }
   }
-  require(state.phase.dispatch<Phase::Event::Validate>());
-  code = fs([&](uv_fs_t* request) noexcept { return uv_fs_rename(nullptr, request, temporary.creation.path, input.path.value.c_str(), nullptr); });
+  require(state->phase.dispatch<Phase::Event::Validate>());
+  code = fs(uv_fs_rename, temporary->creation.path, input->path.value.c_str());
   if(code < 0) {
     error(state, Stage::replace, code);
     return;
   }
-  state.result.applied = true;
-  require(state.phase.dispatch<Phase::Event::Replace>());
+  state->result.applied = true;
+  require(state->phase.dispatch<Phase::Event::Replace>());
 #ifndef _WIN32
-  code = fs([&](uv_fs_t* request) noexcept { return uv_fs_open(nullptr, request, state.parent.c_str(), binary_flags(O_RDONLY | O_DIRECTORY), 0, nullptr); });
+  code = fs(uv_fs_open, state->parent.c_str(), binary_flags(O_RDONLY | O_DIRECTORY), 0);
   if(code < 0) {
     error(state, Stage::directory_open, code);
     return;
   }
   Descriptor parent(code);
-  if((code = fs([&](uv_fs_t* request) noexcept { return uv_fs_fsync(nullptr, request, parent.value, nullptr); })) < 0) {
+  if((code = fs(uv_fs_fsync, parent.value)) < 0) {
     error(state, Stage::directory_sync, code);
     return;
   }
-  state.result.directory_synced = true;
-  require(state.phase.dispatch<Phase::Event::Sync>());
+  state->result.directory_synced = true;
+  require(state->phase.dispatch<Phase::Event::Sync>());
   if((code = parent.close()) < 0) {
     error(state, Stage::directory_close, code);
     return;
   }
 #endif
 }
-inline void perform(State& state) {
-  state.result.work_started = true;
-  require(state.phase.dispatch<Phase::Event::Start>());
-  auto& input = state.request;
-  if(input.bucket >= 256 || input.path.value.find('\0') != std::string::npos || input.lock_root.value.find('\0') != std::string::npos ||
-     !native_path(input.path.value).is_absolute() || !native_path(input.lock_root.value).is_absolute()) {
+inline void perform(State* state) {
+  state->result.work_started = true;
+  require(state->phase.dispatch<Phase::Event::Start>());
+  auto* input = &state->request;
+  if(input->bucket >= 256 || input->path.value.find('\0') != std::string::npos || input->lock_root.value.find('\0') != std::string::npos ||
+     !native_path(input->path.value).is_absolute() || !native_path(input->lock_root.value).is_absolute()) {
     error(state, Stage::invalid, UV_EINVAL);
-    require(state.phase.dispatch<Phase::Event::Fail>());
+    require(state->phase.dispatch<Phase::Event::Fail>());
     return;
   }
-  if(auto code = mkdirs(native_path(input.lock_root.value), 0700)) {
+  if(auto code = mkdirs(native_path(input->lock_root.value), 0700)) {
     error(state, Stage::lock_directory, code);
-    require(state.phase.dispatch<Phase::Event::Fail>());
+    require(state->phase.dispatch<Phase::Event::Fail>());
     return;
   }
   Lock guard;
-  const auto opened = fs([&](uv_fs_t* request) noexcept {
-    return uv_fs_open(nullptr, request, state.lock_path.c_str(), binary_flags(O_CREAT | O_RDWR | O_APPEND), 0666, nullptr);
-  });
+  const auto opened = fs(uv_fs_open, state->lock_path.c_str(), binary_flags(O_CREAT | O_RDWR | O_APPEND), 0666);
   if(opened < 0) {
     error(state, Stage::lock_open, opened);
-    require(state.phase.dispatch<Phase::Event::Fail>());
+    require(state->phase.dispatch<Phase::Event::Fail>());
     return;
   }
   guard.descriptor.value = opened;
   if(auto code = lock(opened, true)) {
     error(state, Stage::lock_acquire, code, true);
-    require(state.phase.dispatch<Phase::Event::Fail>());
+    require(state->phase.dispatch<Phase::Event::Fail>());
     return;
   }
   guard.held = true;
   Temporary temporary;
-  transaction(state, temporary);
+  transaction(state, &temporary);
   if(temporary.descriptor.value >= 0)
     if(auto code = temporary.descriptor.close(); code < 0) error(state, Stage::temporary_close, code);
   if(auto code = temporary.remove(); code < 0) error(state, Stage::temporary_remove, code);
   if(auto code = guard.release()) error(state, Stage::lock_release, code, true);
   if(auto code = guard.descriptor.close(); code < 0) error(state, Stage::lock_close, code);
-  require(state.result.stage == Stage::none ? state.phase.dispatch<Phase::Event::Finish>() : state.phase.dispatch<Phase::Event::Fail>());
+  require(state->result.stage == Stage::none ? state->phase.dispatch<Phase::Event::Finish>() : state->phase.dispatch<Phase::Event::Fail>());
 }
 }

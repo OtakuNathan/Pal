@@ -22,9 +22,9 @@ inline Control make() noexcept {
   if(!block) return {};
   return ff::make_lite_ptr_with_allocator<ff::flow_controller>(ReservedControl{block});
 }
-inline Kind kind(Control const& control) noexcept {
-  if(!control) return Kind::none;
-  const auto state = control->cancel_state();
+inline Kind kind(Control const* control) noexcept {
+  if(!*control) return Kind::none;
+  const auto state = (*control)->cancel_state();
   return state == ff::runner_cancel::hard ? Kind::hard : state == ff::runner_cancel::soft ? Kind::soft : Kind::none;
 }
 }

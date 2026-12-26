@@ -32,7 +32,7 @@ void add_spans(logical::Delivery& grant, read::Result const& result, std::string
   auto count = static_cast<Id>(std::ranges::count_if(text, [](unsigned char c) { return (c & 0xc0) != 0x80; }));
   auto shown = execution::head_tail({count, execution::default_inline_chars, execution::inline_truncation_marker.size()});
   for(std::size_t i = 0; i < result.spans.size; ++i) {
-    auto const& row = result.spans[i];
+    auto const& row = result.spans.data[i];
     for(unsigned part = 0; part < shown.count; ++part) {
       auto segment = shown.segments[part];
       auto start = std::max<Line>(row[0], static_cast<Line>(segment.begin)), end = std::min<Line>(row[1], static_cast<Line>(segment.end));
@@ -71,7 +71,7 @@ ToolFacetInvokeReply read_failed(read::Source const& source) {
 Json edit_errors(mutate::Context const& value) {
   Json errors = Json::array();
   for(size_t i = 0; i < value.plan.failures.size; ++i) {
-    auto const& entry = value.plan.failures[i];
+    auto const& entry = value.plan.failures.data[i];
     if(entry.error == execution::file_text::Error::none) continue;
     std::string reason;
     switch(entry.error) {
@@ -180,7 +180,7 @@ class Basic final : public BuiltinService {
     auto& src = value.source;
     if(src.failure != read::Failure::none) return finish(id, read_failed(src));
     auto const& key = src.request.file_key;
-    std::string text(view(value.text));
+    std::string text(view(&value.text));
     std::string digest(src.digest.begin(), src.digest.end());
     Json facts = {{"file_path", key},         {"digest", digest},
                   {"total_lines", src.total}, {"truncated", value.truncated},
@@ -211,13 +211,13 @@ class Basic final : public BuiltinService {
                                 {plan.before_digest.begin(), plan.before_digest.end()}};
     if(edit) {
       for(size_t i = 0; i < plan.standalone.size; ++i) {
-        auto [a, b] = plan.standalone[i];
+        auto [a, b] = plan.standalone.items()[i];
         delivered.spans.push_back({a, b, 0, 1, 1});
       }
-      for(size_t i = 0; i < plan.inherited.size; ++i) delivered.inherited.push_back(plan.inherited[i]);
+      for(size_t i = 0; i < plan.inherited.size; ++i) delivered.inherited.push_back(plan.inherited.items()[i]);
       if(value.grant) delivered.parents = value.grant->result_ids;
     }
-    std::string patch(view(plan.patch));
+    std::string patch(view(&plan.patch));
     std::string title = edit ? "File edited" : value.created ? "File created" : "File written";
     std::string body = title + ": " + key + (patch.empty() ? "" : "\n" + patch);
     Json facts = {{"file_path", key}, {"created", value.created}, {"patch", std::move(patch)}, {"digest", delivered.digest}, {"total_lines", plan.total}};
@@ -332,9 +332,9 @@ class Basic final : public BuiltinService {
   }
   void consume_read(Id id, read::Request request, std::optional<SourceReceipt> joined = {}) const noexcept {
     read::start(
-        &loop_->loop, std::move(request), [](read::Request const&) { return Code::ok; },
-        [self = port_](read::Source const& source) { return read::authorize(self->store_, source); },
-        [self = port_](read::Result const& result) { return read::publish(self->store_, result); },
+        &loop_->loop, std::move(request), [](read::Request const*) { return Code::ok; },
+        [self = port_](read::Source const* source) { return read::authorize(&self->store_, source); },
+        [self = port_](read::Result const* result) { return read::publish(&self->store_, result); },
         [self = port_, id](logical::Receipt<read::Result> result) noexcept { self->read_done(id, std::move(result)); }, jobs_.find(id)->second.cancellation,
         std::move(joined));
   }
@@ -377,9 +377,9 @@ class Basic final : public BuiltinService {
       return finish(id, reject("lock_unavailable", "File lock key unavailable.", "Inspect the local file service.", Effect::not_started, Retry::safe));
     mutate::Request request{{1}, {{scope, path, std::string(64, '0')}, {}}, {{path}, 0}, std::move(text), {{path}, {locks.string()}, digest[7], {}, {}, false}};
     mutate::start(
-        &loop_->loop, std::move(request), [self = port_](mutate::Context& value) { return mutate::authorize(self->store_, value); },
-        [self = port_](mutate::Context& value) { return mutate::admit(self->store_, value); },
-        [self = port_](mutate::Context& value) { return mutate::publish(self->store_, value); },
+        &loop_->loop, std::move(request), [self = port_](mutate::Context* value) { return mutate::authorize(&self->store_, value); },
+        [self = port_](mutate::Context* value) { return mutate::admit(&self->store_, value); },
+        [self = port_](mutate::Context* value) { return mutate::publish(&self->store_, value); },
         [self = port_, id](logical::Receipt<mutate::Result> result) noexcept { self->mutate_done(id, std::move(result)); },
         jobs_.find(id)->second.cancellation);
   }

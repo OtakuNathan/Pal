@@ -19,4 +19,13 @@ inline uv_handle_t* uv_handle(T* handle) noexcept {
   return reinterpret_cast<uv_handle_t*>(handle);
 #endif
 }
+// uv_cancel accepts the common request prefix of a queued work item.
+inline uv_req_t* uv_request(uv_work_t* work) noexcept {
+  static_assert(alignof(uv_work_t) >= alignof(uv_req_t));
+#ifdef PAL_LIMITED_CPP
+  return lcpp::unsafe_reinterpret_cast<uv_req_t*>(work);
+#else
+  return reinterpret_cast<uv_req_t*>(work);
+#endif
+}
 }

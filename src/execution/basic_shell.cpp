@@ -8,7 +8,7 @@ namespace {
 namespace local = execution::local_process;
 std::string decode(local::Stream const& stream) {
   // UTF-8 loss is local to display. Keep the digest of the original bytes.
-  return execution::snapshots::files::replace_utf8(std::string(execution::file_buffer::view(stream.data)), true).text;
+  return execution::snapshots::files::replace_utf8(std::string(execution::file_buffer::view(&stream.data)), true).text;
 }
 ToolFacetInvokeReply finish(Json request, local::Result result) {
   using enum Effect;

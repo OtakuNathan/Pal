@@ -46,7 +46,7 @@ class ResultPolicy final {
            !(policy_.idempotency == Idempotency::non_idempotent && policy_.retry_policy == RetryPolicy::automatic) &&
            !(policy_.kind == EffectKind::none && policy_.idempotency != Idempotency::idempotent);
   }
-  [[nodiscard]] static constexpr bool valid_facts(ResultFacts const& facts) noexcept {
+  [[nodiscard]] static constexpr bool valid_facts(ResultFacts facts) noexcept {
     if(!in_domain(facts.source, ResultSource::returned, ResultSource::prevalidated_complete)) return false;
     if(facts.receipt && !in_domain(*facts.receipt, Effect::none, Effect::unknown)) return false;
     if(facts.explicit_retry && !in_domain(*facts.explicit_retry, Retry::correct_input, Retry::do_not_retry)) return false;
@@ -79,7 +79,7 @@ class ResultPolicy final {
 public:
   explicit constexpr ResultPolicy(ResultPolicyFacts facts) noexcept : policy_(facts) {}
   [[nodiscard]] constexpr ResultRuleCode status() const noexcept { return valid_policy() ? ResultRuleCode::ok : ResultRuleCode::invalid_policy; }
-  [[nodiscard]] constexpr ResultPlan decide(ResultFacts const& facts) const noexcept {
+  [[nodiscard]] constexpr ResultPlan decide(ResultFacts facts) const noexcept {
     if(!valid_policy()) return {ResultRuleCode::invalid_policy};
     if(!valid_facts(facts)) return {ResultRuleCode::invalid_facts};
     const bool no_effect = policy_.kind == EffectKind::none;

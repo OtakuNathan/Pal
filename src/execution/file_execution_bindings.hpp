@@ -28,9 +28,9 @@ template <class Root> struct Bindings {
             [](void* route, Dispatcher& dispatcher, Ticket task) noexcept {
               static_cast<Root*>(route)->with_file_authority([&](auto& stores, auto& registry, auto& helpers) {
                 auto claim = [&](std::uint64_t intent, file_cancellation::Control control) {
-                  auto result = helpers.claim(intent, control, [&](file_mutation::Context& value) {
-                    return stores.template inspect<logical::Status>(value.request.store,
-                                                                    [&](logical::Store const& store) { return file_mutation::admit(store, value); });
+                  auto result = helpers.claim(intent, &control, [&](file_mutation::Context* value) {
+                    return stores.template inspect<logical::Status>(value->request.store,
+                                                                    [&](logical::Store const& store) { return file_mutation::admit(&store, value); });
                   });
                   if(result.code == logical::Code::ok && result.value.accepted)
                     helpers.inspect(intent, [&](file_mutation::Context const& value) {
@@ -40,11 +40,11 @@ template <class Root> struct Bindings {
                   return result;
                 };
                 auto finish = [&](file_mutation::HelperCompletion receipt, file_cancellation::Control control) {
-                  auto result = helpers.finish(receipt, control);
+                  auto result = helpers.finish(receipt, &control);
                   if(result.code == logical::Code::ok) {
-                    file_mutation::finalize(result.value, [&](file_mutation::Context& value) {
-                      return stores.template apply<logical::Status>(value.request.store,
-                                                                    [&](logical::Store& store) { return file_mutation::publish(store, value); });
+                    file_mutation::finalize(&result.value, [&](file_mutation::Context* value) {
+                      return stores.template apply<logical::Status>(value->request.store,
+                                                                    [&](logical::Store& store) { return file_mutation::publish(&store, value); });
                     });
                     if(result.value.context) {
                       retain(registry, *result.value.context, true);
@@ -64,7 +64,7 @@ template <class Root> struct Bindings {
                 return stores
                     .template inspect<logical::Status>(request.store,
                                                        [&](logical::Store const& store) {
-                                                         auto code = file_read::preflight(store, request);
+                                                         auto code = file_read::preflight(&store, &request);
                                                          return logical::Status{code, code == logical::Code::ok};
                                                        })
                     .code;
@@ -73,30 +73,31 @@ template <class Root> struct Bindings {
             [](void* route, file_read::Source const& source) {
               return static_cast<Root*>(route)->with_file_authority([&](auto& stores, auto&, auto&) {
                 return stores.template inspect<logical::Receipt<file_read::Authorization>>(
-                    source.request.store, [&](logical::Store const& store) { return file_read::authorize(store, source); });
+                    source.request.store, [&](logical::Store const& store) { return file_read::authorize(&store, &source); });
               });
             },
             [](void* route, file_read::Result const& result) {
               return static_cast<Root*>(route)->with_file_authority([&](auto& stores, auto&, auto&) {
                 return stores.template apply<logical::Status>(result.source.request.store,
-                                                              [&](logical::Store& store) { return file_read::publish(store, result); });
+                                                              [&](logical::Store& store) { return file_read::publish(&store, &result); });
               });
             },
             [](void* route, file_mutation::Context& value) {
               return static_cast<Root*>(route)->with_file_authority([&](auto& stores, auto&, auto&) {
                 return stores.template inspect<logical::Status>(value.request.store,
-                                                                [&](logical::Store const& store) { return file_mutation::authorize(store, value); });
+                                                                [&](logical::Store const& store) { return file_mutation::authorize(&store, &value); });
               });
             },
             [](void* route, file_mutation::Context& value) {
               return static_cast<Root*>(route)->with_file_authority([&](auto& stores, auto&, auto&) {
                 return stores.template inspect<logical::Status>(value.request.store,
-                                                                [&](logical::Store const& store) { return file_mutation::admit(store, value); });
+                                                                [&](logical::Store const& store) { return file_mutation::admit(&store, &value); });
               });
             },
             [](void* route, file_mutation::Context& value) {
               return static_cast<Root*>(route)->with_file_authority([&](auto& stores, auto&, auto&) {
-                return stores.template apply<logical::Status>(value.request.store, [&](logical::Store& store) { return file_mutation::publish(store, value); });
+                return stores.template apply<logical::Status>(value.request.store,
+                                                              [&](logical::Store& store) { return file_mutation::publish(&store, &value); });
               });
             },
             [](void* route, file_mutation::Result input, file_cancellation::Control control) {

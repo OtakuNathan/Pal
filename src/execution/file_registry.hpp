@@ -262,7 +262,7 @@ public:
     if(found == scopes_.end()) return {Code::ok, false};
     return found->second->read([&](Scope const& scope) -> logical::Status {
       if(scope.phase.state() != Phase::State::Running || scope.operation != request.operation || !scope.control ||
-         file_cancellation::kind(scope.control) != file_cancellation::Kind::none)
+         file_cancellation::kind(&scope.control) != file_cancellation::Kind::none)
         return {Code::ok, false};
       scope.control->cancel();
       return {Code::ok, true};
