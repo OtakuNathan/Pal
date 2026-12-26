@@ -1,3 +1,4 @@
+#include "concurrent_probe.hpp"
 #include "tool_completion.hpp"
 #include <barrier>
 #include <cassert>
@@ -32,7 +33,8 @@ int main() {
   check_order(false);
   std::vector<Row> rows(8192);
   std::barrier rendezvous(2);
-  auto producer = [batch = rows.data(), count = rows.size(), sync = &rendezvous](bool reply) {
+  auto producer = [batch = rows.data(), count = rows.size(), sync = &rendezvous](std::size_t index) {
+    const bool reply = index == 1;
     for(std::size_t n = 0; n < count; ++n) {
       if(n % 32 == 0) sync->arrive_and_wait();
       auto* row = batch + n;
@@ -47,14 +49,13 @@ int main() {
       }
     }
   };
-  std::thread a(producer, false), b(producer, true);
-  for(std::size_t n = 0; n < rows.size(); ++n) {
-    while(!rows[n].join.ready()) std::this_thread::yield();
-    assert(rows[n].request == n + 1 && rows[n].result == 2 * n + 1);
-  }
-  a.join();
-  b.join();
-  for(const auto& row : rows) {
-    assert((row.submit == Arrival::send && row.reply == Arrival::waiting) || (row.reply == Arrival::send && row.submit == Arrival::waiting));
+  pal::native_v1::fixture::concurrent_probe<2>(producer, [batch = rows.data(), count = rows.size()] {
+    for(std::size_t n = 0; n < count; ++n) {
+      while(!batch[n].join.ready()) std::this_thread::yield();
+      assert(batch[n].request == n + 1 && batch[n].result == 2 * n + 1);
+    }
+  });
+  for(auto row = rows.begin(); row != rows.end(); ++row) {
+    assert((row->submit == Arrival::send && row->reply == Arrival::waiting) || (row->reply == Arrival::send && row->submit == Arrival::waiting));
   }
 }

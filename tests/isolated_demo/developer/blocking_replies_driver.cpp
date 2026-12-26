@@ -1,3 +1,4 @@
+#include "concurrent_probe.hpp"
 #include "blocking_replies.hpp"
 #include <sys/wait.h>
 #include <unistd.h>
@@ -77,31 +78,32 @@ int main() {
   };
   flux_foundry::mpmc_queue<Work, 16> work;
   constexpr unsigned callers = 4, rounds = 3000;
-  std::thread owner([&] {
+  // Run four simultaneous consumers and the dedicated owner. Joining
+  // only after the owner's loop preserves the blocking reply handshake.
+  auto consumer = [pool = &pool, work = &work](std::size_t id) {
+    auto reserve = [pool] {
+      for(;;) {
+        if(auto ticket = pool->try_reserve()) return *ticket;
+        std::this_thread::yield();
+      }
+    };
+    for(unsigned i = 0; i < rounds; ++i) {
+      if(i % 7 == 0) {
+        // Simulate a rejected FF admission. No result is queued.
+        pool->refuse(reserve());
+      }
+      const auto ticket = reserve();
+      auto expected = std::uint64_t(id) * rounds + i;
+      work->wait_and_emplace(Work{ticket, expected});
+      check(*pool->take<std::unique_ptr<std::uint64_t>>(ticket) == expected);
+    }
+  };
+  pal::native_v1::fixture::concurrent_probe<callers>(consumer, [work = &work, pool = &pool] {
     for(unsigned i = 0; i < callers * rounds; ++i) {
-      auto input = work.wait_and_pop();
-      pool.complete(input.ticket, std::make_unique<std::uint64_t>(input.value));
+      auto input = work->wait_and_pop();
+      pool->complete(input.ticket, std::make_unique<std::uint64_t>(input.value));
     }
   });
-  std::vector<std::thread> consumers;
-  for(unsigned id = 0; id < callers; ++id) {
-    consumers.emplace_back([&, id] {
-      for(unsigned i = 0; i < rounds; ++i) {
-        std::optional<Pool::Ticket> ticket;
-        while(!(ticket = pool.try_reserve())) std::this_thread::yield();
-        if(i % 7 == 0) {
-          // Simulate a rejected FF admission. No result is queued.
-          pool.refuse(*ticket);
-          while(!(ticket = pool.try_reserve())) std::this_thread::yield();
-        }
-        auto expected = std::uint64_t(id) * rounds + i;
-        work.wait_and_emplace(Work{*ticket, expected});
-        check(*pool.take<std::unique_ptr<std::uint64_t>>(*ticket) == expected);
-      }
-    });
-  }
-  for(auto& consumer : consumers) consumer.join();
-  owner.join();
   std::vector<Pool::Ticket> all;
   while(auto ticket = pool.try_reserve()) all.push_back(*ticket);
   check(all.size() == 8);
