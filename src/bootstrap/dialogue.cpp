@@ -2417,8 +2417,8 @@ public:
       memory_ = std::make_unique<execution::OwnerCell<ColdMemory>>(std::move(*joined.replacement));
       passive_modules_ = std::move(reset_candidate_);
       report.published = true;
-      report.ready = report.storage->phase == p::ResetCommitMachine::State::Done && report.storage->reconciled &&
-                     p::reset_archive_complete(*report.storage->reconciled) && joined.cleanup.ok();
+      report.ready = report.storage->phase == p::ResetCommitMachine::State::Done && report.storage->reconciled && report.storage->reconciled->complete() &&
+                     joined.cleanup.ok();
       if(report.ready && bool(cleanup_candidate_) != bool(report.storage->cleanup)) report.ready = false;
       if(report.ready && cleanup_candidate_) {
         passive_modules_ = std::move(cleanup_candidate_);

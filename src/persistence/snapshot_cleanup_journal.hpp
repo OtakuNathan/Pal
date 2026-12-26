@@ -41,9 +41,8 @@ template <class Sync> snapshot_retirement::Settlement JournalOwner<Sync>::settle
     }
     ++confirmed;
   }
-  auto journal = commit_record(directory.value.get(), transfer::move(encoded).value, false, [execution, prepared = transfer::move(prepared)]() mutable {
-    (*execution)["payload"]["result_snapshots"].swap(prepared.value.snapshots);
-  });
-  return {transfer::move(journal), {}, confirmed, requested};
+  auto publication = commit_record(directory.value.get(), transfer::move(encoded).value, false);
+  if(publication.applied) (*execution)["payload"]["result_snapshots"].swap(prepared.value.snapshots);
+  return {reply(publication.failure, publication.applied, publication.bytes), {}, confirmed, requested};
 }
 }

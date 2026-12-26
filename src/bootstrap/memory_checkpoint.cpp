@@ -534,10 +534,10 @@ MemoryResetJoin MemoryCheckpoint::take_reset(std::uint64_t ticket) noexcept {
     return {{Code::invalid}, true};
   }
   bool committed = joined.transport.ok() && sequence_ && candidate.replacement && candidate.cut && receipt->source_guard.ok() && receipt->source_release.ok() &&
-                   receipt->prior && reset_archive_complete(*receipt->prior) && receipt->staged && reset_archive_committed(*receipt->staged) &&
-                   receipt->targeted && reset_archive_committed(*receipt->targeted) && receipt->saved && receipt->saved->failure.ok() &&
-                   receipt->saved->changed && receipt->saved->sequence == *sequence_ + 1 && receipt->saved->runtime_spec_hash == manifest_.digest &&
-                   receipt->target_guard.ok() && receipt->target_release.ok() && receipt->reconciled;
+                   receipt->prior && receipt->prior->complete() && receipt->staged && reset_archive_committed(*receipt->staged) && receipt->targeted &&
+                   reset_archive_committed(*receipt->targeted) && receipt->saved && receipt->saved->failure.ok() && receipt->saved->changed &&
+                   receipt->saved->sequence == *sequence_ + 1 && receipt->saved->runtime_spec_hash == manifest_.digest && receipt->target_guard.ok() &&
+                   receipt->target_release.ok() && receipt->reconciled;
   if(!committed) {
     invalidate();
     return {joined.transport, true, std::move(*receipt)};
@@ -550,7 +550,7 @@ MemoryResetJoin MemoryCheckpoint::take_reset(std::uint64_t ticket) noexcept {
   restored_archive_cursor_.reset();
   staged_.reset();
   Failure cleanup_failure{};
-  if(!reset_archive_complete(*receipt->reconciled) || receipt->phase != ResetCommitMachine::State::Done) reset_archive_debt_ = sequence_;
+  if(!receipt->reconciled->complete() || receipt->phase != ResetCommitMachine::State::Done) reset_archive_debt_ = sequence_;
   else if(candidate.cleanup_count || receipt->cleanup) {
     if(receipt->cleanup && receipt->cleanup->matches(*sequence_, candidate.cleanup_count, stored_spec_)) sequence_ = receipt->cleanup->journal.sequence;
     else {
@@ -856,7 +856,7 @@ MemoryArchiveReconcileJoin MemoryCheckpoint::take_archive_reconcile(std::uint64_
   // A stale/authentication/uncertain head cannot authorize another archive
   // effect or journal save without a new authenticated observation.
   if(!value.transport.ok() || (!receipt->checkpoint.ok() && receipt->checkpoint.code != Code::busy)) invalidate();
-  else if(receipt->checkpoint.ok() && receipt->archive && reset_archive_complete(*receipt->archive)) {
+  else if(receipt->checkpoint.ok() && receipt->archive && receipt->archive->complete()) {
     if(reset_archive_debt_ && sequence_ == reset_archive_debt_) reset_archive_debt_.reset();
     if(active_compact_debt_ && sequence_ == active_compact_debt_->sequence) active_compact_debt_.reset();
     if(cleanup_count || receipt->cleanup) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include <lease/lease.hpp>
 #include <functional>
 #include <ranges>
@@ -19,7 +20,7 @@ template <class T> class OwnerCell {
   static constexpr bool owning_result = !std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R> && !ReferenceWrapper<R>::value;
 
 public:
-  template <class... Args> explicit OwnerCell(Args... args) : value_(std::move(args)...), writer_(lease::access::make_rw(value_)) {}
+  template <class... Args> explicit OwnerCell(Args... args) : value_(transfer::move(args)...), writer_(lease::access::make_rw(value_)) {}
   OwnerCell(OwnerCell const&) = delete;
   OwnerCell& operator=(OwnerCell const&) = delete;
   OwnerCell(OwnerCell&&) = delete;
@@ -28,12 +29,12 @@ public:
     requires(std::invocable<F, T const&> && owning_result<std::invoke_result_t<F, T const&>>)
   auto read(F fn) const {
     auto access = writer_.borrow_ro();
-    return access.read(std::move(fn));
+    return access.read(transfer::move(fn));
   }
   template <class F>
     requires(std::invocable<F, T&> && owning_result<std::invoke_result_t<F, T&>>)
   auto write(F fn) {
-    return writer_.write(std::move(fn));
+    return writer_.write(transfer::move(fn));
   }
 };
 }

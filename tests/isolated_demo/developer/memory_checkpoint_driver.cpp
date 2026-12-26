@@ -464,7 +464,7 @@ void reset_checkpoint() {
     return joined;
   };
   auto first = run("reset-first", 2);
-  check(first.receipt->phase == Phase::Done && first.receipt->reconciled && p::reset_archive_complete(*first.receipt->reconciled));
+  check(first.receipt->phase == Phase::Done && first.receipt->reconciled && first.receipt->reconciled->complete());
   check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(old_plan.capture())}).code == Code::graph_mismatch);
   memory = std::move(first.replacement);
   check(read_head(2, false)->records->index().keys.empty());
@@ -483,7 +483,7 @@ void reset_checkpoint() {
     check(bool(obstacle));
   }
   auto second = run("reset-second", 4);
-  check(second.receipt->phase == Phase::Failed && second.receipt->reconciled && !p::reset_archive_complete(*second.receipt->reconciled));
+  check(second.receipt->phase == Phase::Failed && second.receipt->reconciled && !second.receipt->reconciled->complete());
   memory = std::move(second.replacement);
   check(read_head(4, false)->records->index().keys.empty());
   check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(blank_plan.capture())}).code == Code::archive);
@@ -495,7 +495,7 @@ void reset_checkpoint() {
   auto reconcile = writer.begin_archive_reconcile(*memory);
   wait_ready(reconcile);
   auto joined = writer.take_archive_reconcile(reconcile.ticket);
-  check(joined.ready && joined.transport.ok() && joined.checkpoint.ok() && joined.archive && p::reset_archive_complete(*joined.archive));
+  check(joined.ready && joined.transport.ok() && joined.checkpoint.ok() && joined.archive && joined.archive->complete());
   check(outbox::inventory(directory).names.empty());
   auto retained = writer.begin_save(*memory, "resident_reset", {checklist_value(blank_plan.capture())});
   wait_ready(retained);

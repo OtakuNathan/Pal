@@ -172,23 +172,27 @@ template <class Sync = HeadSync> class JournalOwner {
     if(!verified.ok()) return {failed_read(verified).failure};
     return dir;
   }
-  template <class Finish> Reply commit_record(int dir, Bytes encoded, bool base, Finish finish) {
+  struct Publication {
+    Failure failure;
+    std::uint64_t bytes = 0;
+    bool applied = false;
+  };
+  Publication commit_record(int dir, Bytes encoded, bool base) {
     auto sequence = cursor_ ? cursor_->sequence + 1 : 1;
     auto result = publish<Sync>(
         dir, &key_, cursor_,
         Record{base ? RecordKind::base : RecordKind::delta, sequence, base ? 0 : sequence - 1, base ? Hash{} : cursor_->tail, transfer::move(encoded)}, base);
     if(result.failure.extent == Extent::unknown) {
       history_.emplace();
-      if(!phase_.dispatch<JournalMachine::Event::Unknown>()) return reply({Code::invalid, 0, Extent::unknown});
-      return reply(result.failure);
+      if(!phase_.dispatch<JournalMachine::Event::Unknown>()) return {{Code::invalid, 0, Extent::unknown}};
+      return {result.failure};
     }
-    if(!result.failure.ok() && result.failure.extent != Extent::committed) return reply(result.failure);
-    if(!phase_.dispatch<JournalMachine::Event::Commit>()) return reply({Code::invalid, 0, Extent::committed});
+    if(!result.failure.ok() && result.failure.extent != Extent::committed) return {result.failure};
+    if(!phase_.dispatch<JournalMachine::Event::Commit>()) return {{Code::invalid, 0, Extent::committed}};
     fault_.reset();
     cursor_.emplace(result.value.head);
     stamp_.emplace(result.value.fingerprint);
-    finish();
-    return reply(result.failure, true, result.value.bytes);
+    return {result.failure, result.value.bytes, true};
   }
 
 public:
@@ -226,10 +230,12 @@ public:
     if(!base && payload.empty()) return reply();
     auto encoded = encode_snapshot(base ? &candidate.value : &payload);
     if(!encoded.failure.ok()) return reply(encoded.failure);
-    return commit_record(dir.value.get(), transfer::move(encoded).value, base, [this, candidate = transfer::move(candidate)]() mutable {
+    auto publication = commit_record(dir.value.get(), transfer::move(encoded).value, base);
+    if(publication.applied) {
       indexed_.swap(candidate.value);
       history_.emplace();
-    });
+    }
+    return reply(publication.failure, publication.applied, publication.bytes);
   }
   [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase, std::optional<memory_metadata::WriteQuery> metadata = {}) {
     if(read_only_ || phase_.state() == JournalMachine::State::Closed) return reply({Code::unavailable});
@@ -266,10 +272,12 @@ public:
     auto encoded = encode_snapshot(write_base ? &patch.shell : &patch.operations);
     if(!encoded.failure.ok()) return reply(encoded.failure);
     reserve_history(&indexed_, &patch);
-    return commit_record(dir.value.get(), transfer::move(encoded).value, write_base, [this, patch = transfer::move(patch)]() mutable {
+    auto publication = commit_record(dir.value.get(), transfer::move(encoded).value, write_base);
+    if(publication.applied) {
       history_.emplace(std::exchange(patch.cursor, {}));
       install_history(&indexed_, &patch);
-    });
+    }
+    return reply(publication.failure, publication.applied, publication.bytes);
   }
   // A separately authorized operator reset may replace an invalid head
   // or log, but never treats its unauthenticated payload as a recovery point.

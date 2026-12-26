@@ -121,6 +121,7 @@ struct ReconcileReceipt {
   std::vector<DailyReceipt> joined;
   PlanReceipt legacy;
   archive_range::MembershipReceipt membership;
+  [[nodiscard]] bool complete() const noexcept { return stage == ReconcileStage::complete && receipt.code == Code::ok && !receipt.system && !receipt.cleanup; }
 };
 struct ExpectedRecord {
   std::string name, digest;

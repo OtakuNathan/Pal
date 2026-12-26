@@ -6,14 +6,14 @@
 #else
 #include <utility/concurrent_queues.h>
 #endif
-#include <thread>
+#include "pal_native/thread_affinity.hpp"
 #define SM_DEF "journal_slot.inc"
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::persistence {
 struct JournalNumber {
   std::uint64_t value = 0;
-  bool operator==(JournalNumber const&) const = default;
+  friend bool operator==(JournalNumber, JournalNumber) = default;
 };
 struct Admission {
   Failure failure{};
@@ -26,10 +26,7 @@ template <class Value> struct TypedTaken {
 };
 using Taken = TypedTaken<Reply>;
 struct SlotMachine final : jacquard::ResidentJournalSlot::Machine<SlotMachine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, SlotMachine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(SlotMachine::validate_rulebook());
 class Slot {
@@ -46,7 +43,7 @@ public:
   bool admit(JournalNumber ticket) noexcept {
     auto next = preview();
     if(!next.failure.ok() || ticket != next.ticket || !phase_.dispatch<SlotMachine::Event::Admit>()) return false;
-    pending_ = ticket;
+    pending_.value = ticket.value;
     ++next_.value;
     return true;
   }
@@ -56,7 +53,7 @@ public:
   }
   bool join(JournalNumber ticket) noexcept {
     if(!match(ticket).ok() || !phase_.dispatch<SlotMachine::Event::Join>()) return false;
-    pending_ = {};
+    pending_.value = 0;
     return true;
   }
   Failure can_close() const noexcept { return phase_.state() == SlotMachine::State::Running ? Failure{Code::busy} : Failure{}; }
@@ -69,31 +66,27 @@ public:
   // has joined; a normal caller must take its exact completion first.
   bool abandon_after_join() noexcept {
     if(phase_.state() != SlotMachine::State::Running) return close().ok();
-    pending_ = {};
+    pending_.value = 0;
     return phase_.dispatch<SlotMachine::Event::Abandon>();
   }
 };
 class Wake {
   Descriptor reader_, writer_;
-  Failure init_{Code::unavailable};
+  Failure init_;
 
-public:
-  Wake() noexcept {
+  Failure open() noexcept {
     int ends[2];
-    if(::pipe(ends) != 0) {
-      init_ = io_failure();
-      return;
-    }
+    if(::pipe(ends) != 0) { return io_failure(); }
     reader_.reset(Descriptor(ends[0]));
     writer_.reset(Descriptor(ends[1]));
     for(int fd : ends) {
-      if(::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
-        init_ = io_failure();
-        return;
-      }
+      if(::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { return io_failure(); }
     }
-    init_ = {};
+    return {};
   }
+
+public:
+  Wake() noexcept : init_(open()) {}
   [[nodiscard]] Failure status() const noexcept { return init_; }
   [[nodiscard]] int fd() const noexcept { return reader_.get(); }
   // Only the storage producer writes. A permanently failed wake closes the
@@ -130,27 +123,25 @@ template <class Value> class TypedAsyncTransport {
     Value reply;
   };
   static_assert(std::is_nothrow_move_constructible_v<Complete>);
-  const std::thread::id owner_ = std::this_thread::get_id();
+  const ThreadAffinity owner_{};
   execution::OwnerCell<Slot> slot_;
   Wake wake_;
   flux_foundry::spsc_queue<Complete, 1> receipts_;
   bool wake_broken_ = false; // consumer only
-  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  bool on_owner() const noexcept { return owner_.here(); }
 
 public:
   Failure status() const noexcept { return wake_.status(); }
   int fd() const noexcept { return wake_.fd(); }
   Admission preview() const noexcept {
     if(!on_owner() || wake_broken_) return {{Code::unavailable}};
-    return slot_.read([](Slot const& slot) { return slot.preview(); });
+    return slot_.read(std::mem_fn(&Slot::preview));
   }
-  bool admit(JournalNumber ticket) noexcept {
-    return on_owner() && slot_.write([ticket](Slot& slot) { return slot.admit(ticket); });
-  }
+  bool admit(JournalNumber ticket) noexcept { return on_owner() && slot_.write(std::bind(&Slot::admit, std::placeholders::_1, ticket)); }
   // The FF producer owns the completion value until the bounded queue
   // accepts it. Neither producer nor queue borrows any owner Lease.
   void complete(JournalNumber ticket, Value reply) noexcept {
-    if(!receipts_.try_emplace(Complete{ticket, std::move(reply)})) {
+    if(!receipts_.try_emplace(Complete{ticket, transfer::move(reply)})) {
       std::fputs("native journal completion credit violated\n", stderr);
       std::terminate();
     }
@@ -158,7 +149,7 @@ public:
   }
   TypedTaken<Value> take(JournalNumber ticket) noexcept {
     if(!on_owner()) return {{Code::unavailable}};
-    auto match = slot_.read([ticket](Slot const& slot) { return slot.match(ticket); });
+    auto match = slot_.read(std::bind(&Slot::match, std::placeholders::_1, ticket));
     if(!match.ok()) return {match};
     auto signal = wake_.signal();
     if(!signal.failure.ok()) wake_broken_ = true;
@@ -175,19 +166,19 @@ public:
       receipt.emplace(receipts_.wait_and_pop());
     }
     auto owned = receipt.steal();
-    if(owned.ticket != ticket || !slot_.write([ticket](Slot& slot) { return slot.join(ticket); })) {
+    if(owned.ticket != ticket || !slot_.write(std::bind(&Slot::join, std::placeholders::_1, ticket))) {
       std::fputs("native journal completion ticket invariant violated\n", stderr);
       std::terminate();
     }
-    return {signal.failure, true, std::move(owned.reply)};
+    return {signal.failure, true, transfer::move(owned).reply};
   }
   Failure can_close() const noexcept {
     if(!on_owner()) return {Code::unavailable};
-    return slot_.read([](Slot const& slot) { return slot.can_close(); });
+    return slot_.read(std::mem_fn(&Slot::can_close));
   }
   Failure close() noexcept {
     if(!on_owner()) return {Code::unavailable};
-    return slot_.write([](Slot& slot) { return slot.close(); });
+    return slot_.write(std::mem_fn(&Slot::close));
   }
   void after_producer_join() noexcept {
     if(!on_owner()) {
@@ -197,7 +188,7 @@ public:
     auto closing = close();
     if(closing.code == Code::busy) {
       std::fputs("native journal completion abandoned after producer join\n", stderr);
-      if(!slot_.write([](Slot& slot) { return slot.abandon_after_join(); })) std::terminate();
+      if(!slot_.write(std::mem_fn(&Slot::abandon_after_join))) std::terminate();
     }
   }
 };
