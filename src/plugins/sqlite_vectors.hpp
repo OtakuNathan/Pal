@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
 #include "pal_native/interop/sqlite/transient.hpp"
 #include "sqlite_ranking.hpp"
 #include "../bootstrap/review_provider.hpp"
@@ -10,12 +13,12 @@ using Json = ir::Json;
 using Identity = l3_inventory::EmbeddingIdentity;
 inline config::RuntimeConfig configuration(bootstrap::ReviewEmbeddingConfiguration value) noexcept {
   config::RuntimeConfig result;
-  result.embedding_ollama_model_name = std::move(value.model);
-  result.embedding_model_revision = std::move(value.revision);
-  result.embedding_text_processing_version = std::move(value.processing);
-  result.embedding_ollama_keep_alive = std::move(value.keep_alive);
-  result.embedding_ollama_local_base_url = std::move(value.local_url);
-  result.embedding_ollama_remote_base_urls = std::move(value.remote_urls);
+  result.embedding_ollama_model_name.assign(std::exchange(value.model, {}));
+  result.embedding_model_revision.assign(std::exchange(value.revision, {}));
+  result.embedding_text_processing_version.assign(std::exchange(value.processing, {}));
+  result.embedding_ollama_keep_alive.assign(std::exchange(value.keep_alive, {}));
+  result.embedding_ollama_local_base_url.assign(std::exchange(value.local_url, {}));
+  result.embedding_ollama_remote_base_urls.assign(std::make_move_iterator(value.remote_urls.begin()), std::make_move_iterator(value.remote_urls.end()));
   result.embedding_ollama_remote_timeout_seconds = value.remote_timeout;
   result.embedding_ollama_local_timeout_seconds = value.local_timeout;
   result.embedding_ollama_fallback_cooldown_seconds = value.cooldown;
@@ -36,10 +39,10 @@ inline std::optional<Space> local_space(sqlite3* data, Identity id) noexcept {
                  {"configuration_fingerprint", id.fingerprint}};
   // Object member order is irrelevant in the two independently serialized profiles.
   if(space->is_null() || nlohmann::json((*space)["profile"]) != nlohmann::json(target)) return Space{false, 0};
-  auto& dim = (*space)["dimension"];
-  if(dim.is_null()) return Space{true, 0};
-  if(!dim.is_number_unsigned() || dim.get<std::uint64_t>() == 0 || dim.get<std::uint64_t>() > std::numeric_limits<int>::max()) return {};
-  return Space{true, dim.get<std::size_t>()};
+  auto* dim = &(*space)["dimension"];
+  if(dim->is_null()) return Space{true, 0};
+  if(!dim->is_number_unsigned() || dim->get<std::uint64_t>() == 0 || dim->get<std::uint64_t>() > std::numeric_limits<int>::max()) return {};
+  return Space{true, dim->get<std::size_t>()};
 }
 inline std::optional<Space> check(sqlite3* data, sqlite3* catalog, std::string generation, Identity id) noexcept {
   auto space = local_space(data, id);
@@ -67,7 +70,7 @@ inline std::optional<std::string> table_name(Identity id, std::size_t dimension)
 // Resolve only the bundled extension. Do not enable the SQL load_extension function.
 inline bool load(sqlite3* data) noexcept {
   Dl_info location{};
-  if(!dladdr(reinterpret_cast<void const*>(&load), &location) || !location.dli_fname) return false;
+  if(!interop::image_location(&load, &location) || !location.dli_fname) return false;
   auto path = std::filesystem::path(location.dli_fname).parent_path() / "vec0.so";
   struct stat info{};
   if(!path.is_absolute() || ::lstat(path.c_str(), &info) || !S_ISREG(info.st_mode)) return false;
@@ -80,8 +83,8 @@ inline bool load(sqlite3* data) noexcept {
 }
 inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json query, int limit) noexcept {
   if(!query.is_array() || query.empty() || limit < 1) return {};
-  for(auto const& value : query)
-    if(!value.is_number() || !std::isfinite(value.get<double>()) || std::abs(value.get<double>()) > std::numeric_limits<float>::max()) return {};
+  for(auto value = query.cbegin(); value != query.cend(); ++value)
+    if(!value->is_number() || !std::isfinite(value->get<double>()) || std::abs(value->get<double>()) > std::numeric_limits<float>::max()) return {};
   auto table = table_name(id, query.size());
   if(!table) return {};
   auto exists = documents::one(data, "SELECT 'true' FROM sqlite_master WHERE type='table' AND name=?1", *table);
@@ -102,7 +105,7 @@ inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json q
   while((code = sqlite3_step(raw)) == SQLITE_ROW) {
     auto distance = sqlite3_column_double(raw, 1);
     if(!std::isfinite(distance) || sqlite3_column_type(raw, 1) == SQLITE_NULL) return {};
-    distances[std::to_string(sqlite3_column_int64(raw, 0))] = distance;
+    wire_json::put(&distances, std::to_string(sqlite3_column_int64(raw, 0)), distance);
   }
   if(code != SQLITE_DONE) return {};
   if(distances.empty()) return ranking::Scores{};
@@ -112,7 +115,7 @@ inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json q
     WHERE e.index_status='ready' AND e.provider_id=?2 AND e.model_name=?3 AND e.model_revision IS ?4 AND e.text_processing_version=?5)";
   code = sqlite3_prepare_v2(data, resolve, -1, &raw, nullptr);
   sqlite::Statement join(raw);
-  auto bind = [&](int slot, std::string_view text) {
+  auto bind = [raw](int slot, std::string_view text) {
     return sqlite3_bind_text64(raw, slot, text.data(), text.size(), sqlite::copy_on_bind(), SQLITE_UTF8) == SQLITE_OK;
   };
   if(code != SQLITE_OK || !bind(1, distances.dump()) || !bind(2, id.provider) || !bind(3, id.model) ||

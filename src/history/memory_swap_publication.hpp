@@ -51,7 +51,7 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
     result.stage = stage;
     result.system = system;
     result.sqlite = code;
-    if(auto error = generation::detail::close(db); error && !result.cleanup) result.cleanup = error;
+    if(auto error = generation::detail::close(&db); error && !result.cleanup) result.cleanup = error;
     if(auto error = target.close(); error && !result.cleanup) result.cleanup = error;
     if(result.cleanup && stage == Stage::complete) result.stage = Stage::cleanup;
     return std::move(result);
@@ -87,17 +87,17 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
   // We already hold the exclusive candidate lease. Do not reacquire
   // its shared reader lock through data::run.
   result.candidate.emplace();
-  auto code = data::detail::digest(db.get(), *result.candidate);
+  auto code = data::detail::digest(db.get(), &*result.candidate);
   if(code != SQLITE_OK || result.candidate->crypto || result.candidate->digest != job->verified) {
     result.candidate->stage = data::Stage::digest;
     result.candidate->sqlite = code;
     return finish(Stage::candidate_proof, 0, code);
   }
-  if((code = swap::detail::verify_revisions(db.get(), rows)) != SQLITE_OK) return finish(Stage::archive, 0, code);
+  if((code = swap::detail::verify_revisions(db.get(), &rows)) != SQLITE_OK) return finish(Stage::archive, 0, code);
   auto ready = indexes_ready(db.get());
   if(auto* error = std::get_if<int>(&ready)) return finish(Stage::inventory, 0, *error);
-  if((code = generation::detail::close(db)) != SQLITE_OK) return finish(Stage::candidate, 0, code);
-  result.seal = generation::detail::seal_locked(target, true);
+  if((code = generation::detail::close(&db)) != SQLITE_OK) return finish(Stage::candidate, 0, code);
+  result.seal = generation::detail::seal_locked(&target, true);
   result.seal->generation = candidate;
   if(result.seal->stage != generation::Stage::complete || result.seal->system || result.seal->sqlite || result.seal->cleanup ||
      result.seal->candidate != generation::Extent::committed || result.seal->catalogue != generation::Extent::not_applied)

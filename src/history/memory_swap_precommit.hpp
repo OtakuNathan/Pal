@@ -49,7 +49,7 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
           if(writing) receipt.extent = swap::Extent::unknown;
         }
       } else if(committing && stage != swap::Stage::complete) receipt.extent = swap::Extent::unknown;
-      if(auto error = generation::detail::close(connection.db); error && !receipt.cleanup) receipt.cleanup = error;
+      if(auto error = generation::detail::close(&connection.db); error && !receipt.cleanup) receipt.cleanup = error;
     }
     for(auto* fd : {&connection.directory, &connection.root})
       if(auto error = fd->close(); error && !receipt.cleanup) receipt.cleanup = error;
@@ -87,7 +87,7 @@ inline Result admit(sqlite3* db, Action action, std::string id, std::string sour
   auto job = std::get<std::optional<Job>>(std::move(loaded));
   if(!job) return fault(swap::Stage::read, SQLITE_NOTFOUND);
   if(!expected.empty() && job->original != expected) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
-  if(auto code = canonical_job(db, *job); code != SQLITE_OK) return fault(swap::Stage::read, code);
+  if(auto code = canonical_job(db, &*job); code != SQLITE_OK) return fault(swap::Stage::read, code);
   if(job->source != source) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
   if(job->value["paused"].get<bool>() || !job->dreaming.empty()) return fault(swap::Stage::guard, SQLITE_AUTH);
   auto current = head(db);
@@ -262,7 +262,7 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
       if(auto* error = std::get_if<int>(&snapshot_cursor)) code = *error;
       else if(std::get<std::uint64_t>(snapshot_cursor) != job->cursor) code = SQLITE_CONSTRAINT;
     }
-    if(auto error = generation::detail::close(db); error && code == SQLITE_OK) code = error;
+    if(auto error = generation::detail::close(&db); error && code == SQLITE_OK) code = error;
     if(code != SQLITE_OK) return finish_target(Stage::profile, 0, code);
     if(action == Action::verify) {
       result.source = data::run(root, static_cast<unsigned>(data::Operation::digest), source, {}, 0, stamp);
@@ -277,7 +277,7 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
       auto exact = std::get<Job>(std::move(value));
       if(action == Action::copied) return settle_phase(catalogue, std::move(exact), Event::Copied, {true, false, false, false, false}, {}, stamp);
       bool frozen = false;
-      auto observed_marker = exists(catalogue, "SELECT 1 FROM memory_settings WHERE key='frozen_generation' AND value=?1", source, frozen);
+      auto observed_marker = exists(catalogue, "SELECT 1 FROM memory_settings WHERE key='frozen_generation' AND value=?1", source, &frozen);
       if(observed_marker != SQLITE_OK || !frozen) return fault(swap::Stage::guard, observed_marker == SQLITE_OK ? SQLITE_CONSTRAINT : observed_marker);
       auto cursor = swap::detail::source_cursor(root, source);
       if(auto* error = std::get_if<int>(&cursor)) return fault(swap::Stage::guard, *error);

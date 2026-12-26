@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "catalogue_init.hpp"
 #include "memory_fence.hpp"
 #include <cstring>
@@ -176,7 +178,7 @@ inline std::variant<std::set<std::string>, int> columns(sqlite3* db, Table table
   std::set<std::string> result;
   while((code = sqlite3_step(raw)) == SQLITE_ROW) {
     auto name = sqlite::column_text(raw, 1);
-    if(!name.valid || !name.value || !result.insert(std::move(*name.value)).second) return SQLITE_CORRUPT;
+    if(!name.valid || !name.value || !result.insert(std::exchange(*name.value, {})).second) return SQLITE_CORRUPT;
   }
   if(code != SQLITE_DONE) return code;
   return result;
@@ -200,12 +202,12 @@ inline int copy_table(sqlite3* source, sqlite3* dest, Table table, std::string_v
   auto source_columns = columns(source, table), target_columns = columns(dest, table);
   if(auto* error = std::get_if<int>(&source_columns)) return *error;
   if(auto* error = std::get_if<int>(&target_columns)) return *error;
-  auto const& old = std::get<std::set<std::string>>(source_columns);
-  auto const& target = std::get<std::set<std::string>>(target_columns);
-  if(target.size() != table.columns.size() || (table.exact && old.size() != table.columns.size())) return SQLITE_CORRUPT;
+  auto const* old = &std::get<std::set<std::string>>(source_columns);
+  auto const* target = &std::get<std::set<std::string>>(target_columns);
+  if(target->size() != table.columns.size() || (table.exact && old->size() != table.columns.size())) return SQLITE_CORRUPT;
   std::string names, expressions, parameters;
   for(auto column : table.columns) {
-    if(!target.contains(column.name)) return SQLITE_CORRUPT;
+    if(!target->contains(column.name)) return SQLITE_CORRUPT;
     if(!names.empty()) {
       names += ',';
       expressions += ',';
@@ -213,7 +215,7 @@ inline int copy_table(sqlite3* source, sqlite3* dest, Table table, std::string_v
     }
     names += quoted(column.name);
     parameters += '?';
-    if(old.contains(column.name)) expressions += quoted(column.name);
+    if(old->contains(column.name)) expressions += quoted(column.name);
     else if(table.exact || column.fallback == D::required) return SQLITE_CORRUPT;
     else expressions += literal(column.fallback);
   }
@@ -305,7 +307,7 @@ struct Candidate {
     directory.reset(Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     if(!::pal::native_v1::memory::fence::detail::regular(directory.get(), "memory.sqlite3")) return errno;
-    path = base + "/memory/generations/" + id + "/memory.sqlite3";
+    path.assign(base + "/memory/generations/" + id + "/memory.sqlite3");
     return 0;
   }
   int lock() {
@@ -328,21 +330,21 @@ struct Candidate {
     return error;
   }
 };
-inline void rollback(sqlite3* db, Extent& extent, Receipt& result, bool commit = false) noexcept {
+inline void rollback(sqlite3* db, Extent* extent, Receipt* result, bool commit = false) noexcept {
   if(!db) return;
   if(sqlite3_get_autocommit(db)) {
-    if(commit) extent = Extent::unknown;
+    if(commit) *extent = Extent::unknown;
     return;
   }
   auto code = exec(db, "ROLLBACK");
   if(code != SQLITE_OK) {
-    extent = Extent::unknown;
-    if(!result.cleanup) result.cleanup = code;
+    *extent = Extent::unknown;
+    if(!result->cleanup) result->cleanup = code;
   }
 }
-inline int close(sqlite::Database& db) noexcept {
-  if(!db) return 0;
-  auto* raw = db.release();
+inline int close(sqlite::Database* db) noexcept {
+  if(!*db) return 0;
+  auto* raw = db->release();
   auto code = sqlite3_close(raw);
   if(code != SQLITE_OK) sqlite3_close_v2(raw);
   return code;
@@ -366,159 +368,182 @@ inline int integrity(sqlite3* db) {
   code = sqlite3_step(raw);
   return code == SQLITE_DONE ? SQLITE_OK : SQLITE_CORRUPT;
 }
-inline Receipt seal_locked(Candidate& candidate, bool clear_log) {
-  Receipt result;
-  sqlite::Database db;
-  auto finish = [&](Stage stage, int system = 0, int code = 0, bool committing = false) -> Receipt {
-    result.stage = stage;
-    result.system = system;
-    result.sqlite = code;
-    if(stage != Stage::complete) rollback(db.get(), result.candidate, result, committing);
-    if(auto error = close(db); error && !result.cleanup) result.cleanup = error;
-    if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
-    return std::move(result);
-  };
+inline Receipt seal_locked(Candidate* candidate, bool clear_log) {
+  struct Transaction {
+    Receipt result;
+    sqlite::Database db;
+    Receipt finish(Stage stage, int system = 0, int code = 0, bool committing = false) {
+      result.stage = stage;
+      result.system = system;
+      result.sqlite = code;
+      if(stage != Stage::complete) rollback(db.get(), &result.candidate, &result, committing);
+      if(auto error = close(&db); error && !result.cleanup) result.cleanup = error;
+      if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
+      return std::exchange(result, {});
+    }
+  } tx;
   int code = SQLITE_OK;
-  auto target = open(candidate.path, false);
-  if(auto* error = std::get_if<int>(&target)) return finish(Stage::candidate, 0, *error);
-  db = std::get<sqlite::Database>(std::move(target));
-  if((code = exec(db.get(), "BEGIN IMMEDIATE")) != SQLITE_OK) return finish(Stage::seal, 0, code);
-  auto guard = memory::fence::detail::guard_state(db.get());
-  if(auto* error = std::get_if<int>(&guard)) return finish(Stage::seal, 0, *error);
-  if(std::get<std::optional<bool>>(guard) != true) return finish(Stage::seal, 0, SQLITE_CORRUPT);
-  if(clear_log && (code = exec(db.get(), "DELETE FROM memory_change_log")) != SQLITE_OK) return finish(Stage::seal, 0, code);
-  if((code = integrity(db.get())) != SQLITE_OK) return finish(Stage::verify, 0, code);
-  if((code = verify_space(db.get())) != SQLITE_OK) return finish(Stage::verify, 0, code);
-  if((code = exec(db.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::seal, 0, code, true);
-  result.candidate = Extent::committed;
+  auto target = open(candidate->path, false);
+  if(auto* error = std::get_if<int>(&target)) return tx.finish(Stage::candidate, 0, *error);
+  {
+    auto owned = std::get<sqlite::Database>(transfer::move(target));
+    tx.db.reset(owned.release());
+  }
+  if((code = exec(tx.db.get(), "BEGIN IMMEDIATE")) != SQLITE_OK) return tx.finish(Stage::seal, 0, code);
+  auto guard = memory::fence::detail::guard_state(tx.db.get());
+  if(auto* error = std::get_if<int>(&guard)) return tx.finish(Stage::seal, 0, *error);
+  if(std::get<std::optional<bool>>(guard) != true) return tx.finish(Stage::seal, 0, SQLITE_CORRUPT);
+  if(clear_log && (code = exec(tx.db.get(), "DELETE FROM memory_change_log")) != SQLITE_OK) return tx.finish(Stage::seal, 0, code);
+  if((code = integrity(tx.db.get())) != SQLITE_OK) return tx.finish(Stage::verify, 0, code);
+  if((code = verify_space(tx.db.get())) != SQLITE_OK) return tx.finish(Stage::verify, 0, code);
+  if((code = exec(tx.db.get(), "COMMIT")) != SQLITE_OK) return tx.finish(Stage::seal, 0, code, true);
+  tx.result.candidate = Extent::committed;
   int log = -1, checkpoint = -1;
-  code = sqlite3_wal_checkpoint_v2(db.get(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, &log, &checkpoint);
-  if(code != SQLITE_OK || log != checkpoint) return finish(Stage::checkpoint, 0, code == SQLITE_OK ? SQLITE_BUSY : code);
-  if((code = close(db)) != SQLITE_OK) return finish(Stage::checkpoint, 0, code);
-  Descriptor file(::openat(candidate.directory.get(), "memory.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-  if(!file.valid() || ::fsync(file.get()) || ::fsync(candidate.directory.get()) || ::fsync(candidate.generations.get()))
-    return finish(Stage::durability, errno);
-  if(auto error = file.close()) return finish(Stage::durability, error);
-  return finish(Stage::complete);
+  code = sqlite3_wal_checkpoint_v2(tx.db.get(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, &log, &checkpoint);
+  if(code != SQLITE_OK || log != checkpoint) return tx.finish(Stage::checkpoint, 0, code == SQLITE_OK ? SQLITE_BUSY : code);
+  if((code = close(&tx.db)) != SQLITE_OK) return tx.finish(Stage::checkpoint, 0, code);
+  Descriptor file(::openat(candidate->directory.get(), "memory.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  if(!file.valid() || ::fsync(file.get()) || ::fsync(candidate->directory.get()) || ::fsync(candidate->generations.get()))
+    return tx.finish(Stage::durability, errno);
+  if(auto error = file.close()) return tx.finish(Stage::durability, error);
+  return tx.finish(Stage::complete);
 }
 }
 inline Receipt import_legacy(Import request) {
   using namespace detail;
-  Receipt result;
-  result.generation = "migrated";
-  Candidate candidate;
-  sqlite::Database source, dest, catalog;
-  auto finish = [&](Stage stage, int system = 0, int code = 0, bool committing = false) -> Receipt {
-    result.stage = stage;
-    result.system = system;
-    result.sqlite = code;
-    if(stage != Stage::complete) rollback(dest.get(), result.candidate, result, committing);
-    rollback(source.get(), result.catalogue, result);
-    rollback(catalog.get(), result.catalogue, result);
-    for(auto* db : {&source, &dest, &catalog})
-      if(auto error = close(*db); error && !result.cleanup) result.cleanup = error;
-    if(auto error = candidate.close(); error && !result.cleanup) result.cleanup = error;
-    if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
-    return std::move(result);
-  };
+  struct Transaction {
+    Receipt result;
+    Candidate candidate;
+    sqlite::Database source, dest, catalog;
+    Receipt finish(Stage stage, int system = 0, int code = 0, bool committing = false) {
+      result.stage = stage;
+      result.system = system;
+      result.sqlite = code;
+      if(stage != Stage::complete) rollback(dest.get(), &result.candidate, &result, committing);
+      rollback(source.get(), &result.catalogue, &result);
+      rollback(catalog.get(), &result.catalogue, &result);
+      for(auto* db : {&source, &dest, &catalog})
+        if(auto error = close(&*db); error && !result.cleanup) result.cleanup = error;
+      if(auto error = candidate.close(); error && !result.cleanup) result.cleanup = error;
+      if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
+      return std::exchange(result, {});
+    }
+  } tx;
+  tx.result.generation.assign("migrated");
+
   if(request.root.empty() || request.root.find('\0') != request.root.npos || request.legacy.empty() || request.legacy.find('\0') != request.legacy.npos ||
      (request.timestamp.empty() || request.timestamp.find('\0') != request.timestamp.npos))
-    return finish(Stage::input, EINVAL);
-  if(auto code = candidate.open(request.root, result.generation)) return finish(Stage::candidate, code);
-  if(auto code = candidate.lock()) return finish(Stage::lock, code);
+    return tx.finish(Stage::input, EINVAL);
+  if(auto code = tx.candidate.open(request.root, tx.result.generation)) return tx.finish(Stage::candidate, code);
+  if(auto code = tx.candidate.lock()) return tx.finish(Stage::lock, code);
   struct stat old{}, target_stat{};
-  if(::stat(request.legacy.c_str(), &old) || ::fstatat(candidate.directory.get(), "memory.sqlite3", &target_stat, AT_SYMLINK_NOFOLLOW))
-    return finish(Stage::source, errno);
-  if(!S_ISREG(old.st_mode) || (old.st_dev == target_stat.st_dev && old.st_ino == target_stat.st_ino)) return finish(Stage::source, EINVAL);
+  if(::stat(request.legacy.c_str(), &old) || ::fstatat(tx.candidate.directory.get(), "memory.sqlite3", &target_stat, AT_SYMLINK_NOFOLLOW))
+    return tx.finish(Stage::source, errno);
+  if(!S_ISREG(old.st_mode) || (old.st_dev == target_stat.st_dev && old.st_ino == target_stat.st_ino)) return tx.finish(Stage::source, EINVAL);
   auto cat = open(request.root + "/memory/archive.sqlite3", false);
-  if(auto* error = std::get_if<int>(&cat)) return finish(Stage::catalogue, 0, *error);
-  catalog = std::get<sqlite::Database>(std::move(cat));
-  if(auto code = exec(catalog.get(), "BEGIN IMMEDIATE"); code != SQLITE_OK) return finish(Stage::catalogue, 0, code);
-  auto head = ::pal::native_v1::memory::catalogue::detail::observed_head(catalog.get());
-  if(auto* error = std::get_if<int>(&head)) return finish(Stage::catalogue, 0, *error);
-  if(std::get<std::optional<std::string>>(head)) return finish(Stage::catalogue, 0, SQLITE_BUSY);
+  if(auto* error = std::get_if<int>(&cat)) return tx.finish(Stage::catalogue, 0, *error);
+  {
+    auto owned = std::get<sqlite::Database>(transfer::move(cat));
+    tx.catalog.reset(owned.release());
+  }
+  if(auto code = exec(tx.catalog.get(), "BEGIN IMMEDIATE"); code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  auto head = ::pal::native_v1::memory::catalogue::detail::observed_head(tx.catalog.get());
+  if(auto* error = std::get_if<int>(&head)) return tx.finish(Stage::catalogue, 0, *error);
+  if(std::get<std::optional<std::string>>(head)) return tx.finish(Stage::catalogue, 0, SQLITE_BUSY);
   auto opened = open(request.legacy, true);
-  if(auto* error = std::get_if<int>(&opened)) return finish(Stage::source, 0, *error);
-  source = std::get<sqlite::Database>(std::move(opened));
-  auto target = open(candidate.path, false);
-  if(auto* error = std::get_if<int>(&target)) return finish(Stage::candidate, 0, *error);
-  dest = std::get<sqlite::Database>(std::move(target));
-  auto code = exec(source.get(), "BEGIN");
-  if(code != SQLITE_OK || (code = exec(dest.get(), "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")) != SQLITE_OK) return finish(Stage::begin, 0, code);
-  auto known = has_space(source.get());
-  if(auto* error = std::get_if<int>(&known)) return finish(Stage::schema, 0, *error);
+  if(auto* error = std::get_if<int>(&opened)) return tx.finish(Stage::source, 0, *error);
+  {
+    auto owned = std::get<sqlite::Database>(transfer::move(opened));
+    tx.source.reset(owned.release());
+  }
+  auto target = open(tx.candidate.path, false);
+  if(auto* error = std::get_if<int>(&target)) return tx.finish(Stage::candidate, 0, *error);
+  {
+    auto owned = std::get<sqlite::Database>(transfer::move(target));
+    tx.dest.reset(owned.release());
+  }
+  auto code = exec(tx.source.get(), "BEGIN");
+  if(code != SQLITE_OK || (code = exec(tx.dest.get(), "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")) != SQLITE_OK) return tx.finish(Stage::begin, 0, code);
+  auto known = has_space(tx.source.get());
+  if(auto* error = std::get_if<int>(&known)) return tx.finish(Stage::schema, 0, *error);
   bool embeddings_known = std::get<bool>(known);
   if(!embeddings_known &&
-     (code = exec(dest.get(), "DELETE FROM memory_embedding_vec;DELETE FROM memory_embeddings;DELETE FROM memory_embedding_space;")) != SQLITE_OK)
-    return finish(Stage::copy, 0, code);
-  auto copy = [&](Table table) {
-    result.table = table.name;
-    return copy_table(source.get(), dest.get(), table, request.timestamp);
+     (code = exec(tx.dest.get(), "DELETE FROM memory_embedding_vec;DELETE FROM memory_embeddings;DELETE FROM memory_embedding_space;")) != SQLITE_OK)
+    return tx.finish(Stage::copy, 0, code);
+  auto copy = [owner = &tx, request = &request](Table table) {
+    owner->result.table.assign(table.name);
+    return copy_table(owner->source.get(), owner->dest.get(), table, request->timestamp);
   };
   for(auto table : content)
-    if((code = copy(table)) != SQLITE_OK) return finish(Stage::copy, 0, code);
+    if((code = copy(table)) != SQLITE_OK) return tx.finish(Stage::copy, 0, code);
   if(embeddings_known)
     for(auto table : vector_tables)
-      if((code = copy(table)) != SQLITE_OK) return finish(Stage::copy, 0, code);
+      if((code = copy(table)) != SQLITE_OK) return tx.finish(Stage::copy, 0, code);
   for(auto table : auxiliary)
-    if((code = copy(table)) != SQLITE_OK) return finish(Stage::copy, 0, code);
+    if((code = copy(table)) != SQLITE_OK) return tx.finish(Stage::copy, 0, code);
   if(embeddings_known)
     for(auto table : {space_table, configuration_table})
-      if((code = copy(table)) != SQLITE_OK) return finish(Stage::copy, 0, code);
-  result.table.clear();
-  if((code = exec(dest.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::import_commit, 0, code, true);
-  result.candidate = Extent::committed;
-  return finish(Stage::complete);
+      if((code = copy(table)) != SQLITE_OK) return tx.finish(Stage::copy, 0, code);
+  tx.result.table.clear();
+  if((code = exec(tx.dest.get(), "COMMIT")) != SQLITE_OK) return tx.finish(Stage::import_commit, 0, code, true);
+  tx.result.candidate = Extent::committed;
+  return tx.finish(Stage::complete);
 }
 inline Receipt publish_initial(Publish request) {
   using namespace detail;
-  Receipt result;
-  result.generation = request.generation;
-  Candidate candidate;
-  sqlite::Database catalog;
-  auto finish = [&](Stage stage, int system = 0, int code = 0, bool committing = false) -> Receipt {
-    result.stage = stage;
-    result.system = system;
-    result.sqlite = code;
-    if(stage != Stage::complete) { rollback(catalog.get(), result.catalogue, result, stage == Stage::publish_commit && committing); }
-    if(auto error = close(catalog); error && !result.cleanup) result.cleanup = error;
-    if(auto error = candidate.close(); error && !result.cleanup) result.cleanup = error;
-    if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
-    return std::move(result);
-  };
+  struct Transaction {
+    Receipt result;
+    Candidate candidate;
+    sqlite::Database catalog;
+    Receipt finish(Stage stage, int system = 0, int code = 0, bool committing = false) {
+      result.stage = stage;
+      result.system = system;
+      result.sqlite = code;
+      if(stage != Stage::complete) { rollback(catalog.get(), &result.catalogue, &result, stage == Stage::publish_commit && committing); }
+      if(auto error = close(&catalog); error && !result.cleanup) result.cleanup = error;
+      if(auto error = candidate.close(); error && !result.cleanup) result.cleanup = error;
+      if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
+      return std::exchange(result, {});
+    }
+  } tx;
+  tx.result.generation.assign(request.generation);
+
   if(request.root.empty() || request.root.find('\0') != request.root.npos || (request.generation != "initial" && request.generation != "migrated") ||
      (request.timestamp.empty() || request.timestamp.find('\0') != request.timestamp.npos))
-    return finish(Stage::input, EINVAL);
-  if(auto code = candidate.open(request.root, request.generation)) return finish(Stage::candidate, code);
-  if(auto code = candidate.lock()) return finish(Stage::lock, code);
+    return tx.finish(Stage::input, EINVAL);
+  if(auto code = tx.candidate.open(request.root, request.generation)) return tx.finish(Stage::candidate, code);
+  if(auto code = tx.candidate.lock()) return tx.finish(Stage::lock, code);
   auto cat = open(request.root + "/memory/archive.sqlite3", false);
-  if(auto* error = std::get_if<int>(&cat)) return finish(Stage::catalogue, 0, *error);
-  catalog = std::get<sqlite::Database>(std::move(cat));
-  auto code = exec(catalog.get(), "BEGIN IMMEDIATE");
-  if(code != SQLITE_OK) return finish(Stage::catalogue, 0, code);
-  auto head = memory::catalogue::detail::observed_head(catalog.get());
-  if(auto* error = std::get_if<int>(&head)) return finish(Stage::catalogue, 0, *error);
-  if(std::get<std::optional<std::string>>(head)) return finish(Stage::catalogue, 0, SQLITE_BUSY);
-  auto sealed = seal_locked(candidate, true);
-  result.candidate = sealed.candidate;
-  result.cleanup = sealed.cleanup;
-  if(sealed.stage != Stage::complete) return finish(sealed.stage, sealed.system, sealed.sqlite);
-  auto before = sqlite3_total_changes(catalog.get());
+  if(auto* error = std::get_if<int>(&cat)) return tx.finish(Stage::catalogue, 0, *error);
+  {
+    auto owned = std::get<sqlite::Database>(transfer::move(cat));
+    tx.catalog.reset(owned.release());
+  }
+  auto code = exec(tx.catalog.get(), "BEGIN IMMEDIATE");
+  if(code != SQLITE_OK) return tx.finish(Stage::catalogue, 0, code);
+  auto head = memory::catalogue::detail::observed_head(tx.catalog.get());
+  if(auto* error = std::get_if<int>(&head)) return tx.finish(Stage::catalogue, 0, *error);
+  if(std::get<std::optional<std::string>>(head)) return tx.finish(Stage::catalogue, 0, SQLITE_BUSY);
+  auto sealed = seal_locked(&tx.candidate, true);
+  tx.result.candidate = sealed.candidate;
+  tx.result.cleanup = sealed.cleanup;
+  if(sealed.stage != Stage::complete) return tx.finish(sealed.stage, sealed.system, sealed.sqlite);
+  auto before = sqlite3_total_changes(tx.catalog.get());
   for(auto sql : {"INSERT INTO generations VALUES(?1,?2,?2,NULL,0)", "INSERT INTO memory_head VALUES(1,?1)",
                   "INSERT INTO generation_bindings VALUES(?1,'sqlite_vec_l3','{}')"}) {
-    if((code = binding(catalog.get(), sql, request.generation, request.timestamp)) != SQLITE_OK) return finish(Stage::publish, 0, code);
+    if((code = binding(tx.catalog.get(), sql, request.generation, request.timestamp)) != SQLITE_OK) return tx.finish(Stage::publish, 0, code);
   }
   if(request.generation == "migrated") {
-    if(request.legacy.empty() || request.legacy.find('\0') != request.legacy.npos) return finish(Stage::input, EINVAL);
-    if((code = binding(catalog.get(), "INSERT OR REPLACE INTO memory_settings VALUES('migration_source',?1)", request.legacy, "")) != SQLITE_OK)
-      return finish(Stage::publish, 0, code);
+    if(request.legacy.empty() || request.legacy.find('\0') != request.legacy.npos) return tx.finish(Stage::input, EINVAL);
+    if((code = binding(tx.catalog.get(), "INSERT OR REPLACE INTO memory_settings VALUES('migration_source',?1)", request.legacy, "")) != SQLITE_OK)
+      return tx.finish(Stage::publish, 0, code);
   }
-  if(sqlite3_total_changes(catalog.get()) != before + (request.generation == "migrated" ? 4 : 3)) return finish(Stage::publish, 0, SQLITE_CORRUPT);
-  auto verified = memory::catalogue::detail::observed_head(catalog.get());
-  if(auto* error = std::get_if<int>(&verified)) return finish(Stage::publish, 0, *error);
-  if(std::get<std::optional<std::string>>(verified) != request.generation) return finish(Stage::publish, 0, SQLITE_CORRUPT);
-  if((code = exec(catalog.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::publish_commit, 0, code, true);
-  result.catalogue = Extent::committed;
-  return finish(Stage::complete);
+  if(sqlite3_total_changes(tx.catalog.get()) != before + (request.generation == "migrated" ? 4 : 3)) return tx.finish(Stage::publish, 0, SQLITE_CORRUPT);
+  auto verified = memory::catalogue::detail::observed_head(tx.catalog.get());
+  if(auto* error = std::get_if<int>(&verified)) return tx.finish(Stage::publish, 0, *error);
+  if(std::get<std::optional<std::string>>(verified) != request.generation) return tx.finish(Stage::publish, 0, SQLITE_CORRUPT);
+  if((code = exec(tx.catalog.get(), "COMMIT")) != SQLITE_OK) return tx.finish(Stage::publish_commit, 0, code, true);
+  tx.result.catalogue = Extent::committed;
+  return tx.finish(Stage::complete);
 }
 }

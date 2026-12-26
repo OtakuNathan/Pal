@@ -55,7 +55,7 @@ bool absent_path(std::filesystem::file_status status, std::error_code error) noe
 }
 std::optional<std::string> present_commit(s::State state) {
   auto const& result = state.value.at("result");
-  if(!s::field(result, "references", Json::value_t::array) || !result.contains("accepted") || !result.at("accepted").is_number_unsigned() ||
+  if(!s::field(&result, "references", Json::value_t::array) || !result.contains("accepted") || !result.at("accepted").is_number_unsigned() ||
      !result.contains("skipped") || !result.at("skipped").is_number_unsigned())
     return {};
   Json visible{{"status", "ok"}, {"references", result.at("references")}, {"accepted", result.at("accepted")}, {"skipped", result.at("skipped")}};
@@ -63,18 +63,18 @@ std::optional<std::string> present_commit(s::State state) {
     if(!ref.is_string()) return {};
   if(state.provider_result_json) {
     auto provider = s::parsed(*state.provider_result_json);
-    if(!provider || !provider->is_object() || provider->value("status", Json{}) != "ok" || !s::field(*provider, "results", Json::value_t::array)) return {};
+    if(!provider || !provider->is_object() || provider->value("status", Json{}) != "ok" || !s::field(&*provider, "results", Json::value_t::array)) return {};
     auto render = [](Json item, std::string action) -> std::optional<std::string> {
       if(!item.is_object() || item.value("status", Json{}) != "ok") return {};
       std::string text = "Memory " + action + " result:\nstatus: ok";
       if(action == "commit") {
-        if(!s::field(item, "document_id", Json::value_t::string)) return {};
+        if(!s::field(&item, "document_id", Json::value_t::string)) return {};
         text += "\nmem_ref: " + item.at("document_id").get<std::string>();
       }
-      if(s::field(item, "metadata", Json::value_t::object)) {
+      if(s::field(&item, "metadata", Json::value_t::object)) {
         auto const& meta = item.at("metadata");
         for(auto key : {"replayed", "deduplicated", "deleted", "forgotten", "changed", "no_changes"})
-          if(meta.contains(key)) text += "\n" + std::string(key) + ": " + (memory::proposal::truthy(meta.at(key)) ? "True" : "False");
+          if(meta.contains(key)) text += "\n" + std::string(key) + ": " + (memory::proposal::truthy(&meta.at(key)) ? "True" : "False");
       }
       return text;
     };
@@ -87,7 +87,7 @@ std::optional<std::string> present_commit(s::State state) {
       if(!text) return {};
       visible["item_receipts"].push_back(std::move(*text));
     }
-    if(s::field(*provider, "metadata", Json::value_t::object) && provider->at("metadata").value("projection_failed", Json{}) == true)
+    if(s::field(&*provider, "metadata", Json::value_t::object) && provider->at("metadata").value("projection_failed", Json{}) == true)
       visible["warning"] = "Durable write succeeded; the in-context memory projection needs refresh.";
   }
   return visible.dump();
@@ -102,7 +102,7 @@ OpenResult open_review(OpenJob job) {
     // chat/user identity of the existing Review owner contract.
     if(job.route.channel != "socket") {
       auto owner = target->find("user_id"), chat = target->find("chat_id");
-      if(owner == target->end() || chat == target->end() || !memory::proposal::truthy(*owner) || !memory::proposal::truthy(*chat))
+      if(owner == target->end() || chat == target->end() || !memory::proposal::truthy(&*owner) || !memory::proposal::truthy(&*chat))
         return {OpenCode::refused, "Memory review requires an authenticated conversation route."};
     }
   }
@@ -199,8 +199,8 @@ OpenResult open_review(OpenJob job) {
     auto proposal = std::get<TaskProposal>(std::move(*job.request.stage));
     auto source = s::parsed(proposal.source);
     if(proposal.batch != command.batch || stage_provider.empty() || !source || !source->is_object() || source->value("source_kind", Json{}) != "bunshin" ||
-       !s::field(*source, "source_dependencies", Json::value_t::object) || !s::field(*source, "task_id", Json::value_t::string) ||
-       !s::field(*source, "workflow_id", Json::value_t::string) || source->at("task_id") == "" || source->at("workflow_id") == "")
+       !s::field(&*source, "source_dependencies", Json::value_t::object) || !s::field(&*source, "task_id", Json::value_t::string) ||
+       !s::field(&*source, "workflow_id", Json::value_t::string) || source->at("task_id") == "" || source->at("workflow_id") == "")
       return {OpenCode::malformed, "Task memory proposal source unavailable."};
     command.provider = std::move(stage_provider);
     command.candidates = std::move(proposal.candidates);
@@ -295,21 +295,21 @@ OpenResult open_review(OpenJob job) {
   if(panel.code != s::Code::ok) return {OpenCode::malformed, "Native memory review presentation refused."};
   auto body = ir::parse_json(panel.state);
   auto* value = std::get_if<Json>(&body);
-  if(!value || !value->is_object() || !s::field(*value, "text", Json::value_t::string) || !s::field(*value, "items", Json::value_t::array))
+  if(!value || !value->is_object() || !s::field(&*value, "text", Json::value_t::string) || !s::field(&*value, "items", Json::value_t::array))
     return {OpenCode::malformed, "Native memory review presentation malformed."};
   auto text = value->at("text").get<std::string>();
   if(!job.request.interactive) {
     for(auto const& item : value->at("items")) {
-      if(!item.is_object() || !s::field(item, "title", Json::value_t::string) || !s::field(item, "text", Json::value_t::string))
+      if(!item.is_object() || !s::field(&item, "title", Json::value_t::string) || !s::field(&item, "text", Json::value_t::string))
         return {OpenCode::malformed, "Native memory review item malformed."};
       text += "\n\n" + item.at("title").get<std::string>() + "\n" + item.at("text").get<std::string>();
     }
     if(state->phase != s::S::Completed) text += "\n\nThis physical adapter does not yet support review interactions.";
     return {OpenCode::ok, std::move(text)};
   }
-  if(!s::field(*value, "batch_id", Json::value_t::string) || !s::field(*value, "revision", Json::value_t::string) ||
-     !s::field(*value, "mode", Json::value_t::string) || !s::field(*value, "buttons", Json::value_t::array) ||
-     !s::field(*value, "inputs", Json::value_t::array))
+  if(!s::field(&*value, "batch_id", Json::value_t::string) || !s::field(&*value, "revision", Json::value_t::string) ||
+     !s::field(&*value, "mode", Json::value_t::string) || !s::field(&*value, "buttons", Json::value_t::array) ||
+     !s::field(&*value, "inputs", Json::value_t::array))
     return {OpenCode::malformed, "Native memory review presentation malformed."};
   ReviewBinding binding{value->at("batch_id").get<std::string>(), {}};
   auto revision = value->at("revision").get<std::string>();
@@ -319,8 +319,8 @@ OpenResult open_review(OpenJob job) {
   if(!digest.failure.ok()) return {OpenCode::storage, "Native review token preparation refused."};
   auto prefix = "r" + persistence::hex(digest.value).substr(0, 12) + "b";
   auto button = [&](Json& entry, bool input) {
-    if(!entry.is_object() || !s::field(entry, "label", Json::value_t::string) || !s::field(entry, "decision", Json::value_t::string) ||
-       !s::field(entry, "candidate", Json::value_t::string) || !s::field(entry, "field", Json::value_t::string) || binding.actions.size() >= 512)
+    if(!entry.is_object() || !s::field(&entry, "label", Json::value_t::string) || !s::field(&entry, "decision", Json::value_t::string) ||
+       !s::field(&entry, "candidate", Json::value_t::string) || !s::field(&entry, "field", Json::value_t::string) || binding.actions.size() >= 512)
       return false;
     auto token = prefix + std::to_string(binding.actions.size());
     binding.actions.emplace_back(token, ReviewAction{revision, entry.at("decision").get<std::string>(), entry.at("candidate").get<std::string>(),
@@ -339,11 +339,11 @@ OpenResult open_review(OpenJob job) {
   };
   if(!rows(value->at("buttons"))) return {OpenCode::malformed, "Native memory review buttons malformed."};
   for(auto& item : value->at("items"))
-    if(!item.is_object() || !s::field(item, "buttons", Json::value_t::array) || !rows(item.at("buttons")))
+    if(!item.is_object() || !s::field(&item, "buttons", Json::value_t::array) || !rows(item.at("buttons")))
       return {OpenCode::malformed, "Native memory review item buttons malformed."};
   for(auto& input : value->at("inputs")) {
-    if(!input.is_object() || !s::field(input, "input_id", Json::value_t::string) || input.at("input_id") != "value" ||
-       !s::field(input, "submit", Json::value_t::object) || !button(input.at("submit"), true))
+    if(!input.is_object() || !s::field(&input, "input_id", Json::value_t::string) || input.at("input_id") != "value" ||
+       !s::field(&input, "submit", Json::value_t::object) || !button(input.at("submit"), true))
       return {OpenCode::malformed, "Native memory review input malformed."};
     input["multiline"] = true;
   }

@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/interop/octets/character.hpp"
+#include "../include/pal_native/json_write.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "sqlite_changes.hpp"
 namespace pal::native_v1::memory::changes {
 inline bool withdraw(sqlite3* data, std::string ref) noexcept {
@@ -8,9 +11,9 @@ inline bool withdraw(sqlite3* data, std::string ref) noexcept {
       ref);
   if(!tables || !tables->is_array()) return false;
   if(!tables->empty() && !vectors::load(data)) return false;
-  for(auto& item : *tables) {
-    if(!item.is_string()) return false;
-    auto name = item.get<std::string>();
+  for(auto item = (*tables).begin(); item != (*tables).end(); ++item) {
+    if(!item->is_string()) return false;
+    auto name = item->get<std::string>();
     if(!name.starts_with("memory_vec_idx_") || name.find_first_not_of("0123456789abcdef_", 15) != name.npos) return false;
     if(!execute(
            data,
@@ -51,12 +54,12 @@ inline std::optional<Json> original(sqlite3* data, std::string ref) noexcept {
       auto size = sqlite3_column_bytes(raw, 1);
       if(!bytes || size <= 0 || size > std::numeric_limits<int>::max() / 2) return {};
       std::string buffer(4 * ((static_cast<std::size_t>(size) + 2) / 3) + 1, '\0');
-      auto count = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(buffer.data()), bytes, size);
+      auto count = EVP_EncodeBlock(interop::octets(buffer.data()), bytes, size);
       if(count != int(buffer.size() - 1)) return {};
       buffer.pop_back();
-      encoded = std::move(buffer);
+      wire_json::replace(&encoded, transfer::move(buffer));
     }
-    rows.push_back({{"metadata", std::move(metadata)}, {"vector_base64", std::move(encoded)}});
+    rows.push_back({{"metadata", transfer::move(metadata)}, {"vector_base64", transfer::move(encoded)}});
   }
   if(code != SQLITE_DONE) return {};
   return rows;
@@ -64,7 +67,7 @@ inline std::optional<Json> original(sqlite3* data, std::string ref) noexcept {
 inline bool retire(sqlite3* data, std::string ref, Json document, std::string successor, std::string_view reason = "explicit_update") noexcept {
   auto index = original(data, ref);
   if(!index || !document["content_revision"].is_number_unsigned()) return false;
-  document["original_index"] = std::move(*index);
+  wire_json::put(&document, "original_index", *transfer::move(index));
   auto sql = ref.starts_with("case:") ? "UPDATE memory_cases SET lifecycle='superseded' WHERE case_id=?1 AND lifecycle='active'"
                                       : "UPDATE memory_facts SET lifecycle='superseded' WHERE fact_id=?1 AND lifecycle='active'";
   return execute(data, sql, {ref.substr(5)}) && sqlite3_changes(data) == 1 &&
@@ -76,15 +79,15 @@ inline std::optional<Json> restore(Json document) noexcept {
   auto dto = defaults(false);
   for(auto key : {"scope", "task_id", "title", "summary", "search_text", "canonical_key", "topics", "payload"}) {
     if(!document.contains(key)) return {};
-    dto[key] = std::move(document[key]);
+    wire_json::put(&dto, key, std::exchange(document[key], {}));
   }
-  dto["kind"] = document["document_kind"];
-  auto& payload = dto["payload"];
+  wire_json::put(&dto, "kind", document["document_kind"]);
+  auto* payload = &dto["payload"];
   for(auto key : star)
-    if(payload.contains(key)) {
-      dto[key] = std::move(payload[key]);
-      payload.erase(key);
+    if(payload->contains(key)) {
+      wire_json::put(&dto, key, std::exchange((*payload)[key], {}));
+      payload->erase(key);
     }
-  return request(std::move(dto), false);
+  return request(transfer::move(dto), false);
 }
 }

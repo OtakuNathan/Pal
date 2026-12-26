@@ -122,7 +122,7 @@ class Owner final {
         }
       }
       for(auto* db : {&guard, &cat.db})
-        if(auto error = generation::detail::close(*db); error && !result.cleanup) result.cleanup = error;
+        if(auto error = generation::detail::close(&*db); error && !result.cleanup) result.cleanup = error;
       for(auto* fd : {&cat.directory, &cat.root})
         if(auto error = fd->close(); error && !result.cleanup) result.cleanup = error;
       if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;

@@ -46,7 +46,7 @@ inline Result refused(swap::Receipt receipt, std::string message, index_refresh:
 inline std::optional<Json> profile(index_refresh::Receipt const& receipt, std::string_view provider, bool describe) {
   if(receipt.code != index_refresh::Code::completed || receipt.provider != provider || !receipt.diagnostic.empty()) return {};
   auto value = Json::parse(receipt.state, nullptr, false);
-  if(!value.is_object() || value.size() != (describe ? 1u : 5u) || !value.contains("profile") || !swap::detail::valid_profile(value["profile"])) return {};
+  if(!value.is_object() || value.size() != (describe ? 1u : 5u) || !value.contains("profile") || !swap::detail::valid_profile(&value["profile"])) return {};
   return value;
 }
 inline Result failed(Batch batch, std::string diagnostic, index_refresh::Code physical, std::string stamp) {
@@ -64,8 +64,9 @@ inline Result accept(Batch batch, Json report, std::string stamp) {
   auto stored = transact(batch.root, Operation::index_step, {{"job_id", batch.id}, {"job_json", batch.row}, {"report", std::move(report)}}, stamp);
   auto value = one(stored);
   if(!value) return refused(std::move(stored), "Native index continuation transaction refused", index_refresh::Code::completed);
-  auto row = swap::detail::string(*value, "job_json"), action = swap::detail::string(*value, "action"), generation = swap::detail::string(*value, "generation"),
-       provider = swap::detail::string(*value, "provider"), error = swap::detail::string(*value, "error");
+  auto row = swap::detail::string(&*value, "job_json"), action = swap::detail::string(&*value, "action"),
+       generation = swap::detail::string(&*value, "generation"), provider = swap::detail::string(&*value, "provider"),
+       error = swap::detail::string(&*value, "error");
   if(!row || !action || !generation || !provider || !error || *generation != batch.generation || *provider != batch.provider)
     return refused(std::move(stored), "Native index continuation binding invalid", index_refresh::Code::completed);
   batch.row = std::move(*row);
@@ -93,7 +94,7 @@ inline Result start(std::string root, std::string id, std::string stamp, std::un
   auto stored = transact(root, Operation::launch_prepare, std::move(preparation), stamp);
   auto plan = one(stored);
   if(!plan) return refused(std::move(stored), "Native migration launch preparation refused");
-  auto row = swap::detail::string(*plan, "job_json"), action = swap::detail::string(*plan, "action"), head = swap::detail::string(*plan, "head");
+  auto row = swap::detail::string(&*plan, "job_json"), action = swap::detail::string(&*plan, "action"), head = swap::detail::string(&*plan, "head");
   if(!row || !action || !head || !plan->contains("needs_source") || !(*plan)["needs_source"].is_boolean())
     return refused(std::move(stored), "Native migration launch receipt invalid");
   if(*action == "ignore" || *action == "supersede") return {Code::terminal, std::move(*row), {}, {}, std::move(stored)};
@@ -124,7 +125,7 @@ inline Result start(std::string root, std::string id, std::string stamp, std::un
   auto receipt = one(claimed);
   if(!receipt) return settle_refusal(refused(std::move(claimed), "Native migration launch claim refused", observed.code));
   auto launch_extent = claimed.extent;
-  auto claimed_row = swap::detail::string(*receipt, "job_json");
+  auto claimed_row = swap::detail::string(&*receipt, "job_json");
   if(!claimed_row || (*receipt)["head"] != *head || (*receipt)["action"] != "run" || (*receipt)["needs_source"] != false)
     return refused(std::move(claimed), "Native migration launch claim binding changed", observed.code);
   Batch batch{std::move(root), std::move(id), std::move(*head), std::move(job->target_provider), std::move(*claimed_row), std::move((*identity)["profile"]),
@@ -145,7 +146,7 @@ inline Result publish(Batch batch, index_refresh::Receipt physical, std::string 
   // The typed store checks the remaining counters and flags without a
   // default-on-malformed path. Reject before attempting any completion.
   if(!value->contains("pending") || !(*value)["pending"].is_number_unsigned() || !value->contains("refreshed") || !(*value)["refreshed"].is_number_unsigned() ||
-     !value->contains("read_only") || !(*value)["read_only"].is_boolean() || !swap::detail::string(*value, "error"))
+     !value->contains("read_only") || !(*value)["read_only"].is_boolean() || !swap::detail::string(&*value, "error"))
     return failed(std::move(batch), "Memory index physical batch receipt invalid", index_refresh::Code::unconfirmed, std::move(stamp));
   return accept(std::move(batch), std::move(*value), std::move(stamp));
 }

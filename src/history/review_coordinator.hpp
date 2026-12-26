@@ -26,22 +26,22 @@ inline Receipt refuse(std::string reason) { return semantic(s::refused(std::move
 inline Receipt malformed() { return semantic(s::malformed()); }
 inline bool ok(Receipt const& value) { return value.domain.code == s::Code::ok && value.storage.ok() && value.cleanup.ok(); }
 inline std::optional<std::string> string_fact(Json const& value) {
-  if(!proposal::truthy(value)) return std::string{};
+  if(!proposal::truthy(&value)) return std::string{};
   if(value.is_string()) return value.get<std::string>();
   return persistence::legacy_display::display(value.dump());
 }
 inline std::optional<s::OwnerIdentity> owner_identity(Json value) {
   if(value.is_null()) return s::OwnerIdentity{false, {}, {}, {}, {}, false};
-  if(!value.is_object() || !s::field(value, "endpoint_id", Json::value_t::string)) return {};
+  if(!value.is_object() || !s::field(&value, "endpoint_id", Json::value_t::string)) return {};
   auto endpoint = value.at("endpoint_id").get<std::string>();
   Json target = value.value("reply_target", Json::object());
-  if(!proposal::truthy(target)) target = Json::object();
+  if(!proposal::truthy(&target)) target = Json::object();
   if(!target.is_object()) return {};
   auto chat = string_fact(target.value("chat_id", Json(nullptr))), thread = string_fact(target.value("thread_id", Json(nullptr))),
        user = string_fact(target.value("user_id", Json(nullptr)));
   if(!chat || !thread || !user) return {};
   return s::OwnerIdentity{
-      true, std::move(endpoint), std::move(*chat), std::move(*thread), std::move(*user), proposal::truthy(target.value("user_id", Json(nullptr)))};
+      true, std::move(endpoint), std::move(*chat), std::move(*thread), std::move(*user), target.contains("user_id") && proposal::truthy(&target.at("user_id"))};
 }
 inline std::optional<std::string> hash(std::string raw) {
   auto canonical = persistence::legacy_display::canonical_json(raw);
@@ -200,7 +200,7 @@ template <class StorePort, class Facet> Receipt work(Operation<StorePort>& op, C
       if(requests.code != s::Code::ok) return semantic({requests.code, std::move(requests.diagnostic)});
       auto decoded = s::decode(raw);
       if(!decoded) return malformed();
-      auto items = s::count(*decoded, "accepted");
+      auto items = s::count(&*decoded, "accepted");
       if(items > std::numeric_limits<unsigned>::max()) return malformed();
       auto submitted = s::submit(std::move(raw), std::move(input.action), static_cast<unsigned>(items), !items ? "" : std::move(requests.digest));
       if(submitted.code != s::Code::ok) return semantic(std::move(submitted));

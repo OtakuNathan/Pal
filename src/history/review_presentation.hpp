@@ -48,7 +48,7 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
   auto const& result = state->value.at("result");
   if(state->phase == S::Completed) {
     auto invalid = result.find("invalidated");
-    if(invalid != result.end() && proposal::truthy(*invalid)) body = "This proposal was invalidated by explicit forgetting; it was not submitted.";
+    if(invalid != result.end() && proposal::truthy(&*invalid)) body = "This proposal was invalidated by explicit forgetting; it was not submitted.";
     else {
       std::string accepted = "0", skipped = "0";
       for(auto [key, out] : {std::pair{"accepted", &accepted}, std::pair{"skipped", &skipped}}) {
@@ -63,7 +63,7 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
     append_diagnostics();
     mode = facts.opening ? "reply" : "interactive_resolve";
   } else {
-    auto pending = count(*state, "pending"), accepted = count(*state, "accepted"), skipped = count(*state, "skipped");
+    auto pending = count(&*state, "pending"), accepted = count(&*state, "accepted"), skipped = count(&*state, "skipped");
     auto const& drafts = state->value.at("drafts");
     body = "Memory proposals: " + std::to_string(pending) + " pending · " + std::to_string(accepted) + " accepted · " + std::to_string(skipped) +
            " rejected\nReview one candidate at a time. Nothing is saved until final submission.";
@@ -104,14 +104,14 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
         auto task = std::move(facts.source_task);
         if(task.empty()) {
           auto found = content.find("task_id");
-          if(found != content.end() && proposal::truthy(*found)) {
+          if(found != content.end() && proposal::truthy(&*found)) {
             if(!found->is_string()) return malformed();
             task = found->get<std::string>();
           }
         }
         std::string detail = task.empty() ? "Scope: system" : "Scope: task · " + task;
         detail += "\n\n" + content.at("summary").get<std::string>() + "\n\nTopics: " + join_topics(content.at("topics"), ", ");
-        if(auto star = content.find("star"); star != content.end() && proposal::truthy(*star)) {
+        if(auto star = content.find("star"); star != content.end() && proposal::truthy(&*star)) {
           if(!star->is_object()) return malformed();
           for(auto it = star->begin(); it != star->end(); ++it) {
             auto caption = field_label(it.key());
@@ -119,7 +119,7 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
             detail += "\n\n" + std::string(caption) + ":\n" + it->get<std::string>();
           }
         }
-        if(auto why = content.find("why_durable"); why != content.end() && proposal::truthy(*why)) {
+        if(auto why = content.find("why_durable"); why != content.end() && proposal::truthy(&*why)) {
           if(!why->is_string()) return malformed();
           detail += "\n\nReason to retain: " + why->get<std::string>();
         }

@@ -138,48 +138,50 @@ inline std::variant<std::optional<std::string>, int> observed_head(sqlite3* db) 
      !provider.value || provider.value->empty())
     return SQLITE_CORRUPT;
   if((code = sqlite3_step(raw)) != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CORRUPT : code;
-  return std::move(id.value);
+  return transfer::move(id).value;
 }
 }
 inline Receipt initialize(std::string root) {
   using namespace detail;
-  Receipt result;
-  Descriptor base, memory;
-  sqlite::Database db;
-  auto finish = [&](Stage stage, int system = 0, int sqlite_code = 0, bool committing = false) -> Receipt {
-    result.stage = stage;
-    result.system = system;
-    result.sqlite = sqlite_code;
-    if(db && stage != Stage::complete) {
-      if(sqlite3_get_autocommit(db.get())) {
-        if(committing) result.extent = Extent::unknown;
-      } else if(auto error = exec(db.get(), "ROLLBACK"); error != SQLITE_OK) {
-        result.extent = Extent::unknown;
-        result.cleanup = error;
+  struct Transaction {
+    Receipt result;
+    Descriptor base, memory;
+    sqlite::Database db;
+    Receipt finish(Stage stage, int system = 0, int sqlite_code = 0, bool committing = false) {
+      result.stage = stage;
+      result.system = system;
+      result.sqlite = sqlite_code;
+      if(db && stage != Stage::complete) {
+        if(sqlite3_get_autocommit(db.get())) {
+          if(committing) result.extent = Extent::unknown;
+        } else if(auto error = exec(db.get(), "ROLLBACK"); error != SQLITE_OK) {
+          result.extent = Extent::unknown;
+          result.cleanup = error;
+        }
       }
-    }
-    if(db) {
-      auto* raw = db.release();
-      if(auto error = sqlite3_close(raw); error != SQLITE_OK) {
-        sqlite3_close_v2(raw);
-        if(!result.cleanup) result.cleanup = error;
+      if(db) {
+        auto* raw = db.release();
+        if(auto error = sqlite3_close(raw); error != SQLITE_OK) {
+          sqlite3_close_v2(raw);
+          if(!result.cleanup) result.cleanup = error;
+        }
       }
+      if(auto error = memory.close(); error && !result.cleanup) result.cleanup = error;
+      if(auto error = base.close(); error && !result.cleanup) result.cleanup = error;
+      if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
+      return std::exchange(result, {});
     }
-    if(auto error = memory.close(); error && !result.cleanup) result.cleanup = error;
-    if(auto error = base.close(); error && !result.cleanup) result.cleanup = error;
-    if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
-    return std::move(result);
-  };
-  if(root.empty() || root.find('\0') != root.npos) return finish(Stage::root, EINVAL);
-  base.reset(Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
-  if(!base.valid()) return finish(Stage::root, errno);
-  auto directory = persistence::open_child(base.get(), "memory", true);
-  if(!directory.failure.ok() || !directory.value.valid()) return finish(Stage::directory, directory.failure.system);
-  memory.reset(transfer::move(directory).value);
+  } tx;
+  if(root.empty() || root.find('\0') != root.npos) return tx.finish(Stage::root, EINVAL);
+  tx.base.reset(Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+  if(!tx.base.valid()) return tx.finish(Stage::root, errno);
+  auto directory = persistence::open_child(tx.base.get(), "memory", true);
+  if(!directory.failure.ok() || !directory.value.valid()) return tx.finish(Stage::directory, directory.failure.system);
+  tx.memory.reset(transfer::move(directory).value);
   struct stat present{};
-  if(::fstatat(memory.get(), "archive.sqlite3", &present, AT_SYMLINK_NOFOLLOW) == 0) {
-    if(!S_ISREG(present.st_mode)) return finish(Stage::open, EINVAL);
-  } else if(errno != ENOENT) return finish(Stage::open, errno);
+  if(::fstatat(tx.memory.get(), "archive.sqlite3", &present, AT_SYMLINK_NOFOLLOW) == 0) {
+    if(!S_ISREG(present.st_mode)) return tx.finish(Stage::open, EINVAL);
+  } else if(errno != ENOENT) return tx.finish(Stage::open, errno);
   sqlite3* raw = nullptr;
   constexpr int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
 #ifdef SQLITE_OPEN_NOFOLLOW
@@ -187,18 +189,19 @@ inline Receipt initialize(std::string root) {
 #endif
       ;
   auto code = sqlite3_open_v2((root + "/memory/archive.sqlite3").c_str(), &raw, flags, nullptr);
-  db.reset(raw);
-  if(code != SQLITE_OK) return finish(Stage::open, 0, code);
-  if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK || (code = wal_mode(raw)) != SQLITE_OK) return finish(Stage::journal, 0, code);
-  result.wal = true;
-  if((code = exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")) != SQLITE_OK) return finish(Stage::transaction, 0, code);
+  tx.db.reset(raw);
+  if(code != SQLITE_OK) return tx.finish(Stage::open, 0, code);
+  if((code = sqlite3_busy_timeout(raw, 0)) != SQLITE_OK || (code = wal_mode(raw)) != SQLITE_OK) return tx.finish(Stage::journal, 0, code);
+  tx.result.wal = true;
+  if((code = exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;")) != SQLITE_OK) return tx.finish(Stage::transaction, 0, code);
   if((code = exec(raw, schema)) != SQLITE_OK || (code = verify_schema(raw)) != SQLITE_OK || (code = backfill(raw)) != SQLITE_OK)
-    return finish(Stage::schema, 0, code);
+    return tx.finish(Stage::schema, 0, code);
   auto head = observed_head(raw);
-  if(auto* error = std::get_if<int>(&head)) return finish(Stage::head, 0, *error);
-  if((code = exec(raw, "COMMIT")) != SQLITE_OK) return finish(Stage::commit, 0, code, true);
-  result.extent = Extent::committed;
-  result.head = std::get<std::optional<std::string>>(std::move(head));
-  return finish(Stage::complete);
+  if(auto* error = std::get_if<int>(&head)) return tx.finish(Stage::head, 0, *error);
+  if((code = exec(raw, "COMMIT")) != SQLITE_OK) return tx.finish(Stage::commit, 0, code, true);
+  tx.result.extent = Extent::committed;
+  auto generation = std::get<std::optional<std::string>>(transfer::move(head));
+  if(generation) tx.result.head.emplace(*transfer::move(generation));
+  return tx.finish(Stage::complete);
 }
 }

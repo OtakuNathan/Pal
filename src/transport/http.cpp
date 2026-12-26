@@ -1,6 +1,8 @@
 #if defined(PAL_NATIVE_REQUIRE_HTTP_NOEXCEPT) && defined(__cpp_exceptions)
 #error "HTTP transport must compile with exceptions disabled"
 #endif
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/http.hpp"
 #include "sse.hpp"
 #include "upload_cursor.hpp"
@@ -564,11 +566,21 @@ UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
 }
 Admission Pool::submit(Request r) noexcept { return state_->submit(transfer::move(r)); }
 NextAdmission Pool::next(RequestId id, ReceiverPin receiver) noexcept {
+  struct Ready final : NextOffer {
+    ReceiverPin pending;
+    explicit Ready(ReceiverPin value) noexcept : pending(transfer::move(value)) {}
+    ReceiverPin take() noexcept override { return pending.take(); }
+  } ready(transfer::move(receiver));
+  return offer_next(id, ready.pending ? &ready : nullptr);
+}
+NextAdmission Pool::offer_next(RequestId id, NextOffer* offer) noexcept {
   auto* s = state_.get();
   if(!s->on_owner() || s->stopping() || s->closing()) return NextAdmission::closed;
   auto it = s->transfers.find(id.value);
-  if(it == s->transfers.end() || !receiver) return NextAdmission::unknown;
+  if(it == s->transfers.end() || !offer) return NextAdmission::unknown;
   if(it->second->waiting) return NextAdmission::busy;
+  auto receiver = offer->take();
+  if(!receiver) return NextAdmission::unknown;
   it->second->waiting.emplace(transfer::move(receiver));
   s->notify();
   return NextAdmission::queued;

@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "ollama_codec.hpp"
 #include "pal_native/http.hpp"
 #if __has_include(<flux_foundry/memory/inplace_t.h>)
@@ -48,8 +50,8 @@ template <class Decode> struct Transfer {
   http::RequestId id;
   Response response;
   static void pull(Transfer current) noexcept {
-    // next() only queues on this loop. Install the job after admission,
-    // before yielding, so a refusal retains the exact reason and reply.
+    // Keep the job until the pool accepts this pull. Rejection returns
+    // the exact admission reason without borrowing a transferred receiver.
     struct Next final : http::Receiver {
       flux_foundry::inplace_t<Transfer> pending;
       ~Next() override {
@@ -62,13 +64,13 @@ template <class Decode> struct Transfer {
       current.job.pool->cancel(current.id);
       return finish(transfer::move(current).job, http::Failure{http::FailureKind::internal, http::SubmissionExtent::unknown});
     }
-    auto* slot = next.get();
-    auto admission = current.job.pool->next(current.id, http::ReceiverPin::own(transfer::move(next)));
-    if(admission != http::NextAdmission::queued) {
-      current.job.pool->cancel(current.id);
-      return finish(transfer::move(current).job, PullRefusal{admission});
-    }
-    slot->pending.emplace(transfer::move(current));
+    auto id = current.id;
+    next->pending.emplace(transfer::move(current));
+    auto admission = next->pending.get().job.pool->try_next(id, &next);
+    if(admission == http::NextAdmission::queued) return;
+    auto refused = next->pending.steal();
+    refused.job.pool->cancel(id);
+    finish(transfer::move(refused).job, PullRefusal{admission});
   }
   static void accept(Transfer current, http::Observation value) noexcept {
     if(auto fail = std::get_if<http::Failure>(&value)) return finish(transfer::move(current).job, *fail);

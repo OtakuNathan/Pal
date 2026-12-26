@@ -1229,7 +1229,7 @@ class PythonRecallOperation final : public recall::Operation {
 
 public:
   PythonRecallOperation(std::string module, ReviewProviderSelection selection) : module_(std::move(module)), selection_(std::move(selection)) {}
-  void start(uv_loop_s&, recall::Query request, std::unique_ptr<recall::Reply> reply) noexcept override {
+  void start(uv_loop_s*, recall::Query request, std::unique_ptr<recall::Reply> reply) noexcept override {
     recall::FacetReply unavailable{false, selection_.provider, {}, {}, "Memory recall provider unavailable."};
     if(request.provider != selection_.provider || selection_.generation.empty()) return reply->finish(std::move(unavailable));
     reply->finish(checked(std::move(unavailable), [&] {

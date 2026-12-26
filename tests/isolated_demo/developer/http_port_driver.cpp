@@ -22,6 +22,9 @@ void check(bool condition, std::source_location loc = std::source_location::curr
   }
 }
 
+struct RefusedPull final : Receiver {
+  void resume(Observation) noexcept override { std::abort(); }
+};
 struct Consumer final : Receiver {
   Pool& pool;
   flux_foundry::uv_executor& ff;
@@ -221,7 +224,11 @@ int main(int argc, char** argv) {
       auto a = pool->submit(std::move(r));
       check(std::holds_alternative<RequestId>(a));
       c.id = std::get<RequestId>(a);
+      auto retained = std::make_unique<RefusedPull>();
+      auto* original = retained.get();
+      check(pool->try_next(RequestId{0}, &retained) == NextAdmission::unknown && retained.get() == original);
       c.pull();
+      check(pool->try_next(c.id, &retained) == NextAdmission::busy && retained.get() == original);
       check(pool->next(c.id, ReceiverPin::callback([target = consumer](auto reply) noexcept { target->resume(std::move(reply)); })) == NextAdmission::busy);
       if(c.mode != "reuse" && c.mode != "upload_reuse") {
         pool->retire();
@@ -243,6 +250,9 @@ int main(int argc, char** argv) {
     }));
     uv_run(&loop, UV_RUN_DEFAULT);
     check(c.ended && pool->closed() && ff.closed());
+    auto retained = std::make_unique<RefusedPull>();
+    auto* original = retained.get();
+    check(pool->try_next(c.id, &retained) == NextAdmission::closed && retained.get() == original);
   }
   check(uv_loop_close(&loop) == 0);
   std::cout << "passed\n";

@@ -11,7 +11,7 @@ int main(int argc, char** argv) {
       char* end = nullptr;
       auto value = std::strtod(input, &end);
       std::string result;
-      if(end == input || !detail::json_float(result, value)) return 1;
+      if(end == input || !detail::json_float(&result, value)) return 1;
       std::puts(result.c_str());
     }
     return 0;

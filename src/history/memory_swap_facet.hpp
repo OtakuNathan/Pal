@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace pal::native_v1::memory::swap_facet {
 // Only detached provider effects. Neither the job nor its phase crosses
@@ -17,12 +18,15 @@ struct Reply {
 };
 struct Source {
   std::string root, provider, generation;
-  bool operator==(Source const&) const = default;
+  bool matches(Source const* other) const noexcept { return root == other->root && provider == other->provider && generation == other->generation; }
 };
 struct Binding {
   Source source;
   std::string target;
-  bool operator==(Binding const&) const = default;
+  bool matches(std::string_view root, std::string_view provider, std::string_view generation, std::string_view destination) const noexcept {
+    return source.root == root && source.provider == provider && source.generation == generation && target == destination;
+  }
+  bool matches(Binding const* other) const noexcept { return source.matches(&other->source) && target == other->target; }
 };
 class Operation {
 public:

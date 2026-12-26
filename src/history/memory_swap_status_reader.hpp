@@ -46,7 +46,7 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
         }
       } else if(committed) fault.extent = p::Extent::committed;
       else if(possible_write) fault.extent = p::Extent::unknown;
-      if(auto cleanup = generation::detail::close(db); cleanup && !fault.cleanup) fault.cleanup = cleanup;
+      if(auto cleanup = generation::detail::close(&db); cleanup && !fault.cleanup) fault.cleanup = cleanup;
     }
     return fault;
   };
@@ -104,7 +104,7 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return fail({Stage::swap_job, code});
     committed = changed;
-    if(auto cleanup = generation::detail::close(db); cleanup)
+    if(auto cleanup = generation::detail::close(&db); cleanup)
       return Fault{Stage::close, cleanup, 0, 0, committed ? p::Extent::committed : p::Extent::not_applied};
   } else if(auto fault = detail::close_read(std::move(db))) return *fault;
   for(auto* fd : {&catalog_file, &memory, &directory})

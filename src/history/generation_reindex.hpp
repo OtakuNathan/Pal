@@ -41,12 +41,12 @@ inline int validate_content(std::string source, std::string target, Receipt& res
     if(auto* error = std::get_if<int>(&opened)) return *error;
     auto db = std::get<sqlite::Database>(std::move(opened));
     auto code = exec(db.get(), "BEGIN");
-    if(code == SQLITE_OK) code = data::detail::digest(db.get(), *item.second);
+    if(code == SQLITE_OK) code = data::detail::digest(db.get(), &*item.second);
     if(!sqlite3_get_autocommit(db.get())) {
       auto rollback = exec(db.get(), "ROLLBACK");
       if(rollback != SQLITE_OK && !result.cleanup) result.cleanup = rollback;
     }
-    if(auto error = generation::detail::close(db); error && !result.cleanup) result.cleanup = error;
+    if(auto error = generation::detail::close(&db); error && !result.cleanup) result.cleanup = error;
     if(code != SQLITE_OK) {
       result.table = item.second->table;
       return code;
@@ -78,7 +78,7 @@ inline Receipt publish(std::string root, std::string source, std::string candida
           if(!result.cleanup) result.cleanup = error;
         }
       } else if(committing && stage != Stage::complete) result.catalogue = Extent::unknown;
-      if(auto error = generation::detail::close(catalogue.db); error && !result.cleanup) result.cleanup = error;
+      if(auto error = generation::detail::close(&catalogue.db); error && !result.cleanup) result.cleanup = error;
     }
     for(auto* descriptor : {&catalogue.directory, &catalogue.root})
       if(auto error = descriptor->close(); error && !result.cleanup) result.cleanup = error;
@@ -127,11 +127,11 @@ inline Receipt publish(std::string root, std::string source, std::string candida
       result.table = "memory_embedding_vec";
     }
   }
-  if(auto error = generation::detail::close(target_db); error && !result.cleanup) result.cleanup = error;
+  if(auto error = generation::detail::close(&target_db); error && !result.cleanup) result.cleanup = error;
   if(code != SQLITE_OK || result.cleanup) return finish(Stage::verify, 0, code);
   if((code = validate_content(root + "/memory/generations/" + source + "/memory.sqlite3", target.path, result)) != SQLITE_OK)
     return finish(Stage::verify, 0, code);
-  auto sealed = generation::detail::seal_locked(target, true);
+  auto sealed = generation::detail::seal_locked(&target, true);
   result.candidate = sealed.candidate;
   if(sealed.cleanup && !result.cleanup) result.cleanup = sealed.cleanup;
   if(sealed.stage != generation::Stage::complete) return finish(Stage::seal, sealed.system, sealed.sqlite);

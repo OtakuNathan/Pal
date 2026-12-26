@@ -62,7 +62,7 @@ struct Work {
   };
   void start(uv_loop_s& loop, ToolReplyOwner port) noexcept {
     auto reply = std::unique_ptr<Reply>(new(std::nothrow) Reply(query, std::move(port)));
-    if(reply) operation->start(loop, std::move(query), std::move(reply));
+    if(reply) operation->start(&loop, std::move(query), std::move(reply));
   }
   static ToolFacetInvokeReply project(recall::Query query, recall::FacetReply response) noexcept {
     auto result = recall::project(std::move(query), std::move(response));

@@ -29,18 +29,18 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
   if(auto* error = std::get_if<int>(&identity)) return fault(swap::Stage::read, *error);
   if(std::get<metadata::Profile>(identity).empty()) return fault(swap::Stage::guard, SQLITE_MISMATCH);
   auto profile = Json::parse(selected->json, nullptr, false);
-  if(!swap::detail::valid_profile(profile)) return fault(swap::Stage::read, SQLITE_CORRUPT);
+  if(!swap::detail::valid_profile(&profile)) return fault(swap::Stage::read, SQLITE_CORRUPT);
   // Refuse an existing owner before sealing its candidate. Repeat under
   // the catalogue writer transaction to close the admission race.
   bool journal = false;
-  if(auto code = exists(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", "memory_swap_jobs", journal); code != SQLITE_OK)
+  if(auto code = exists(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", "memory_swap_jobs", &journal); code != SQLITE_OK)
     return fault(swap::Stage::read, code);
   if(journal) {
     bool taken = false;
     auto code = exists(db,
                        "SELECT 1 FROM memory_swap_jobs WHERE job_id=json_extract(?1,'$[0]') OR candidate_generation=json_extract(?1,'$[1]') "
                        "OR json_extract(state_json,'$.dreaming_run_id')=json_extract(?1,'$[2]') LIMIT 1",
-                       Json::array({id, candidate, approval->run}).dump(), taken);
+                       Json::array({id, candidate, approval->run}).dump(), &taken);
     if(code != SQLITE_OK) return fault(swap::Stage::read, code);
     if(taken) return fault(swap::Stage::stale, SQLITE_CONSTRAINT);
   }
@@ -78,7 +78,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
   auto decoded = swap::detail::decode_job(*row.value);
   if(!decoded) return fault(swap::Stage::read, SQLITE_CORRUPT);
   decoded->original = std::move(*row.value);
-  if((code = canonical_job(db, *decoded)) != SQLITE_OK) return fault(swap::Stage::read, code);
+  if((code = canonical_job(db, &*decoded)) != SQLITE_OK) return fault(swap::Stage::read, code);
   return std::move(*decoded);
 }
 

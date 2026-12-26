@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/text_trim.hpp"
 #include <algorithm>
@@ -21,41 +24,39 @@ struct Normalized {
   std::vector<std::string> diagnostics;
 };
 using Candidate = std::variant<Json, std::string>;
-inline bool allowed_field(std::string_view name) noexcept {
-  return std::ranges::any_of(allowed, [&](auto field) { return name == field; });
-}
-inline bool nonblank(Json const& value) { return value.is_string() && !text::strip(value.get<std::string>()).empty(); }
-inline bool truthy(Json const& value) {
-  if(value.is_null()) return false;
-  if(value.is_boolean()) return value.get<bool>();
-  if(value.is_number()) return value != 0;
-  if(value.is_string()) return !value.get_ref<std::string const&>().empty();
-  return !value.empty();
+inline bool allowed_field(std::string_view name) noexcept { return std::ranges::find(allowed, name) != allowed.end(); }
+inline bool nonblank(Json const* value) { return value->is_string() && !text::strip(value->get<std::string>()).empty(); }
+inline bool truthy(Json const* value) {
+  if(value->is_null()) return false;
+  if(value->is_boolean()) return value->get<bool>();
+  if(value->is_number()) return *value != 0;
+  if(value->is_string()) return !value->get_ptr<const std::string*>()->empty();
+  return !value->empty();
 }
 inline Candidate normalize_candidate(Json raw) {
   if(!raw.is_object()) return std::string("invalid_object");
   Json item = Json::object();
   for(auto it = raw.begin(); it != raw.end(); ++it)
-    if(allowed_field(it.key())) item[it.key()] = std::move(*it);
+    if(allowed_field(it.key())) wire_json::put(&item, it.key(), std::exchange(*it, {}));
   auto kind = item.find("kind");
   if(kind == item.end()) return std::string("kind:invalid");
   if(kind->is_array()) return std::string("unhashable type: 'list'");
   if(kind->is_object()) return std::string("unhashable type: 'dict'");
   if(!kind->is_string()) return std::string("kind:invalid");
   auto normalized_kind = text::strip(kind->get<std::string>());
-  for(auto& ch : normalized_kind)
-    if(ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  for(auto ch = normalized_kind.begin(); ch != normalized_kind.end(); ++ch)
+    if(*ch >= 'A' && *ch <= 'Z') *ch = static_cast<char>(*ch - 'A' + 'a');
   if(normalized_kind != "fact" && normalized_kind != "case") return std::string("kind:invalid");
-  *kind = normalized_kind;
+  wire_json::replace(&*kind, normalized_kind);
   auto excerpt = item.find("source_excerpt"), search = item.find("search_text");
-  if((excerpt == item.end() || !truthy(*excerpt)) && search != item.end() && search->is_string()) {
+  if((excerpt == item.end() || !truthy(&*excerpt)) && search != item.end() && search->is_string()) {
     // Ordered JSON insertion can invalidate iterators. Copy before adding.
     auto value = search->get<std::string>();
-    item["source_excerpt"] = std::move(value);
+    wire_json::put(&item, "source_excerpt", transfer::move(value));
   }
   for(auto key : {"title", "summary", "source_excerpt"}) {
     auto it = item.find(key);
-    if(it == item.end() || !nonblank(*it)) return std::string(key) + ":required_string";
+    if(it == item.end() || !nonblank(&*it)) return std::string(key) + ":required_string";
   }
   for(auto key : {"why_durable", "confidence", "task_id", "search_text", "canonical_key"}) {
     auto it = item.find(key);
@@ -68,16 +69,17 @@ inline Candidate normalize_candidate(Json raw) {
     else {
       if(topics->is_string()) {
         auto value = topics->get<std::string>();
-        *topics = Json::array({std::move(value)});
+        wire_json::replace(&*topics, Json::array({transfer::move(value)}));
       }
-      if(!topics->is_array() || !std::ranges::all_of(*topics, [](auto const& topic) { return topic.is_string(); })) return std::string("topics:invalid_array");
+      if(!topics->is_array()) return std::string("topics:invalid_array");
       Json result = Json::array();
       std::set<std::string, std::less<>> seen;
-      for(auto const& topic : *topics) {
-        auto value = text::strip(topic.template get<std::string>());
-        if(!value.empty() && seen.insert(value).second) result.push_back(std::move(value));
+      for(auto topic = (*topics).cbegin(); topic != (*topics).cend(); ++topic) {
+        if(!topic->is_string()) return std::string("topics:invalid_array");
+        auto value = text::strip(topic->template get<std::string>());
+        if(!value.empty() && seen.insert(value).second) result.push_back(transfer::move(value));
       }
-      *topics = std::move(result);
+      wire_json::replace(&*topics, transfer::move(result));
     }
   }
   auto star = item.find("star");
@@ -86,10 +88,10 @@ inline Candidate normalize_candidate(Json raw) {
     Json result = Json::object();
     for(auto key : star_fields) {
       auto field = star->find(key);
-      if(field == star->end() || !nonblank(*field)) return std::string("star:required_fields");
-      result[key] = std::move(*field);
+      if(field == star->end() || !nonblank(&*field)) return std::string("star:required_fields");
+      wire_json::put(&result, key, std::exchange(*field, {}));
     }
-    *star = std::move(result);
+    wire_json::replace(&*star, transfer::move(result));
   } else if(star != item.end()) {
     if(!(star->is_null() || (star->is_object() && star->empty()) || *star == "")) return std::string("star:not_allowed_for_fact");
     item.erase(star);
@@ -104,13 +106,13 @@ inline Normalized normalize(Json value, std::optional<std::size_t> limit = defau
     return result;
   }
   std::size_t index = 0;
-  for(auto& raw : value) {
+  for(auto raw = value.begin(); raw != value.end(); ++raw) {
     auto path = "memory_candidates[" + std::to_string(index++) + "]:";
     bool extras = false;
-    if(raw.is_object())
-      for(auto it = raw.begin(); it != raw.end(); ++it)
+    if(raw->is_object())
+      for(auto it = raw->begin(); it != raw->end(); ++it)
         if(!allowed_field(it.key())) extras = true;
-    auto item = normalize_candidate(std::move(raw));
+    auto item = normalize_candidate(std::exchange(*raw, {}));
     if(auto* failure = std::get_if<std::string>(&item)) {
       result.diagnostics.push_back(path + *failure);
       continue;
@@ -120,7 +122,7 @@ inline Normalized normalize(Json value, std::optional<std::size_t> limit = defau
       result.diagnostics.push_back(path + "over_candidate_limit");
       continue;
     }
-    result.candidates.push_back(std::get<Json>(std::move(item)));
+    result.candidates.push_back(std::get<Json>(transfer::move(item)));
   }
   return result;
 }
@@ -133,7 +135,7 @@ inline Receipt normalize_json(std::string raw, bool capped, unsigned limit) {
   auto parsed = ir::parse_json(raw);
   auto* value = std::get_if<Json>(&parsed);
   if(!value) return {Code::malformed};
-  auto result = normalize(std::move(*value), capped ? std::optional<std::size_t>(limit) : std::nullopt);
-  return {Code::ok, result.candidates.dump(), Json(std::move(result.diagnostics)).dump()};
+  auto result = normalize(std::get<Json>(transfer::move(parsed)), capped ? std::optional<std::size_t>(limit) : std::nullopt);
+  return {Code::ok, result.candidates.dump(), Json(std::exchange(result.diagnostics, {})).dump()};
 }
 }

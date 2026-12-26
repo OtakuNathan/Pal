@@ -147,7 +147,7 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
   auto plan = one(result.storage);
   if(!plan || (*plan)["action"] != "run" || (*plan)["needs_source"] != true)
     return fail(std::move(result), Stage::launch, "Native prepublication launch unavailable");
-  auto row = swap::detail::string(*plan, "job_json"), head = swap::detail::string(*plan, "head");
+  auto row = swap::detail::string(&*plan, "job_json"), head = swap::detail::string(&*plan, "head");
   auto job = row ? swap::detail::decode_job(*row) : std::optional<swap::detail::Job>{};
   if(!job || !head || job->source != *head || !job->dreaming.empty())
     return fail(std::move(result), Stage::launch, "Native prepublication launch identity invalid");
@@ -161,7 +161,7 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
   if(!facet)
     return settle_refusal(
         fail(std::move(result), Stage::launch, unavailable.empty() ? "Native prepublication target provider unavailable" : std::move(unavailable)));
-  if(facet->binding() != swap_facet::Binding{{root, job->source_provider, job->source}, job->target_provider})
+  if(!facet->binding().matches(root, job->source_provider, job->source, job->target_provider))
     return settle_refusal(fail(std::move(result), Stage::launch, "Native migration source or target facet identity changed"));
   Prepared work{root, id, job->source, job->source_provider, job->candidate, job->target_provider, *row, job->value["profile"], std::move(facet)};
   result.physical = physical ? std::move(physical) : std::optional<swap_facet::Reply>(work.facet->invoke({swap_facet::Kind::describe, {}, {}}));
@@ -173,7 +173,7 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
   auto claim = one(result.storage);
   if(!claim || (*claim)["action"] != "run" || (*claim)["needs_source"] != true || (*claim)["head"] != *head)
     return settle_refusal(fail(std::move(result), Stage::claim, "Native prepublication claim refused"));
-  auto raw_claim = swap::detail::string(*claim, "job_json");
+  auto raw_claim = swap::detail::string(&*claim, "job_json");
   if(!raw_claim) return fail(std::move(result), Stage::claim, "Native prepublication claim row unavailable");
   work.row = result.job = std::move(*raw_claim);
   result.stage = Stage::admitted;
@@ -214,11 +214,11 @@ inline Result admit_create(std::string root, std::string source, std::string sou
   using namespace detail;
   Result result;
   if(!facet || !swap::detail::identifier(source) || !valid_provider_id(source_provider) || !valid_provider_id(target_provider) ||
-     facet->binding() != swap_facet::Binding{{root, source_provider, source}, target_provider})
+     !facet->binding().matches(root, source_provider, source, target_provider))
     return fail(std::move(result), Stage::launch, "Native migration source or target declaration unavailable");
   result.physical = facet->invoke({swap_facet::Kind::describe, {}, {}});
   auto profile = Json::parse(result.physical->profile, nullptr, false);
-  if(!physical_ok(*result.physical, target_provider, source) || !result.physical->payload.empty() || !swap::detail::valid_profile(profile) || profile.empty())
+  if(!physical_ok(*result.physical, target_provider, source) || !result.physical->payload.empty() || !swap::detail::valid_profile(&profile) || profile.empty())
     return fail(std::move(result), Stage::describe, "Physical target identity unavailable");
   auto identity = precommit::detail::candidate_id();
   if(!identity) return fail(std::move(result), Stage::launch, "Native migration identity allocation refused");
@@ -342,7 +342,7 @@ inline Result finish_reviewed(Reviewed input, std::string stamp) {
       input.root, false, [&](sqlite3* db) { return publication::detail::reviewed_projection(db, *id, input.source, input.candidate, approval); });
   if(!precommit::detail::ok(result.storage, false)) return fail(std::move(result), Stage::exact_row, "Native reviewed run changed");
   auto row = precommit::detail::observed(result.storage);
-  if(!row || input.facet->binding() != swap_facet::Binding{{input.root, row->source_provider, input.source}, row->target_provider})
+  if(!row || !input.facet->binding().matches(input.root, row->source_provider, input.source, row->target_provider))
     return fail(std::move(result), Stage::launch, "Native reviewed provider binding changed");
   Prepared job{std::move(input.root),      std::move(*id),       std::move(input.source),     row->source_provider,
                std::move(input.candidate), row->target_provider, result.storage.jobs.front(), row->value["profile"],

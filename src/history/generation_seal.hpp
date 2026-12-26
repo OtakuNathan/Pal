@@ -17,7 +17,7 @@ inline Receipt seal_generation(std::string root, std::string id) {
       auto error = exec(catalogue.db.get(), "ROLLBACK");
       if(error != SQLITE_OK && !result.cleanup) result.cleanup = error;
     }
-    if(auto error = close(catalogue.db); error && !result.cleanup) result.cleanup = error;
+    if(auto error = close(&catalogue.db); error && !result.cleanup) result.cleanup = error;
     if(auto error = candidate.close(); error && !result.cleanup) result.cleanup = error;
     for(auto* fd : {&catalogue.directory, &catalogue.root})
       if(auto error = fd->close(); error && !result.cleanup) result.cleanup = error;
@@ -54,7 +54,7 @@ inline Receipt seal_generation(std::string root, std::string id) {
     return finish(Stage::catalogue, 0, code == SQLITE_DONE ? SQLITE_NOTFOUND : code);
   }
   stmt.reset();
-  auto sealed = seal_locked(candidate, current != id);
+  auto sealed = seal_locked(&candidate, current != id);
   result.candidate = sealed.candidate;
   result.cleanup = sealed.cleanup;
   return finish(sealed.stage, sealed.system, sealed.sqlite);

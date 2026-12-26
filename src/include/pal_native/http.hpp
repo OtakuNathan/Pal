@@ -1,4 +1,5 @@
 #pragma once
+#include "transfer.hpp"
 #include "pal_native/http_header.hpp"
 #include "pal_native/receiver_pin.hpp"
 
@@ -98,12 +99,31 @@ public:
   static UploadChunk seal_upload_text_chunk(std::string bytes);
   Admission submit(Request) noexcept;
   NextAdmission next(RequestId, ReceiverPin) noexcept;
+  // Queue on this loop. A rejected offer leaves the typed owner with its
+  // caller. On success only the receiver travels, never the slot address.
+  template <class T>
+    requires std::derived_from<T, Receiver>
+  [[nodiscard]] NextAdmission try_next(RequestId id, std::unique_ptr<T>* receiver) noexcept {
+    struct Offered final : NextOffer {
+      std::unique_ptr<T>* slot;
+      explicit Offered(std::unique_ptr<T>* source) noexcept : slot(source) {}
+      ReceiverPin take() noexcept override { return ReceiverPin::own(std::exchange(*slot, {})); }
+    } ready(receiver);
+    return offer_next(id, receiver && *receiver ? &ready : nullptr);
+  }
   bool cancel(RequestId) noexcept;
   void retire() noexcept;
   void shutdown() noexcept;
   bool closed() const noexcept;
 
 private:
+  struct NextOffer {
+    virtual ReceiverPin take() noexcept = 0;
+
+  protected:
+    ~NextOffer() = default;
+  };
+  [[nodiscard]] NextAdmission offer_next(RequestId, NextOffer*) noexcept;
   struct State;
   struct Key {};
 

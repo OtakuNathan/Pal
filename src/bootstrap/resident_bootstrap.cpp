@@ -1119,7 +1119,7 @@ class CommonTextService final {
     auto same_mounted = [&](std::string_view provider) {
       auto old = language_->review(provider);
       auto now = std::ranges::find(declared, provider, &ReviewProviderRegistration::provider);
-      return old && now != declared.end() && *now == *old;
+      return old && now != declared.end() && now->matches(&*old);
     };
     if(!same_mounted(review_selection_->provider)) return false;
     for(auto const& mount : detached_review_mounts_)
@@ -1128,7 +1128,7 @@ class CommonTextService final {
     for(auto const& entry : declared) {
       auto prior = std::ranges::find(next, entry.provider, &ReviewProviderRegistration::provider);
       if(prior != next.end()) {
-        if(*prior != entry) return false;
+        if(!prior->matches(&entry)) return false;
         continue;
       }
       // New declarations may add a new module, but cannot relabel an
