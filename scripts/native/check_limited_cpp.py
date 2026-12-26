@@ -7,34 +7,42 @@ import shlex
 import subprocess
 
 
-def check_exchange_policy(build: Path, audit: Path, compiler: str, plugin: str) -> None:
-    """Check the Pal-only policy with the module just built by Ninja."""
+def check_policies(build: Path, audit: Path, compiler: str, lcpp: str, sdk: str, exchange: str) -> None:
+    """Prove that each loaded plugin diagnoses its own negative controls."""
     audit.mkdir(parents=True, exist_ok=True)
     probe = audit / "exchange_policy.cpp"
     prefix = """#include <utility>
 struct Value { int x; };
 struct Other { void exchange(int) {} };
 """
-    for bad, sample in (
-        (False, """Value take(Value& value) {return std::exchange(value, {});}
-void other() {Other{}.exchange(1);}
-void callback(void (*&fn)()) {std::exchange(fn, nullptr)();}
+    for diagnostic, sample in (
+        (None, """Value take(Value* v) { return std::exchange(*v, {}); }
+void other() { Other{}.exchange(1); }
+void callback(void (**fn)()) { std::exchange(*fn, nullptr)(); }
 """),
-        (True, """void bad(Value& v) { std::exchange(v, {}); }
-void branch(Value& v) { if (v.x) (void)std::exchange(v, {}); }
-template<class T> void in_template(T& v) { std::exchange(v, T{}); }
-"""),
+        ("LCPP005", "void replace(Value* v, Value next) { *v = next; }"),
+        ("PAL001", "void bad(Value* v) { std::exchange(*v, {}); }"),
+        ("PAL001", "void branch(Value* v) { if (v->x) (void)std::exchange(*v, {}); }"),
+        ("PAL001", "template<class T> void in_template(T* v) { std::exchange(*v, T{}); }"),
+        ("PAL001", "void loop(Value* v) { for (; v->x; std::exchange(*v, {})) {} }"),
+        ("PAL001", "void comma(Value* v) { (void)(std::exchange(*v, {}), v->x); }"),
+        ("PAL001", "void conditional(Value* v) { v->x ? std::exchange(*v, {}) : Value{}; }"),
+        ("PAL001", "void unqualified(Value* v) { using std::exchange; exchange(*v, {}); }"),
     ):
-        probe.write_text(prefix + sample)
+        probe.write_text(prefix + sample + "\n")
         result = subprocess.run(
-            [compiler, "-std=c++20", "-fsyntax-only", plugin, "-Xclang", "-add-plugin",
+            [compiler, "-std=c++20", "-fsyntax-only", "-fno-exceptions",
+             lcpp, sdk, "-Xclang", "-add-plugin", "-Xclang", "lcpp",
+             f"-fplugin-arg-lcpp-roots={audit}", exchange, "-Xclang", "-add-plugin",
              "-Xclang", "pal_exchange", f"-fplugin-arg-pal_exchange-root={audit}", str(probe)],
             cwd=build, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
-        if (bad and (result.returncode != 1 or result.stdout.count("[PAL001]") != 3)) or (
-            not bad and result.returncode
-        ):
-            raise RuntimeError(f"Unexpected Pal exchange diagnostics for {sample}\n{result.stdout}")
+        if diagnostic is None:
+            passed = result.returncode == 0
+        else:
+            passed = result.returncode == 1 and f"error: [{diagnostic}]" in result.stdout
+        if not passed:
+            raise RuntimeError(f"Unexpected diagnostics for {sample}\n{result.stdout}")
 
 
 def main() -> int:
@@ -62,17 +70,21 @@ def main() -> int:
             continue
         required = {
             "pal_exchange", f"-fplugin-arg-pal_exchange-root={root}",
-            "lcpp", "-add-plugin", f"-fplugin-arg-lcpp-roots={root}",
+            "-DPAL_LIMITED_CPP=1", "-fno-exceptions", f"-fplugin-arg-lcpp-roots={root}",
             "-Werror=return-stack-address", "-Werror=unsequenced",
             "-Werror=dangling-gsl", "-Werror=conversion",
         }
-        if not required.issubset(argv) or not any(flag.startswith("-fplugin=") for flag in argv):
+        loaded = {argv[i + 3] for i in range(len(argv) - 3)
+                  if argv[i:i + 3] == ["-Xclang", "-add-plugin", "-Xclang"]}
+        if not required.issubset(argv) or not {"lcpp", "pal_exchange"}.issubset(loaded):
             parser.error(f"{source} is missing strict checks. Enable PAL_NATIVE_LIMITED_CPP_ALL")
         modules = [flag for flag in argv if flag.startswith("-fplugin=")]
         policy = [flag for flag in modules if "pal_exchange_check" in Path(flag.split("=", 1)[1]).name]
-        if len(policy) != 1 or len(modules) < 2:
+        lcpp = [flag for flag in modules if Path(flag.split("=", 1)[1]).stem == "lcpp"]
+        sdk = [flag for flag in argv if flag.startswith("-fplugin-arg-lcpp-sdk=")]
+        if len(policy) != 1 or len(lcpp) != 1 or len(sdk) != 1:
             parser.error(f"{source} must load both Limited C++ and the Pal exchange check")
-        policies.add((argv[0], policy[0]))
+        policies.add((argv[0], lcpp[0], sdk[0], policy[0]))
         for flag in argv:
             if flag.startswith("-include") and flag.endswith("-lcpp.h"):
                 stamps.add(str(Path(flag.removeprefix("-include")).relative_to(build)))
@@ -94,8 +106,8 @@ def main() -> int:
     # CMake attaches order-only link dependencies even to stamp files. Run
     # the build's own standalone generators without those unrelated edges.
     subprocess.run(["ninja", "-j", str(args.j), "lcpp_plugin", "pal_exchange_stamp"], cwd=build, check=True)
-    for compiler, plugin in sorted(policies):
-        check_exchange_policy(build, audit, compiler, plugin)
+    for flags in sorted(policies):
+        check_policies(build, audit, *flags)
     generators = subprocess.check_output(
         ["ninja", "-t", "commands", "-s", *sorted(stamps), *generated], cwd=build, text=True
     )
