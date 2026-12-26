@@ -5,12 +5,17 @@ import pytest
 
 
 def records(root):
+    from tests.isolated_demo.developer.audit_legacy_provider import GUIDANCE_EDITS
+
     old = ("Keep this line.\n</pal_defaults>\n</operating_guidance>\n"
            "Use read_tool only for directory entries\n"
            f"{root}/reference-root/data/conversation-history")
     new = ("Keep this line.\n\nRepository guidance.\n</pal_defaults>\n</operating_guidance>\n"
            "Use man_tool only for directory entries\n"
            f"{root}/native-root/data/conversation-history")
+
+    old += "\n" + "\n".join(before for before, _ in GUIDANCE_EDITS)
+    new += "\n" + "\n".join(after for _, after in GUIDANCE_EDITS)
 
     def record(text, handle, identifier):
         messages = [{"role": "system", "content": text}, {"role": "user", "content": "read_tool"}]
@@ -87,3 +92,21 @@ def test_only_the_exact_revocation_notice_can_change_the_resubmission(tmp_path, 
     else:
         with pytest.raises(AssertionError):
             compare()
+
+
+@pytest.mark.parametrize("index", range(3))
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "different"])
+def test_diagnostic_requires_each_exact_file_and_memory_edit(tmp_path, index, mutation):
+    from tests.isolated_demo.developer.audit_legacy_provider import GUIDANCE_EDITS, compare_request
+
+    old, new = records(tmp_path)
+    before, after = GUIDANCE_EDITS[index]
+    if mutation == "different":
+        target, original, replacement = new, after, after + "extra"
+    else:
+        target, original, replacement = old, before, "" if mutation == "missing" else before * 2
+    # Body and prefix agree, so the rejection must come from the edit itself.
+    for message in (target[3][1]["messages"][0], target[4][0]):
+        message["content"] = message["content"].replace(original, replacement)
+    with pytest.raises(AssertionError):
+        compare_request(old, new, tmp_path, "Repository guidance.", (set(), set()))

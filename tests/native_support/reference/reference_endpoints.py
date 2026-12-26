@@ -17,7 +17,7 @@ from pal.execution.contracts import CapabilityCall
 from pal.llm.shapes.base import _JSONFrame
 from pal.shared import EffectOutcome, FailedResult, RetryDirective
 
-from reference_dependency import load_dependency
+from reference_dependency import load_dependency, verified_legacy_revision
 from reference_fixture import FixtureCorrelationError, FixtureStreams
 from reference_schedule import ScheduleError
 
@@ -118,6 +118,7 @@ class ScriptedToolBox:
         records = self._streams.tool_schemas()
         self._handle = _fixture_contract.fixture_tool_handle(
             records, self._invoke_sync, self._invoke_async,
+            legacy_reference=verified_legacy_revision() is not None,
         )
         self._runtime.mount_subtree(self._handle)
         self._session.verify_tool_publication(records)

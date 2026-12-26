@@ -218,8 +218,11 @@ python -m tests.isolated_demo.developer.audit_legacy_provider "$output"
 The first command returns 1 when the projection differs. Keep that result.
 The second command reads a complete 13-case matrix and checks the reference
 revision for every process, including both restart processes. It reconstructs
-the expected request and prefix using the reviewed repository guidance and
-the read_tool to man_tool rename. The revoked-tool continuation also requires
+the expected request and prefix using the reviewed repository guidance,
+the read_tool to man_tool rename, both file-editing and search instructions
+from `52813311` and the durable-memory guidance from `bd1d6cc3`. Each old
+passage must occur exactly once. The auditor pins both versions independently
+of the runtime. The revoked-tool continuation also requires
 the exact do-not-retry guidance. It accounts for the private archive path,
 generated request IDs and the native-only routing handle. It fails on other
 decoded request changes. It does not compare raw traces, streaming, terminal
