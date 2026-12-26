@@ -30,8 +30,8 @@ ctest --test-dir build/limited-compact/mini -R '^native_checked_compact$' --outp
 ```
 
 In a Clang build that also enables IR and HTTP, the model host links
-this same checked object. Only the Compact admission translation unit
-and its included Pal headers are checked. The plugin runs during compilation.
+this same checked object. The [resident build](../README.md#limited-c-migration) also checks archive
+redaction and the identity projection fixture when those targets are enabled.
 Leaving `PAL_NATIVE_LIMITED_CPP_DIR` empty keeps the normal toolchain.
 The existing Jacquard relation and TLC checks still apply.
 

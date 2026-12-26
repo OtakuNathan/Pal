@@ -13,6 +13,36 @@ the optional differential driver are isolated from the production launch.
 See the [cutover plan](../docs/native_resident_cutover_plan.md) for the
 release gates and [MIGRATION.md](MIGRATION.md) for the early prototype.
 
+## Limited C++ migration
+
+Use a separate Ninja build with Clang 19 and the same pinned native
+dependencies as the normal bundle. Follow the [SDK setup](model/README.md#optional-limited-c-check-for-compact-admission).
+Setting `PAL_NATIVE_LIMITED_CPP_DIR` enables the SDK transfer primitive
+and the checked Compact admission and archive redaction targets. The identity
+projection test compiles the header with the same checks. Only the PCRE2
+byte-view adapter receives the reinterpretation capability. Leaving the
+directory unset retains a normal C++ build without the SDK.
+
+For a full check, configure another native bootstrap build with both
+`-DPAL_NATIVE_LIMITED_CPP_DIR=/absolute/path/to/limited_cpp` and
+`-DPAL_NATIVE_LIMITED_CPP_ALL=ON`. This mode is experimental. It enables
+the plugin and all four strict warnings across Pal targets. CCTZ is built
+as an external dependency. The separately packaged Telegram provider
+has its own build.
+
+```sh
+python3 scripts/native/check_limited_cpp.py build/strict -j 4
+cmake --build build/strict --target pal-native-bundle -j 4
+```
+
+The first command compiles each production translation unit in the bundle
+graph even if one of its link dependencies fails. It requires a freshly
+configured Ninja build tree and runs the generated header commands from
+that tree. Do not build in that directory concurrently. Objects and
+diagnostics go under `limited-audit/`. A failed check exits nonzero. The
+second command is the actual bundle build. A successful audit alone does
+not cover linking, behavior, or runtime activation.
+
 ## Differential testing
 
 The optional [live Portal transport](live/README.md) and the
