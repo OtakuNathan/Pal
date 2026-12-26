@@ -9,8 +9,8 @@ namespace pal::native_v1::interop {
 // libuv defines a common uv_handle_t prefix for its concrete handles.
 // Keep conversion at the libuv call site, with no ownership change.
 template <class T>
-  requires(std::is_same_v<T, uv_timer_t> || std::is_same_v<T, uv_async_t> || std::is_same_v<T, uv_poll_t> || std::is_same_v<T, uv_signal_t> ||
-           std::is_same_v<T, uv_process_t> || std::is_same_v<T, uv_pipe_t>)
+  requires(std::is_same_v<T, uv_timer_t> || std::is_same_v<T, uv_check_t> || std::is_same_v<T, uv_async_t> || std::is_same_v<T, uv_poll_t> ||
+           std::is_same_v<T, uv_signal_t> || std::is_same_v<T, uv_process_t> || std::is_same_v<T, uv_pipe_t>)
 inline uv_handle_t* uv_handle(T* handle) noexcept {
   static_assert(alignof(T) >= alignof(uv_handle_t));
 #ifdef PAL_LIMITED_CPP
