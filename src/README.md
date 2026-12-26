@@ -40,6 +40,9 @@ the existing per-ticket and publication safety models. The finite models
 do not prove C++ memory ordering or the runtime incarnation comparison.
 The blocking-reply driver also tests exact ticket reuse, rejection of stale
 and duplicate publication, type mismatches, and concurrent consumers.
+The tool completion driver exercises inline and delayed replies, concurrent
+submission and reply, duplicate arrivals and the libuv send return fence.
+The last distinct arrival publishes both payloads to the loop owner.
 
 ```sh
 python3 scripts/native/check_limited_cpp.py build/strict -j 4

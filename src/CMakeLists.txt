@@ -1246,6 +1246,16 @@ if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_LEASE_INCLUDE_DIR AND CMAKE_CXX_COMPILE
     set_tests_properties(native_published_slots_test PROPERTIES TIMEOUT 30)
 endif()
 
+if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(native_tool_completion_driver
+        ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/tool_completion_driver.cpp)
+    target_include_directories(native_tool_completion_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/detail ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
+    target_compile_options(native_tool_completion_driver PRIVATE -fno-exceptions -UNDEBUG)
+    target_link_libraries(native_tool_completion_driver PRIVATE pthread)
+    add_test(NAME native_tool_completion_test COMMAND native_tool_completion_driver)
+    set_tests_properties(native_tool_completion_test PROPERTIES TIMEOUT 30)
+endif()
+
 if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_INCLUDE_DIR AND PAL_NATIVE_LIBUV_LIBRARY
         AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")

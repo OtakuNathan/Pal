@@ -53,6 +53,7 @@ def main() -> int:
     check("BlockingReplyOwnership")
     check("PublishedSlotSafety")
     check("SerialNumberOrdering", "SerialNumber")
+    check("ToolCompletionSafety", "ToolCompletion")
     return 0
 
 
