@@ -217,10 +217,6 @@ TextRunResult detach_text(TextOperation operation, DialogueTurn turn) {
     if(auto* receipt = std::get_if<model::HostCataloguePrepared>(&turn.failure->evidence)) {
       error.catalogue.emplace(receipt->admission.code);
       error.policy.emplace(receipt->admission.result.decision.code);
-      if(receipt->failure) {
-        DialogueFault model_fault{DialogueCode::model, std::exchange(receipt->failure, {}).value()};
-        error.primary.emplace(diagnostic(&model_fault));
-      }
       if(receipt->prepared) {
         auto const* plan = &receipt->prepared->budget.count.plan;
         error.budget.emplace(plan->measured.code);
@@ -230,6 +226,10 @@ TextRunResult detach_text(TextOperation operation, DialogueTurn turn) {
            error.policy == model::policy::Code::ok && plan->measured && plan->policy.count == model::budget::CountAction::local && plan->policy.admission &&
            plan->policy.admission->compact_required)
           return TextMeasurement{false, plan->measured.estimate};
+      }
+      if(receipt->failure) {
+        DialogueFault model_fault{DialogueCode::model, std::exchange(receipt->failure, {}).value()};
+        error.primary.emplace(diagnostic(&model_fault));
       }
     }
     return error;
