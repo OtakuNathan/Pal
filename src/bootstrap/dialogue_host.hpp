@@ -32,7 +32,8 @@ enum class HumanStartupStage {
   endpoint_migration,
   memory_inspection,
   configuration_directory,
-  configured_channel
+  configured_channel,
+  allocation
 };
 using HumanStartupEvidence = std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault, DialogueControlReceipt,
                                           model::CloseResult, model::HostPersistedCatalogueReceipt, RuntimeLeaseFailure, EndpointMigrationFenceFailure,
@@ -84,9 +85,13 @@ using HumanHostTextTransfer = std::variant<HumanHostTextGraph, HumanRefused, Hum
 class HumanDialogueHost final : public ConfigurationPort {
   class Impl;
   std::unique_ptr<Impl> impl_;
-  HumanDialogueHost();
+  class Construction {
+    friend class HumanDialogueHost;
+    explicit Construction() = default;
+  };
 
 public:
+  explicit HumanDialogueHost(Construction);
   ~HumanDialogueHost();
   HumanDialogueHost(HumanDialogueHost const&) = delete;
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;

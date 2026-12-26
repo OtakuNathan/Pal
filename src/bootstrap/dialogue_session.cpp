@@ -1,3 +1,4 @@
+#include "configuration_joiner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_session.hpp"
 #include "../channel/command_menu_limits.hpp"
@@ -166,21 +167,6 @@ public:
     return result;
   }
   [[nodiscard]] std::vector<prompt::EpochContribution> contributions(bool cold) const { return contributions(current_, cold); }
-};
-class ConfigurationJoiner final : public DialogueJoiner {
-  lease::access::exclusive_access<DialogueJoiner> target_;
-  ConfigurationAccess configuration_;
-
-public:
-  ConfigurationJoiner(DialogueJoiner* target, ConfigurationPort* owner)
-      : target_(lease::access::make_rw(*target)), configuration_(lease::access::make_rw(*owner)) {}
-  int wait_identity(int fd) override { return target_->wait_identity(fd); }
-  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override {
-    return target_->finish_with_configuration(owner, transfer::move(step), &configuration_);
-  }
-  std::optional<DialogueStep> finish_text(DialogueOwner* owner, DialogueStep step, HumanSideIngress* ingress) override {
-    return target_->finish_text_with_configuration(owner, transfer::move(step), ingress, &configuration_);
-  }
 };
 std::optional<ir::MessageBatch> fixed_prompt(std::string epoch, std::vector<prompt::EpochContribution> contributions) {
   auto prepared = prompt::prepare_fixed_epoch(std::move(epoch), std::move(contributions));
