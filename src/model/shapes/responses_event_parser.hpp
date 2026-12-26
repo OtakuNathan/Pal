@@ -1,4 +1,7 @@
 #pragma once
+#include "../../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "wire_dfa.hpp"
 #include "official_wire_vocabulary.inc"
@@ -48,13 +51,15 @@ using Mask = std::uint32_t;
 constexpr Mask bit(Field value) noexcept { return Mask{1} << static_cast<unsigned>(value); }
 template <Field... Fields> inline constexpr Mask fields = (Mask{0} | ... | bit(Fields));
 using FieldDfa =
-    NameDfa<Field, Name<"type", Field::type>, Name<"sequence_number", Field::sequence>, Name<"output_index", Field::output>, Name<"item_id", Field::item_id>,
-            Name<"content_index", Field::content>, Name<"summary_index", Field::summary>, Name<"delta", Field::delta>, Name<"text", Field::text>,
-            Name<"refusal", Field::refusal>, Name<"arguments", Field::arguments>, Name<"response", Field::response>, Name<"item", Field::item>,
-            Name<"part", Field::part>, Name<"annotation", Field::annotation>, Name<"annotation_index", Field::annotation_index>,
-            Name<"logprobs", Field::logprobs>, Name<"reasoning", Field::reasoning>, Name<"input_transformations", Field::transformations>,
-            Name<"prompt_cache_diagnostics", Field::diagnostics>, Name<"usage", Field::usage>, Name<"output", Field::output_items>,
-            Name<"id", Field::provider_id>, Name<"model", Field::model>, Name<"provider", Field::provider>, Name<"service_tier", Field::service_tier>>;
+    NameDfa<Field, Name<Literal{"type"}, Field::type>, Name<Literal{"sequence_number"}, Field::sequence>, Name<Literal{"output_index"}, Field::output>,
+            Name<Literal{"item_id"}, Field::item_id>, Name<Literal{"content_index"}, Field::content>, Name<Literal{"summary_index"}, Field::summary>,
+            Name<Literal{"delta"}, Field::delta>, Name<Literal{"text"}, Field::text>, Name<Literal{"refusal"}, Field::refusal>,
+            Name<Literal{"arguments"}, Field::arguments>, Name<Literal{"response"}, Field::response>, Name<Literal{"item"}, Field::item>,
+            Name<Literal{"part"}, Field::part>, Name<Literal{"annotation"}, Field::annotation>, Name<Literal{"annotation_index"}, Field::annotation_index>,
+            Name<Literal{"logprobs"}, Field::logprobs>, Name<Literal{"reasoning"}, Field::reasoning>,
+            Name<Literal{"input_transformations"}, Field::transformations>, Name<Literal{"prompt_cache_diagnostics"}, Field::diagnostics>,
+            Name<Literal{"usage"}, Field::usage>, Name<Literal{"output"}, Field::output_items>, Name<Literal{"id"}, Field::provider_id>,
+            Name<Literal{"model"}, Field::model>, Name<Literal{"provider"}, Field::provider>, Name<Literal{"service_tier"}, Field::service_tier>>;
 constexpr std::string_view evidence_key(Field field) noexcept {
   switch(field) {
   case Field::reasoning:
@@ -136,31 +141,32 @@ template <class... Specs> struct Schema {
     return contracts[static_cast<std::size_t>(*tag)];
   }
 };
-using Events = Schema<
-    EventSpec<"response.created", Kind::created, Field::response>, EventSpec<"response.in_progress", Kind::progress, Field::response>,
-    EventSpec<"response.completed", Kind::completed, Field::response>, EventSpec<"response.incomplete", Kind::incomplete, Field::response>,
-    EventSpec<"error", Kind::error>, EventSpec<"response.failed", Kind::failed>,
-    EventSpec<"response.output_item.added", Kind::item_added, Field::output, Field::item>,
-    EventSpec<"response.output_item.done", Kind::item_done, Field::output, Field::item>,
-    EventSpec<"response.content_part.added", Kind::content_added, Field::output, Field::content, Field::part>,
-    EventSpec<"response.reasoning_summary_part.added", Kind::summary_added, Field::output, Field::summary, Field::part>,
-    EventSpec<"response.output_text.delta", Kind::text_delta, Field::output, Field::content, Field::delta>,
-    EventSpec<"response.reasoning_summary_text.delta", Kind::summary_delta, Field::output, Field::summary, Field::delta>,
-    EventSpec<"response.output_text.done", Kind::text_done, Field::output, Field::content, Field::text>,
-    EventSpec<"response.reasoning_summary_text.done", Kind::summary_done, Field::output, Field::summary, Field::text>,
-    EventSpec<"response.content_part.done", Kind::content_done, Field::output, Field::content, Field::part>,
-    EventSpec<"response.reasoning_summary_part.done", Kind::summary_done_part, Field::output, Field::summary, Field::part>,
-    EventSpec<"response.function_call_arguments.delta", Kind::arguments_delta, Field::output, Field::delta>,
-    EventSpec<"response.function_call_arguments.done", Kind::arguments_done, Field::output, Field::arguments>,
-    EventSpec<"response.refusal.delta", Kind::refusal_delta, Field::output, Field::content, Field::delta>,
-    EventSpec<"response.refusal.done", Kind::refusal_done, Field::output, Field::content, Field::refusal>,
-    EventSpec<"response.queued", Kind::queued, Field::response>,
-    EventSpec<"response.reasoning_text.delta", Kind::reasoning_text_delta, Field::output, Field::content, Field::delta>,
-    EventSpec<"response.reasoning_text.done", Kind::reasoning_text_done, Field::output, Field::content, Field::text>,
-    EventSpec<"response.output_text.annotation.added", Kind::annotation_added, Field::output, Field::content, Field::annotation_index, Field::annotation>,
-    // Transport-only control frame documented by the Responses background
-    // streaming guide (separate connection counter, not a semantic cursor).
-    EventSpec<"keepalive", Kind::keepalive, Field::sequence>>;
+using Events =
+    Schema<EventSpec<Literal{"response.created"}, Kind::created, Field::response>, EventSpec<Literal{"response.in_progress"}, Kind::progress, Field::response>,
+           EventSpec<Literal{"response.completed"}, Kind::completed, Field::response>,
+           EventSpec<Literal{"response.incomplete"}, Kind::incomplete, Field::response>, EventSpec<Literal{"error"}, Kind::error>,
+           EventSpec<Literal{"response.failed"}, Kind::failed>, EventSpec<Literal{"response.output_item.added"}, Kind::item_added, Field::output, Field::item>,
+           EventSpec<Literal{"response.output_item.done"}, Kind::item_done, Field::output, Field::item>,
+           EventSpec<Literal{"response.content_part.added"}, Kind::content_added, Field::output, Field::content, Field::part>,
+           EventSpec<Literal{"response.reasoning_summary_part.added"}, Kind::summary_added, Field::output, Field::summary, Field::part>,
+           EventSpec<Literal{"response.output_text.delta"}, Kind::text_delta, Field::output, Field::content, Field::delta>,
+           EventSpec<Literal{"response.reasoning_summary_text.delta"}, Kind::summary_delta, Field::output, Field::summary, Field::delta>,
+           EventSpec<Literal{"response.output_text.done"}, Kind::text_done, Field::output, Field::content, Field::text>,
+           EventSpec<Literal{"response.reasoning_summary_text.done"}, Kind::summary_done, Field::output, Field::summary, Field::text>,
+           EventSpec<Literal{"response.content_part.done"}, Kind::content_done, Field::output, Field::content, Field::part>,
+           EventSpec<Literal{"response.reasoning_summary_part.done"}, Kind::summary_done_part, Field::output, Field::summary, Field::part>,
+           EventSpec<Literal{"response.function_call_arguments.delta"}, Kind::arguments_delta, Field::output, Field::delta>,
+           EventSpec<Literal{"response.function_call_arguments.done"}, Kind::arguments_done, Field::output, Field::arguments>,
+           EventSpec<Literal{"response.refusal.delta"}, Kind::refusal_delta, Field::output, Field::content, Field::delta>,
+           EventSpec<Literal{"response.refusal.done"}, Kind::refusal_done, Field::output, Field::content, Field::refusal>,
+           EventSpec<Literal{"response.queued"}, Kind::queued, Field::response>,
+           EventSpec<Literal{"response.reasoning_text.delta"}, Kind::reasoning_text_delta, Field::output, Field::content, Field::delta>,
+           EventSpec<Literal{"response.reasoning_text.done"}, Kind::reasoning_text_done, Field::output, Field::content, Field::text>,
+           EventSpec<Literal{"response.output_text.annotation.added"}, Kind::annotation_added, Field::output, Field::content, Field::annotation_index,
+                     Field::annotation>,
+           // Transport-only control frame documented by the Responses background
+           // streaming guide (separate connection counter, not a semantic cursor).
+           EventSpec<Literal{"keepalive"}, Kind::keepalive, Field::sequence>>;
 static_assert(FieldDfa::match("output_index") == Field::output);
 static_assert(!FieldDfa::match("output_ind"));
 static_assert(Events::find("response.output_text.delta")->kind == Kind::text_delta);
@@ -208,7 +214,7 @@ class Sink final : public ir::JsonTokenSink {
   Json response_, item_, part_, annotation_;
   ir::Status failure_;
   bool refuse(ir::Error error) {
-    failure_ = error;
+    failure_.emplace(error);
     return false;
   }
   bool node() { return ++nodes_ <= 2'000'000 || refuse(limit("IR JSON node limit")); }
@@ -216,27 +222,27 @@ class Sink final : public ir::JsonTokenSink {
     if(nested_.empty()) {
       mark(false, true);
       if(auto key = evidence_key(field_); !key.empty()) {
-        if(value.is_object() || value.is_array()) event_.evidence[std::string(key)] = std::move(value);
+        if(value.is_object() || value.is_array()) wire_json::put(&event_.evidence, std::string(key), transfer::move(value));
         return true;
       }
       if(field_ == Field::logprobs && value.is_array()) {
-        event_.logprobs = std::move(value);
+        wire_json::replace(&event_.logprobs, transfer::move(value));
         good_ |= bit(field_);
         return true;
       }
       if(value.is_object()) {
         switch(field_) {
         case Field::response:
-          response_ = std::move(value);
+          wire_json::replace(&response_, transfer::move(value));
           break;
         case Field::item:
-          item_ = std::move(value);
+          wire_json::replace(&item_, transfer::move(value));
           break;
         case Field::part:
-          part_ = std::move(value);
+          wire_json::replace(&part_, transfer::move(value));
           break;
         case Field::annotation:
-          annotation_ = std::move(value);
+          wire_json::replace(&annotation_, transfer::move(value));
           break;
         default:
           return true;
@@ -245,13 +251,13 @@ class Sink final : public ir::JsonTokenSink {
       }
       return true;
     }
-    auto& top = nested_.back();
-    if(!top.value) return true;
-    if(!top.object) top.value->push_back(std::move(value));
+    auto* top = &nested_.back();
+    if(!top->value) return true;
+    if(!top->object) top->value->push_back(transfer::move(value));
     else {
-      if(!top.key || top.value->contains(*top.key)) return refuse(schema("duplicate or missing JSON key"));
-      (*top.value)[std::move(*top.key)] = std::move(value);
-      top.key.reset();
+      if(!top->key || top->value->contains(*top->key)) return refuse(schema("duplicate or missing JSON key"));
+      wire_json::put(&*top->value, std::exchange(*top->key, {}), transfer::move(value));
+      top->key.reset();
     }
     return true;
   }
@@ -275,7 +281,7 @@ class Sink final : public ir::JsonTokenSink {
       auto number = static_cast<std::int64_t>(value);
       switch(field_) {
       case Field::sequence:
-        event_.sequence = number;
+        event_.sequence.emplace(number);
         break;
       case Field::output:
         event_.output = number;
@@ -319,7 +325,7 @@ class Sink final : public ir::JsonTokenSink {
                               : nested_.back().value.has_value();
     std::optional<Json> value;
     if(retained) value.emplace(object ? Json::object() : Json::array());
-    nested_.push_back({std::move(value), object, {}, {}});
+    nested_.push_back({transfer::move(value), object, {}, {}});
     return true;
   }
   bool end() {
@@ -327,9 +333,9 @@ class Sink final : public ir::JsonTokenSink {
       closed_ = true;
       return true;
     }
-    auto value = std::move(nested_.back().value);
+    auto value = std::exchange(nested_.back().value, std::nullopt);
     nested_.pop_back();
-    if(value) return nested_value(std::move(*value));
+    if(value) return nested_value(std::exchange(*value, {}));
     if(nested_.empty()) mark(false, true);
     return true;
   }
@@ -354,31 +360,31 @@ public:
   }
   bool string(string_t value) override {
     if(!scalar_root()) return false;
-    if(!nested_.empty()) return !nested_.back().value || nested_value(Json(std::move(value)));
+    if(!nested_.empty()) return !nested_.back().value || nested_value(Json(transfer::move(value)));
     if(field_ == Field::provider_id || field_ == Field::model || field_ == Field::provider || field_ == Field::service_tier) {
-      event_.evidence[std::string(evidence_key(field_))] = std::move(value);
+      wire_json::put(&event_.evidence, std::string(evidence_key(field_)), transfer::move(value));
       mark(true, true);
       return true;
     }
     bool valid = true;
     switch(field_) {
     case Field::type:
-      type_ = std::move(value);
+      type_.assign(transfer::move(value));
       break;
     case Field::item_id:
-      event_.item_id = std::move(value);
+      event_.item_id.emplace(transfer::move(value));
       break;
     case Field::delta:
-      event_.delta = std::move(value);
+      event_.delta.assign(transfer::move(value));
       break;
     case Field::text:
-      event_.text = std::move(value);
+      event_.text.assign(transfer::move(value));
       break;
     case Field::refusal:
-      event_.refusal = std::move(value);
+      event_.refusal.assign(transfer::move(value));
       break;
     case Field::arguments:
-      event_.arguments = std::move(value);
+      event_.arguments.assign(transfer::move(value));
       break;
     default:
       valid = false;
@@ -391,20 +397,20 @@ public:
   bool start_array(std::size_t) override { return begin(false); }
   bool key(string_t value) override {
     if(!nested_.empty()) {
-      auto& parent = nested_.back();
-      if(parent.value) parent.key = std::move(value);
+      auto* parent = &nested_.back();
+      if(parent->value) parent->key.emplace(transfer::move(value));
       else {
-        for(auto const& key : parent.ignored_keys)
-          if(key == value) return refuse(schema("duplicate or missing JSON key"));
-        parent.ignored_keys.push_back(std::move(value));
+        for(auto key = parent->ignored_keys.cbegin(); key != parent->ignored_keys.cend(); ++key)
+          if(*key == value) return refuse(schema("duplicate or missing JSON key"));
+        parent->ignored_keys.push_back(transfer::move(value));
       }
       return true;
     }
     field_ = FieldDfa::match(value).value_or(Field::unknown);
     if(field_ == Field::unknown) {
-      for(auto const& known : unknown_)
-        if(known == value) return refuse(schema("duplicate or missing JSON key"));
-      unknown_.push_back(std::move(value));
+      for(auto known = unknown_.cbegin(); known != unknown_.cend(); ++known)
+        if(*known == value) return refuse(schema("duplicate or missing JSON key"));
+      unknown_.push_back(transfer::move(value));
     } else {
       if(seen_ & bit(field_)) return refuse(schema("duplicate or missing JSON key"));
       seen_ |= bit(field_);
@@ -417,7 +423,7 @@ public:
   ir::Result<Event> finish() && {
     if(!root_ || !closed_ || !nested_.empty()) return failure_.value_or(syntax("invalid canonical IR JSON"));
     if(nonnull_ & bit(Field::sequence) & ~good_) return schema("invalid responses sequence");
-    if(!(nonnull_ & bit(Field::type))) return std::move(event_); // explicit bare-terminal compatibility
+    if(!(nonnull_ & bit(Field::type))) return std::exchange(event_, {}); // explicit bare-terminal compatibility
     if(!(good_ & bit(Field::type))) return schema("invalid responses event type");
     auto contract = Events::find(type_);
     if(!contract)
@@ -431,17 +437,17 @@ public:
       if((seen_ & bit(Field::logprobs)) && !(good_ & bit(Field::logprobs))) return schema("invalid responses logprobs");
     } else if(nonnull_ & bit(Field::logprobs)) return schema("responses logprobs outside output text");
     event_.kind = contract->kind;
-    event_.name = contract->name;
-    if(contract->required & bit(Field::response)) event_.payload = std::move(response_);
-    else if(contract->required & bit(Field::item)) event_.payload = std::move(item_);
-    else if(contract->required & bit(Field::part)) event_.payload = std::move(part_);
-    else if(contract->required & bit(Field::annotation)) event_.payload = std::move(annotation_);
-    return std::move(event_);
+    std::exchange(event_.name, contract->name);
+    if(contract->required & bit(Field::response)) wire_json::replace(&event_.payload, std::exchange(response_, {}));
+    else if(contract->required & bit(Field::item)) wire_json::replace(&event_.payload, std::exchange(item_, {}));
+    else if(contract->required & bit(Field::part)) wire_json::replace(&event_.payload, std::exchange(part_, {}));
+    else if(contract->required & bit(Field::annotation)) wire_json::replace(&event_.payload, std::exchange(annotation_, {}));
+    return std::exchange(event_, {});
   }
 };
 inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   Sink sink;
   if(auto error = ir::scan_json(input, sink.writer(), mode)) return *error;
-  return std::move(sink).finish();
+  return transfer::move(sink).finish();
 }
 }

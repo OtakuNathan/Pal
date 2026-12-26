@@ -1,4 +1,8 @@
 #pragma once
+#include "pal_native/drain.hpp"
+#include "../../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "anthropic_span_audit.hpp"
 #include "wire_diagnostic_projection.hpp"
 
@@ -28,19 +32,19 @@ class WireDiagnostics {
     ShapeStatus freeze() {
       if(pending.empty()) return {};
       auto n = pending.size();
-      auto sealed = ir::NativeValues::seal_wire_units(std::move(pending));
-      if(auto* error = std::get_if<ir::Error>(&sealed)) return request_ir_failure(*error);
-      slices.push_back({std::move(std::get<0>(sealed)), 0, n, false});
+      auto sealed = ir::NativeValues::seal_wire_units(std::exchange(pending, {}));
+      if(auto* error = std::get_if<ir::Error>(&sealed)) return request_ir_failure(error->kind, std::string(error->diagnostic));
+      slices.push_back({std::get<0>(transfer::move(sealed)), 0, n, false});
       pending.clear();
       return {};
     }
-    ShapeStatus append(Units&& tail) {
+    ShapeStatus append(Units tail) {
       if(tail.size > std::numeric_limits<std::uint64_t>::max() - size) return invalid_shape_request("Anthropic diagnostic unit extent");
       if(!tail.slices.empty()) {
         if(auto error = freeze()) return error;
-        slices.insert(slices.end(), std::make_move_iterator(tail.slices.begin()), std::make_move_iterator(tail.slices.end()));
+        for(auto item : transfer::Drain{std::exchange(tail.slices, {})}) slices.push_back(transfer::move(item));
       }
-      pending.insert(pending.end(), std::make_move_iterator(tail.pending.begin()), std::make_move_iterator(tail.pending.end()));
+      for(auto item : transfer::Drain{std::exchange(tail.pending, {})}) pending.push_back(transfer::move(item));
       size += tail.size;
       non_dynamic += tail.non_dynamic;
       return {};
@@ -61,35 +65,36 @@ class WireDiagnostics {
   ShapeStatus begin() {
     if(begun_) return {};
     begun_ = true;
-    return std::all_of(groups_.begin(), groups_.end(), [](auto& group) { return group.begin(); }) ? ShapeStatus{} : ShapeStatus(cache_digest_refused());
+    for(auto g = groups_.begin(); g != groups_.end(); ++g)
+      if(!g->begin()) return cache_digest_refused();
+    return {};
   }
   ShapeStatus commit_target() {
     if(!target_) return {};
-    auto value = std::move(*target_);
-    target_.reset();
-    groups_ = value.claims == value.original ? value.original_groups : value.mixed_groups;
+    auto value = *std::exchange(target_, std::nullopt);
+    std::exchange(groups_, value.claims == value.original ? value.original_groups : value.mixed_groups);
     if(auto error = units_.push(value.claims, value.digest)) return error;
-    return units_.append(std::move(value.trailing));
+    return units_.append(transfer::move(value).trailing);
   }
-  ShapeStatus append(ir::Json const& raw, Component region, bool cacheable) {
-    auto encoded = diagnostic_json(raw);
-    if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
-    auto const& bytes = std::get<0>(encoded);
-    auto digest = diagnostic_digest(bytes);
-    if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
+  ShapeStatus append(ir::Json const* raw, Component region, bool cacheable) { return append_encoded(diagnostic_json(raw), region, cacheable); }
+  ShapeStatus append_encoded(ShapeResult<std::string> encoded, Component region, bool cacheable) {
+    if(std::holds_alternative<Failure>(encoded)) return std::get<Failure>(transfer::move(encoded));
+    auto const* bytes = &std::get<0>(encoded);
+    auto digest = diagnostic_digest(*bytes);
+    if(std::holds_alternative<Failure>(digest)) return std::get<Failure>(transfer::move(digest));
     auto value = std::get<0>(digest);
     if(cacheable) {
       if(auto error = commit_target()) return error;
       Target next{value, region, region, groups_, groups_, {}};
-      if(!next.original_groups[index(region)].append(bytes) || !next.mixed_groups[index(Component::unknown)].append(bytes)) return cache_digest_refused();
-      target_.emplace(std::move(next));
+      if(!next.original_groups[index(region)].append(*bytes) || !next.mixed_groups[index(Component::unknown)].append(*bytes)) return cache_digest_refused();
+      target_.emplace(transfer::move(next));
       return {};
     }
     if(target_) {
-      if(!target_->original_groups[index(region)].append(bytes) || !target_->mixed_groups[index(region)].append(bytes)) return cache_digest_refused();
+      if(!target_->original_groups[index(region)].append(*bytes) || !target_->mixed_groups[index(region)].append(*bytes)) return cache_digest_refused();
       return target_->trailing.push(region, value);
     }
-    if(!groups_[index(region)].append(bytes)) return cache_digest_refused();
+    if(!groups_[index(region)].append(*bytes)) return cache_digest_refused();
     return units_.push(region, value);
   }
   ShapeStatus enter_body() {
@@ -97,34 +102,37 @@ class WireDiagnostics {
     if(chronological_) return {};
     chronological_ = true;
     // Root guidance has no semantic span claim in the portable codec.
-    if(!guidance_.empty()) return append(ir::Json{{"type", "text"}, {"text", guidance_}}, Component::history, false);
+    if(!guidance_.empty()) {
+      ir::Json guidance = {{"type", "text"}, {"text", guidance_}};
+      return append_encoded(DiagnosticValue{transfer::move(guidance)}.encode(), Component::history, false);
+    }
     return {};
   }
 
 public:
-  explicit WireDiagnostics(std::string guidance) : guidance_(std::move(guidance)) {}
-  ShapeStatus system(ir::Json const& block, ir::Region owner) {
+  explicit WireDiagnostics(std::string guidance) : guidance_(transfer::move(guidance)) {}
+  ShapeStatus system(ir::Json const* block, ir::Region owner) {
     if(chronological_) return invalid_shape_request("Anthropic diagnostic system after body");
     if(auto error = begin()) return error;
     return append(block, diagnostic_region(owner), false);
   }
-  ShapeStatus row(ir::Json const& raw, ir::Region owner) {
+  ShapeStatus row(ir::Json const* raw, ir::Region owner) {
     if(auto error = enter_body()) return error;
     if(auto error = commit_target()) return error;
-    auto content = raw.find("content");
-    if(content == raw.end() || !content->is_array()) return invalid_shape_request("Anthropic diagnostic row shape");
-    row_ = diagnostic_region(owner);
-    scoped_ = raw.contains("clear_at") && raw.at("clear_at") == "next_user_message";
+    auto content = raw->find("content");
+    if(content == raw->end() || !content->is_array()) return invalid_shape_request("Anthropic diagnostic row shape");
+    row_.emplace(diagnostic_region(owner));
+    scoped_ = raw->contains("clear_at") && raw->at("clear_at") == "next_user_message";
     ir::Json envelope = ir::Json::object();
-    for(auto it = raw.begin(); it != raw.end(); ++it)
-      if(it.key() != "content") envelope[it.key()] = *it;
-    if(auto error = append(envelope, *row_, false)) return error;
-    return blocks(*content);
+    for(auto it = raw->begin(); it != raw->end(); ++it)
+      if(it.key() != "content") wire_json::put(&envelope, it.key(), *it);
+    if(auto error = append_encoded(DiagnosticValue{transfer::move(envelope)}.encode(), *row_, false)) return error;
+    return blocks(&*content);
   }
-  ShapeStatus blocks(ir::Json const& values) {
-    if(!row_ || !values.is_array()) return invalid_shape_request("Anthropic diagnostic merge row");
-    for(auto const& block : values)
-      if(auto error = append(block, *row_, !scoped_ && cacheable_block(block))) return error;
+  ShapeStatus blocks(ir::Json const* values) {
+    if(!row_ || !values->is_array()) return invalid_shape_request("Anthropic diagnostic merge row");
+    for(auto block = (*values).cbegin(); block != (*values).cend(); ++block)
+      if(auto error = append(&*block, *row_, !scoped_ && cacheable_block(&*block))) return error;
     return {};
   }
   void claim(ir::Region owner) noexcept {
@@ -136,38 +144,19 @@ public:
     if(target_) return target_->trailing.freeze();
     return {};
   }
-  ShapeResult<ir::WireDescriptionRef> finish(ir::Json const& body) {
-    if(auto error = enter_body()) return std::move(*error);
-    if(!row_)
-      if(auto error = append(ir::Json{{"role", "user"}, {"content", "Continue."}}, Component::history, false)) return std::move(*error);
-    if(auto error = commit_target()) return std::move(*error);
-    if(auto error = units_.freeze()) return std::move(*error);
-    ir::WireDescriptionData data;
-    data.count = units_.size;
-    data.non_dynamic = units_.non_dynamic;
-    data.slices = std::move(units_.slices);
-    for(std::size_t i = 0; i < count; ++i) {
-      auto value = groups_[i].finish();
-      if(auto* error = std::get_if<Failure>(&value)) return std::move(*error);
-      data.components[i] = std::get<0>(value);
+  ShapeResult<ir::WireDescriptionRef> finish(ir::Json const* body) {
+    if(auto error = enter_body()) return *transfer::move(error);
+    if(!row_) {
+      ir::Json row = {{"role", "user"}, {"content", "Continue."}};
+      if(auto error = append_encoded(DiagnosticValue{transfer::move(row)}.encode(), Component::history, false)) return *transfer::move(error);
     }
-    auto tools = diagnostic_json(ir::Json::array({body.contains("tools") ? body.at("tools") : ir::Json::array()}));
-    if(auto* error = std::get_if<Failure>(&tools)) return std::move(*error);
-    auto tool_digest = diagnostic_digest(std::get<0>(tools));
-    if(auto* error = std::get_if<Failure>(&tool_digest)) return std::move(*error);
-    data.components[index(Component::tools)] = std::get<0>(tool_digest);
+    if(auto error = commit_target()) return *transfer::move(error);
+    if(auto error = units_.freeze()) return *transfer::move(error);
     // Portable Anthropic parameters follow tools/tool_choice, then thinking.
     ir::Json params = ir::Json::object();
     for(auto key : {"model", "tool_choice", "output_config", "thinking"})
-      if(body.contains(key)) params[key] = body.at(key);
-    auto bytes = diagnostic_json(params);
-    if(auto* error = std::get_if<Failure>(&bytes)) return std::move(*error);
-    auto digest = diagnostic_digest(std::get<0>(bytes));
-    if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
-    data.parameters = std::get<0>(digest).hash;
-    auto sealed = ir::NativeValues::seal_wire_description(std::move(data));
-    if(auto* error = std::get_if<ir::Error>(&sealed)) return request_ir_failure(*error);
-    return std::move(std::get<0>(sealed));
+      if(body->contains(key)) wire_json::put(&params, key, body->at(key));
+    return seal_diagnostic_groups(groups_, body, transfer::move(params), std::exchange(units_.slices, {}), units_.size, units_.non_dynamic);
   }
 };
 }

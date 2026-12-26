@@ -157,10 +157,10 @@ inline std::string part_shape(ir::Part const* part) {
   if(auto* result = std::get_if<ir::ToolResult>(part)) return " content_bytes=" + std::to_string(result->content.size());
   return {};
 }
-inline std::string message_site(std::size_t index, ir::MessageView const* message) {
-  return "message[" + std::to_string(index) + "] role=" + std::string(role_label(message->role));
-}
-inline std::string message_shape(ir::MessageView const* message) { return "part_count=" + std::to_string(message->parts.size()); }
+inline std::string message_site(std::size_t index, ir::Role role) { return "message[" + std::to_string(index) + "] role=" + std::string(role_label(role)); }
+inline std::string message_site(std::size_t index, ir::MessageView const* message) { return message_site(index, message->role); }
+inline std::string message_shape(std::span<ir::Part const> parts) { return "part_count=" + std::to_string(parts.size()); }
+inline std::string message_shape(ir::MessageView const* message) { return message_shape(message->parts); }
 inline std::string part_site(std::size_t message_index, ir::MessageView const* message, std::size_t part_index) {
   auto const* part = &message->parts[part_index];
   return message_site(message_index, message) + " part[" + std::to_string(part_index) + "] kind=" + std::string(part_label(part)) + part_shape(part);

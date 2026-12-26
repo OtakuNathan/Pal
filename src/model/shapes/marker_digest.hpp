@@ -1,4 +1,5 @@
 #pragma once
+#include "../../include/pal_native/transfer.hpp"
 #include "shape_validation.hpp"
 #include "wire_json.hpp"
 #include <algorithm>
@@ -12,13 +13,17 @@ namespace pal::native_v1::model::shapes {
 // Python's canonical sorted compact JSON is the cache boundary contract.
 // For finite binary64 numbers, retain shortest round-trip digits and apply
 // the Python repr fixed/exponent cutoffs (not the provider wire spelling).
-inline ShapeStatus append_python_float(double value, std::string& out) {
+enum class FloatEncoding : std::uint8_t { ok, spelling, exponent };
+inline Failure float_refusal(FloatEncoding reason) {
+  return invalid_shape_request(reason == FloatEncoding::exponent ? "cache boundary float exponent" : "cache boundary float spelling");
+}
+inline FloatEncoding append_python_float(double value, std::string* out) {
   std::array<char, 64> buffer{};
   auto converted = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value, std::chars_format::general);
-  if(converted.ec != std::errc{}) return invalid_shape_request("cache boundary float spelling");
+  if(converted.ec != std::errc{}) return FloatEncoding::spelling;
   std::string_view raw(buffer.data(), static_cast<std::size_t>(converted.ptr - buffer.data()));
   if(raw.starts_with('-')) {
-    out += '-';
+    *out += '-';
     raw.remove_prefix(1);
   }
   auto e = raw.find_first_of("eE");
@@ -28,7 +33,7 @@ inline ShapeStatus append_python_float(double value, std::string& out) {
     auto field = raw.substr(e + 1);
     if(field.starts_with('+')) field.remove_prefix(1);
     auto parsed = std::from_chars(field.data(), field.data() + field.size(), exponent);
-    if(parsed.ec != std::errc{} || parsed.ptr != field.data() + field.size()) return invalid_shape_request("cache boundary float exponent");
+    if(parsed.ec != std::errc{} || parsed.ptr != field.data() + field.size()) return FloatEncoding::exponent;
   }
   auto dot = mantissa.find('.');
   auto before = dot == mantissa.npos ? mantissa.size() : dot;
@@ -38,7 +43,7 @@ inline ShapeStatus append_python_float(double value, std::string& out) {
     if(c != '.') digits += c;
   auto nonzero = digits.find_first_not_of('0');
   if(nonzero == digits.npos) {
-    out += "0.0";
+    *out += "0.0";
     return {};
   }
   exponent += static_cast<int>(before) - 1 - static_cast<int>(nonzero);
@@ -47,68 +52,102 @@ inline ShapeStatus append_python_float(double value, std::string& out) {
   if(exponent >= -4 && exponent < 16) {
     auto position = exponent + 1;
     if(position <= 0) {
-      out += "0.";
-      out.append(static_cast<std::size_t>(-position), '0');
-      out += digits;
+      *out += "0.";
+      out->append(static_cast<std::size_t>(-position), '0');
+      *out += digits;
     } else if(static_cast<std::size_t>(position) >= digits.size()) {
-      out += digits;
-      out.append(static_cast<std::size_t>(position) - digits.size(), '0');
-      out += ".0";
+      *out += digits;
+      out->append(static_cast<std::size_t>(position) - digits.size(), '0');
+      *out += ".0";
     } else {
-      out.append(digits, 0, static_cast<std::size_t>(position));
-      out += '.';
-      out.append(digits, static_cast<std::size_t>(position));
+      out->append(digits, 0, static_cast<std::size_t>(position));
+      *out += '.';
+      out->append(digits, static_cast<std::size_t>(position));
     }
   } else {
-    out += digits.front();
+    *out += digits.front();
     if(digits.size() > 1) {
-      out += '.';
-      out.append(digits, 1);
+      *out += '.';
+      out->append(digits, 1);
     }
-    out += 'e';
-    out += exponent < 0 ? '-' : '+';
+    *out += 'e';
+    *out += exponent < 0 ? '-' : '+';
     auto magnitude = std::to_string(exponent < 0 ? -exponent : exponent);
-    if(magnitude.size() < 2) out += '0';
-    out += magnitude;
+    if(magnitude.size() < 2) *out += '0';
+    *out += magnitude;
   }
   return {};
 }
-inline ShapeStatus append_sorted_json(ir::Json const& value, std::string& out) {
-  if(value.is_number_float()) return append_python_float(value.get<double>(), out);
-  if(value.is_object()) {
+inline FloatEncoding append_sorted_json(ir::Json const* value, std::string* out) {
+  if(value->is_number_float()) return append_python_float(value->get<double>(), out);
+  if(value->is_object()) {
     std::vector<std::string_view> keys;
-    keys.reserve(value.size());
-    for(auto it = value.begin(); it != value.end(); ++it) keys.push_back(it.key());
+    keys.reserve(value->size());
+    for(auto it = value->begin(); it != value->end(); ++it) keys.push_back(it.key());
     std::sort(keys.begin(), keys.end());
-    out += '{';
+    *out += '{';
     bool first = true;
     for(auto key : keys) {
-      if(!first) out += ',';
+      if(!first) *out += ',';
       first = false;
-      out += ir::Json(std::string(key)).dump();
-      out += ':';
-      auto member = value.find(key);
-      if(auto error = append_sorted_json(*member, out)) return error;
+      *out += ir::Json(std::string(key)).dump();
+      *out += ':';
+      auto member = value->find(key);
+      if(auto error = append_sorted_json(&*member, out); error != FloatEncoding::ok) return error;
     }
-    out += '}';
-  } else if(value.is_array()) {
-    out += '[';
+    *out += '}';
+  } else if(value->is_array()) {
+    *out += '[';
     bool first = true;
-    for(auto const& item : value) {
-      if(!first) out += ',';
+    for(auto item = (*value).cbegin(); item != (*value).cend(); ++item) {
+      if(!first) *out += ',';
       first = false;
-      if(auto error = append_sorted_json(item, out)) return error;
+      if(auto error = append_sorted_json(&*item, out); error != FloatEncoding::ok) return error;
     }
-    out += ']';
-  } else out += value.dump();
+    *out += ']';
+  } else *out += value->dump();
   return {};
 }
-inline ShapeResult<std::string> sorted_cache_json(ir::Json const& value) {
-  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
+inline ShapeResult<std::string> sorted_cache_json(ir::Json const* value) {
+  if(auto error = validate_wire_json(value)) return request_ir_failure(error->kind, std::string(error->diagnostic));
   std::string bytes;
-  if(auto error = append_sorted_json(value, bytes)) return std::move(*error);
+  if(auto error = append_sorted_json(value, &bytes); error != FloatEncoding::ok) return float_refusal(error);
   return bytes;
 }
+// Shared canonical envelope for Chat and Messages prefix accounting.
+// Leave the content seam open: each protocol supplies its own brackets,
+// text normalization and per-block boundaries.
+struct CanonicalRow {
+  std::string before = "{", after;
+  static ShapeResult<CanonicalRow> split(ir::Json const* row) {
+    std::vector<std::string_view> keys;
+    keys.reserve(row->size());
+    for(auto it = row->cbegin(); it != row->cend(); ++it) keys.push_back(it.key());
+    std::ranges::sort(keys);
+    CanonicalRow result;
+    bool past = false, first = true;
+    for(auto key : keys) {
+      auto* out = past ? &result.after : &result.before;
+      if(!first) *out += ',';
+      first = false;
+      *out += ir::Json(std::string(key)).dump();
+      *out += ':';
+      if(key == "content") {
+        past = true;
+        continue;
+      }
+      auto member = row->find(key);
+      if(auto error = validate_wire_json(&*member)) return request_ir_failure(error->kind, std::string(error->diagnostic));
+      if(auto error = append_sorted_json(&*member, out); error != FloatEncoding::ok) return float_refusal(error);
+    }
+    result.after += '}';
+    return result;
+  }
+};
+struct CanonicalValue {
+  ir::Json value;
+  ShapeResult<std::string> encode() const { return sorted_cache_json(&value); }
+};
 struct CacheDigest {
   // SHA256_CTX is a plain fixed-size state. Copies are independent snapshots;
   // no retained input bytes or allocator-backed EVP state are needed.

@@ -5,30 +5,31 @@ namespace pal::native_v1::model::shapes {
 // Bound model options are validated by the converter before mounting.
 // Keep sampling policy separate from the transport and from history encoding.
 enum class SamplingPolicy { standard, unsupported, requires_no_reasoning };
-inline bool generation_option(std::string_view key, ir::Json const& value, bool reasoning_temperature = false) {
+inline bool generation_option(std::string_view key, ir::Json const* value, bool reasoning_temperature = false) {
   if(key == "vision" || key == "instructions" || key == "send_temperature" || (reasoning_temperature && key == "temperature_with_reasoning"))
-    return value.is_boolean();
-  if(key == "sampling_policy") return value == "standard" || value == "unsupported" || value == "requires_no_reasoning";
+    return value->is_boolean();
+  if(key == "sampling_policy") return *value == "standard" || *value == "unsupported" || *value == "requires_no_reasoning";
   return false;
 }
-inline bool model_boolean(EndpointConfig const& config, std::string_view name, bool fallback = false) {
-  auto option = config.model_options.find(name);
-  return option == config.model_options.end() ? fallback : *option == true;
+inline bool model_boolean(EndpointConfig const* config, std::string_view name, bool fallback = false) {
+  auto option = config->model_options.find(name);
+  return option == config->model_options.end() ? fallback : *option == true;
 }
-inline SamplingPolicy sampling_policy(EndpointConfig const& config) {
-  auto option = config.model_options.find("sampling_policy");
-  if(option != config.model_options.end()) {
+inline SamplingPolicy sampling_policy(EndpointConfig const* config) {
+  auto option = config->model_options.find("sampling_policy");
+  if(option != config->model_options.end()) {
     if(*option == "unsupported") return SamplingPolicy::unsupported;
     if(*option == "requires_no_reasoning") return SamplingPolicy::requires_no_reasoning;
     return SamplingPolicy::standard; // explicit, validated override
   }
   return SamplingPolicy::standard;
 }
-inline bool allows_temperature(EndpointConfig const& config, ir::Policy const& policy, bool explicit_with_reasoning = false) {
-  if(!policy.temperature || !model_boolean(config, "send_temperature", true)) return false;
+inline bool allows_temperature(EndpointConfig const* config, ir::Policy const* policy, bool explicit_with_reasoning = false) {
+  if(!policy->temperature || !model_boolean(config, "send_temperature", true)) return false;
   auto const sampling = sampling_policy(config);
-  if(sampling == SamplingPolicy::unsupported || (sampling == SamplingPolicy::requires_no_reasoning && policy.thinking_level != ir::Thinking::off)) return false;
-  bool const thinking = policy.thinking_level && policy.thinking_level != ir::Thinking::off;
+  if(sampling == SamplingPolicy::unsupported || (sampling == SamplingPolicy::requires_no_reasoning && policy->thinking_level != ir::Thinking::off))
+    return false;
+  bool const thinking = policy->thinking_level && policy->thinking_level != ir::Thinking::off;
   return !explicit_with_reasoning || !thinking || model_boolean(config, "temperature_with_reasoning");
 }
 inline ShapeResult<std::string_view> thinking_wire(ir::Thinking value) {
@@ -52,34 +53,34 @@ inline ShapeResult<std::string_view> thinking_wire(ir::Thinking value) {
 }
 // This is only used when the original provider argument string is absent;
 // native replay always keeps that original string verbatim.
-inline void write_argument(std::string& out, ir::Json const& value) {
-  if(value.is_object()) {
-    out.push_back('{');
+inline void write_argument(std::string* out, ir::Json const* value) {
+  if(value->is_object()) {
+    out->push_back('{');
     bool first = true;
-    for(auto it = value.begin(); it != value.end(); ++it) {
-      if(!first) out += ", ";
+    for(auto it = value->begin(); it != value->end(); ++it) {
+      if(!first) *out += ", ";
       first = false;
-      out += ir::Json(it.key()).dump();
-      out += ": ";
-      write_argument(out, *it);
+      *out += ir::Json(it.key()).dump();
+      *out += ": ";
+      write_argument(out, &*it);
     }
-    out.push_back('}');
-  } else if(value.is_array()) {
-    out.push_back('[');
+    out->push_back('}');
+  } else if(value->is_array()) {
+    out->push_back('[');
     bool first = true;
-    for(auto const& element : value) {
-      if(!first) out += ", ";
+    for(auto element = (*value).cbegin(); element != (*value).cend(); ++element) {
+      if(!first) *out += ", ";
       first = false;
-      write_argument(out, element);
+      write_argument(out, &*element);
     }
-    out.push_back(']');
-  } else out += value.dump();
+    out->push_back(']');
+  } else *out += value->dump();
 }
-inline ShapeResult<std::string> argument_string(ir::Json const& value) {
-  if(!value.is_object()) return invalid_shape_request("tool arguments must be an object");
-  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
+inline ShapeResult<std::string> argument_string(ir::Json const* value) {
+  if(!value->is_object()) return invalid_shape_request("tool arguments must be an object");
+  if(auto error = validate_wire_json(value)) return request_ir_failure(error->kind, std::string(error->diagnostic));
   std::string out;
-  write_argument(out, value);
+  write_argument(&out, value);
   return out;
 }
 }

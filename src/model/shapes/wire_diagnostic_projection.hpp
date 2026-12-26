@@ -1,47 +1,62 @@
 #pragma once
+#include "pal_native/interop/octets/character.hpp"
+#include "../../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "marker_digest.hpp"
 #include "pal_native/wire_diagnostics.hpp"
 
 namespace pal::native_v1::model::shapes {
 // Ordered compact Python-equivalent JSON for the existing diagnostic byte
 // contract. This never canonicalizes provider object key order.
-inline ShapeStatus append_ordered_diagnostic_json(ir::Json const& value, std::string& out) {
-  if(value.is_number_float()) return append_python_float(value.get<double>(), out);
-  if(value.is_object()) {
-    out += '{';
+inline FloatEncoding append_ordered_diagnostic_json(ir::Json const* value, std::string* out) {
+  if(value->is_number_float()) return append_python_float(value->get<double>(), out);
+  if(value->is_object()) {
+    *out += '{';
     bool first = true;
-    for(auto it = value.begin(); it != value.end(); ++it) {
-      if(!first) out += ',';
+    for(auto it = value->begin(); it != value->end(); ++it) {
+      if(!first) *out += ',';
       first = false;
-      out += ir::Json(it.key()).dump();
-      out += ':';
-      if(auto error = append_ordered_diagnostic_json(*it, out)) return error;
+      *out += ir::Json(it.key()).dump();
+      *out += ':';
+      if(auto error = append_ordered_diagnostic_json(&*it, out); error != FloatEncoding::ok) return error;
     }
-    out += '}';
-  } else if(value.is_array()) {
-    out += '[';
+    *out += '}';
+  } else if(value->is_array()) {
+    *out += '[';
     bool first = true;
-    for(auto const& item : value) {
-      if(!first) out += ',';
+    for(auto item = (*value).cbegin(); item != (*value).cend(); ++item) {
+      if(!first) *out += ',';
       first = false;
-      if(auto error = append_ordered_diagnostic_json(item, out)) return error;
+      if(auto error = append_ordered_diagnostic_json(&*item, out); error != FloatEncoding::ok) return error;
     }
-    out += ']';
-  } else out += value.dump();
+    *out += ']';
+  } else *out += value->dump();
   return {};
 }
-inline ShapeResult<std::string> diagnostic_json(ir::Json const& value) {
-  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
+inline ShapeResult<std::string> diagnostic_json(ir::Json const* value) {
+  if(auto error = validate_wire_json(value)) return request_ir_failure(error->kind, std::string(error->diagnostic));
   std::string bytes;
-  if(auto error = append_ordered_diagnostic_json(value, bytes)) return std::move(*error);
+  if(auto error = append_ordered_diagnostic_json(value, &bytes); error != FloatEncoding::ok) return float_refusal(error);
   return bytes;
 }
 inline ShapeResult<ir::WireDigest> diagnostic_digest(std::string_view bytes) {
   ir::WireDigest digest;
   digest.bytes = bytes.size();
-  if(!SHA256(reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size(), digest.hash.data())) return cache_digest_refused();
+  if(!SHA256(interop::octets(bytes.data()), bytes.size(), digest.hash.data())) return cache_digest_refused();
   return digest;
 }
+// Small, generated diagnostic fragments own their JSON until encoding
+// completes. Existing provider subtrees still use diagnostic_json directly.
+struct DiagnosticValue {
+  ir::Json value;
+  ShapeResult<std::string> encode() const { return diagnostic_json(&value); }
+  ShapeResult<ir::WireDigest> digest() const {
+    auto encoded = encode();
+    if(std::holds_alternative<Failure>(encoded)) return std::get<Failure>(transfer::move(encoded));
+    return diagnostic_digest(std::get<0>(encoded));
+  }
+};
 inline ir::WireComponent diagnostic_region(ir::Region region) noexcept {
   if(region == ir::Region::stable_system) return ir::WireComponent::stable;
   if(region == ir::Region::active_dynamic) return ir::WireComponent::dynamic;
@@ -64,7 +79,7 @@ struct DiagnosticGroup {
   bool begin() noexcept {
     bytes = 1;
     count = 0;
-    digest = CacheDigest{};
+    std::exchange(digest, CacheDigest{});
     return digest.initialize() && digest.append("[");
   }
   ShapeResult<ir::WireDigest> finish() const {
@@ -76,6 +91,28 @@ struct DiagnosticGroup {
     return result;
   }
 };
+// Each shape chooses parameter order; the digest layout and publication
+// protocol are identical for Responses, Chat and Messages.
+inline ShapeResult<ir::WireDescriptionRef> seal_diagnostic_groups(std::span<DiagnosticGroup const> groups, ir::Json const* body, ir::Json parameters,
+                                                                  std::vector<ir::WireUnitSlice> slices, std::uint64_t count, std::uint64_t non_dynamic) {
+  constexpr auto tools = static_cast<std::size_t>(ir::WireComponent::tools);
+  if(groups.size() != tools) return invalid_shape_request("wire diagnostic group count");
+  ir::WireDescriptionData data{transfer::move(slices), {}, {}, count, non_dynamic};
+  for(std::size_t i = 0; i < tools; ++i) {
+    auto part = groups[i].finish();
+    if(std::holds_alternative<Failure>(part)) return std::get<Failure>(transfer::move(part));
+    std::exchange(data.components[i], std::get<0>(part));
+  }
+  auto tool_digest = DiagnosticValue{ir::Json::array({body->contains("tools") ? body->at("tools") : ir::Json::array()})}.digest();
+  if(std::holds_alternative<Failure>(tool_digest)) return std::get<Failure>(transfer::move(tool_digest));
+  std::exchange(data.components[tools], std::get<0>(tool_digest));
+  auto params = DiagnosticValue{transfer::move(parameters)}.digest();
+  if(std::holds_alternative<Failure>(params)) return std::get<Failure>(transfer::move(params));
+  std::exchange(data.parameters, std::get<0>(params).hash);
+  auto sealed = ir::NativeValues::seal_wire_description(transfer::move(data));
+  if(auto* error = std::get_if<ir::Error>(&sealed)) return request_ir_failure(error->kind, std::string(error->diagnostic));
+  return std::get<0>(transfer::move(sealed));
+}
 class WireDiagnosticProjection {
   using Component = ir::WireComponent;
   static constexpr std::size_t region_count = static_cast<std::size_t>(Component::tools);
@@ -86,12 +123,15 @@ class WireDiagnosticProjection {
     Group all;
     std::uint64_t items = 0, units = 0, non_dynamic = 0;
     bool begin() noexcept {
-      return all.begin() && std::all_of(groups.begin(), groups.end(), [](auto& group) { return group.begin(); });
+      if(!all.begin()) return false;
+      for(auto g = groups.begin(); g != groups.end(); ++g)
+        if(!g->begin()) return false;
+      return true;
     }
     bool invalidate() noexcept {
       for(std::size_t i = 0; i < groups.size(); ++i)
         if(i != index(Component::history) && !groups[i].begin()) return false;
-      groups[index(Component::history)] = all;
+      std::exchange(groups[index(Component::history)], all);
       non_dynamic = units;
       return true;
     }
@@ -103,15 +143,15 @@ class WireDiagnosticProjection {
   std::vector<Checkpoint> rollback_;
   std::vector<ir::WireUnitSlice> slices_;
   std::vector<ir::WireUnit> pending_;
-  ShapeStatus append_unit(ir::Json const& value, Component region) {
-    auto serialized = diagnostic_json(value);
-    if(auto* error = std::get_if<Failure>(&serialized)) return std::move(*error);
-    auto const& bytes = std::get<0>(serialized);
-    auto digest = diagnostic_digest(bytes);
-    if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
-    if(state_.units == std::numeric_limits<std::uint64_t>::max() || !state_.all.append(bytes) || !state_.groups[index(region)].append(bytes))
+  ShapeStatus append_unit(ir::Json const* value, Component region) { return append_encoded(diagnostic_json(value), region); }
+  ShapeStatus append_encoded(ShapeResult<std::string> serialized, Component region) {
+    if(std::holds_alternative<Failure>(serialized)) return std::get<Failure>(transfer::move(serialized));
+    auto const* bytes = &std::get<0>(serialized);
+    auto digest = diagnostic_digest(*bytes);
+    if(std::holds_alternative<Failure>(digest)) return std::get<Failure>(transfer::move(digest));
+    if(state_.units == std::numeric_limits<std::uint64_t>::max() || !state_.all.append(*bytes) || !state_.groups[index(region)].append(*bytes))
       return cache_digest_refused();
-    pending_.push_back({region, std::move(std::get<0>(digest))});
+    pending_.push_back({region, std::get<0>(transfer::move(digest))});
     ++state_.units;
     state_.non_dynamic += region != Component::dynamic;
     return {};
@@ -121,17 +161,17 @@ public:
   ShapeStatus begin() noexcept { return state_.begin() ? ShapeStatus{} : ShapeStatus(cache_digest_refused()); }
   std::uint64_t items() const noexcept { return state_.items; }
   void barrier() noexcept { rollback_.clear(); }
-  ShapeStatus append(ir::Json const& item, Component region, bool removable) {
+  ShapeStatus append(ir::Json const* item, Component region, bool removable) {
     if(region >= Component::tools || state_.items == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("wire diagnostic item extent");
     if(removable) rollback_.push_back({state_, region});
     else barrier();
-    if(auto content = item.find("content"); content != item.end() && content->is_array()) {
+    if(auto content = item->find("content"); content != item->end() && content->is_array()) {
       ir::Json envelope = ir::Json::object();
-      for(auto it = item.begin(); it != item.end(); ++it)
-        if(it.key() != "content") envelope[it.key()] = *it;
-      if(auto error = append_unit(envelope, region)) return error;
-      for(auto const& block : *content)
-        if(auto error = append_unit(block, region)) return error;
+      for(auto it = item->begin(); it != item->end(); ++it)
+        if(it.key() != "content") wire_json::put(&envelope, it.key(), *it);
+      if(auto error = append_encoded(DiagnosticValue{transfer::move(envelope)}.encode(), region)) return error;
+      for(auto block = (*content).cbegin(); block != (*content).cend(); ++block)
+        if(auto error = append_unit(&*block, region)) return error;
     } else if(auto error = append_unit(item, region)) return error;
     ++state_.items;
     return {};
@@ -151,80 +191,59 @@ public:
       pending_.clear();
       auto remove = sealed - target;
       while(remove && !slices_.empty()) {
-        auto& slice = slices_.back();
-        if(remove >= slice.size()) {
-          remove -= slice.size();
+        auto* slice = &slices_.back();
+        if(remove >= slice->size()) {
+          remove -= slice->size();
           slices_.pop_back();
         } else {
-          slice.end -= static_cast<std::size_t>(remove);
+          slice->end -= static_cast<std::size_t>(remove);
           remove = 0;
         }
       }
       if(remove) return invalid_shape_request("wire diagnostic missing rollback units");
     }
-    state_ = rollback_[first].before;
+    std::exchange(state_, rollback_[first].before);
     rollback_.resize(first);
     return owners;
   }
   ShapeStatus invalidate_prior() {
     if(!state_.invalidate()) return cache_digest_refused();
-    for(auto& slice : slices_) slice.history_override = true;
-    for(auto& unit : pending_) unit.region = Component::history;
-    for(auto& point : rollback_) {
-      point.region = Component::history;
-      if(!point.before.invalidate()) return cache_digest_refused();
+    for(auto slice = slices_.begin(); slice != slices_.end(); ++slice) slice->history_override = true;
+    for(auto unit = pending_.begin(); unit != pending_.end(); ++unit) unit->region = Component::history;
+    for(auto point = rollback_.begin(); point != rollback_.end(); ++point) {
+      point->region = Component::history;
+      if(!point->before.invalidate()) return cache_digest_refused();
     }
     return {};
   }
   ShapeStatus freeze() {
     if(pending_.empty()) return {};
     auto count = pending_.size();
-    auto value = ir::NativeValues::seal_wire_units(std::move(pending_));
-    if(auto* error = std::get_if<ir::Error>(&value)) return request_ir_failure(*error);
-    slices_.push_back({std::move(std::get<0>(value)), 0, count, false});
+    auto value = ir::NativeValues::seal_wire_units(std::exchange(pending_, {}));
+    if(auto* error = std::get_if<ir::Error>(&value)) return request_ir_failure(error->kind, std::string(error->diagnostic));
+    slices_.push_back({std::get<0>(transfer::move(value)), 0, count, false});
     pending_.clear();
     return {};
   }
-  ShapeResult<ir::WireDescriptionRef> finish(ir::Json const& body, std::size_t frozen, bool suffix, bool placeholder) {
+  ShapeResult<ir::WireDescriptionRef> finish(ir::Json const* body, std::size_t frozen, bool suffix, bool placeholder) {
     if(placeholder) {
-      if(body.at("input").size() != 1 || frozen) return invalid_shape_request("wire diagnostic placeholder extent");
-      if(auto error = append(body.at("input").front(), Component::history, false)) return std::move(*error);
+      if(body->at("input").size() != 1 || frozen) return invalid_shape_request("wire diagnostic placeholder extent");
+      if(auto error = append(&body->at("input").front(), Component::history, false)) return *transfer::move(error);
     }
-    if(frozen > std::numeric_limits<std::uint64_t>::max() - body.at("input").size() || items() != frozen + body.at("input").size())
+    if(frozen > std::numeric_limits<std::uint64_t>::max() - body->at("input").size() || items() != frozen + body->at("input").size())
       return invalid_shape_request("wire diagnostic item count changed");
-    if(auto error = freeze()) return std::move(*error);
-    if(suffix && body.contains("instructions") && !body.at("instructions").empty()) {
-      auto encoded = diagnostic_json(body.at("instructions"));
-      if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
+    if(auto error = freeze()) return *transfer::move(error);
+    if(suffix && body->contains("instructions") && !body->at("instructions").empty()) {
+      auto encoded = diagnostic_json(&body->at("instructions"));
+      if(std::holds_alternative<Failure>(encoded)) return std::get<Failure>(transfer::move(encoded));
       if(!state_.groups[index(Component::dynamic)].append(std::get<0>(encoded))) return cache_digest_refused();
     }
-    ir::WireDescriptionData data;
-    data.count = state_.units;
-    data.non_dynamic = state_.non_dynamic;
-    data.slices = std::move(slices_);
-    for(std::size_t i = 0; i < region_count; ++i) {
-      auto digest = state_.groups[i].finish();
-      if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
-      data.components[i] = std::get<0>(digest);
-    }
-    auto tools = diagnostic_json(ir::Json::array({body.contains("tools") ? body.at("tools") : ir::Json::array()}));
-    if(auto* error = std::get_if<Failure>(&tools)) return std::move(*error);
-    auto tool_digest = diagnostic_digest(std::get<0>(tools));
-    if(auto* error = std::get_if<Failure>(&tool_digest)) return std::move(*error);
-    data.components[index(Component::tools)] = std::get<0>(tool_digest);
     // The portable codec's raw parameter ordering is part of its diagnostic
     // hash contract; the transport may place reasoning before tool_choice.
     ir::Json parameters = ir::Json::object();
     for(auto key : {"model", "instructions", "store", "include", "tool_choice", "reasoning"})
-      if(body.contains(key) && !(suffix && std::string_view(key) == "instructions")) parameters[key] = body.at(key);
-    auto raw = diagnostic_json(parameters);
-    if(auto* error = std::get_if<Failure>(&raw)) return std::move(*error);
-    auto digest = diagnostic_digest(std::get<0>(raw));
-    if(auto* error = std::get_if<Failure>(&digest)) return std::move(*error);
-    data.parameters = std::get<0>(digest).hash;
-    auto sealed = ir::NativeValues::seal_wire_description(std::move(data));
-    if(auto* error = std::get_if<ir::Error>(&sealed)) return request_ir_failure(*error);
-    return std::move(std::get<0>(sealed));
+      if(body->contains(key) && !(suffix && std::string_view(key) == "instructions")) wire_json::put(&parameters, key, body->at(key));
+    return seal_diagnostic_groups(state_.groups, body, transfer::move(parameters), std::exchange(slices_, {}), state_.units, state_.non_dynamic);
   }
 };
 }

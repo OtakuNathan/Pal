@@ -82,6 +82,7 @@ public:
   explicit WireDescription(WireDescriptionData data) : data_(transfer::move(data)), read_(lease::access::make_ro(data_)) {}
   WireDescription(WireDescription const&) = delete;
   WireDescription& operator=(WireDescription const&) = delete;
+  [[nodiscard]] WireDescriptionSummary summary() const noexcept { return {read_->components, read_->parameters, read_->count, read_->non_dynamic}; }
   friend WireComparison compare_wire_descriptions(WireDescriptionRef, WireDescriptionRef);
   template <class F> auto read(F fn) const {
     using Result = std::invoke_result_t<F, WireDescriptionData const&>;

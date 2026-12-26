@@ -60,6 +60,7 @@ struct Breakpoint {
   Label label = Label::stable;
   Ttl ttl = Ttl::hour;
   SpanFact span;
+  [[nodiscard]] auto position() const noexcept { return span.position; }
 };
 class Points {
   std::array<Breakpoint, 4> values_;

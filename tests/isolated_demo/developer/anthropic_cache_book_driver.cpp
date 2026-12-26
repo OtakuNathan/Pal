@@ -47,7 +47,7 @@ constexpr std::string_view settlements[] = {"accepted", "stale", "wrong_phase", 
 Json state(ac::TrackState const& value) {
   return {{"submitted_message_id", id(value.submitted)},
           {"submitted_fingerprint", fingerprint(value.submitted)},
-          {"submitted_prefix_tokens", ac::tokens(value.submitted)},
+          {"submitted_prefix_tokens", ac::tokens(&value.submitted)},
           {"submitted_sequence", value.submitted_sequence},
           {"last_recorded_sequence", value.last_recorded_sequence},
           {"accumulated_reprocessed_tokens", value.accumulated}};
@@ -93,7 +93,7 @@ Json run(Json input) {
       auto options = step.value("economics", Json::object());
       ac::Economics policy{options.value("minimum", 1024u), options.value("threshold", 1024u), options.value("read", .10), options.value("anchor_write", 2.),
                            options.value("frontier_write", 1.25)};
-      auto result = book.prepare(key, step.value("frontier_turn", key.turn), policy, index, now);
+      auto result = book.prepare(key, step.value("frontier_turn", key.turn), policy, &index, now);
       if(auto* error = std::get_if<model::Failure>(&result)) row["failure"] = error->diagnostic;
       else {
         auto const& plan = std::get<0>(result);
@@ -101,25 +101,25 @@ Json run(Json input) {
         row["plan"] = plan_json(plan);
       }
       row["lookups"] = {index.id_reads, index.fingerprint_reads, index.target_reads};
-    } else if(action == "retire") row["retired"] = book.retire(key);
+    } else if(action == "retire") row["retired"] = book.retire(&key);
     else if(action == "snapshot") {
     } else {
       auto const& ticket = tickets.at(step.at("ticket").get<std::string>());
       key = ticket.scope;
-      if(action == "admit") row["settlement"] = settlements[static_cast<unsigned>(book.admit(ticket))];
-      else if(action == "join") row["settlement"] = settlements[static_cast<unsigned>(book.join(ticket))];
-      else if(action == "fail") row["settlement"] = settlements[static_cast<unsigned>(book.fail(ticket))];
+      if(action == "admit") row["settlement"] = settlements[static_cast<unsigned>(book.admit(&ticket))];
+      else if(action == "join") row["settlement"] = settlements[static_cast<unsigned>(book.join(&ticket))];
+      else if(action == "fail") row["settlement"] = settlements[static_cast<unsigned>(book.fail(&ticket))];
       else if(action == "success" || action == "accept") {
         auto applied = step.at("applied").get<std::vector<std::string>>();
         // Existing combined oracle action models a joined, accepted
         // response. Separate join/accept actions exercise the new fence.
-        auto joined = action == "success" ? book.join(ticket) : ac::Settlement::accepted;
-        auto result = joined == ac::Settlement::accepted ? book.succeed(ticket, applied, now) : model::shapes::ShapeResult<ac::Settlement>(joined);
+        auto joined = action == "success" ? book.join(&ticket) : ac::Settlement::accepted;
+        auto result = joined == ac::Settlement::accepted ? book.succeed(&ticket, applied, now) : model::shapes::ShapeResult<ac::Settlement>(joined);
         if(auto* error = std::get_if<model::Failure>(&result)) row["failure"] = error->diagnostic;
         else row["settlement"] = settlements[static_cast<unsigned>(std::get<0>(result))];
       } else check(false);
     }
-    row["snapshot"] = snapshot(book.snapshot(key));
+    row["snapshot"] = snapshot(book.snapshot(&key));
     row["scope_count"] = book.size();
     output.push_back(std::move(row));
   }
@@ -132,55 +132,56 @@ int main(int argc, char** argv) {
     index.spans.push_back({"stable", std::string(64, 'a'), 2000, 0, ac::Path{ac::Root::system, 0, {}}, ir::Region::stable_system, true});
     index.spans.push_back({"anchor", std::string(64, 'b'), 5000, 1, ac::Path{ac::Root::messages, 0, 0}, ir::Region::active_input, true});
     ac::Economics options{100, 0, .1, 1., 1.25};
-    auto first = book.prepare({"s", "t"}, "t", options, index, 1);
+    auto first = book.prepare({"s", "t"}, "t", options, &index, 1);
     check(std::holds_alternative<ac::Plan>(first));
     auto ticket = std::get<0>(first).ticket;
-    check(book.admit(ticket) == ac::Settlement::accepted);
-    auto second = book.prepare({"s", "t"}, "t", options, index, 2);
+    check(book.admit(&ticket) == ac::Settlement::accepted);
+    auto second = book.prepare({"s", "t"}, "t", options, &index, 2);
     check(std::holds_alternative<ac::Plan>(second));
     auto latest = std::get<0>(second).ticket;
-    auto prepared_observation = book.observe(latest, 2);
+    auto prepared_observation = book.observe(&latest, 2);
     check(prepared_observation && prepared_observation->last_success == 0 && !prepared_observation->anchor.submitted);
-    check(!book.observe(ticket, 2) && !book.observe(latest, 1));
+    check(!book.observe(&ticket, 2) && !book.observe(&latest, 1));
     std::vector<std::string> applied{"stable", "anchor"};
-    check(std::get<0>(book.succeed(ticket, applied, 3)) == ac::Settlement::stale);
-    check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::wrong_phase);
-    check(book.admit(latest) == ac::Settlement::accepted);
-    check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::wrong_phase);
-    check(book.join(latest) == ac::Settlement::accepted);
-    check(!book.snapshot({"s", "t"})->data.anchor.submitted);
-    check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::accepted);
-    check(book.snapshot({"s", "t"})->data.anchor.submitted->message_id == "anchor");
-    auto accepted_observation = book.observe(latest, 3);
+    check(std::get<0>(book.succeed(&ticket, applied, 3)) == ac::Settlement::stale);
+    check(std::get<0>(book.succeed(&latest, applied, 3)) == ac::Settlement::wrong_phase);
+    check(book.admit(&latest) == ac::Settlement::accepted);
+    check(std::get<0>(book.succeed(&latest, applied, 3)) == ac::Settlement::wrong_phase);
+    check(book.join(&latest) == ac::Settlement::accepted);
+    ac::ScopeKey scope{"s", "t"};
+    check(!book.snapshot(&scope)->data.anchor.submitted);
+    check(std::get<0>(book.succeed(&latest, applied, 3)) == ac::Settlement::accepted);
+    check(book.snapshot(&scope)->data.anchor.submitted->message_id == "anchor");
+    auto accepted_observation = book.observe(&latest, 3);
     check(accepted_observation && accepted_observation->last_success == latest.sequence && accepted_observation->anchor.submitted &&
           accepted_observation->anchor.submitted_tokens == 5000 && accepted_observation->anchor.accumulated == 0 &&
           accepted_observation->anchor.submitted_at_ms == 3 && accepted_observation->anchor.submitted_sequence == latest.sequence);
-    check(std::get<0>(book.succeed(latest, applied, 3)) == ac::Settlement::stale);
-    check(book.retire({"s", "t"}));
-    check(!book.observe(latest, 4));
-    auto reused = std::get<0>(book.prepare({"s", "t"}, "t", options, index, 4)).ticket;
+    check(std::get<0>(book.succeed(&latest, applied, 3)) == ac::Settlement::stale);
+    check(book.retire(&scope));
+    check(!book.observe(&latest, 4));
+    auto reused = std::get<0>(book.prepare({"s", "t"}, "t", options, &index, 4)).ticket;
     check(reused.incarnation != latest.incarnation && reused.sequence == 1);
-    check(book.admit(latest) == ac::Settlement::stale);
-    check(book.fail(reused) == ac::Settlement::accepted);
+    check(book.admit(&latest) == ac::Settlement::stale);
+    check(book.fail(&reused) == ac::Settlement::accepted);
     ac::Book turns(4, 50);
-    auto one = std::get<0>(turns.prepare({"one", "closing"}, "closing", options, index, 1)).ticket;
-    auto two = std::get<0>(turns.prepare({"two", "closing"}, "closing", options, index, 2)).ticket;
-    auto keep = std::get<0>(turns.prepare({"one", "stays"}, "stays", options, index, 3)).ticket;
-    auto unscoped = std::get<0>(turns.prepare({"unscoped", ""}, "", options, index, 4)).ticket;
-    check(turns.admit(one) == ac::Settlement::accepted && turns.join(one) == ac::Settlement::accepted);
-    check(turns.admit(two) == ac::Settlement::accepted);
+    auto one = std::get<0>(turns.prepare({"one", "closing"}, "closing", options, &index, 1)).ticket;
+    auto two = std::get<0>(turns.prepare({"two", "closing"}, "closing", options, &index, 2)).ticket;
+    auto keep = std::get<0>(turns.prepare({"one", "stays"}, "stays", options, &index, 3)).ticket;
+    auto unscoped = std::get<0>(turns.prepare({"unscoped", ""}, "", options, &index, 4)).ticket;
+    check(turns.admit(&one) == ac::Settlement::accepted && turns.join(&one) == ac::Settlement::accepted);
+    check(turns.admit(&two) == ac::Settlement::accepted);
     check(turns.retire_turn("") == 0);
     check(turns.retire_turn("closing") == 2 && turns.size() == 2);
     check(turns.retire_turn("closing") == 0);
-    check(std::get<0>(turns.succeed(one, applied, 5)) == ac::Settlement::stale);
-    check(turns.join(two) == ac::Settlement::stale);
-    check(turns.admit(keep) == ac::Settlement::accepted);
-    check(turns.admit(unscoped) == ac::Settlement::accepted);
+    check(std::get<0>(turns.succeed(&one, applied, 5)) == ac::Settlement::stale);
+    check(turns.join(&two) == ac::Settlement::stale);
+    check(turns.admit(&keep) == ac::Settlement::accepted);
+    check(turns.admit(&unscoped) == ac::Settlement::accepted);
     // A fresh incarnation cannot accept an old receipt, even after the
     // cold host tombstone eventually ages out.
-    auto fresh = std::get<0>(turns.prepare({"one", "closing"}, "closing", options, index, 6)).ticket;
+    auto fresh = std::get<0>(turns.prepare({"one", "closing"}, "closing", options, &index, 6)).ticket;
     check(fresh.sequence == 1 && fresh.incarnation != one.incarnation);
-    check(turns.join(one) == ac::Settlement::stale);
+    check(turns.join(&one) == ac::Settlement::stale);
     return 0;
   }
   auto raw = std::string(std::istreambuf_iterator<char>(std::cin), {});

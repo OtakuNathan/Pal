@@ -114,6 +114,7 @@ struct ChunkBody {
 struct UploadInsertion {
   std::size_t chunk_index, offset;
   UploadChunk source, inserted;
+  [[nodiscard]] auto position() const noexcept { return std::pair{chunk_index, offset}; }
 };
 enum class UploadPatchError { unsealed, stale_source, invalid_offset, unordered, overflow };
 using UploadPatchResult = std::variant<ChunkBody, UploadPatchError>;
@@ -129,8 +130,7 @@ using UploadPatchResult = std::variant<ChunkBody, UploadPatchError>;
     if(patch->offset > patch->source.bytes().size()) return UploadPatchError::invalid_offset;
     if(i > 0) {
       auto const* previous = &patches[i - 1];
-      if(patch->chunk_index < previous->chunk_index || (patch->chunk_index == previous->chunk_index && patch->offset <= previous->offset))
-        return UploadPatchError::unordered;
+      if(patch->position() <= previous->position()) return UploadPatchError::unordered;
     }
   }
   ChunkBody result;

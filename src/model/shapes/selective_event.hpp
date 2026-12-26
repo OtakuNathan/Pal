@@ -1,6 +1,10 @@
 #pragma once
+#include "../../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "pal_native/json_tokens.hpp"
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -28,8 +32,8 @@ template <class Field, std::size_t N> struct Slots {
   Mask seen = 0, nonempty = 0;
   bool unknown_nonempty = false;
   std::size_t keys = 0;
-  [[nodiscard]] Slot const& get(Field field) const noexcept { return values[static_cast<unsigned>(field)]; }
-  [[nodiscard]] Slot& get(Field field) noexcept { return values[static_cast<unsigned>(field)]; }
+  [[nodiscard]] Slot const* get(Field field) const noexcept { return &values[static_cast<unsigned>(field)]; }
+  [[nodiscard]] Slot* get(Field field) noexcept { return &values[static_cast<unsigned>(field)]; }
   [[nodiscard]] bool allowed(Mask fields) const noexcept { return !(nonempty & ~fields) && !unknown_nonempty; }
 };
 inline ir::Error schema(std::string_view diagnostic) { return {ir::ErrorKind::schema, diagnostic}; }
@@ -83,7 +87,7 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
   bool root_ = false, closed_ = false;
   ir::Status failure_;
   bool refuse(ir::Error error) {
-    failure_ = error;
+    failure_.emplace(error);
     return false;
   }
   bool node() { return ++nodes_ <= 2'000'000 || refuse(limit("IR JSON node limit")); }
@@ -113,36 +117,36 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
     return root_field_ && Traits::retain_root(*root_field_);
   }
   template <class Field, std::size_t N>
-  bool key_field(Slots<Field, N>& slots, std::optional<Field>& field, std::vector<std::string>& unknown, std::string& name) {
-    ++slots.keys;
-    if(field) {
-      auto bit = Mask{1} << static_cast<unsigned>(*field);
-      if(slots.seen & bit) return refuse(schema("duplicate or missing JSON key"));
-      slots.seen |= bit;
+  bool key_field(Slots<Field, N>* slots, std::optional<Field>* field, std::vector<std::string>* unknown, std::string* name) {
+    ++slots->keys;
+    if(*field) {
+      auto bit = Mask{1} << static_cast<unsigned>(**field);
+      if(slots->seen & bit) return refuse(schema("duplicate or missing JSON key"));
+      slots->seen |= bit;
     } else {
-      for(auto const& prior : unknown)
-        if(prior == name) return refuse(schema("duplicate or missing JSON key"));
-      unknown.push_back(std::move(name));
+      for(auto prior = (*unknown).cbegin(); prior != (*unknown).cend(); ++prior)
+        if(*prior == *name) return refuse(schema("duplicate or missing JSON key"));
+      unknown->push_back(std::exchange(*name, {}));
     }
     return true;
   }
-  template <class Field, std::size_t N> static void assign(Slots<Field, N>& slots, std::optional<Field> field, Slot value) {
+  template <class Field, std::size_t N> static void assign(Slots<Field, N>* slots, std::optional<Field> field, Slot value) {
     if(field) {
-      if(value.nonempty) slots.nonempty |= Mask{1} << static_cast<unsigned>(*field);
-      slots.get(*field) = std::move(value);
-    } else slots.unknown_nonempty |= value.nonempty;
+      if(value.nonempty) slots->nonempty |= Mask{1} << static_cast<unsigned>(*field);
+      std::exchange(*slots->get(*field), transfer::move(value));
+    } else slots->unknown_nonempty |= value.nonempty;
   }
-  void assign_root(Slot value) { assign(result_.root, root_field_, std::move(value)); }
+  void assign_root(Slot value) { assign(&result_.root, root_field_, transfer::move(value)); }
   void assign_value(Slot value) {
     if(scope_ == Scope::delta) {
       if constexpr(has_choices<Traits>)
-        if(!delta_field_) result_.delta_extras[delta_unknown_.back()] = std::move(value.retained);
-      assign(result_.delta, delta_field_, std::move(value));
+        if(!delta_field_) wire_json::put(&result_.delta_extras, delta_unknown_.back(), std::exchange(value.retained, {}));
+      assign(&result_.delta, delta_field_, transfer::move(value));
       return;
     }
     if constexpr(has_choices<Traits>) {
       if(scope_ == Scope::choice) {
-        assign(result_.choice, choice_field_, std::move(value));
+        assign(&result_.choice, choice_field_, transfer::move(value));
         return;
       }
       if(scope_ == Scope::choices) {
@@ -150,17 +154,17 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
         return;
       }
     }
-    assign_root(std::move(value));
+    assign_root(transfer::move(value));
   }
   bool captured(Json value) {
-    auto& top = stack_.back();
-    ++top.count;
-    if(!top.value) return true;
-    if(!top.object) top.value->push_back(std::move(value));
+    auto* top = &stack_.back();
+    ++top->count;
+    if(!top->value) return true;
+    if(!top->object) top->value->push_back(transfer::move(value));
     else {
-      if(!top.key || top.value->contains(*top.key)) return refuse(schema("duplicate or missing JSON key"));
-      (*top.value)[std::move(*top.key)] = std::move(value);
-      top.key.reset();
+      if(!top->key || top->value->contains(*top->key)) return refuse(schema("duplicate or missing JSON key"));
+      wire_json::put(&*top->value, std::exchange(*top->key, {}), transfer::move(value));
+      top->key.reset();
     }
     return true;
   }
@@ -171,16 +175,16 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
     Slot slot;
     slot.type = type;
     slot.nonempty = nonempty;
-    slot.counter = counter;
-    if(retain()) slot.retained = Json(value);
-    assign_value(std::move(slot));
+    if(counter) slot.counter.emplace(*counter);
+    if(retain()) wire_json::replace(&slot.retained, Json(value));
+    assign_value(transfer::move(slot));
     return true;
   }
   template <class Number> bool integer(Number value) {
     std::optional<std::int64_t> number;
     if constexpr(std::is_signed_v<Number>) {
-      if(value >= 0) number = value;
-    } else if(value <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) number = static_cast<std::int64_t>(value);
+      if(value >= 0) number.emplace(value);
+    } else if(value <= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) number.emplace(static_cast<std::int64_t>(value));
     return scalar(value, Type::integer, true, number);
   }
   bool begin(bool object) {
@@ -216,19 +220,19 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
     }
     std::optional<Json> value;
     if(retain()) value.emplace(object ? Json::object() : Json::array());
-    stack_.push_back({object, std::move(value), {}, {}, 0});
+    stack_.push_back({object, transfer::move(value), {}, {}, 0});
     return true;
   }
   bool end() {
     if(!stack_.empty()) {
-      auto child = std::move(stack_.back());
+      auto child = std::exchange(stack_.back(), {});
       stack_.pop_back();
-      if(!stack_.empty()) return captured(child.value ? std::move(*child.value) : Json{});
+      if(!stack_.empty()) return captured(child.value ? *transfer::move(child).value : Json{});
       Slot slot;
       slot.type = child.object ? Type::object : Type::array;
       slot.nonempty = child.count != 0;
-      if(child.value) slot.retained = std::move(*child.value);
-      assign_value(std::move(slot));
+      if(child.value) wire_json::replace(&slot.retained, *transfer::move(child).value);
+      assign_value(transfer::move(slot));
       return true;
     }
     if(scope_ == Scope::delta) {
@@ -237,10 +241,10 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
       slot.nonempty = result_.delta.keys != 0;
       if constexpr(has_choices<Traits>) {
         scope_ = Scope::choice;
-        assign(result_.choice, choice_field_, std::move(slot));
+        assign(&result_.choice, choice_field_, transfer::move(slot));
       } else {
         scope_ = Scope::root;
-        assign_root(std::move(slot));
+        assign_root(transfer::move(slot));
       }
       return true;
     }
@@ -255,7 +259,7 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
         slot.type = Type::array;
         slot.nonempty = result_.choices != 0;
         scope_ = Scope::root;
-        assign_root(std::move(slot));
+        assign_root(transfer::move(slot));
         return true;
       }
     }
@@ -274,13 +278,13 @@ public:
   }
   bool string(string_t value) override {
     if(!scalar_ok()) return false;
-    if(!stack_.empty()) return captured(stack_.back().value ? Json(std::move(value)) : Json{});
+    if(!stack_.empty()) return captured(stack_.back().value ? Json(transfer::move(value)) : Json{});
     Slot slot;
     slot.type = Type::string;
     slot.nonempty = true; // ordered_json::empty() is false for all string primitives
-    if(retain()) slot.retained = Json(std::move(value));
-    else slot.text = std::move(value);
-    assign_value(std::move(slot));
+    if(retain()) wire_json::replace(&slot.retained, Json(transfer::move(value)));
+    else slot.text.assign(transfer::move(value));
+    assign_value(transfer::move(slot));
     return true;
   }
   bool start_object(std::size_t) override { return begin(true); }
@@ -289,36 +293,36 @@ public:
   bool end_array() override { return end(); }
   bool key(string_t value) override {
     if(!stack_.empty()) {
-      auto& top = stack_.back();
-      if(top.value) top.key = std::move(value);
+      auto* top = &stack_.back();
+      if(top->value) top->key.emplace(transfer::move(value));
       else {
-        for(auto const& prior : top.ignored_keys)
-          if(prior == value) return refuse(schema("duplicate or missing JSON key"));
-        top.ignored_keys.push_back(std::move(value));
+        if(std::find(top->ignored_keys.begin(), top->ignored_keys.end(), value) != top->ignored_keys.end())
+          return refuse(schema("duplicate or missing JSON key"));
+        top->ignored_keys.push_back(transfer::move(value));
       }
       return true;
     }
     if(scope_ == Scope::delta) {
-      delta_field_ = Traits::DeltaDfa::match(value);
-      return key_field(result_.delta, delta_field_, delta_unknown_, value);
+      std::exchange(delta_field_, Traits::DeltaDfa::match(value));
+      return key_field(&result_.delta, &delta_field_, &delta_unknown_, &value);
     }
     if constexpr(has_choices<Traits>)
       if(scope_ == Scope::choice) {
-        choice_field_ = Traits::ChoiceDfa::match(value);
-        return key_field(result_.choice, choice_field_, choice_unknown_, value);
+        std::exchange(choice_field_, Traits::ChoiceDfa::match(value));
+        return key_field(&result_.choice, &choice_field_, &choice_unknown_, &value);
       }
-    root_field_ = Traits::RootDfa::match(value);
-    return key_field(result_.root, root_field_, root_unknown_, value);
+    std::exchange(root_field_, Traits::RootDfa::match(value));
+    return key_field(&result_.root, &root_field_, &root_unknown_, &value);
   }
   ir::Status error() const noexcept override { return failure_; }
   ir::Result<Envelope<Traits>> finish() && {
     if(!root_ || !closed_ || scope_ != Scope::root || !stack_.empty()) return failure_.value_or(syntax("invalid canonical IR JSON"));
-    return std::move(result_);
+    return std::exchange(result_, {});
   }
 };
 template <class Traits> ir::Result<Envelope<Traits>> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   Sink<Traits> sink;
   if(auto error = ir::scan_json(input, sink.writer(), mode)) return *error;
-  return std::move(sink).finish();
+  return transfer::move(sink).finish();
 }
 }

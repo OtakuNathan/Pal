@@ -123,7 +123,7 @@ public:
         else {
           status_.emplace(head->status);
           if constexpr(has_head)
-            for(auto field = head->headers.cbegin(); field != head->headers.cend(); ++field) {
+            for(auto field = head->headers.begin(); field != head->headers.end(); ++field) {
               if(field->name == "x-request-id" || field->name == "X-Request-ID" || field->name == "X-Request-Id") {
                 request_id_.assign(field->value);
                 break;
