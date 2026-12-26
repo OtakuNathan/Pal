@@ -56,7 +56,7 @@ int main() {
   check(std::holds_alternative<ir::RequestRef>(wire));
   auto request = std::get<ir::RequestRef>(wire);
   check(request->active_input == active && request->messages == measured->messages && request->frozen_input->count == 2);
-  auto payload = std::get<ir::Json>(ir::encode_request(*request));
+  auto payload = std::get<ir::Json>(ir::encode_request(*request.get()));
   check(payload["messages"].size() == 4 && payload["messages"][0]["message_id"] == "a" && payload["messages"][1]["message_id"] == "b" &&
         payload["messages"][2]["message_id"] == "r" && payload["messages"][3]["message_id"] == "tail");
   auto duplicate =
@@ -79,7 +79,7 @@ int main() {
   namespace h = pal::native_v1::history;
   pal::native_v1::execution::OwnerCell<h::TurnTable> history(h::TableNumber{});
   auto record = [](std::string text, std::uint64_t revision) {
-    auto item = ir::encode_message((*batch("history", std::move(text)))[0]);
+    auto item = ir::encode_message((*batch("history", std::move(text)).get())[0]);
     check(std::holds_alternative<ir::Json>(item));
     ir::Json body = {{"turn_id", "turn"},
                      {"state", "settled"},
@@ -121,5 +121,5 @@ int main() {
   check(bool(new_recipe) && new_recipe.token != synced.token);
   // Holding a native batch pin across record replacement preserves the
   // original semantic value without owning any table address.
-  check(std::get<ir::Text>((*projected.messages)[0].parts[0]).text == "first");
+  check(std::get<ir::Text>((*projected.messages.get())[0].parts[0]).text == "first");
 }

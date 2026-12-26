@@ -150,7 +150,7 @@ inline bool already_in_prefix(ir::FrozenInput const& prefix, std::string const& 
 inline bool matches(ir::MessageBatch const& preamble, std::string const& text) {
   if(!preamble || text.empty()) return false;
   auto card = rendered(text);
-  for(auto const& m : *preamble)
+  for(auto const& m : *preamble.get())
     if(m.role == ir::Role::developer)
       for(auto const& p : m.parts)
         if(auto* body = std::get_if<ir::Text>(&p);

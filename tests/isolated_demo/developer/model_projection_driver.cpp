@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
         check(registry.collect_retired().value == 1);
       } else check(action == "reuse" || action == "count_refused" || action == "count");
       auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
-      auto request = *ref;
+      auto request = *ref.get();
       if(exchange_probe) request.logical_scope_id = "pal:resident";
       if(step.contains("destination")) {
         auto target = config;

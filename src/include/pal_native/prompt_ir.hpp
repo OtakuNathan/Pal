@@ -697,8 +697,8 @@ private:
     Read const authority;
     explicit Seal(Values input) : values(std::move(input)), authority(lease::access::make_ro<lease::access::shared>(values)) {}
   };
-  std::shared_ptr<Seal const> seal_;
-  explicit MessageBatch(Values values) : seal_(std::make_shared<Seal const>(std::move(values))) {}
+  Ref<Seal> seal_;
+  explicit MessageBatch(Values values) : seal_(std::in_place, transfer::move(values)) {}
   friend class NativeValues;
   friend class MessageRange;
   // The caller is a pinned range holding the same authority. This local
@@ -710,26 +710,26 @@ private:
 
 public:
   class Identity {
-    std::weak_ptr<Seal const> owner_;
-    explicit Identity(MessageBatch const& batch) noexcept : owner_(batch.seal_) {}
+    Ref<Seal>::Identity owner_;
+    explicit Identity(Ref<Seal>::Identity owner) noexcept : owner_(transfer::move(owner)) {}
     friend class MessageBatch;
 
   public:
-    [[nodiscard]] bool matches(MessageBatch const& batch) const noexcept { return !owner_.owner_before(batch.seal_) && !batch.seal_.owner_before(owner_); }
+    [[nodiscard]] bool matches(MessageBatch batch) const noexcept { return owner_.matches(transfer::move(batch).seal_); }
     [[nodiscard]] bool expired() const noexcept { return owner_.expired(); }
   };
   MessageBatch() noexcept = default;
-  [[nodiscard]] Identity identity() const noexcept { return Identity(*this); }
+  [[nodiscard]] Identity identity() const noexcept { return Identity(seal_.identity()); }
   explicit operator bool() const noexcept { return bool(seal_); }
   // Existing local immutable STL views, retained for migration callers.
-  Values const& operator*() const noexcept { return seal_->values; }
+  Values const* get() const noexcept { return seal_ ? &seal_->values : nullptr; }
   Values const* operator->() const noexcept { return &seal_->values; }
   template <class F> auto read(F fn) const {
     using R = std::invoke_result_t<F, Values const&>;
     static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>);
     return seal_->authority.read(std::move(fn));
   }
-  friend bool operator==(MessageBatch const&, MessageBatch const&) = default;
+  bool operator==(MessageBatch other) const noexcept { return seal_ == other.seal_; }
 };
 // Immutable field projection. Sealed sources retain the actual owner and
 // read through its one established lineage; a local unsealed message
@@ -1024,9 +1024,9 @@ struct MessageView {
 private:
   friend struct ReadMessage;
   MessageView(MessageBatch batch, std::size_t index, MetadataSelection selection, std::optional<Region> region = {}) noexcept
-      : role((*batch)[index].role), parts((*batch)[index].parts), message_id((*batch)[index].message_id), state((*batch)[index].state),
-        semantic_kind((*batch)[index].semantic_kind), prompt_region(region.value_or((*batch)[index].prompt_region)), replay(bool((*batch)[index].replay)),
-        instruction_scope((*batch)[index].instruction_scope), metadata(std::move(batch), index, selection) {}
+      : role((*batch.get())[index].role), parts((*batch.get())[index].parts), message_id((*batch.get())[index].message_id), state((*batch.get())[index].state),
+        semantic_kind((*batch.get())[index].semantic_kind), prompt_region(region.value_or((*batch.get())[index].prompt_region)),
+        replay(bool((*batch.get())[index].replay)), instruction_scope((*batch.get())[index].instruction_scope), metadata(std::move(batch), index, selection) {}
 };
 struct ReadMessage {
   MetadataSelection selection;
@@ -1168,7 +1168,7 @@ class MessageSlices {
 public:
   std::size_t const count;
   [[nodiscard]] auto slices() const& noexcept {
-    return *inventory_ | std::views::transform([selection = selection_](MessageSlice const& s) { return s.view(selection); });
+    return *inventory_.get() | std::views::transform([selection = selection_](MessageSlice const& s) { return s.view(selection); });
   }
   auto slices() const&& = delete;
 };
@@ -1211,11 +1211,11 @@ using AssistantDeltaRef = Ref<AssistantDelta>;
 struct AssistantPreviewNode {
   std::size_t count;
   AssistantDeltaRef delta;
-  std::shared_ptr<const AssistantPreviewNode> left, right;
+  Ref<AssistantPreviewNode> left, right;
 };
 enum class PreviewPartKind { none, text, reasoning, tool };
 struct AssistantPreview {
-  std::vector<std::shared_ptr<const AssistantPreviewNode>> roots;
+  std::vector<Ref<AssistantPreviewNode>> roots;
   std::uint64_t sequence = 0;
   std::size_t part_count = 0;
   bool has_tool_calls = false;
@@ -1230,7 +1230,7 @@ struct LeftStamp {
   std::string incarnation, cut_id;
   std::uint64_t cut_revision = 0, left_generation = 0;
 };
-struct FrozenLeft;
+class FrozenLeft;
 using FrozenLeftRef = Ref<FrozenLeft>;
 struct FrozenLeftData {
   LeftStamp stamp;

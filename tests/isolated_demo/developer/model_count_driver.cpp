@@ -78,8 +78,8 @@ int main(int argc, char** argv) {
   if(mode == "unprojectable") {
     // A model-output step's provider identity is not representable in
     // this counting API. The count must be refused, not underestimated.
-    auto r = *request;
-    auto messages = *r.messages;
+    auto r = *request.get();
+    auto messages = *r.messages.get();
     for(auto& message : messages)
       if(message.role == ir::Role::assistant) {
         message.replay = ir::Replay{config.shape,
@@ -138,8 +138,8 @@ int main(int argc, char** argv) {
         // The last joined count is cached. A different exact wire still
         // needs a real newly admitted operation after the slots are free.
         check(std::get<m::Counted>(run(loop, service.count({request, 3000}))).input_tokens == 17);
-        auto changed = *request;
-        auto messages = *changed.messages;
+        auto changed = *request.get();
+        auto messages = *changed.messages.get();
         auto* tail = std::get_if<ir::Text>(&messages.back().parts.back());
         check(tail != nullptr);
         tail->text += " capacity retry";

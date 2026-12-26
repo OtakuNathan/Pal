@@ -741,7 +741,7 @@ int terminal_facts_benchmark() {
           semantics += value->semantic.at("message").at("parts").size();
           wire += value->semantic.dump().size();
         } else {
-          auto encoded = ir::encode_response(**pin);
+          auto encoded = ir::encode_response(*(*pin).get());
           auto* value = std::get_if<ir::Json>(&encoded);
           check(value);
           semantics += value->at("message").at("parts").size();
@@ -893,7 +893,7 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
   if(!terminal) consume(std::move(decoder).finish(config));
   check(bool(terminal));
   if(auto* done = std::get_if<m::Completed>(&*terminal)) {
-    auto encoded = ir::encode_response(*done->response);
+    auto encoded = ir::encode_response(*done->response.get());
     check(std::holds_alternative<ir::Json>(encoded));
     return {{"status", "completed"},
             {"response", std::move(std::get<ir::Json>(encoded))},
@@ -1097,7 +1097,7 @@ int main(int argc, char** argv) {
     auto* view = std::get_if<ir::ResponseFacts>(&facts);
     check(view && view->semantic.at("message").at("replay").is_null() && view->replay.shape.value == "openai_completion" &&
           view->replay.endpoint_id == "endpoint" && view->replay.model_id == "model" && !view->replay.has_source);
-    auto full = ir::encode_response(*done->response);
+    auto full = ir::encode_response(*done->response.get());
     auto* complete = std::get_if<ir::Json>(&full);
     check(complete && complete->at("message").at("replay").is_object());
     (*complete)["message"]["replay"] = nullptr;
@@ -1107,7 +1107,7 @@ int main(int argc, char** argv) {
     check(summary && summary->parts.count == 1 && summary->parts.answer_bytes == 5 && summary->parts.calls.empty());
     auto capture = [](std::string_view bytes) { return std::string(bytes); };
     check(std::get<std::string>(ir::read_terminal_text<ir::Reasoning>(done->response, 0, capture)).empty());
-    auto mixed = *done->response;
+    auto mixed = *done->response.get();
     mixed.message.parts = {ir::Text{std::string("a\0", 2)}, ir::Reasoning{"一"}, ir::Text{"界"}, ir::Reasoning{"二", true}, ir::Text{""}};
     std::string replay_key("界\0x", 5);
     mixed.message.replay->payload[replay_key] = nullptr;
@@ -1121,7 +1121,7 @@ int main(int argc, char** argv) {
     using Presentation = std::pair<std::string, std::string>;
     check(std::get<Presentation>(ir::present_terminal_text(mixed_pin, 5, true, render)) == Presentation{std::string("a\0界", 5), "stop"});
     check(std::get<Presentation>(ir::present_terminal_text(mixed_pin, 5, false, render)).second == "tool_calls");
-    auto silent = *done->response;
+    auto silent = *done->response.get();
     silent.message.parts = {ir::Reasoning{"private"}};
     auto silent_pin = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(silent)));
     check(std::get<Presentation>(ir::present_terminal_text(silent_pin, 0, true, render)) ==
@@ -1130,7 +1130,7 @@ int main(int argc, char** argv) {
     check(std::holds_alternative<ir::Error>(ir::present_terminal_text(mixed_pin, 0, true, render)));
     auto classified = [](ir::ResponseRef pin) { return std::get<ir::ClassifiedTerminalIndex>(ir::encode_classified_terminal_index(std::move(pin))); };
     check(classified(mixed_pin).has_nonblank_answer && !classified(silent_pin).has_nonblank_answer);
-    auto spaced = *done->response;
+    auto spaced = *done->response.get();
     spaced.message.parts = {ir::Text{"　"}, ir::Reasoning{"private"}, ir::Text{"\t\n\x1c"}, ir::Text{" "}};
     check(!classified(std::get<ir::ResponseRef>(ir::NativeValues::seal_response(spaced))).has_nonblank_answer);
     spaced.message.parts.push_back(ir::Text{std::string(1, '\0')});

@@ -21,7 +21,7 @@ inline ir::Result<Candidate> compile_candidate(ir::RequestRef source, ir::Respon
      (truncated->message.state != ir::State::complete || std::any_of(truncated->message.parts.begin(), truncated->message.parts.end(),
                                                                      [](auto const& part) { return std::holds_alternative<ir::ToolCall>(part); })))
     return ir::Error{ir::ErrorKind::schema, "recovery continuation requires sanitized assistant"};
-  auto next = *source;
+  auto next = *source.get();
   next.policy.max_output_tokens = upper;
   if(!continuation) {
     auto sealed = ir::NativeValues::seal_request(std::move(next));

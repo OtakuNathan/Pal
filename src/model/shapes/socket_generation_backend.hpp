@@ -345,7 +345,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       if(!next_id || streams.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       std::optional<lease::access::shared_access<ContinuationPolicy const>> policy;
       if(parents) policy.emplace(lease::access::make_ro(static_cast<ContinuationPolicy const&>(*parents)));
-      auto prepared = Converter::prepare_socket(config, *cmd.request, cmd.timeout_ms, projection, *storage, std::move(policy), std::move(cmd.context));
+      auto prepared = Converter::prepare_socket(config, *cmd.request.get(), cmd.timeout_ms, projection, *storage, std::move(policy), std::move(cmd.context));
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto value = std::move(std::get<0>(prepared));
       if(cmd.authorization) {

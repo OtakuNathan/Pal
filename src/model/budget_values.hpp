@@ -176,10 +176,10 @@ inline ir::Result<Size> measure_messages(ir::MessageBatch const& messages) noexc
   if(!messages) return schema("missing native budget batch");
   std::size_t last_user = 0;
   for(std::size_t i = 0; i < messages->size(); ++i)
-    if(user_boundary((*messages)[i])) last_user = i;
+    if(user_boundary((*messages.get())[i])) last_user = i;
   Size result;
   for(std::size_t i = 0; i < messages->size(); ++i) {
-    auto const& message = (*messages)[i];
+    auto const& message = (*messages.get())[i];
     if(i < last_user && message.instruction_scope == ir::Scope::next_user_message) continue;
     auto measured = measure_message(message);
     if(auto* error = std::get_if<ir::Error>(&measured)) return *error;

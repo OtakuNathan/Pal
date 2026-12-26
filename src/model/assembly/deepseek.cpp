@@ -238,7 +238,7 @@ class DeepSeekStream final : public ResponseHook {
   }
   HookBatch finish(Completed completed) {
     if(!completed.response) return fail(std::move(completed), "DeepSeek missing typed response");
-    auto candidate = *completed.response;
+    auto candidate = *completed.response.get();
     std::string cumulative_text, cumulative_reason;
     std::vector<ir::Reasoning> existing_reason;
     HookBatch result;

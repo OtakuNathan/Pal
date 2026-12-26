@@ -96,7 +96,7 @@ void delta_round_parity() {
   step(4, reasoning);
   expected.parts.emplace_back(ir::Reasoning{"redacted", true});
   step(5, redacted);
-  expected.parts.emplace_back(std::get<ir::ToolCall>(*call));
+  expected.parts.emplace_back(std::get<ir::ToolCall>(*call.get()));
   expected.semantic_kind = "assistant_tool_call";
   step(6, call);
   check(direct.stream_delta("t", "preview-id", {7}, call, "stamp").outcome.code == TableCode::schema);
@@ -149,7 +149,7 @@ void delta_benchmark() {
     message.metadata["committed_items"] = ir::Json::array();
     message.parts.emplace_back(ir::Text{""});
     for(unsigned i = 0; i < count; ++i) {
-      std::get<ir::Text>(message.parts.front()).text += std::get<ir::Text>(*pin).text;
+      std::get<ir::Text>(message.parts.front()).text += std::get<ir::Text>(*pin.get()).text;
       cumulative.push_back(std::get<ir::Json>(ir::encode_message(message)).dump());
     }
     TurnTable direct, legacy;
@@ -917,22 +917,22 @@ void typed_checklist_history_details() {
   };
   pc::ChecklistView view;
   auto full = fact({{"checklist_active", true}, {"remaining", ir::Json::array({"one", "two"})}, {"remaining_count", 2}});
-  auto const& message = (*full)[0];
+  auto const& message = (*full.get())[0];
   check(message.metadata.empty());
   check(message.owner.context.number(ir::ContextField::remaining_count) == 2);
   view.observe(message, "turn");
   check(view.active == true && view.reminder_seen && view.remaining == std::vector<std::string>{"one", "two"});
   auto short_fact = fact({{"checklist_active", true}, {"remaining_count", 2}});
-  view.observe((*short_fact)[0], "other");
+  view.observe((*short_fact.get())[0], "other");
   check(view.remaining == std::vector<std::string>{"one", "two"});
   auto unrelated = fact({{"checklist_active", false}}, "ordinary");
-  view.observe((*unrelated)[0], "other");
+  view.observe((*unrelated.get())[0], "other");
   check(view.active == true && view.remaining == std::vector<std::string>{"one", "two"});
   auto malformed = fact({{"checklist_active", true}, {"remaining", ir::Json::array({"one", 2})}});
-  view.observe((*malformed)[0], "other");
+  view.observe((*malformed.get())[0], "other");
   check(view.active == true && !view.remaining);
   auto closed = fact({{"checklist_active", false}, {"remaining", ir::Json::array()}});
-  view.observe((*closed)[0], "other");
+  view.observe((*closed.get())[0], "other");
   check(view.active == false && view.remaining == std::vector<std::string>{});
 }
 void prompt_plan_publication() {
@@ -1236,7 +1236,7 @@ void pinned_history_range_contract() {
   auto batch = replay::decode_message_slots(ir::Json::array({wire}), slots);
   check(std::holds_alternative<ir::MessageBatch>(batch));
   auto pinned = std::get<ir::MessageBatch>(std::move(batch));
-  check(pinned->size() == 1 && same_range_message(ir::MessageView((*pinned)[0]), w[0]));
+  check(pinned->size() == 1 && same_range_message(ir::MessageView((*pinned.get())[0]), w[0]));
   auto invalid_slots = slots;
   invalid_slots.push_back(slots[0]);
   check(std::holds_alternative<ir::Error>(replay::decode_message_slots(ir::Json::array({wire}), std::move(invalid_slots))));

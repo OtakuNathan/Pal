@@ -52,7 +52,7 @@ public:
       // publication; a changed closed token requires a fresh data capture.
       std::vector<std::string> visible;
       for(std::size_t i = 0; i < projected.stable.size(); ++i)
-        for(auto const& message : *projected.stable[i]) visible.push_back(message.message_id);
+        for(auto const& message : *projected.stable[i].get()) visible.push_back(message.message_id);
       for(auto const& slice : projected.right->slices())
         for(auto const& message : slice.messages()) visible.emplace_back(message.message_id);
       auto bound = table.prepare_continuity_anchor({true, state.identity.turn_id, state.identity.source_id, {state.identity.token}, std::move(visible), false});

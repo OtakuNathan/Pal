@@ -106,14 +106,14 @@ int main(int argc, char** argv) {
         auto* done = std::get_if<m::Completed>(&finish);
         check(done);
         auto response = done->response;
-        output["response"] = ir_test::take(ir::encode_response(*response));
+        output["response"] = ir_test::take(ir::encode_response(*response.get()));
         if(mode == "length") {
           check(response->finish_reason == ir::Finish::length);
           check(response->message.replay && response->message.replay->source_payload);
           // The accepted replay is a clean, separately validated payload.
           // Truncated raw evidence remains diagnostic and is never sent.
-          auto follow = *request;
-          auto messages = *follow.messages;
+          auto follow = *request.get();
+          auto messages = *follow.messages.get();
           messages.push_back(response->message);
           follow.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
           auto follow_ref = ir_test::take(ir::NativeValues::seal_request(std::move(follow)));
@@ -124,8 +124,8 @@ int main(int argc, char** argv) {
           check(std::holds_alternative<m::Joined>(run(loop, service.close({follow_id}))));
         } else {
           check(response->finish_reason == ir::Finish::tool_calls);
-          auto follow = *request;
-          auto messages = *follow.messages;
+          auto follow = *request.get();
+          auto messages = *follow.messages.get();
           messages.push_back(response->message);
           ir::Message results;
           results.role = ir::Role::tool;
@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
           check(std::holds_alternative<m::Joined>(run(loop, service.close({follow_id}))));
           // Native replay must not smuggle a different call or
           // argument object into the accepted semantic history.
-          auto altered = *follow_ref;
+          auto altered = *follow_ref.get();
           auto batch = *altered.messages;
           for(auto& part : batch[batch.size() - 2].parts)
             if(auto* call = std::get_if<ir::ToolCall>(&part)) {

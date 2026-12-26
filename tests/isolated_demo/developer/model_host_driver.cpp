@@ -76,7 +76,7 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto value = host.next(id).value;
     if(auto* complete = std::get_if<m::Completed>(&value)) {
-      auto encoded = ir::encode_response(*complete->response);
+      auto encoded = ir::encode_response(*complete->response.get());
       check(std::holds_alternative<ir::Json>(encoded));
       check(std::holds_alternative<m::Joined>(host.close(id)));
       return std::move(std::get<ir::Json>(encoded));
@@ -1073,7 +1073,7 @@ int main(int argc, char** argv) {
       for(unsigned i = 0; i < 1000; ++i) {
         auto value = consumer.call<m::Observed>(m::AsyncObserve{id, stream}).raw().value;
         if(auto* complete = std::get_if<m::Completed>(&value)) {
-          auto encoded = ir::encode_response(*complete->response);
+          auto encoded = ir::encode_response(*complete->response.get());
           check(std::holds_alternative<ir::Json>(encoded));
           final = std::get<ir::Json>(std::move(encoded));
           check(std::holds_alternative<m::Joined>(consumer.call<m::CloseResult>(m::AsyncClose{id})));

@@ -45,7 +45,7 @@ public:
     }
     ir::Message const& operator[](std::size_t position) const noexcept {
       auto leaf = leaf_at(position);
-      return (*leaves_[leaf].batch)[position - start(leaf)];
+      return (*leaves_[leaf].batch.get())[position - start(leaf)];
     }
     ir::Message const& front() const noexcept { return (*this)[0]; }
     ir::Message const& back() const noexcept { return (*this)[size() - 1]; }
@@ -63,7 +63,7 @@ public:
       using iterator_concept = std::random_access_iterator_tag;
       using iterator_category = std::random_access_iterator_tag;
       Iterator() noexcept = default;
-      reference operator*() const noexcept { return (*view_->leaves_[leaf_].batch)[position_ - view_->start(leaf_)]; }
+      reference operator*() const noexcept { return (*view_->leaves_[leaf_].batch.get())[position_ - view_->start(leaf_)]; }
       pointer operator->() const noexcept { return std::addressof(**this); }
       Iterator& operator++() noexcept {
         ++position_;
@@ -178,7 +178,7 @@ public:
         if(first == start && end == leaf.end) {
           if(auto error = append(leaf.batch)) return error;
         } else {
-          auto slice = std::span(*leaf.batch).subspan(first - start, end - first);
+          auto slice = std::span(*leaf.batch.get()).subspan(first - start, end - first);
           std::vector<ir::Message> boundary(slice.begin(), slice.end());
           if(auto error = append(std::move(boundary))) return error;
         }

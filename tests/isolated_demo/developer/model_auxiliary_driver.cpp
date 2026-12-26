@@ -74,9 +74,9 @@ int main(int argc, char** argv) {
     config.model_id = argv[5];
     config.model_options = ir_test::take(ir::parse_json(argv[6]));
   }
-  auto split = *request;
+  auto split = *request.get();
   if(mode == "split") {
-    auto messages = *request->messages;
+    auto messages = *request->messages.get();
     check(messages.size() >= 3);
     std::vector<ir::Message> left(messages.begin(), messages.begin() + 2);
     for(auto& message : left) message.prompt_region = ir::Region::stable_system;
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
       if(mode == "split") {
         // Describing a different pending input must not evict the source
         // chunks sealed by Count immediately before the Compact submission.
-        auto pending = *request;
+        auto pending = *request.get();
         auto range = ir_test::take(ir::MessageSlice::select(request->messages, 0, 1));
         pending.frozen_input = ir_test::take(ir::NativeValues::seal_input({std::move(range)}));
         pending.messages = ir_test::take(ir::NativeValues::seal_messages({}));

@@ -135,7 +135,7 @@ template <class Converter> RecoveryResult transform(RecoveryTransform command, s
     if(command.retained.size() != 1 || !command.discarded.empty()) return invalid("invalid truncated response transform");
     auto& fragment = command.retained.front();
     if(fragment.response->finish_reason != ir::Finish::length) return invalid("truncation requires a length response");
-    auto result = *fragment.response;
+    auto result = *fragment.response.get();
     auto& message = result.message;
     bool keep = recovery_policy::committed_tools(lease::access::make_ro(std::as_const(message)));
     bool calls = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::ToolCall>(part); });
@@ -153,7 +153,7 @@ template <class Converter> RecoveryResult transform(RecoveryTransform command, s
     return seal(std::move(result));
   }
   if(command.operation != RecoveryOperation::merge) return invalid("unknown recovery operation");
-  auto result = *command.retained.back().response;
+  auto result = *command.retained.back().response.get();
   result.message.message_id = command.retained.front().response->message.message_id;
   result.message.parts.clear();
   result.attempt_ids.clear();

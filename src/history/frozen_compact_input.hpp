@@ -45,7 +45,7 @@ public:
   void reserve(std::size_t count) { out.ids.reserve(count); }
   TableOutcome append(ir::MessageBatch const& owner, std::size_t index, bool closed = true) {
     if(!owner || index >= owner->size()) return {TableCode::invalid, "invalid compact source range"};
-    auto const& message = (*owner)[index];
+    auto const& message = (*owner.get())[index];
     if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
     auto policy = closed ? artifacts_ : HistoricalArtifactProjection::refuse;
     auto normalized = TurnTable::wire_needs_normalization(message, out.facts, false, policy);

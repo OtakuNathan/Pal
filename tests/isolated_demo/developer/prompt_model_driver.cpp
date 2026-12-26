@@ -317,7 +317,7 @@ void epoch_only() {
   check(bool(pinned.outcome) && pinned.wire && pinned.wire->size() == 2);
   check(expected_fixed->size() == pinned.wire->size());
   for(std::size_t i = 0; i < expected_fixed->size(); ++i)
-    check(take<ir::Json>(ir::encode_message((*expected_fixed)[i])) == take<ir::Json>(ir::encode_message((*pinned.wire)[i])));
+    check(take<ir::Json>(ir::encode_message((*expected_fixed.get())[i])) == take<ir::Json>(ir::encode_message((*pinned.wire.get())[i])));
   auto initial_ledger = state.records->frozen_preamble(warm.epoch, {});
   check(bool(initial_ledger.outcome) &&
         h::submission_detail::json_equal(take<ir::Json>(ir::parse_json(initial_ledger.payload))["sources"], initial_baseline.sources));
@@ -378,10 +378,10 @@ void epoch_only() {
   auto frozen = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
   auto refreshed = state.records->preamble_batch(frozen.epoch, frozen.preamble);
   check(!frozen.cold() && bool(refreshed.outcome) && refreshed.wire != pinned.wire &&
-        std::get<ir::Text>((*refreshed.wire)[1].parts.front()).text.find("new persona") != std::string::npos);
+        std::get<ir::Text>((*refreshed.wire.get())[1].parts.front()).text.find("new persona") != std::string::npos);
   check(next_fixed.epoch == frozen.epoch && next_fixed.messages->size() == refreshed.wire->size());
   for(std::size_t i = 0; i < next_fixed.messages->size(); ++i)
-    check(take<ir::Json>(ir::encode_message((*next_fixed.messages)[i])) == take<ir::Json>(ir::encode_message((*refreshed.wire)[i])));
+    check(take<ir::Json>(ir::encode_message((*next_fixed.messages.get())[i])) == take<ir::Json>(ir::encode_message((*refreshed.wire.get())[i])));
   check(bool(state.records->model_projection("", "epoch-turn", token).outcome));
 }
 // The advice projection is pure data: no model host, request submission,
@@ -430,7 +430,7 @@ void switch_continuity_only(bool borrowed = false) {
       check(stable.same_seals(second.history.request.stable));
       std::vector<ir::Message> observed;
       for(std::size_t i = 1; i < stable.size(); ++i)
-        for(auto const& m : *stable[i]) observed.push_back(m);
+        for(auto const& m : *stable[i].get()) observed.push_back(m);
       const bool inserted = cut_owned || anchor == "missing";
       check(observed.size() == (inserted ? 3u : 2u));
       check(observed[0].message_id == "header");
@@ -466,7 +466,7 @@ void switch_continuity_only(bool borrowed = false) {
       auto side_input = side.preparation().budget.request;
       std::vector<std::string> ids;
       for(std::size_t i = 1; i < side_input.stable.size(); ++i)
-        for(auto const& m : *side_input.stable[i]) ids.push_back(m.message_id);
+        for(auto const& m : *side_input.stable[i].get()) ids.push_back(m.message_id);
       std::vector<std::string> expected = inserted ? std::vector<std::string>{"header", "continuity:seed", "user"} : std::vector<std::string>{"header", "user"};
       check(ids == expected && side_input.active_input && side_input.active_input->count == 1);
       for(auto const& slice : side_input.active_input->slices())
@@ -526,7 +526,7 @@ void ordinary_continuity_only() {
     auto stable_ids = [](ir::StableBatchList value) {
       std::vector<std::string> ids;
       for(std::size_t i = 0; i < value.size(); ++i)
-        for(auto const& m : *value[i]) ids.push_back(m.message_id);
+        for(auto const& m : *value[i].get()) ids.push_back(m.message_id);
       return ids;
     };
     auto active_ids = [](ir::ActiveInput value) {
@@ -612,7 +612,7 @@ void legacy_model_continuity_only() {
         rows.emplace_back(std::string(value.message_id), std::move(parts));
       };
       for(std::size_t i = 0; i < input.stable.size(); ++i)
-        for(auto const& value : *input.stable[i]) collect(value);
+        for(auto const& value : *input.stable[i].get()) collect(value);
       for(auto const& slice : input.active_input->slices())
         for(auto const& value : slice.messages()) collect(value);
       return rows;

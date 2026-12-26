@@ -19,11 +19,20 @@ composition remains the default and no existing runtime history is
 converted automatically.
 
 `NativeValues` seals typed native values and creates the immutable owning
-`Ref<T>` in the common IR library. The constructor accepting a shared control
-block is private: shape images cannot accidentally export a deleter located
+`Ref<T>` in the common IR library. Only the sealing factories can construct the FF lifetime pin. Shape
+images cannot accidentally export a deleter located
 in a `.so` that may be unloaded. A ResponseRef remains usable in native
 history after its supplying shape module retires. The request takes a sealed
-message batch without copying it across invocations. A reserve hint is capped
+message batch without copying it across invocations. The pin carries a single immutable payload. Recursive or incomplete
+values use a typed immutable box constructed by the same factory. Each
+identity retains only a Jacquard retirement signal. Releasing the final pin
+retires that signal, and a later seal at the same address cannot match it.
+Use the pin across owners and the shared Lease for batch reads. A local
+projection obtained from `get()` must remain within the pin's lifetime.
+
+IR SO 37, model ABI 106 and host SO 174 require rebuilding the model images
+and host together. The wire format, frozen prefix contents and checkpoint
+schema stay unchanged. A reserve hint is capped
 and means expected *messages*, not a context window token/byte guarantee.
 
 See the [model service boundary](../model/README.md) for the first consumers

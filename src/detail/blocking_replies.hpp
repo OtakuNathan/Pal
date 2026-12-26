@@ -35,6 +35,12 @@ class ReplyValue final : private flux_foundry::raw_type_erase_base<ReplyValue<By
   using Base = flux_foundry::raw_type_erase_base<ReplyValue<Bytes>, Bytes + alignof(std::max_align_t), alignof(std::max_align_t), void()>;
   friend Base;
   static void stub() noexcept {}
+  // Keep FF storage out of the conversion set of an open result (notably
+  // JSON). Its ADL range probes must never see a flow storage base class.
+  template <class R> struct Payload {
+    R result;
+    Payload(std::in_place_t, R input) noexcept : result(transfer::move(input)) {}
+  };
   template <class T, bool Inline> void do_customize() noexcept {
     static_assert(Inline, "blocking replies must remain inline");
     this->manager_ = flux_foundry::life_span_manager<T, Inline>::manage;
@@ -44,18 +50,18 @@ public:
   template <class R> explicit ReplyValue(R value) noexcept {
     static_assert(sizeof(R) <= Bytes && alignof(R) <= alignof(std::max_align_t), "reply exceeds inline owner slot");
     static_assert(std::is_nothrow_move_constructible_v<R> && std::is_nothrow_destructible_v<R>);
-    this->template emplace<flux_foundry::inplace_t<R>>(transfer::move(value));
+    this->template emplace<flux_foundry::inplace_t<Payload<R>>>(std::in_place, transfer::move(value));
   }
   ReplyValue(ReplyValue&&) noexcept = default;
   ReplyValue(ReplyValue const&) = delete;
   ReplyValue& operator=(ReplyValue const&) = delete;
   ReplyValue& operator=(ReplyValue&&) = delete;
   template <class R> R take() && noexcept {
-    using Slot = flux_foundry::inplace_t<R>;
+    using Slot = flux_foundry::inplace_t<Payload<R>>;
     if(this->manager_ != flux_foundry::life_span_manager<Slot, true>::manage) std::terminate();
     auto result = flux_foundry::tr_ptr<Slot, true>(this->data_)->steal();
     this->clear();
-    return result;
+    return transfer::move(result).result;
   }
 };
 

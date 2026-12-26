@@ -328,13 +328,13 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if constexpr(requires { Converter::supports_contiguous_http(config); }) {
         contiguous = cmd.context.purpose == GenerationPurpose::conversation && Converter::supports_contiguous_http(config);
         if(contiguous && cmd.request->logical_scope_id == "pal:resident" && !(cmd.cache_scope && cmd.cache_scope->compact_claim))
-          sealed_round_layout = sealed_round_wire_layout(*cmd.request, cmd.context.sealed_round_through);
+          sealed_round_layout = sealed_round_wire_layout(*cmd.request.get(), cmd.context.sealed_round_through);
       }
-      auto const& wire_input = sealed_round_layout ? *sealed_round_layout : *cmd.request;
+      auto const& wire_input = sealed_round_layout ? *sealed_round_layout : *cmd.request.get();
       bool stateful = false;
       if constexpr(requires {
                      Converter::stateful_generation(config);
-                     Converter::prepare_stateful(config, *cmd.request, cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
+                     Converter::prepare_stateful(config, *cmd.request.get(), cmd.cache_scope, std::move(cmd.context), cmd.streaming, projection, wire_storage,
                                                  generation_policy_owner, attempt, evidence);
                    }) {
         stateful = Converter::stateful_generation(config);
@@ -352,9 +352,9 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           prepared = projection.encode(
               config, wire_input, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
               &evidence, contiguous);
-        } else if constexpr(requires { Converter::encode(config, *cmd.request, cmd.streaming, evidence); })
-          prepared = Converter::encode(config, *cmd.request, cmd.streaming, evidence);
-        else prepared = Converter::encode(config, *cmd.request, cmd.streaming);
+        } else if constexpr(requires { Converter::encode(config, *cmd.request.get(), cmd.streaming, evidence); })
+          prepared = Converter::encode(config, *cmd.request.get(), cmd.streaming, evidence);
+        else prepared = Converter::encode(config, *cmd.request.get(), cmd.streaming);
       }
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto request = std::move(std::get<http::Request>(prepared));
@@ -381,8 +381,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           return complete<GenerateResult>(
               done, failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
       }
-      if constexpr(requires { Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request, wire_storage, evidence); })
-        if(auto error = Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request, wire_storage, evidence))
+      if constexpr(requires { Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request.get(), wire_storage, evidence); })
+        if(auto error = Converter::prepare_evidence(generation_evidence_cache, config, *cmd.request.get(), wire_storage, evidence))
           return complete<GenerateResult>(done, std::move(*error));
       std::unique_ptr<ResponseHook> hook;
       if(config.response_hooks) {
@@ -781,23 +781,24 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(cmd.request->has_prefix() && wire_storage) {
           if constexpr(requires { Converter::compact_projection_purpose(config); }) {
             prepared = compact_projection.encode_with(
-                config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
                 [&](EndpointConfig const& c, typename Converter::ProjectionState& current, ir::Json& root) {
-                  return Converter::prepare_compact_http(c, *cmd.request, current, root, marker_count);
+                  return Converter::prepare_compact_http(c, *cmd.request.get(), current, root, marker_count);
                 },
                 true, Converter::compact_projection_purpose(config));
           } else
             prepared = compact_projection.encode_with(
-                config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
                 Converter::prepare_compact_http, true);
-        } else if constexpr(requires { Converter::encode_compact(config, *cmd.request, marker_count); })
-          prepared = Converter::encode_compact(config, *cmd.request, marker_count);
-        else prepared = Converter::encode_compact(config, *cmd.request);
+        } else if constexpr(requires { Converter::encode_compact(config, *cmd.request.get(), marker_count); })
+          prepared = Converter::encode_compact(config, *cmd.request.get(), marker_count);
+        else prepared = Converter::encode_compact(config, *cmd.request.get());
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
         request.timeout_ms = cmd.timeout_ms;
         request.timeout_mode = http::TimeoutMode::network_inactivity;
-        if constexpr(requires { Converter::encode_compact(config, *cmd.request, marker_count); }) return PreparedCompact{std::move(request), marker_count};
+        if constexpr(requires { Converter::encode_compact(config, *cmd.request.get(), marker_count); })
+          return PreparedCompact{std::move(request), marker_count};
         else return PreparedCompact{std::move(request), {}};
       }
     }
@@ -822,7 +823,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             auto use = ProjectionUse::encode;
             auto* cache = omit ? &compact_projection : &projection;
             if(!omit && purpose == ProjectionPurpose::raw_marker_auxiliary) {
-              if(projection.can_inspect_prefix(*cmd.request, false, purpose)) use = ProjectionUse::inspect;
+              if(projection.can_inspect_prefix(*cmd.request.get(), false, purpose)) use = ProjectionUse::inspect;
               else {
                 if(!raw_count_projection) raw_count_projection.reset(new(std::nothrow) ProjectionCache<Converter>());
                 if(!raw_count_projection) return failure(FailureKind::unavailable);
@@ -830,11 +831,11 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               }
             }
             prepared = cache->encode_with(
-                config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
                 [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); }, omit, purpose, use);
             if(use == ProjectionUse::inspect && std::holds_alternative<http::Request>(prepared)) raw_count_projection.reset();
-          } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
-        } else prepared = Converter::encode_count(config, *cmd.request, cmd.mode);
+          } else prepared = Converter::encode_count(config, *cmd.request.get(), cmd.mode);
+        } else prepared = Converter::encode_count(config, *cmd.request.get(), cmd.mode);
         if(auto* error = std::get_if<Failure>(&prepared)) return std::move(*error);
         auto request = std::move(std::get<0>(prepared));
         auto digest = count_digest(request);
@@ -874,24 +875,26 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       Operation operation;
       std::optional<std::uint64_t> compact_marker_count;
       if(cmd.kind == AuxKind::describe_compact) {
-        if constexpr(requires { Converter::describe_compact(config, *cmd.request); }) {
+        if constexpr(requires { Converter::describe_compact(config, *cmd.request.get()); }) {
           if(!policy.compact) return complete<AuxPrepareResult>(done, failure(FailureKind::unsupported));
           if(auto error = validate_basic(config, cmd.request, features)) return complete<AuxPrepareResult>(done, std::move(*error));
           if(cmd.request->has_prefix() && !cmd.full_projection)
             return complete<AuxPrepareResult>(done, unsupported_request("compact evidence requires exact projection"));
           auto evidence = [&]() -> DescribeCompactResult {
-            if constexpr(requires(typename Converter::ProjectionState const& s) { Converter::describe_projection(*cmd.request, s); }) {
+            if constexpr(requires(typename Converter::ProjectionState const& s) { Converter::describe_projection(*cmd.request.get(), s); }) {
               if(cmd.request->has_prefix() && wire_storage) {
                 auto purpose = ProjectionPurpose::ordinary;
                 if constexpr(requires { Converter::count_projection_purpose(config); }) purpose = Converter::count_projection_purpose(config);
                 return compact_projection.template project<CompactionEvidence>(
-                    config, *cmd.request, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, true,
+                    config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, true,
                     ProjectionUse::inspect,
-                    [&](typename Converter::ProjectionState const& state, ir::Json const&) { return Converter::describe_projection(*cmd.request, state); },
+                    [&](typename Converter::ProjectionState const& state, ir::Json const&) {
+                      return Converter::describe_projection(*cmd.request.get(), state);
+                    },
                     purpose);
               }
             }
-            return Converter::describe_compact(config, *cmd.request);
+            return Converter::describe_compact(config, *cmd.request.get());
           }();
           if(auto* error = std::get_if<Failure>(&evidence)) return complete<AuxPrepareResult>(done, std::move(*error));
           return complete<AuxPrepareResult>(done, std::move(std::get<CompactionEvidence>(evidence)));

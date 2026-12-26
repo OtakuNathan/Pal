@@ -399,7 +399,7 @@ public:
     else if(auto* tool = std::get_if<ToolDelta>(&value)) {
       auto existing = entry.calls.find(tool->call.call_id);
       if(existing != entry.calls.end()) {
-        auto const& prior = std::get<ir::ToolCall>(*existing->second);
+        auto const& prior = std::get<ir::ToolCall>(*existing->second.get());
         if(prior.name != tool->call.name || !budget::python_equal(prior.arguments, tool->call.arguments))
           return invalid("native tool call changed after observation");
         return HostObservation(Activity{});
@@ -1647,7 +1647,7 @@ private:
   budget::TerminalUsageReceipt remember_terminal_usage(budget::UsagePrefix prefix, ir::ResponseRef terminal) {
     if(!prefix) return {};
     if(!terminal || !prefix->catalogue) return {{budget::Code::invalid, "missing native terminal usage authority"}};
-    auto const& response = *terminal;
+    auto const& response = *terminal.get();
     auto const& usage = response.usage;
     auto reported = [&](std::string_view field, std::int64_t tokens) {
       return std::ranges::find(usage.reported_fields, field) != usage.reported_fields.end() ||
@@ -1697,7 +1697,7 @@ public:
         auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
         return host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic));
       }
-      auto split = *request;
+      auto split = *request.get();
       split.left = std::move(std::get<ir::FrozenLeftRef>(left));
       auto sealed = ir::NativeValues::seal_request(std::move(split));
       if(auto* error = std::get_if<ir::Error>(&sealed)) return request_failure(*error);
@@ -4676,7 +4676,7 @@ private:
     if(auto* refused = std::get_if<budget::Reply>(&limits)) return {refused->code, refused->diagnostic};
     bool handoff = false, incompatible = false;
     std::vector<ir::Message> fixed_messages;
-    for(auto const& message : *measured.right->messages) {
+    for(auto const& message : *measured.right->messages.get()) {
       if(message.prompt_region == ir::Region::settled_history)
         handoff |= (message.replay && message.replay->payload.contains("_pal_compaction")) ||
                    (message.semantic_kind != "conversation_continuity" && message.semantic_kind != "runtime_context_summary");
@@ -4688,7 +4688,7 @@ private:
       auto refused = budget::reply_error(*error);
       return {refused.code, refused.diagnostic, budget::SwitchStage::fixed};
     }
-    auto fixed_request = *measured.right;
+    auto fixed_request = *measured.right.get();
     fixed_request.messages = std::move(std::get<ir::MessageBatch>(sealed));
     auto fixed = ir::NativeValues::seal_request(std::move(fixed_request));
     if(auto* error = std::get_if<ir::Error>(&fixed)) {

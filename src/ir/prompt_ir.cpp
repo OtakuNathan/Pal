@@ -837,11 +837,11 @@ Result<AssistantDeltaRef> NativeValues::seal_assistant_delta(AssistantDelta delt
       },
       delta);
   if(checked) return *checked;
-  return AssistantDeltaRef(std::make_shared<const AssistantDelta>(std::move(delta)));
+  return AssistantDeltaRef(std::in_place, std::move(delta));
 }
 Result<AssistantPreviewRef> NativeValues::append_assistant_preview(AssistantPreviewRef previous, AssistantDeltaRef delta) {
   if(!delta) return Error{ErrorKind::schema, "missing assistant delta"};
-  AssistantPreview value = previous ? *previous : AssistantPreview{};
+  AssistantPreview value = previous ? *previous.get() : AssistantPreview{};
   if(value.sequence == std::numeric_limits<std::uint64_t>::max() || value.part_count == std::numeric_limits<std::size_t>::max())
     return Error{ErrorKind::limit, "assistant preview exhausted"};
   ++value.sequence;
@@ -861,17 +861,18 @@ Result<AssistantPreviewRef> NativeValues::append_assistant_preview(AssistantPrev
           value.has_tool_calls = true;
         }
       },
-      *delta);
-  auto node = std::make_shared<const AssistantPreviewNode>(AssistantPreviewNode{1, std::move(delta), {}, {}});
-  while(!value.roots.empty() && value.roots.back()->count == node->count) {
-    if(node->count > std::numeric_limits<std::size_t>::max() / 2) return Error{ErrorKind::limit, "assistant preview extent exhausted"};
-    auto left = std::move(value.roots.back());
+      *delta.get());
+  std::optional<Ref<AssistantPreviewNode>> node(Ref<AssistantPreviewNode>(std::in_place, AssistantPreviewNode{1, transfer::move(delta), {}, {}}));
+  while(!value.roots.empty() && value.roots.back()->count == (*node)->count) {
+    if((*node)->count > std::numeric_limits<std::size_t>::max() / 2) return Error{ErrorKind::limit, "assistant preview extent exhausted"};
+    auto left = std::exchange(value.roots.back(), {});
     value.roots.pop_back();
-    auto size = node->count * 2;
-    node = std::make_shared<const AssistantPreviewNode>(AssistantPreviewNode{size, {}, std::move(left), std::move(node)});
+    auto size = (*node)->count * 2;
+    auto right = std::exchange(*node, {});
+    node.emplace(Ref<AssistantPreviewNode>(std::in_place, AssistantPreviewNode{size, {}, transfer::move(left), transfer::move(right)}));
   }
-  value.roots.push_back(std::move(node));
-  return AssistantPreviewRef(std::make_shared<const AssistantPreview>(std::move(value)));
+  value.roots.push_back(*transfer::move(node));
+  return AssistantPreviewRef(std::in_place, std::move(value));
 }
 
 Result<Json> encode_assistant_preview_parts(AssistantPreviewRef preview) {
@@ -883,7 +884,7 @@ Result<Json> encode_assistant_preview_parts(AssistantPreviewRef preview) {
   message.parts.reserve(preview->part_count);
   // Local immutable tree traversal; no reference escapes the pinned value.
   for(auto const& root : preview->roots) {
-    std::vector<std::shared_ptr<const AssistantPreviewNode>> stack{root};
+    std::vector<Ref<AssistantPreviewNode>> stack{root};
     while(!stack.empty()) {
       auto node = std::move(stack.back());
       stack.pop_back();
@@ -912,7 +913,7 @@ Result<Json> encode_assistant_preview_parts(AssistantPreviewRef preview) {
               message.parts.emplace_back(value);
             } else if constexpr(std::is_same_v<T, ToolCall>) message.parts.emplace_back(value);
           },
-          *node->delta);
+          *node->delta.get());
     }
   }
   if(message.parts.size() != preview->part_count) return Error{ErrorKind::schema, "assistant preview extent changed"};
@@ -924,7 +925,7 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
   if(!preview) return Error{ErrorKind::schema, "missing assistant preview"};
   Json items = Json::array();
   for(auto const& root : preview->roots) {
-    std::vector<std::shared_ptr<const AssistantPreviewNode>> stack{root};
+    std::vector<Ref<AssistantPreviewNode>> stack{root};
     while(!stack.empty()) {
       auto node = std::move(stack.back());
       stack.pop_back();
@@ -935,7 +936,7 @@ Result<Json> encode_assistant_preview_commits(AssistantPreviewRef preview) {
         stack.push_back(node->left);
         continue;
       }
-      if(auto* item = std::get_if<AssistantItemCommit>(&*node->delta)) {
+      if(auto* item = std::get_if<AssistantItemCommit>(node->delta.get())) {
         std::string_view kind;
         switch(item->kind) {
         case AssistantItemKind::message:
@@ -983,7 +984,7 @@ Result<Json> encode_messages(MessageBatch const& batch) {
   IR_REQUIRE(bool(batch), "missing message batch");
   Json out = Json::array();
   out.get_ref<Json::array_t&>().reserve(batch->size());
-  for(auto const& m : *batch) {
+  for(auto const& m : *batch.get()) {
     IR_TRY(value, encode_message(m));
     out.push_back(std::move(value));
   }
@@ -1015,11 +1016,11 @@ Result<FrozenInput> NativeValues::append_active(FrozenInput const& prefix, Activ
   IR_REQUIRE(prefix && active, "missing native active input");
   if(active->count > std::numeric_limits<std::size_t>::max() - prefix->count) return Error{ErrorKind::limit, "frozen active input size overflow"};
   if(!active->count) return prefix;
-  auto ranges = *prefix->inventory_;
-  auto const& right = *active->inventory_;
+  auto ranges = *prefix->inventory_.get();
+  auto const& right = *active->inventory_.get();
   for(auto const& range : right) ranges.push_back(range.subrange(0, range.count_, {}, active->selection_));
-  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
-  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), prefix->count + active->count, prefix->selection_}));
+  auto inventory = MessageSlices::Inventory(std::in_place, std::move(ranges));
+  return FrozenInput(std::in_place, MessageSlices{std::move(inventory), prefix->count + active->count, prefix->selection_});
 }
 Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
   std::size_t count = 0;
@@ -1031,8 +1032,8 @@ Result<FrozenInput> NativeValues::seal_input(std::vector<MessageSlice> slices) {
       for(auto const& part : message.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(part), "unresolved artifact at request boundary");
     count += messages.size();
   }
-  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(slices)));
-  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), count, MetadataSelection::all}));
+  auto inventory = MessageSlices::Inventory(std::in_place, std::move(slices));
+  return FrozenInput(std::in_place, MessageSlices{std::move(inventory), count, MetadataSelection::all});
 }
 // Compose checked subranges of immutable owner pins. No Message or text
 // is copied; a range can carry its own model-metadata and region overlay.
@@ -1052,7 +1053,7 @@ Result<FrozenInput> NativeValues::compose_input(std::vector<InputRange> selected
       auto const& pin = std::get<FrozenInput>(item.source);
       IR_REQUIRE(pin && item.first <= pin->count && item.count <= pin->count - item.first, "invalid composed input range");
       auto skip = item.first, left = item.count;
-      for(auto const& range : *pin->inventory_) {
+      for(auto const& range : *pin->inventory_.get()) {
         if(!left) break;
         if(skip >= range.count_) {
           skip -= range.count_;
@@ -1067,8 +1068,8 @@ Result<FrozenInput> NativeValues::compose_input(std::vector<InputRange> selected
     }
     count += item.count;
   }
-  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
-  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{std::move(inventory), count, MetadataSelection::all}));
+  auto inventory = MessageSlices::Inventory(std::in_place, std::move(ranges));
+  return FrozenInput(std::in_place, MessageSlices{std::move(inventory), count, MetadataSelection::all});
 }
 // Splice one sealed batch into a logical input. Only its own parts need
 // admission. The original immutable inventory was checked by seal_input.
@@ -1080,7 +1081,7 @@ Result<FrozenInput> NativeValues::splice_input(FrozenInput const& source, std::s
   IR_REQUIRE(source && position <= source->count, "invalid frozen insertion position");
   IR_REQUIRE(addition && !addition->empty(), "missing inserted messages");
   if(addition->size() > std::numeric_limits<std::size_t>::max() - source->count) return Error{ErrorKind::limit, "frozen input size overflow"};
-  for(auto const& message : *addition)
+  for(auto const& message : *addition.get())
     for(auto const& part : message.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(part), "unresolved artifact at request boundary");
   std::vector<MessageSlice> ranges;
   ranges.reserve(source->inventory_->size() + 2);
@@ -1096,13 +1097,13 @@ Result<FrozenInput> NativeValues::splice_input(FrozenInput const& source, std::s
     ++at;
   }
   ranges.insert(ranges.end(), at, source->inventory_->end());
-  auto inventory = MessageSlices::Inventory(std::make_shared<const std::vector<MessageSlice>>(std::move(ranges)));
-  return FrozenInput(std::make_shared<const MessageSlices>(MessageSlices{std::move(inventory), source->count + addition->size(), source->selection_}));
+  auto inventory = MessageSlices::Inventory(std::in_place, std::move(ranges));
+  return FrozenInput(std::in_place, MessageSlices{std::move(inventory), source->count + addition->size(), source->selection_});
 }
 Result<FrozenInput> NativeValues::model_input(FrozenInput const& source) {
   IR_REQUIRE(bool(source), "missing frozen model input");
   if(source->selection_ == MetadataSelection::model) return source;
-  return FrozenInput(std::make_shared<MessageSlices const>(MessageSlices{source->inventory_, source->count, MetadataSelection::model}));
+  return FrozenInput(std::in_place, MessageSlices{source->inventory_, source->count, MetadataSelection::model});
 }
 Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segment, FrozenLeftRef parent) {
   IR_STATUS(identifier(stamp.incarnation));
@@ -1131,7 +1132,7 @@ Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segm
   // closed effective-message contract once per newly frozen segment.
   std::set<std::string_view> ids;
   std::map<std::string_view, std::string_view> pending;
-  for(auto const& m : *segment) {
+  for(auto const& m : *segment.get()) {
     // A complete scoped instruction is an immutable IR value as well.
     // Endpoint admission, not freezing, selects whether it is projected.
     IR_REQUIRE(m.state == State::complete, "unclosed frozen message");
@@ -1153,13 +1154,13 @@ Result<FrozenLeftRef> NativeValues::seal_left(LeftStamp stamp, MessageBatch segm
     }
   }
   IR_REQUIRE(pending.empty(), "unfinished frozen tool batch");
-  return FrozenLeftRef(std::make_shared<const FrozenLeft>(FrozenLeftData{std::move(stamp), std::move(parent), std::move(segment), count, depth}));
+  return FrozenLeftRef(std::in_place, FrozenLeftData{std::move(stamp), std::move(parent), std::move(segment), count, depth});
 }
 namespace {
 Status validate_request(Request const& request) {
   IR_REQUIRE(bool(request.messages), "missing message batch");
   IR_REQUIRE(!(request.left && request.frozen_input), "conflicting frozen prefixes");
-  for(auto const& m : *request.messages)
+  for(auto const& m : *request.messages.get())
     for(auto const& p : m.parts) IR_REQUIRE(!std::holds_alternative<ArtifactRef>(p), "unresolved artifact at request boundary");
   return validate_policy(request.policy);
 }
@@ -1182,7 +1183,7 @@ Result<ToolBatch> NativeValues::seal_tools(std::vector<ToolDefinition> tools) {
     IR_STATUS(object(tool.input_schema));
   }
   bool unique_names = names.size() == tools.size();
-  return ToolBatch(std::make_shared<const ToolSurface>(ToolSurface{std::move(tools), unique_names}));
+  return ToolBatch(std::in_place, ToolSurface{std::move(tools), unique_names});
 }
 Result<ToolBatch> NativeValues::seal_provider_tools(std::vector<std::string> contracts) {
   std::vector<ToolDefinition> tools;
@@ -1195,11 +1196,11 @@ Result<ToolBatch> NativeValues::seal_provider_tools(std::vector<std::string> con
     IR_REQUIRE(tools.empty() || tools.back().name < tool.name, "unordered frozen tool names");
     tools.push_back(std::move(tool));
   }
-  return ToolBatch(std::make_shared<const ToolSurface>(ToolSurface{std::move(tools), true}));
+  return ToolBatch(std::in_place, ToolSurface{std::move(tools), true});
 }
 Result<RequestRef> NativeValues::seal_request(Request request) {
   IR_STATUS(validate_request(request));
-  return RequestRef(std::make_shared<const Request>(std::move(request)));
+  return RequestRef(std::in_place, std::move(request));
 }
 Result<RequestRef> decode_request(Json v, std::size_t hint) { return decode_request_with_prefix(std::move(v), {}, hint); }
 Result<RequestRef> decode_request_with_prefix(Json v, MessageBatch prefix, std::size_t hint) {
@@ -1296,7 +1297,7 @@ Result<Json> encode_request_impl(Request const& request, OwnerEncoding owner_enc
       // The owning immutable batch is explicitly allowed to escape the
       // scoped read; no borrowed error/view escapes the lease.
       auto segment = (*it)->read([](FrozenLeftData const& data) { return data.segment; });
-      for(auto const& m : *segment) {
+      for(auto const& m : *segment.get()) {
         IR_TRY(value, encode(m));
         messages.push_back(std::move(value));
       }
@@ -1308,7 +1309,7 @@ Result<Json> encode_request_impl(Request const& request, OwnerEncoding owner_enc
         IR_TRY(value, encode(m));
         messages.push_back(std::move(value));
       }
-  for(auto const& m : *request.messages) {
+  for(auto const& m : *request.messages.get()) {
     IR_TRY(value, encode(m));
     messages.push_back(std::move(value));
   }
@@ -1426,7 +1427,7 @@ Result<WireUnitBatchRef> NativeValues::seal_wire_units(std::vector<WireUnit> uni
   if(units.empty() || units.size() == std::numeric_limits<std::size_t>::max() ||
      std::any_of(units.begin(), units.end(), [](auto const& unit) { return unit.region > WireComponent::unknown || unit.digest.bytes == 0; }))
     return Error{ErrorKind::schema, "invalid native wire unit batch"};
-  return WireUnitBatchRef(std::make_shared<const WireUnitBatch>(std::move(units)));
+  return WireUnitBatchRef(std::in_place, std::move(units));
 }
 Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionData data) {
   std::uint64_t count = 0, non_dynamic = 0;
@@ -1439,14 +1440,14 @@ Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionDa
   if(data.count != count || data.non_dynamic != non_dynamic ||
      std::any_of(data.components.begin(), data.components.end(), [](auto const& item) { return item.bytes < 2; }))
     return Error{ErrorKind::schema, "invalid native wire description extent"};
-  return WireDescriptionRef(std::make_shared<const WireDescription>(std::move(data)));
+  return WireDescriptionRef(std::in_place, std::move(data));
 }
 Result<ResponseRef> NativeValues::seal_response(Response response) {
   IR_STATUS(import_conversation_record(response.message));
   IR_STATUS(import_provider_commitments(response.message));
   IR_STATUS(import_replay_controls(response.message));
   IR_STATUS(validate_response(response));
-  return ResponseRef(std::make_shared<const Response>(std::move(response)));
+  return ResponseRef(std::in_place, std::move(response));
 }
 Result<ResponseRef> decode_response(Json v) {
   IR_STATUS(fields(v, {"message", "finish_reason", "usage", "provider_response_count", "provider_generation_id", "returned_model", "actual_provider",
@@ -1485,14 +1486,14 @@ Result<Json> encode_response(Response const& r) {
 }
 Result<ResponseFacts> encode_response_facts(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing response replay facts");
-  auto semantic = encode_validated_response(*response, ReplayEncoding::omitted);
+  auto semantic = encode_validated_response(*response.get(), ReplayEncoding::omitted);
   auto const& replay = *response->message.replay;
   return ResponseFacts{std::move(semantic), {replay.shape, replay.endpoint_id, replay.model_id, replay.source_payload.has_value()}};
 }
 std::optional<std::string_view> finish_name(Finish value) noexcept { return name(value, Finish_names); }
 Result<ClassifiedTerminalIndex> encode_classified_terminal_index(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing terminal replay facts");
-  auto semantic = encode_validated_response(*response, ReplayEncoding::omitted, PartsEncoding::omitted);
+  auto semantic = encode_validated_response(*response.get(), ReplayEncoding::omitted, PartsEncoding::omitted);
   auto const& replay = *response->message.replay;
   TerminalPartsIndex facts;
   bool nonblank = false;

@@ -136,7 +136,7 @@ int stream_corpus(m::ModuleV1 descriptor, std::string shape, bool stateless) {
     else if(std::holds_alternative<m::ToolDelta>(value)) ++tool_observations;
     else if(auto* commit = std::get_if<m::ItemCommitted>(&value); commit && commit->kind == m::ItemKind::tool_call) ++tool_commits;
     else if(auto* completed = std::get_if<m::Completed>(&value))
-      output = {{"status", "completed"}, {"response", ir_test::take(ir::encode_response(*completed->response))}};
+      output = {{"status", "completed"}, {"response", ir_test::take(ir::encode_response(*completed->response.get()))}};
     else if(auto* failure = std::get_if<m::Failure>(&value))
       output = {{"status", "failed"},
                 {"kind", static_cast<int>(failure->kind)},
@@ -254,7 +254,7 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
     snapshot.push_back(ir_test::take(ir::MessageSlice::select(part, 0, 1)));
   }
   auto detached = ir_test::take(ir::NativeValues::seal_input(snapshot));
-  auto initial = *seed;
+  auto initial = *seed.get();
   initial.frozen_input = detached;
   initial.logical_scope_id = "pal:resident";
   initial.messages = batch("right", "ordinary R", ir::Region::active_input);
@@ -312,7 +312,7 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
     check(error.diagnostic.find("never-log-fixture") == std::string::npos && error.diagnostic.find("sensitive-message-id") == std::string::npos &&
           !io->request);
   } else check(body_bytes(heartbeat).find(std::string(128, 'z')) == std::string::npos);
-  auto side = *seed;
+  auto side = *seed.get();
   side.frozen_input = detached;
   side.logical_scope_id = "side:fixture";
   side.messages = batch("btw", "private BTW", ir::Region::active_input);
@@ -373,7 +373,7 @@ int ordinary_prefix_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expe
     return ir_test::take(ir::MessageSlice::select(part, 0, 1));
   };
   auto gen = [&](ir::FrozenInput left, std::string id, std::string tail, bool side = false) {
-    auto request = *seed;
+    auto request = *seed.get();
     request.messages = ir_test::take(ir::NativeValues::seal_messages({}));
     request.frozen_input = std::move(left);
     request.active_input = ir_test::take(ir::NativeValues::seal_active_input({range(id, std::move(tail), ir::Role::user, ir::Region::active_input)}));
@@ -534,7 +534,7 @@ int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expecte
     auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
     check(bool(service));
     auto send = [&](std::vector<ir::MessageSlice> r, std::string boundary, std::string id, bool side = false) {
-      auto req = *seed;
+      auto req = *seed.get();
       req.messages = ir_test::take(ir::NativeValues::seal_messages({}));
       req.frozen_input = frozen;
       req.active_input = ir_test::take(ir::NativeValues::seal_active_input(std::move(r)));
@@ -724,7 +724,7 @@ int main(int argc, char** argv) {
     for(unsigned i = 0; i < 16 && !response; ++i) {
       auto receipt = run(service->next({id}), *io);
       if(auto* completed = std::get_if<m::Completed>(&receipt)) {
-        response.emplace(ir_test::take(ir::encode_response(*completed->response)));
+        response.emplace(ir_test::take(ir::encode_response(*completed->response.get())));
       } else {
         check(std::holds_alternative<m::Activity>(receipt));
       }

@@ -143,7 +143,7 @@ int main(int argc, char** argv) {
     // Wrong shape cannot replace the published generation.
     check(registry.publish(anthropic ? argv[1] : argv[2], first_config, {second, nullptr}).code == m::RegistryCode::abi_mismatch);
     if(mode == "unsupported") {
-      auto advanced = *request;
+      auto advanced = *request.get();
       advanced.request_instructions = "unsupported root instructions";
       auto invalid = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(advanced))), "invalid", true, 3000}));
       check(std::get<m::Failure>(invalid).kind == m::FailureKind::unsupported);
@@ -216,11 +216,11 @@ int main(int argc, char** argv) {
         } else {
           check(std::holds_alternative<m::Completed>(result));
           auto response = std::get<m::Completed>(result).response;
-          output.push_back({{"response", ir_test::take(ir::encode_response(*response))}, {"observations", observed}});
+          output.push_back({{"response", ir_test::take(ir::encode_response(*response.get()))}, {"observations", observed}});
           // Exact native replay is a typed response value, not a
           // second JSON boundary. A follow-up reuses that value.
-          auto follow = *request;
-          auto messages = *follow.messages;
+          auto follow = *request.get();
+          auto messages = *follow.messages.get();
           messages.push_back(response->message);
           follow.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
           auto ref = ir_test::take(ir::NativeValues::seal_request(std::move(follow)));
@@ -232,8 +232,8 @@ int main(int argc, char** argv) {
           if(!response->message.replay) {
             check((gemini || responses) && mode.ends_with("_empty_length") && response->message.parts.empty());
           } else {
-            auto bad = *ref;
-            auto batch = *bad.messages;
+            auto bad = *ref.get();
+            auto batch = *bad.messages.get();
             batch.back().replay->endpoint_id = "foreign";
             bad.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(batch)));
             auto reject = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(bad))), "bad", true, 3000}));
@@ -241,8 +241,8 @@ int main(int argc, char** argv) {
             // A matching lineage alone does not authorize a replay
             // whose wire content differs from its accepted IR.
             if(responses || gemini) {
-              auto corrupt = *ref;
-              auto items = *corrupt.messages;
+              auto corrupt = *ref.get();
+              auto items = *corrupt.messages.get();
               items.back().parts = {ir::Text{"different semantic text"}};
               corrupt.messages = ir_test::take(ir::NativeValues::seal_messages(std::move(items)));
               auto denied = run(loop, old.generate({ir_test::take(ir::NativeValues::seal_request(std::move(corrupt))), "mismatch", true, 3000}));
@@ -270,7 +270,7 @@ int main(int argc, char** argv) {
       ir::Json observations = ir::Json::array();
       auto a = terminal(loop, old, id, std::move(pending.value), &observations);
       check(std::holds_alternative<m::Completed>(a));
-      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(a).response)));
+      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(a).response.get())));
       check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
       old = {};
       check(registry.collect_retired().value == 1);
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
       check(registry.bind("endpoint").status().code == m::RegistryCode::closed);
       auto b = terminal(loop, replacement, second_id, {}, &observations);
       check(std::holds_alternative<m::Completed>(b));
-      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(b).response)));
+      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(b).response.get())));
       check(std::holds_alternative<m::Joined>(run(loop, replacement.close({second_id}))));
       replacement = {};
     }

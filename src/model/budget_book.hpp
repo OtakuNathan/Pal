@@ -511,7 +511,7 @@ class Book {
       Segment facts;
       if(previous != recipes_.end() && previous->second.active && previous->second.active->source.matches(source)) facts = previous->second.active->facts;
       else {
-        for(auto const& message : *source)
+        for(auto const& message : *source.get())
           for(auto const& part : message.parts)
             if(std::holds_alternative<ir::ArtifactRef>(part)) return schema("unresolved artifact at request boundary");
         auto built = segment_facts(source);

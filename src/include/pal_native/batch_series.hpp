@@ -5,22 +5,21 @@ namespace pal::native_v1::ir {
 // A detached, immutable sequence of exact sealed batches. It retains the
 // history selection, not the table or its publication authority.
 class BatchSeries {
-  std::shared_ptr<const std::vector<MessageBatch>> batches_;
-  explicit BatchSeries(std::vector<MessageBatch> batches) : batches_(std::make_shared<const std::vector<MessageBatch>>(std::move(batches))) {}
+  using Pin = Ref<std::vector<MessageBatch>>;
+  Pin batches_;
+  explicit BatchSeries(std::vector<MessageBatch> batches) : batches_(std::in_place, transfer::move(batches)) {}
 
 public:
   class Identity {
-    std::weak_ptr<const std::vector<MessageBatch>> owner_;
+    Pin::Identity owner_;
     friend class BatchSeries;
-    explicit Identity(BatchSeries const& source) : owner_(source.batches_) {}
+    explicit Identity(Pin::Identity id) : owner_(transfer::move(id)) {}
 
   public:
-    bool matches(BatchSeries const& source) const noexcept {
-      return bool(source) && !owner_.owner_before(source.batches_) && !source.batches_.owner_before(owner_);
-    }
+    bool matches(BatchSeries source) const noexcept { return bool(source) && owner_.matches(transfer::move(source).batches_); }
   };
   BatchSeries() noexcept = default;
-  Identity identity() const noexcept { return Identity(*this); }
+  Identity identity() const noexcept { return Identity(batches_.identity()); }
   [[nodiscard]] static std::optional<BatchSeries> seal(std::vector<MessageBatch> batches) {
     for(auto const& batch : batches)
       if(!batch) return {};
@@ -29,7 +28,7 @@ public:
   explicit operator bool() const noexcept { return bool(batches_); }
   std::size_t size() const noexcept { return batches_ ? batches_->size() : 0; }
   // Synchronous, owner-local access; no reference crosses an owner boundary.
-  MessageBatch const& local(std::size_t i) const noexcept { return (*batches_)[i]; }
+  MessageBatch local(std::size_t i) const noexcept { return (*batches_.get())[i]; }
   friend bool operator==(BatchSeries const&, BatchSeries const&) = default;
 };
 
@@ -82,7 +81,7 @@ public:
       if(!batch) return false;
     return true; // sealed series cannot contain missing batches
   }
-  MessageBatch const& operator[](std::size_t i) const noexcept { return i < leading_.size() ? leading_[i] : series_.local(i - leading_.size()); }
+  MessageBatch operator[](std::size_t i) const noexcept { return i < leading_.size() ? leading_[i] : series_.local(i - leading_.size()); }
   bool same_seals(StableBatchList const& other) const noexcept { return series_ == other.series_ && leading_ == other.leading_; }
   bool prefix_of(StableBatchList const& other) const noexcept {
     if(same_seals(other)) return true;

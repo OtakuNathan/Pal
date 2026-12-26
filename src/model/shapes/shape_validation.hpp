@@ -248,7 +248,7 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
 }
 inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::RequestRef const& request, SemanticFeatures features = {}) {
   if(!request) return invalid_shape_request("missing model request");
-  auto const& r = *request;
+  auto const& r = *request.get();
   auto const& p = r.policy;
   if(!r.messages) return invalid_shape_request("invalid prompt: request.messages missing");
   if(!p.max_output_tokens) return invalid_shape_request("invalid prompt: request.policy.max_output_tokens is unset");

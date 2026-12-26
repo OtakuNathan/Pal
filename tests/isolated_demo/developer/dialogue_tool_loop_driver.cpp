@@ -360,9 +360,10 @@ struct TestSink final : b::DialogueTextSink {
   bool taken{};
   std::optional<b::ObservationOpening> take_observation(n::BackgroundInput input) noexcept override {
     if(input.turn_id == observation_id && input.reference == 40)
-      return b::ObservationOpening{"denied-binding", "not admitted", {"fixture", "local", "private-destination", "denied", {}}};
+      return b::ObservationOpening{"denied-binding", "not admitted", n::channel::UserRoute{"fixture", "local", "private-destination", "denied", {}}};
     if(input.turn_id != observation_id || input.reference != 42 || std::exchange(taken, true)) return {};
-    return b::ObservationOpening{"original-binding", "Background package result for demo", {"fixture", "local", "private-destination", "initiating-scope", {}}};
+    return b::ObservationOpening{"original-binding", "Background package result for demo",
+                                 n::channel::UserRoute{"fixture", "local", "private-destination", "initiating-scope", {}}};
   }
   void interject(std::string_view, std::string_view message, b::InterjectionAccess) noexcept override { check(message != observation_id); }
   ScenarioResult& result;

@@ -50,7 +50,7 @@ int main() {
     envelope["tools"] = ir::Json::array();
     auto held = ir_test::take(ir::decode_request_with_tools(std::move(envelope), {}, first.tools));
     check(held->tools == first.tools && held->tools->unique_names);
-    check(ir_test::take(ir::encode_request(*held)) == ir_test::take(ir::encode_request(first)));
+    check(ir_test::take(ir::encode_request(*held.get())) == ir_test::take(ir::encode_request(first)));
     auto duplicates = ir_test::take(ir::NativeValues::seal_tools({tool, tool}));
     check(!duplicates->unique_names && duplicates->definitions.size() == 2);
     auto invalid = tool;
@@ -148,7 +148,7 @@ int main() {
     auto raw = typed_book.measure_request(input(authored));
     auto owned = typed_book.measure_request(typed(authored));
     check(raw.reply && owned.reply && raw.reply.estimate == owned.reply.estimate);
-    check(owned.right->tools == authored.tools && ir_test::take(ir::encode_request(*raw.right)) == ir_test::take(ir::encode_request(*owned.right)));
+    check(owned.right->tools == authored.tools && ir_test::take(ir::encode_request(*raw.right.get())) == ir_test::take(ir::encode_request(*owned.right.get())));
     auto empty = authored;
     empty.messages = batch({});
     auto first_empty = typed_book.measure_request(typed(empty, false));
@@ -255,7 +255,7 @@ int main() {
     std::vector<b::Segment> parts;
     b::Sequence plain;
     for(auto const& piece : batches) {
-      auto facts = ir_test::take(b::segment_facts(*piece));
+      auto facts = ir_test::take(b::segment_facts(*piece.get()));
       check(!plain.append(facts));
       parts.push_back(std::move(facts));
     }

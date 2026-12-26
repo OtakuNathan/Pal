@@ -158,7 +158,7 @@ inline TableOutcome validate_fixed_preamble_commit(OwnerStamp const& source, Fix
   auto* hash = std::get_if<std::string>(&digest);
   if(!hash) return {TableCode::plan, "next prompt epoch identity unavailable"};
   bool system = false, developer = false;
-  for(auto const& message : *value.messages) {
+  for(auto const& message : *value.messages.get()) {
     if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
        message.state != ir::State::complete || message.instruction_scope != ir::Scope::persistent || message.replay || message.controls.has_effort() ||
        message.controls.cache_boundary != ir::CacheBoundary::none || message.controls.recovery_replay != ir::RecoveryReplay::none ||
@@ -1361,7 +1361,7 @@ class TurnTable final {
         auto decoded = ir::decode_messages(*stable);
         if(auto* error = std::get_if<ir::Error>(&decoded)) return table_error(*error);
         auto messages = std::get<ir::MessageBatch>(std::move(decoded));
-        for(auto const& message : *messages)
+        for(auto const& message : *messages.get())
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {TableCode::schema, "non-instruction in frozen prompt"};
         auto wire = messages;
         if(std::any_of(messages->begin(), messages->end(),
@@ -1369,7 +1369,7 @@ class TurnTable final {
           std::vector<ir::Message> projected;
           projected.reserve(messages->size());
           ProjectionFacts facts;
-          for(auto const& message : *messages) {
+          for(auto const& message : *messages.get()) {
             auto result = wire_projection(message, message.prompt_region, facts);
             if(auto* failure = std::get_if<TableOutcome>(&result)) {
               if(failure->code != TableCode::unsupported) return *failure;
@@ -2391,7 +2391,7 @@ public:
     while(cursor < context.messages.size()) {
       auto position = context.messages[cursor++].position;
       auto where = messages->locate(position);
-      auto const& contents = *where.batch;
+      auto const& contents = *where.batch.get();
       auto const& first = contents[where.index];
       if(scope == ProjectionScope::ordinary && first.instruction_scope == ir::Scope::next_user_message) continue;
       bool first_input = ids.empty() && first.role == ir::Role::user;
@@ -2445,7 +2445,7 @@ public:
       }
       auto const& run = runs.back();
       facts.merge(run.facts);
-      for(auto const& message : *run.projected) ids.push_back(message.message_id);
+      for(auto const& message : *run.projected.get()) ids.push_back(message.message_id);
       auto range = ir::MessageSlice::select(run.projected, 0, count);
       if(auto* error = std::get_if<ir::Error>(&range)) return {{table_error(*error)}};
       slices.push_back(std::get<ir::MessageSlice>(std::move(range)));
@@ -2546,7 +2546,7 @@ public:
       if(!seed_head && !batch.ids.empty()) seed_head = batch.messages;
       if(!seed_id.empty() && !first_model_history)
         for(std::size_t i = 0; i < batch.messages->size(); ++i) {
-          auto role = (*batch.messages)[i].role;
+          auto role = (*batch.messages.get())[i].role;
           if(role != ir::Role::system && role != ir::Role::developer) {
             first_model_history = std::pair{selected_batches.size(), i};
             break;
@@ -2696,7 +2696,7 @@ public:
             messages.reserve(batch->size() + 1);
             for(std::size_t j = 0; j < batch->size(); ++j) {
               if(j == location.second) messages.push_back(seed->front());
-              messages.push_back((*batch)[j]);
+              messages.push_back((*batch.get())[j]);
             }
             auto merged = ir::NativeValues::seal_messages(std::move(messages));
             if(auto* error = std::get_if<ir::Error>(&merged)) return {table_error(*error)};
@@ -2788,7 +2788,7 @@ public:
         auto original = cache.series.local(batch_index);
         std::vector<ir::Message> messages;
         messages.reserve(original->size());
-        for(std::size_t i = 0; i < original->size(); ++i) messages.push_back(i == within ? std::move(*message) : (*original)[i]);
+        for(std::size_t i = 0; i < original->size(); ++i) messages.push_back(i == within ? std::move(*message) : (*original.get())[i]);
         auto sealed = ir::NativeValues::seal_messages(std::move(messages));
         if(auto* error = std::get_if<ir::Error>(&sealed)) return {table_error(*error)};
         auto changed = std::get<ir::MessageBatch>(std::move(sealed));
@@ -2940,7 +2940,7 @@ public:
     for(std::size_t i = 0; i < cache.series.size(); ++i) {
       auto const& batch = cache.series.local(i);
       for(std::size_t j = 0; j < batch->size(); ++j, ++offset) {
-        auto const& value = (*batch)[j];
+        auto const& value = (*batch.get())[j];
         if(!first_history && !header(value)) first_history = Location{i, j, offset};
         if(!first_user && value.role == ir::Role::user && value.semantic_kind != "pal_prompt_context" && value.semantic_kind != "runtime_context_summary")
           first_user = Location{i, j, offset};
@@ -2962,7 +2962,7 @@ public:
     if(!original.outcome) return {original.outcome};
     if(original.messages != cache.series.local(location.batch)) return {{TableCode::stale, "adjusted control batch changed"}};
     if(!inserted) {
-      auto const& selected = (*original.messages)[location.message];
+      auto const& selected = (*original.messages.get())[location.message];
       std::optional<ir::Message> raw;
       for(auto const& value : *actual->turn.messages)
         if(value.message_id == selected.message_id) {
@@ -2996,7 +2996,7 @@ public:
     // other batch's original owner and provider-facing bytes.
     std::vector<ir::Message> messages;
     messages.reserve(original.messages->size() + static_cast<std::size_t>(inserted));
-    for(std::size_t i = 0; i < original.messages->size(); ++i) messages.push_back((*original.messages)[i]);
+    for(std::size_t i = 0; i < original.messages->size(); ++i) messages.push_back((*original.messages.get())[i]);
     if(inserted) {
       messages.insert(messages.begin() + static_cast<std::ptrdiff_t>(location.message), std::move(std::get<ir::Message>(wire)));
       original.ids.insert(original.ids.begin() + static_cast<std::ptrdiff_t>(location.message), raw->front().message_id);
@@ -3927,13 +3927,13 @@ public:
       message.owner.committed_items = ir::ProviderItemReceipts{};
       message.owner.conversation.timestamp = selected;
       // An item commitment for a tool cannot be the first fragment.
-      if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta); item && item->tool_call_id)
+      if(auto* item = std::get_if<ir::AssistantItemCommit>(delta.get()); item && item->tool_call_id)
         return {{TableCode::schema, "assistant item has no observed call"}, {}};
-      append_delta(message, *delta);
+      append_delta(message, *delta.get());
       auto receipt = accept_fragment(record, std::move(message));
       if(!receipt.outcome) return receipt;
       auto& round = *record.draft;
-      index_delta(round, *delta);
+      index_delta(round, *delta.get());
       round.delta_sequence = sequence.value;
       return receipt;
     }
@@ -3944,14 +3944,14 @@ public:
     if(round.revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}, {}};
     auto const& old_timestamp = round.message.owner.conversation.timestamp;
     if(old_timestamp != selected) return {{TableCode::stale, "assistant delta timestamp changed"}, {}};
-    if(auto* call = std::get_if<ir::ToolCall>(&*delta); call && (round.calls.contains(call->call_id) || round.delta_calls.contains(call->call_id)))
+    if(auto* call = std::get_if<ir::ToolCall>(delta.get()); call && (round.calls.contains(call->call_id) || round.delta_calls.contains(call->call_id)))
       return {{TableCode::schema, "duplicate assistant delta call"}, {}};
-    if(auto* item = std::get_if<ir::AssistantItemCommit>(&*delta);
+    if(auto* item = std::get_if<ir::AssistantItemCommit>(delta.get());
        item && (round.delta_items.contains(item->item_id) || (item->tool_call_id && !round.delta_calls.contains(*item->tool_call_id))))
       return {{TableCode::schema, "invalid assistant delta item commitment"}, {}};
     if(!record.phase.dispatch<RoundMachine::Event::Update>()) return {{TableCode::invalid, "illegal round update"}, {}};
-    append_delta(round.message, *delta);
-    index_delta(round, *delta);
+    append_delta(round.message, *delta.get());
+    index_delta(round, *delta.get());
     round.delta_sequence = sequence.value;
     ++round.revision;
     round.snapshot = {};
@@ -4563,7 +4563,7 @@ public:
       if(auto* typed = std::get_if<ir::MessageBatch>(&input.stable_payload)) {
         if(!*typed) return {{TableCode::plan, "missing authored stable instruction pin"}};
         input.request.stable = ir::Json::array();
-        for(auto const& message : **typed) {
+        for(auto const& message : *(*typed).get()) {
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {{TableCode::plan, "non-instruction in authored stable pin"}};
           auto encoded = ir::encode_message(message);
           if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
@@ -5064,7 +5064,7 @@ public:
       if(auto valid = validate_fixed_preamble_commit(stamp, *next_preamble); !valid) return {valid};
       if(seed.metadata.contains("prompt_context_state")) return {{TableCode::schema, "duplicate compact preamble authority"}};
       ir::Json stable = ir::Json::array();
-      for(auto const& message : *next_preamble->messages) {
+      for(auto const& message : *next_preamble->messages.get()) {
         auto encoded = ir::encode_message(message);
         if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
         stable.push_back(std::get<ir::Json>(std::move(encoded)));

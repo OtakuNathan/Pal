@@ -167,7 +167,7 @@ int main() {
     auto const& cold_batch = std::get<ir::MessageBatch>(cold);
     auto const& succ_commit = std::get<h::FixedPreambleCommit>(succ);
     check(cold_batch->size() == succ_commit.messages->size() && cold_batch->size() == 2);
-    check(std::get<ir::Text>((*cold_batch)[1].parts.front()).text == std::get<ir::Text>((*succ_commit.messages)[1].parts.front()).text);
+    check(std::get<ir::Text>((*cold_batch.get())[1].parts.front()).text == std::get<ir::Text>((*succ_commit.messages.get())[1].parts.front()).text);
     check(ps::matches(succ_commit.messages, current->text));
     check(!ps::matches(succ_commit.messages, "Other card"));
     auto range = take(ir::MessageSlice::select(succ_commit.messages, 0, succ_commit.messages->size()));

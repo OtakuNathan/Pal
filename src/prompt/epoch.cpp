@@ -126,7 +126,7 @@ FixedSuccessorResult prepare_fixed_successor(h::OwnerStamp source, std::vector<E
 }
 bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept {
   if(!fixed) return false;
-  for(auto const& message : *fixed)
+  for(auto const& message : *fixed.get())
     if((message.role != ir::Role::system && message.role != ir::Role::developer) || message.prompt_region != ir::Region::stable_system ||
        message.state != ir::State::complete || message.replay || message.controls.has_effort() ||
        std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return !std::holds_alternative<ir::Text>(part); }))

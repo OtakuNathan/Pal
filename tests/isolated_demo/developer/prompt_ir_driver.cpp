@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
     DRIVER_TRY(batch, decode_messages(std::move(json), hint));
     std::string{}.swap(input);
     std::uint64_t parts = 0, bytes = 0;
-    for(auto const& m : *batch)
+    for(auto const& m : *batch.get())
       for(auto const& part : m.parts) {
         ++parts;
         if(auto* text = std::get_if<Text>(&part)) bytes += text->text.size();
@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
   } else if(mode == "prompt_provenance_owner") {
     DRIVER_TRY(batch, decode_messages(std::move(json)));
     auto out = Json::array();
-    for(auto const& message : *batch) {
+    for(auto const& message : *batch.get()) {
       auto const& record = message.owner.conversation.prompt;
       auto fields = Json::object();
       for(auto const& entry : record.fields) export_conversation_annotation(fields, prompt_provenance_key(entry.field), entry.value);
@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
   } else if(mode == "text_summary_owner") {
     DRIVER_TRY(batch, decode_messages(std::move(json)));
     auto out = Json::array();
-    for(auto const& message : *batch) {
+    for(auto const& message : *batch.get()) {
       auto const& record = message.owner.conversation.text_summary;
       auto item = Json{{"metadata", message.metadata}, {"record", nullptr}};
       if(record) {
@@ -117,17 +117,17 @@ int main(int argc, char** argv) {
     std::cout << out.dump();
   } else if(mode == "request") {
     DRIVER_TRY(record, decode_request_record(std::move(json), 1024));
-    DRIVER_TRY(out, encode_request_record(*record.semantic, std::move(record.owner_metadata)));
+    DRIVER_TRY(out, encode_request_record(*record.semantic.get(), std::move(record.owner_metadata)));
     std::cout << out.dump();
   } else if(mode == "semantic_request") {
     DRIVER_TRY(request, decode_request(std::move(json), 1024));
-    DRIVER_TRY(out, encode_request(*request));
+    DRIVER_TRY(out, encode_request(*request.get()));
     std::cout << out.dump();
   } else if(mode == "frozen_request") {
     if(!json.is_object() || !json.contains("request") || !json.contains("segments") || !json.at("segments").is_array())
       return reject({ErrorKind::schema, "invalid fixture envelope"});
     DRIVER_TRY(ref, decode_request(std::move(json.at("request")), 1024));
-    auto request = *ref;
+    auto request = *ref.get();
     auto const original = request.messages;
     FrozenLeftRef left;
     std::size_t offset = 0, revision = 0;
@@ -149,7 +149,7 @@ int main(int argc, char** argv) {
     DRIVER_TRY(tail, NativeValues::seal_messages(std::vector<Message>(original->begin() + offset, original->end())));
     request.messages = std::move(tail);
     DRIVER_TRY(bound, NativeValues::seal_request(std::move(request)));
-    DRIVER_TRY(out, encode_request(*bound));
+    DRIVER_TRY(out, encode_request(*bound.get()));
     std::cout << out.dump();
   } else if(mode == "range_composition") {
     DRIVER_TRY(batch, decode_messages(std::move(json)));
@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
     auto changed = *selected->slices().begin();
     auto retained = *reselected->slices().begin();
     auto view = retained.messages();
-    if(view[0].parts.data() != (*batch)[1].parts.data() || initial.identity().matches(changed) || !changed.identity().matches(retained) ||
+    if(view[0].parts.data() != (*batch.get())[1].parts.data() || initial.identity().matches(changed) || !changed.identity().matches(retained) ||
        view[0].metadata.contains("conversation_timestamp"))
       return reject({ErrorKind::schema, "range did not retain its original owner and projection"});
     DRIVER_TRY(first, MessageSlice::select(batch, 1, 2));
@@ -177,32 +177,32 @@ int main(int argc, char** argv) {
     std::optional<MessageBatch::Identity> retired;
     {
       auto detached = [&] {
-        auto result = NativeValues::seal_messages({(*batch)[0]});
+        auto result = NativeValues::seal_messages({(*batch.get())[0]});
         auto own = std::get<MessageBatch>(std::move(result));
         retired.emplace(own.identity());
         auto local = std::get<MessageSlice>(MessageSlice::select(own, 0, 1));
         return local.view();
       }();
       auto pinned = std::move(detached).messages();
-      if(retired->expired() || pinned.size() != 1 || pinned[0].message_id != (*batch)[0].message_id)
+      if(retired->expired() || pinned.size() != 1 || pinned[0].message_id != (*batch.get())[0].message_id)
         return reject({ErrorKind::schema, "range did not retain seal after source slice retirement"});
     }
     if(!retired->expired()) return reject({ErrorKind::schema, "range seal retained after retirement"});
     {
       auto message = [&] {
-        auto result = NativeValues::seal_messages({(*batch)[0]});
+        auto result = NativeValues::seal_messages({(*batch.get())[0]});
         auto own = std::get<MessageBatch>(std::move(result));
         retired.emplace(own.identity());
         return MessageRange(own)[0];
       }();
-      if(retired->expired() || message.message_id != (*batch)[0].message_id || !message.metadata.is_object())
+      if(retired->expired() || message.message_id != (*batch.get())[0].message_id || !message.metadata.is_object())
         return reject({ErrorKind::schema, "message projection lost seal after range retirement"});
     }
     if(!retired->expired()) return reject({ErrorKind::schema, "message projection retained seal after retirement"});
     if(first.view(MetadataSelection::model).identity().matches(changed)) return reject({ErrorKind::schema, "region overlay omitted from cache identity"});
     DRIVER_TRY(active, NativeValues::as_active_input(reselected));
     DRIVER_TRY(combined, NativeValues::append_active(raw, active));
-    DRIVER_TRY(addition, NativeValues::seal_messages({(*batch)[0]}));
+    DRIVER_TRY(addition, NativeValues::seal_messages({(*batch.get())[0]}));
     DRIVER_TRY(spliced, NativeValues::splice_input(selected, 1, addition));
     auto encode = [](FrozenInput const& input) -> Result<Json> {
       Json values = Json::array();
@@ -221,11 +221,11 @@ int main(int argc, char** argv) {
   } else if(mode == "request_prefix") {
     DRIVER_TRY(prefix, decode_messages(std::move(json.at("prefix"))));
     DRIVER_TRY(request, decode_request_with_prefix(std::move(json.at("request")), prefix));
-    DRIVER_TRY(out, encode_request(*request));
+    DRIVER_TRY(out, encode_request(*request.get()));
     std::cout << Json{{"request", std::move(out)}, {"reused", request->messages == prefix}}.dump();
   } else if(mode == "response") {
     DRIVER_TRY(response, decode_response(std::move(json)));
-    DRIVER_TRY(out, encode_response(*response));
+    DRIVER_TRY(out, encode_response(*response.get()));
     std::cout << out.dump();
   } else if(mode == "invalid_native_enum") {
     Message message;

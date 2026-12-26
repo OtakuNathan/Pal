@@ -1463,7 +1463,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto fixed = memory->records->preamble_batch(committed_epoch.epoch, committed_epoch.preamble);
   check(bool(fixed.outcome) && fixed.wire && fixed.wire->size() == next_preamble.messages->size());
   for(std::size_t i = 0; i < fixed.wire->size(); ++i)
-    check(take<ir::Json>(ir::encode_message((*fixed.wire)[i])) == take<ir::Json>(ir::encode_message((*next_preamble.messages)[i])));
+    check(take<ir::Json>(ir::encode_message((*fixed.wire.get())[i])) == take<ir::Json>(ir::encode_message((*next_preamble.messages.get())[i])));
   auto metadata = memory->metadata->read();
   check(metadata.code == p::memory_metadata::Code::ok && metadata.context_epoch == 1 && metadata.receipts.size() == 1 &&
         metadata.receipts.front().op_id == run && metadata.receipts.front().removed_turn_ids == installed.retired);

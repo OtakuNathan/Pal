@@ -99,7 +99,7 @@ public:
     if(!next_) return {LeftCode::exhausted, "native left token exhausted"};
     const bool append = change == LeftChange::append;
     Ids added;
-    for(auto const& message : *segment) {
+    for(auto const& message : *segment.get()) {
       if(message.prompt_region != ir::Region::stable_system && message.prompt_region != ir::Region::settled_history)
         return {LeftCode::schema, "active message cannot enter frozen left"};
       if(!added.emplace(message.message_id).second || (append && found->second.ids.contains(message.message_id)))
@@ -165,7 +165,7 @@ public:
     // Stable source objects are owning immutable native batches. Only
     // previously unseen fragments are validated and sealed into the chain.
     for(auto& segment : segments) {
-      for(auto const& message : *segment) {
+      for(auto const& message : *segment.get()) {
         if(message.prompt_region != ir::Region::stable_system && message.prompt_region != ir::Region::settled_history)
           return {LeftCode::schema, "active message cannot enter frozen left"};
         if(!added.emplace(message.message_id).second || (append && found->second.ids.contains(message.message_id)))
@@ -192,7 +192,7 @@ public:
       for(auto const& slice : active->slices())
         for(auto message : slice.messages())
           if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "active right overlaps frozen left identity"};
-    for(auto const& message : *right)
+    for(auto const& message : *right.get())
       if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "right overlaps frozen left identity"};
     return found->second.value;
   }

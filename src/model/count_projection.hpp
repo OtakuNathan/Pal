@@ -16,8 +16,8 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     return invalid("conflicting retained count prefixes");
   if(layout.skip > source->messages->size() || ((layout.active || layout.active_input) && layout.skip) || (layout.active && layout.active_input))
     return invalid("invalid retained count offset");
-  auto tail = std::span<ir::Message const>(*source->messages).subspan(layout.skip);
-  auto pinned = layout.active ? std::span<ir::Message const>(*layout.active) : std::span<ir::Message const>{};
+  auto tail = std::span<ir::Message const>(*source->messages.get()).subspan(layout.skip);
+  auto pinned = layout.active ? std::span<ir::Message const>(*layout.active.get()) : std::span<ir::Message const>{};
   bool normalize = false;
   for(auto const& message : tail) {
     if(ir::invalid_model_context(message)) return invalid("invalid authored context identity");
