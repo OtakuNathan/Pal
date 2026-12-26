@@ -957,9 +957,52 @@ void test_text_only_still_refuses_tool_calls(std::string const& lib_dir) {
   check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
   cleanup_dir(dir);
 }
+void test_observation_projection() {
+  b::DialogueTextEffects source;
+  std::vector<ir::Json> frames;
+  auto sink = source.subscribe_core_events([out = &frames](std::string wire) {
+    auto frame = ir::Json::parse(wire, nullptr, false);
+    check(frame.is_object());
+    out->push_back(std::move(frame));
+    return true;
+  });
+  check(sink != 0 && frames.size() == 1 && frames.back().at("topic") == "runtime.snapshot");
+  source.fire_core_event("turn.start", {{"turn_id", "a"}});
+  check(frames.back().at("state").at("turns").size() == 1);
+  source.fire_core_event("turn.start", {{"turn_id", "a"}});
+  check(frames.size() == 3 && !frames.back().contains("state"));
+  source.fire_core_event("turn.start", {{"turn_id", "b"}});
+  source.fire_core_event("turn.start", {{"turn_id", "a"}});
+  check(frames.back().at("state").at("turns") == ir::Json::array({{{"turn_id", "b"}}, {{"turn_id", "a"}}}));
+  source.fire_core_event("turn.tool_call_before", {{"turn_id", "a"}, {"call_id", "new"}, {"round", 4}, {"tool_count", 3}});
+  source.fire_core_event("turn.tool_call_after", {{"turn_id", "a"}, {"call_id", "old"}});
+  check(frames.back().at("state").at("turns").at(1).at("tool").at("call_id") == "new");
+  source.fire_core_event("turn.tool_call_after", {{"turn_id", "a"}, {"call_id", "new"}});
+  auto current = frames.back().at("state").at("turns").at(1);
+  check(!current.contains("tool") && current.at("round") == 4 && current.at("tool_count") == 3);
+  source.fire_core_event("turn.end", {{"turn_id", "a"}});
+  check(frames.back().at("state").at("turns").size() == 1);
+  source.fire_core_event("turn.end", {{"turn_id", "a"}});
+  check(!frames.back().contains("state"));
+  source.fire_core_event("failure.started", {{"failure_id", "f"}});
+  source.fire_core_event("failure.safe_mode_started", {{"failure_id", "f"}});
+  source.fire_core_event("failure.finished", {{"failure_id", "f"}});
+  check(frames.back().at("state").at("failures").empty() && frames.back().at("state").at("safe_modes").size() == 1);
+  source.unsubscribe_core_events(sink);
+  source.fire_core_event("failure.safe_mode_finished", {{"failure_id", "f"}});
+  auto count = frames.size();
+  auto renewed = source.subscribe_core_events([out = &frames](std::string wire) {
+    out->push_back(ir::Json::parse(wire, nullptr, false));
+    return true;
+  });
+  check(renewed != 0 && frames.size() == count + 1 && frames.back().at("event").at("safe_modes").empty());
+  check(frames.back().at("event").at("turns").size() == 1 && frames.back().at("event").at("turns").at(0).at("turn_id") == "b");
+  source.unsubscribe_core_events(renewed);
+}
 } // namespace
 
 int main(int argc, char** argv) {
+  test_observation_projection();
   check(argc >= 2);
   std::string lib_dir = argv[1];
   {

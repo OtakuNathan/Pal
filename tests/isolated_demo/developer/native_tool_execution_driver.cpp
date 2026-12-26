@@ -1890,23 +1890,27 @@ void test_native_schedule_single_source() {
 }
 
 void test_group_abort() {
+  auto merge = [](n::Fault primary, b::ToolCallOutcome pending) {
+    b::merge_group_abort(&primary, &pending);
+    return primary;
+  };
   using enum n::Extent;
   auto failure = [] { return n::Fault{n::FaultKind::schema, n::Extent::not_applied, "first"}; };
   for(auto extent : {not_applied, applied, uncertain}) {
-    auto combined = b::group_abort_fault(failure(), n::Fault{n::FaultKind::transport, extent, "second"});
+    auto combined = merge(failure(), n::Fault{n::FaultKind::transport, extent, "second"});
     check(combined.kind == n::FaultKind::schema && combined.diagnostic.find("first") == 0 && combined.diagnostic.find("second") != std::string::npos);
     check(combined.extent == (extent == not_applied ? not_applied : uncertain));
-    check(b::group_abort_fault(std::move(combined), failure()).extent == (extent == not_applied ? not_applied : uncertain));
+    check(merge(std::move(combined), failure()).extent == (extent == not_applied ? not_applied : uncertain));
   }
   b::ToolCallResult slot;
-  check(b::group_abort_fault(failure(), slot).extent == uncertain);
+  check(merge(failure(), slot).extent == uncertain);
   slot.receipt = b::InvocationReceipt{b::InvocationKind::complete, ir::Effect::none};
-  check(b::group_abort_fault(failure(), slot).extent == not_applied);
+  check(merge(failure(), slot).extent == not_applied);
   slot.result.value.effect = ir::Effect::applied;
-  check(b::group_abort_fault(failure(), slot).extent == uncertain);
+  check(merge(failure(), slot).extent == uncertain);
   slot.result.value.effect = ir::Effect::none;
   slot.receipt->effect = ir::Effect::unknown;
-  check(b::group_abort_fault(failure(), slot).extent == uncertain);
+  check(merge(failure(), slot).extent == uncertain);
 }
 
 int main(int argc, char** argv) {
