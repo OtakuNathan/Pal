@@ -1641,8 +1641,9 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
     portal::exports::OwnerEventRefs::register_all(*state->context, module);
     portal::exports::ModelSelectionCommit::register_all(*state->context, module);
     portal::export_compile_switch_advice(*state->context, module, ::pal::native_v1::control::switch_advice);
-    portal::export_is_control_candidate(*state->context, module, ::pal::native_v1::control::slash_candidate);
-    portal::export_lex_control_text(*state->context, module, ::pal::native_v1::control::lex_command);
+    portal::export_is_control_candidate(
+        *state->context, module, +[](std::string text, bool explicit_slash) { return ::pal::native_v1::control::slash_candidate(text, explicit_slash); });
+    portal::export_lex_control_text(*state->context, module, +[](std::string text) { return ::pal::native_v1::control::lex_command(text); });
     portal::export_lex_explicit_control(*state->context, module, ::pal::native_v1::control::explicit_command);
     portal::export_lex_human_event(*state->context, module, ::pal::native_v1::control::lex_human_event);
     portal::export_lex_interaction_key(*state->context, module, ::pal::native_v1::control::lex_interaction_key);
