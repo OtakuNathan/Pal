@@ -589,6 +589,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     bool transport_ok = true, commit_ok = true, abort_ok = true, deferred = false;
     std::thread::id worker_thread{};
     std::atomic<unsigned> invocations{0};
+    b::ToolReplyOwner pending;
     std::atomic<bool> same_worker{true};
   } stats;
 
@@ -630,6 +631,20 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       m.dispatch.aliases.push_back({"big_facet", "plugin:big.read", ex::Mode::direct, true, 1});
       m.catalog.rows.push_back({"big_facet", "big_facet", "io", "", "", "python", {}, R"({"alias":"big_facet"})", "sig-big", R"({"alias":"big_facet"})"});
       return m;
+    }
+    void start(b::ToolFacetInvokeRequest req, b::ToolReplyOwner reply) noexcept override {
+      if(req.call_id == "delayed") {
+        check(!stats_.pending);
+        stats_.pending = std::move(reply);
+        return;
+      }
+      if(req.call_id == "inline-twice") {
+        req.call_id.assign("no-delivery");
+        reply->finish(invoke(std::move(req)));
+        reply->finish({});
+        return;
+      }
+      b::ToolFacet::start(std::move(req), std::move(reply));
     }
     b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
       if(req.call_id == "cf1") check(req.arguments_json == R"({"msg":"中文"})");
@@ -782,6 +797,59 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     check(joined && reused.destroyed.load() == 1);
     check(reused.committed == 4 && reused.acked == 4 && reused.aborted == 2);
     check(reused.invocations.load() == 6 && reused.same_worker.load() && reused.ran_off_loop.load());
+    host.reset();
+    check(uv_loop_close(&loop) == 0);
+  }
+  // Both requests use one physical worker. Receiving the second reply
+  // proves that the first submission has returned. Its port alone keeps
+  // the original generation pinned while the owner is quiescing.
+  for(bool drop : {false, true}) {
+    Stats delayed;
+    uv_loop_t loop;
+    check(uv_loop_init(&loop) == 0);
+    b::NativeToolHostOptions options;
+    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), delayed);
+    auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+    unsigned calls = 0;
+    bool barrier = false, joined = false;
+    check(host->submit_call({"reply", "delayed", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true}, [&](b::ToolCallOutcome value) {
+      check(barrier && !joined && calls == 0);
+      ++calls;
+      if(drop) {
+        auto fault = take<n::Fault>(std::move(value));
+        check(fault.kind == n::FaultKind::transport && fault.extent == n::Extent::uncertain);
+        check(fault.diagnostic == "tool completion missing or malformed");
+      } else {
+        auto out = take<b::ToolCallResult>(std::move(value));
+        check(out.result.value.ok && out.result.value.content == "late");
+      }
+    }) == n::Enqueue::queued);
+    check(host->submit_call({"reply", "inline-twice", "big_facet", ir::Json::object(), 1, {0, 1, 0}, true}, [&](b::ToolCallOutcome value) {
+      check(!barrier && !joined && take<b::ToolCallResult>(std::move(value)).result.value.ok);
+      barrier = true;
+    }) == n::Enqueue::queued);
+    while(!barrier) check(uv_run(&loop, UV_RUN_ONCE) != 0);
+    check(delayed.pending && calls == 0);
+    host->quiesce([&] {
+      check(!joined && calls == 1 && delayed.destroyed.load() == 1);
+      joined = true;
+    });
+    check(!joined && delayed.destroyed.load() == 0);
+    if(!drop) {
+      b::ToolFacetInvokeReply value;
+      value.transport_ok = true;
+      value.ok = true;
+      value.status = "ok";
+      value.content = "late";
+      delayed.pending->finish(std::move(value));
+    } else delayed.pending.reset();
+    uv_run(&loop, UV_RUN_DEFAULT);
+    check(calls == 1 && joined);
+    // A spent port may outlive the job. Never touch its retired mailbox.
+    if(!drop) {
+      delayed.pending->finish({});
+      delayed.pending.reset();
+    }
     host.reset();
     check(uv_loop_close(&loop) == 0);
   }

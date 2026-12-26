@@ -114,30 +114,34 @@ struct NativeToolExecutionHost::Management {
       }
     };
   };
+  struct Ports {
+    TaskEventPort task_events{};
+    ChannelPluginPort channels{};
+    PublishPluginCommands publish_controls{};
+    ResolvePluginAction resolve_action{};
+    std::map<std::string, ControlTextCapture> control_captures{};
+    std::map<std::string, ControlTextOpen> control_text{};
+    std::map<std::string, ControlReviewBinding> control_reviews{};
+  };
   struct State {
+    Ports ports;
     lease::access::exclusive_access<NativeToolExecutionHost> host;
     std::map<std::string, Registration> entries;
     std::uint64_t issued;
     std::optional<Transaction> current;
     std::string replacement_job{}, replacement_id{};
-    TaskEventPort task_events{};
-    ChannelPluginPort channels{};
     std::string database{};
     std::map<std::string, Transaction> unconfirmed{};
     std::vector<std::string> order{};
-    State(lease::access::exclusive_access<NativeToolExecutionHost> owner, std::uint64_t generation) : host(transfer::move(owner)), issued(generation) {}
+    State(lease::access::exclusive_access<NativeToolExecutionHost> owner, std::uint64_t generation, Ports endpoints)
+        : ports(transfer::move(endpoints)), host(transfer::move(owner)), issued(generation) {}
     struct Grant {
       std::uint64_t mount, binding, review_slot = 0;
     };
     std::map<std::string, Grant> controls{};
-    PublishPluginCommands publish_controls{};
-    ResolvePluginAction resolve_action{};
     PluginControlDone control_done{}, preview_terminal{};
-    std::map<std::string, ControlTextCapture> control_captures{};
     std::vector<model::replay::CatalogBinding> captured{};
-    std::map<std::string, ControlTextOpen> control_text{};
     std::optional<TextLoan> loan{};
-    std::map<std::string, ControlReviewBinding> control_reviews{};
     bool review_pending = false, timer_control = false;
     std::optional<ControlReviewReply> review_reply{};
     std::unique_ptr<Clock, Clock::Close> clock{};
@@ -151,8 +155,8 @@ struct NativeToolExecutionHost::Management {
   };
   std::unique_ptr<State> state;
   lease::access::shared_access<Management const> continuation = lease::access::make_ro(std::as_const(*this));
-  explicit Management(lease::access::exclusive_access<NativeToolExecutionHost> host, std::uint64_t generation)
-      : state(storage::try_owner<State>(transfer::move(host), generation)) {}
+  explicit Management(lease::access::exclusive_access<NativeToolExecutionHost> host, std::uint64_t generation, Ports endpoints)
+      : state(storage::try_owner<State>(transfer::move(host), generation, transfer::move(endpoints))) {}
 
   std::optional<std::vector<std::string>> manager_routes(std::string id) const;
   bool fenced(std::string_view alias) const {
@@ -203,6 +207,30 @@ struct NativeToolExecutionHost::Management {
     lease::access::make_rw(state->clock).assign(transfer::move(pending));
     return true;
   }
+  int change_events(std::unique_ptr<TaskEventSource> source) const noexcept { return state->ports.task_events.sink->change(transfer::move(source)); }
+  void after_deadline_write() const noexcept;
+  bool current_generation(std::uint64_t id) const noexcept { return state->host->generation() == id; }
+  Enqueue submit_control(PluginControlInput input, std::string text, PluginControlDone done) const noexcept {
+    return state->host->submit_control(transfer::move(input), transfer::move(text), transfer::move(done));
+  }
+  Enqueue schedule_deadline(channel::TaskDestinations routes, std::function<void(int)> done) const noexcept {
+    return state->host->submit_deadline(transfer::move(routes), transfer::move(done));
+  }
+  Enqueue submit_review(std::string, ir::Json, PluginControlDone, PluginControlDone) const;
+  void execute_review(ir::Json request, PluginControlDone preview) const {
+    lease::access::make_rw(state->preview_terminal).assign(transfer::move(preview));
+    resolve_endpoints(transfer::move(request));
+  }
+  bool discover(std::vector<Discovery>) const;
+  Enqueue defer_attachment(std::string id, Finish done) const {
+    if(!manages(id)) return Enqueue::invalid;
+    return state->host->defer_attachment(transfer::move(id), transfer::move(done));
+  }
+  bool reserve_replacement(std::string, std::string) const;
+  bool release_replacement(std::string_view) const;
+  bool forget_replaced(std::string_view, std::string) const;
+  PluginMemberships snapshot() const;
+  std::vector<std::string> detached() const;
   void release_continuation() const { state->host->release_continuation(); }
   void recovered(std::string id, ToolPluginReceipt receipt) const {
     namespace service = config::plugin_service;
@@ -287,8 +315,8 @@ struct NativeToolExecutionHost::Management {
     std::string wire;
   };
   std::uint64_t review_slot(std::string owner, std::span<PluginActionDeclaration const> actions) const {
-    auto registration = state->control_reviews.find(owner);
-    if(registration == state->control_reviews.end()) return 0;
+    auto registration = state->ports.control_reviews.find(owner);
+    if(registration == state->ports.control_reviews.end()) return 0;
     auto action = read_range::first(actions.begin(), actions.end(), [kind = std::string_view(registration->second.kind)](auto const* item) {
       return item->kind == kind && !item->require_confirmation && item->access == execution::GateMode::shared;
     });
@@ -305,8 +333,8 @@ struct NativeToolExecutionHost::Management {
       return done(!wake ? delay : !delay ? static_cast<int>(wake) : std::min(delay, static_cast<int>(wake)));
     }
     if(!state->replacement_job.empty() || state->review_pending || state->current || state->control_done) return done(retry);
-    auto registered = state->control_reviews.find(owner);
-    if(registered == state->control_reviews.end() || !value.contains("kind") || value["kind"] != registered->second.kind || !value.contains("scope") ||
+    auto registered = state->ports.control_reviews.find(owner);
+    if(registered == state->ports.control_reviews.end() || !value.contains("kind") || value["kind"] != registered->second.kind || !value.contains("scope") ||
        value["scope"] != owner || !value.contains("review_request") || value["review_request"] != true || !value.contains("confirm") ||
        value["confirm"] != false || !value.contains("text_endpoints") || value.contains("text_run"))
       return done(-1);
@@ -376,7 +404,7 @@ struct NativeToolExecutionHost::Management {
     if(!action.is_object() || !action.contains("kind") || !action["kind"].is_string() || !action.contains("scope") || !action["scope"].is_string() ||
        !action.contains("args") || !action["args"].is_object() || !action.contains("confirm") || !action["confirm"].is_boolean())
       return control_finish({false, "Plugin command parsing failed."});
-    auto result = state->resolve_action({call, action["scope"].get<std::string>(), action["kind"].get<std::string>()});
+    auto result = state->ports.resolve_action({call, action["scope"].get<std::string>(), action["kind"].get<std::string>()});
     auto* grant = std::get_if<PluginActionDeclaration>(&result);
     if(!grant) return control_finish({false, "Plugin action admission refused."});
     if(!confirmed && (grant->require_confirmation || action["confirm"].get<bool>())) {
@@ -392,7 +420,7 @@ struct NativeToolExecutionHost::Management {
     if(!payload->contains("text_endpoints")) return execute_control(transfer::move(request));
     auto queries = std::exchange((*payload)["text_endpoints"], nullptr);
     payload->erase("text_endpoints");
-    if(!queries.is_array() || queries.empty() || queries.size() > 2 || !state->control_captures.contains(request["owner"].get<std::string>()))
+    if(!queries.is_array() || queries.empty() || queries.size() > 2 || !state->ports.control_captures.contains(request["owner"].get<std::string>()))
       return control_finish({false, "Plugin endpoint capture refused."});
     std::vector<std::optional<std::string>> names;
     for(auto query = queries.begin(); query != queries.end(); ++query) {
@@ -408,8 +436,9 @@ struct NativeToolExecutionHost::Management {
   // between parse and execute. Each observation also holds a shutdown ticket.
   void capture_control(ir::Json request, std::vector<std::optional<std::string>> names) const {
     if(names.empty()) return execute_control(transfer::move(request));
-    auto capture = state->control_captures.find(request["owner"].get<std::string>());
-    if(capture == state->control_captures.end() || !state->host->reserve_continuation()) return control_finish({false, "Plugin endpoint capture closed."});
+    auto capture = state->ports.control_captures.find(request["owner"].get<std::string>());
+    if(capture == state->ports.control_captures.end() || !state->host->reserve_continuation())
+      return control_finish({false, "Plugin endpoint capture closed."});
     auto name = std::exchange(names.front(), std::nullopt);
     names.erase(names.begin());
     auto expected = name;
@@ -472,8 +501,8 @@ struct NativeToolExecutionHost::Management {
     execute_control(transfer::move(request));
   }
   void schedule_review(ir::Json request, ir::Json reservation) const {
-    auto schedule = state->control_reviews.find(request["owner"].get<std::string>());
-    if(schedule == state->control_reviews.end() || state->review_pending || !reservation.is_object())
+    auto schedule = state->ports.control_reviews.find(request["owner"].get<std::string>());
+    if(schedule == state->ports.control_reviews.end() || state->review_pending || !reservation.is_object())
       return control_finish({false, "Review reservation refused."});
     for(auto key : {"run", "source", "stamp"})
       if(!reservation.contains(key) || !reservation[key].is_string() || reservation[key].get_ref<std::string const&>().empty())
@@ -547,12 +576,12 @@ struct NativeToolExecutionHost::Management {
   }
   void execute_control(ir::Json request) const {
     const bool reserve = request["action"].contains("review_request") && !request.contains("reservation");
-    if(reserve && (state->review_pending || state->captured.empty() || !state->control_reviews.contains(request["owner"].get<std::string>()) ||
+    if(reserve && (state->review_pending || state->captured.empty() || !state->ports.control_reviews.contains(request["owner"].get<std::string>()) ||
                    request["action"].contains("text_run")))
       return control_finish({false, "Review scheduling unavailable."});
     if(request["action"].contains("text_run")) {
-      auto open = state->control_text.find(request["owner"].get<std::string>());
-      if(request["action"]["text_run"] != true || open == state->control_text.end() || state->captured.empty() || state->loan)
+      auto open = state->ports.control_text.find(request["owner"].get<std::string>());
+      if(request["action"]["text_run"] != true || open == state->ports.control_text.end() || state->captured.empty() || state->loan)
         return control_finish({false, "Plugin text access refused."});
       std::array<unsigned char, 16> bytes{};
       if(RAND_bytes(bytes.data(), bytes.size()) != 1) return control_finish({false, "Text session identity unavailable."});
@@ -579,7 +608,7 @@ struct NativeToolExecutionHost::Management {
       }
     }
     auto input = request.dump();
-    const bool allow_wake = state->control_reviews.contains(request["owner"].get<std::string>());
+    const bool allow_wake = state->ports.control_reviews.contains(request["owner"].get<std::string>());
     const bool review = request.contains("review_profile");
     auto admitted = state->host->submit_lane<ControlWork, std::string>(
         {state->host->generation(), transfer::move(input)},
@@ -837,7 +866,8 @@ struct NativeToolExecutionHost::Management {
     child_done(receipt.ok ? Status::ok : Status::error);
   }
   void channel_action(ToolPluginAction action) const {
-    state->channels.change(state->current->id, action, [owner = continuation](ToolPluginReceipt receipt) { owner->channel_changed(transfer::move(receipt)); });
+    state->ports.channels.change(state->current->id, action,
+                                 [owner = continuation](ToolPluginReceipt receipt) { owner->channel_changed(transfer::move(receipt)); });
   }
   void withdraw() const {
     if(!state->entries.find(state->current->id)->second.channel_version.empty()) return channel_action(ToolPluginAction::detach);
@@ -939,11 +969,12 @@ struct NativeToolExecutionHost::Management {
     }
     auto* candidate = std::get_if<ToolFacetManifest>(&result);
     auto* binding = std::get_if<TaskBinding>(&result);
-    if(binding && state->task_events.plugin == tx->target && state->task_events.sink && bool(binding->source) == attach) {
+    if(binding && state->ports.task_events.plugin == tx->target && state->ports.task_events.sink && bool(binding->source) == attach) {
       candidate = &binding->manifest;
       tx->events.emplace(std::exchange(binding->source, {}));
     }
-    if(!candidate || (state->task_events.plugin == tx->target && !tx->events) || candidate->generation != tx->candidate || state->host->generation() != base) {
+    if(!candidate || (state->ports.task_events.plugin == tx->target && !tx->events) || candidate->generation != tx->candidate ||
+       state->host->generation() != base) {
       tx->error.assign("plugin staging generation mismatch");
       return release(tx->candidate, attach, true);
     }

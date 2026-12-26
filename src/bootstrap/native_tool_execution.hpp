@@ -1,6 +1,7 @@
 #pragma once
 #include "../execution/output_geometry.hpp"
 #include "plugin_change.hpp"
+#include <pal_native/storage/owner.hpp>
 #include "plugin_membership.hpp"
 #include <pal_native/replay_policy_values.hpp>
 #include "../history/memory_mutation_facet.hpp"
@@ -73,6 +74,7 @@ struct ControlReviewBinding {
   ControlReviewSchedule schedule;
 };
 struct NativeToolHostOptions {
+  [[nodiscard]] std::variant<ToolFacetManifest, std::string> describe() const noexcept;
   std::vector<NativeToolSpec> native_tools;
   std::unique_ptr<ToolFacet> facet{};
   bool expose_discovery_builtins = false;
@@ -114,6 +116,10 @@ class NativeToolExecutionHost final : public ToolExecutionPort {
   std::unique_ptr<Impl> impl_;
   std::unique_ptr<Management> management_;
   explicit NativeToolExecutionHost(std::unique_ptr<Impl>) noexcept;
+  friend std::unique_ptr<NativeToolExecutionHost> storage::try_owner<NativeToolExecutionHost, std::unique_ptr<Impl>>(std::unique_ptr<Impl>) noexcept;
+  std::optional<std::vector<std::string>> catalog_routes(std::string) const;
+  void notify_deadline_write() const noexcept;
+  Enqueue defer_attachment(std::string, std::function<void(ToolPluginReceipt)>) const;
 
 public:
   using CreateResult = std::variant<std::unique_ptr<NativeToolExecutionHost>, ToolHostError>;
