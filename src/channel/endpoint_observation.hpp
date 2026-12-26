@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "endpoint_configuration.hpp"
 #include "local_endpoint.hpp"
 #include <map>
@@ -23,8 +24,8 @@ using Inspection = std::variant<Observed, Fault>;
   sqlite::Statement query(stmt);
   if(code != SQLITE_OK) return Fault{code};
   int at = 1;
-  for(auto& id : ids)
-    if((code = sqlite::bind_text(stmt, at++, id)) != SQLITE_OK) return Fault{code};
+  for(auto id = ids.begin(); id != ids.end(); ++id)
+    if((code = sqlite::bind_text(stmt, at++, *id)) != SQLITE_OK) return Fault{code};
   Observed result;
   while((code = sqlite3_step(stmt)) == SQLITE_ROW) {
     auto id = sqlite::column_text(stmt, 0), kind = sqlite::column_text(stmt, 1);
@@ -32,7 +33,7 @@ using Inspection = std::variant<Observed, Fault>;
     auto enabled = sqlite3_column_int64(stmt, 2);
     if(!kind.valid || !kind.value || !valid_identity(*kind.value) || sqlite3_column_type(stmt, 2) != SQLITE_INTEGER || (enabled != 0 && enabled != 1))
       result.emplace(*id.value, Fault{SQLITE_MISMATCH});
-    else result.emplace(*id.value, Endpoint{*id.value, std::move(*kind.value), enabled != 0, sqlite3_column_int(stmt, 3) != 0});
+    else result.emplace(*id.value, Endpoint{*id.value, transfer::move(kind).value.value(), enabled != 0, sqlite3_column_int(stmt, 3) != 0});
   }
   if(code != SQLITE_DONE) return Fault{code};
   if((code = sqlite3_finalize(query.release())) != SQLITE_OK) return Fault{code};

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "dialogue.hpp"
 #include "tool_facet.hpp"
 
@@ -10,50 +11,64 @@ struct ObservationFailure {
   std::string code, message;
   int system{};
 };
-using ObservationPayload = std::variant<ir::Json, Fault, ObservationRejected, ObservationFailure>;
-inline NativeToolHandler inspection_handler(std::string module, std::function<ObservationPayload(ir::Json, std::string)> observe) {
-  return [module = std::move(module), observe = std::move(observe)](ToolCallRequest request) -> ToolCallOutcome {
-    ToolCallResult result;
-    result.provider_id = "builtin:" + module;
-    auto& value = result.result.value;
-    value.call_id = std::move(request.call_id);
-    value.name = std::move(request.tool_name);
+// Bounded inspection output may contain usable rows as well as read errors.
+// Keep the document and the failed receipt together through serialization.
+struct ObservationPartial {
+  ir::Json document;
+};
+using ObservationPayload = std::variant<ir::Json, Fault, ObservationRejected, ObservationFailure, ObservationPartial>;
+inline ToolCallOutcome inspection_receipt(std::string_view module, std::string id, std::string name, ObservationPayload payload) {
+  if(std::holds_alternative<Fault>(payload)) return std::get<Fault>(transfer::move(payload));
+  ToolCallResult result;
+  result.provider_id.assign("builtin:").append(module);
+  auto* value = &result.result.value;
+  value->call_id.assign(transfer::move(id));
+  value->name.assign(transfer::move(name));
+  if(auto* failed = std::get_if<ObservationFailure>(&payload)) {
+    value->ok = false;
+    value->status.assign("error");
+    value->effect.emplace(ir::Effect::none);
+    value->content.assign(
+        ir::Json{{"ok", false}, {"error", {{"code", failed->code}, {"message", failed->message}, {"system", failed->system}, {"retry", "safe"}}}}.dump());
+    result.receipt.emplace(InvocationReceipt{InvocationKind::failed, ir::Effect::none, execution::Retry::safe});
+  } else if(auto* rejection = std::get_if<ObservationRejected>(&payload)) {
+    value->ok = false;
+    value->status.assign("error");
+    value->effect.emplace(ir::Effect::not_started);
+    value->content.assign(ir::Json{{"ok", false}, {"error", {{"code", rejection->code}, {"message", rejection->message}, {"retry", "correct_input"}}}}.dump());
+    result.receipt.emplace(InvocationReceipt{InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
+  } else {
+    bool partial = std::holds_alternative<ObservationPartial>(payload);
+    auto document = partial ? std::get<ObservationPartial>(transfer::move(payload)).document : std::get<ir::Json>(transfer::move(payload));
+    if(ir::validate_wire_json(&document)) return Fault{FaultKind::unavailable, Extent::not_applied, "invalid observation payload"};
+    value->content.assign(document.dump());
+    value->effect.emplace(ir::Effect::none);
+    if(partial) {
+      value->ok = false;
+      value->status.assign("error");
+      result.receipt.emplace(InvocationReceipt{InvocationKind::failed, ir::Effect::none, execution::Retry::safe});
+    } else result.receipt.emplace(InvocationReceipt{InvocationKind::complete, ir::Effect::none});
+  }
+  result.result.structured_json.emplace(value->content);
+  return result;
+}
+// The worker may own a scoped capture writer. Keep it local to the invocation,
+// and erase the callable only at the actual NativeToolHandler boundary.
+template <class Inspect> auto inspection_handler(std::string module, Inspect inspect) {
+  return [module = transfer::move(module), inspect = transfer::move(inspect)](ToolCallRequest request) mutable -> ToolCallOutcome {
     auto timestamp = dialogue_timestamp();
     if(!timestamp) return Fault{FaultKind::unavailable, Extent::not_applied, "observation timestamp unavailable"};
-    auto payload = observe(std::move(request.arguments), std::move(*timestamp));
-    if(auto* error = std::get_if<Fault>(&payload)) return std::move(*error);
-    if(auto* failed = std::get_if<ObservationFailure>(&payload)) {
-      value.ok = false;
-      value.status = "error";
-      value.effect = ir::Effect::none;
-      value.content =
-          ir::Json{{"ok", false}, {"error", {{"code", failed->code}, {"message", failed->message}, {"system", failed->system}, {"retry", "safe"}}}}.dump();
-      result.receipt = InvocationReceipt{InvocationKind::failed, ir::Effect::none, execution::Retry::safe};
-    } else if(auto* rejection = std::get_if<ObservationRejected>(&payload)) {
-      value.ok = false;
-      value.status = "error";
-      value.effect = ir::Effect::not_started;
-      value.content = ir::Json{{"ok", false}, {"error", {{"code", rejection->code}, {"message", rejection->message}, {"retry", "correct_input"}}}}.dump();
-      result.receipt = InvocationReceipt{InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input};
-    } else {
-      auto document = std::get<ir::Json>(std::move(payload));
-      if(ir::validate_wire_json(&document)) return Fault{FaultKind::unavailable, Extent::not_applied, "invalid observation payload"};
-      value.content = document.dump();
-      value.ok = true;
-      value.status = "ok";
-      value.effect = ir::Effect::none;
-      result.receipt = InvocationReceipt{InvocationKind::complete, ir::Effect::none};
-    }
-    result.result.structured_json = value.content;
-    return result;
+    auto payload = inspect(std::exchange(request.arguments, {}), transfer::move(timestamp).value());
+    auto id = std::exchange(request.call_id, {});
+    return inspection_receipt(module, transfer::move(id), transfer::move(request).tool_name, transfer::move(payload));
   };
 }
-
-inline NativeToolHandler observation_handler(std::string module, std::string alias, std::function<ObservationPayload(std::string)> observe) {
-  return inspection_handler(std::move(module),
-                            [alias = std::move(alias), observe = std::move(observe)](ir::Json arguments, std::string timestamp) -> ObservationPayload {
-                              if(!arguments.is_object() || !arguments.empty()) return ObservationRejected{"invalid_arguments", alias + " takes no arguments"};
-                              return observe(std::move(timestamp));
-                            });
+template <class Observe> auto observation_handler(std::string module, std::string alias, Observe observe) {
+  return inspection_handler(
+      transfer::move(module),
+      [alias = transfer::move(alias), observe = transfer::move(observe)](ir::Json arguments, std::string timestamp) mutable -> ObservationPayload {
+        if(!arguments.is_object() || !arguments.empty()) return ObservationRejected{"invalid_arguments", alias + " takes no arguments"};
+        return observe(transfer::move(timestamp));
+      });
 }
 }
