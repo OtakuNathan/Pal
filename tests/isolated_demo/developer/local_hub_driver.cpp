@@ -170,7 +170,7 @@ void observation_routing() {
   auto refuse = [](auto...) { return n::Enqueue::closed; };
   auto frames = [](auto...) { return c::HumanFrames{}; };
   assert(channel.start(
-      loop.loop, root.path(), {{{root.path(), "first", root.socket()}}}, lease::access::make_rw(directory), std::move(ingress), refuse, refuse,
+      &loop.loop, root.path(), {{{root.path(), "first", root.socket()}}}, lease::access::make_rw(directory), std::move(ingress), refuse, refuse,
       [](auto) { return b::HumanControlPlan{}; }, [](auto) { return true; }, frames, {refuse, [](auto...) { return false; }}, refuse, frames));
   auto until = [&](auto ready) {
     for(unsigned i = 0; i < 3000 && !ready(); ++i) {

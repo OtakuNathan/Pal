@@ -2014,14 +2014,14 @@ std::optional<ObservationOpening> LocalResidentTextChannel::take_observation(Bac
 }
 LocalResidentTextChannel::LocalResidentTextChannel() : impl_(std::make_unique<Impl>()) {}
 LocalResidentTextChannel::~LocalResidentTextChannel() = default;
-bool LocalResidentTextChannel::start(uv_loop_s& loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,
+bool LocalResidentTextChannel::start(uv_loop_s* loop, std::string root, channel::ConfiguredChannelPlan configured, channel::HubDirectoryAccess directory,
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
                                      LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
                                      LocalCacheReminderPort cache, LocalPanelResolver panel, LocalPanelView view) noexcept {
-  return impl_->start(loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
-                      std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
-                      std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel), std::move(view));
+  return loop && impl_->start(*loop, std::move(root), std::move(configured), std::move(directory), std::move(ingress), std::move(catalogue), std::move(review),
+                              std::move(classify), std::move(retire_advice), std::move(status), std::move(side_port), std::move(configuration_port),
+                              std::move(terminal_render), std::move(factory), std::move(cache), std::move(panel), std::move(view));
 }
 void LocalResidentTextChannel::prepare_attachment(std::string turn, TaskAttachment file, AttachmentReady done) const {
   impl_->prepare_attachment(std::move(turn), std::move(file), std::move(done));

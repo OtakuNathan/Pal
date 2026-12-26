@@ -128,7 +128,7 @@ class CommonTextService final {
     Enqueue removal_work(plugin_inventory_work::Port<package_removal::Work::Result> slot, package_removal::Work work,
                          std::function<void(package_removal::Joined)> done) const {
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return package_removal::submit(owner->package_work_->port(), std::move(slot), std::move(work), std::move(done));
+      return package_removal::submit(owner->loop_work_->port(), std::move(slot), std::move(work), std::move(done));
     }
     Enqueue removal_change(config::packages::removal::Ticket request, std::string id, package_removal::Done done) const {
       if(!owner->package_binding_ || owner->scan_attempt_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
@@ -137,12 +137,12 @@ class CommonTextService final {
     Enqueue package_work(plugin_inventory_work::Port<package_publication::Work::Result> slot, package_publication::Work work,
                          std::function<void(package_publication::Joined)> done) const {
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return package_publication::submit(owner->package_work_->port(), std::move(slot), std::move(work), std::move(done));
+      return package_publication::submit(owner->loop_work_->port(), std::move(slot), std::move(work), std::move(done));
     }
     Enqueue package_scan(plugin_inventory_work::Port<package_activation::Scan::Result> slot, config::packages::Kind kind,
                          package_activation::Scanned done) const {
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return package_activation::submit(owner->package_work_->port(), std::move(slot), {owner->root_, kind}, std::move(done));
+      return package_activation::submit(owner->loop_work_->port(), std::move(slot), {owner->root_, kind}, std::move(done));
     }
     Enqueue package_change(package_publication::Change request, package_publication::ChangedDone done) const {
       if(!owner->package_binding_ || owner->scan_attempt_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
@@ -187,14 +187,14 @@ class CommonTextService final {
                           package_runtime::Done done) const {
       auto root = owner->root_;
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return plugin_inventory_work::submit_read(owner->package_work_->port(), std::move(slot), std::move(root), std::move(jobs), std::move(active),
+      return plugin_inventory_work::submit_read(owner->loop_work_->port(), std::move(slot), std::move(root), std::move(jobs), std::move(active),
                                                 std::move(done));
     }
     Enqueue write_job(plugin_inventory_work::Port<config::packages::job::Stored> slot, config::packages::job::Write write,
                       plugin_inventory_work::WriteDone done) const {
       auto root = owner->root_;
       if(!owner->configuration_loop_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
-      return plugin_inventory_work::submit_write(owner->package_work_->port(), std::move(slot), std::move(root), std::move(write), std::move(done));
+      return plugin_inventory_work::submit_write(owner->loop_work_->port(), std::move(slot), std::move(root), std::move(write), std::move(done));
     }
     void package_idle() const {
       if(std::exchange(owner->package_shutdown_pending_, false)) return owner->shutdown_after_package();
@@ -303,7 +303,7 @@ class CommonTextService final {
       return value;
     }
     int change(lease::access::shared_access<LocalResidentTextChannel const> channel, std::unique_ptr<TaskEventSource> source) const noexcept {
-      if(owner->review_active_) return UV_EBUSY;
+      if(owner->review_slot_.busy()) return UV_EBUSY;
       bool attached = bool(source);
       int rc = channel->change_events(std::move(source));
       if(!rc) owner->plugins_.task_published(attached);
@@ -351,7 +351,7 @@ class CommonTextService final {
     int fd;
   };
   uv_loop_t* configuration_loop_ = nullptr;
-  std::optional<plugin_inventory_work::WorkQueue> package_work_;
+  std::optional<loop_work::WorkQueue> loop_work_;
   std::optional<swap_work::Lane> swap_lane_;
   std::array<std::unique_ptr<ConfigurationWatch>, 2> configuration_watches_;
   std::optional<ConfigurationReadWait> configuration_wait_;
@@ -359,7 +359,8 @@ class CommonTextService final {
   std::optional<memory::l3_inventory::SwapStatusQuery> status_recheck_;
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
-  bool review_active_ = false;
+  review_work::Slot review_slot_;
+  review_work::Port review_receipt_ = lease::access::make_ro(std::as_const(review_slot_));
   PluginHub plugins_;
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
@@ -387,7 +388,7 @@ class CommonTextService final {
       return;
     }
     scan_attempt_.emplace(std::move(*request));
-    auto code = plugin_inventory_work::submit(package_work_->port(), inventory_port_, root_,
+    auto code = plugin_inventory_work::submit(loop_work_->port(), inventory_port_, root_,
                                               [port = callback_](InstalledRegistryObservation value) { port->scanned(std::move(value)); });
     if(code != Enqueue::queued) scanned(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
   }
@@ -983,7 +984,7 @@ class CommonTextService final {
       return advance_configuration(host_->begin_text_configuration(*ticket_, query, {}, cache_idle, {}, {}, std::move(swap)));
     }
     const bool joined_pause = !resume && !create && (same_generation || same_index);
-    const bool idle = (cache_idle || joined_pause) && !review_active_ && swap_background_ && (!swap_busy() || joined_pause);
+    const bool idle = (cache_idle || joined_pause) && !review_slot_.busy() && swap_background_ && (!swap_busy() || joined_pause);
     if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle, joined_pause && idle)) return finish_configuration(std::move(*refusal));
     if(create) {
       auto facet = generation_facet(swap.provider);
@@ -1099,7 +1100,7 @@ class CommonTextService final {
     return {std::move(facet), {}};
   }
   void provider_lifecycle(ConfigurationQuery query, ProviderLifecycleRequest request, bool cache_idle) {
-    const bool idle = cache_idle && !review_active_ && !side_active_ && !continuation_ && !swap_busy() && !pending_review_mount_;
+    const bool idle = cache_idle && !review_slot_.busy() && !side_active_ && !continuation_ && !swap_busy() && !pending_review_mount_;
     if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle)) return finish_configuration(std::move(*refusal));
     if(installed_ && request.action == ProviderLifecycleAction::attach && review_bound() && language_ && language_->ports) {
       if(!host_->physical_admission_current()) return lifecycle_refused(std::move(request.provider), "Native installed Memory root admission changed");
@@ -1224,7 +1225,7 @@ class CommonTextService final {
         return Enqueue::queued;
       }
       auto joined = [port = callback_](InstalledRegistryObservation value) { port->inspected(std::move(value)); };
-      auto admitted = plugin_inventory_work::submit(package_work_->port(), inventory_port_, root_, joined);
+      auto admitted = plugin_inventory_work::submit(loop_work_->port(), inventory_port_, root_, joined);
       if(admitted != Enqueue::queued) joined(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
       return Enqueue::queued;
     }
@@ -1245,7 +1246,7 @@ class CommonTextService final {
                                              memory::index_refresh::Code::refused, {}, {}, "Invalid index refresh arguments: provider is not mounted"}}});
       return Enqueue::queued;
     }
-    auto operation = refresh && review_bound() && cache_idle && !review_active_ && !swap_busy() ? review_provider_->make_refresh() : nullptr;
+    auto operation = refresh && review_bound() && cache_idle && !review_slot_.busy() && !swap_busy() ? review_provider_->make_refresh() : nullptr;
     auto owner_idle = cache_idle && (!refresh || !swap_busy());
     if(swap && query == ConfigurationQuery::memory_swap_status && swap->action == memory::l3_inventory::SwapControl::inspect && swap_running(swap->job_id))
       status_recheck_ = *swap;
@@ -1326,7 +1327,7 @@ class CommonTextService final {
   }
 
   bool cache_ready() noexcept {
-    if(!resident_view_ || side_active_ || review_active_ || continuation_ || configuration_done_ || swap_busy()) return false;
+    if(!resident_view_ || side_active_ || review_slot_.busy() || continuation_ || configuration_done_ || swap_busy()) return false;
     auto view = resident_view_();
     return view.serving && !view.quiescing && !view.pending_users && view.admission(TurnKind::chat) == Admission::eligible;
   }
@@ -2012,7 +2013,7 @@ public:
           return {review_selection_->provider, review_provider_->make_recall()};
         };
         tool_options.bind_mutation = [this]() -> memory::mutation::Binding {
-          if(!review_bound() || swap_busy() || review_active_) return {};
+          if(!review_bound() || swap_busy() || review_slot_.busy()) return {};
           auto forget = [root = root_, provider = review_selection_->provider,
                          generation = review_selection_->generation](std::string ref) -> memory::mutation::Tombstones {
             namespace archive = memory::revision_archive;
@@ -2102,7 +2103,7 @@ public:
       if(!external_factory_.port) return false;
     }
     configuration_loop_ = loop;
-    package_work_.emplace(loop);
+    loop_work_.emplace(loop);
     swap_lane_.emplace(loop);
     swap_background_ = std::make_unique<swap_work::Background>(
         loop, root_, [this] { finish_deferred_close(); },
@@ -2153,7 +2154,7 @@ public:
     generation_background_ = std::make_unique<swap_work::GenerationBackground>(
         loop, root_, ingress.claim_memory, ingress.release_memory,
         [this] {
-          return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && (!cache_owner_ || !cache_owner_->observing()) &&
+          return !side_active_ && !review_slot_.busy() && !continuation_ && !configuration_done_ && (!cache_owner_ || !cache_owner_->observing()) &&
                  resident_view_ && resident_view_().serving && !resident_view_().quiescing;
         },
         [this] { return !resident_view_ || resident_view_().quiescing; },
@@ -2174,7 +2175,7 @@ public:
     if(!generation_background_->valid()) return false;
     channel_directory_.emplace();
     if(!socket->start(
-           *loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
+           loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
            [this](HumanLine line, LocalCatalogueDone done) { return catalogue(std::move(line), std::move(done)); },
            [this](ReviewRequest request, channel::UserRoute route, LocalReviewDone done) {
              return review(std::move(request), std::move(route), std::move(done));
@@ -2238,50 +2239,42 @@ public:
     return true;
   }
   Enqueue commit_authorized(std::string batch, CommitDone done) noexcept {
-    if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;
+    if(!loop_work_ || !host_ || !ticket_ || review_slot_.busy() || swap_busy() || !done) return Enqueue::full;
     if(review_provider_ && !review_bound()) return Enqueue::closed;
     auto provider = review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(review_provider_ && !provider) return Enqueue::full;
     auto source = provider && language_ ? plugins_.review_source(language_->ports.get(), root_) : nullptr;
-    review_active_ = true;
-    auto accepted = run_authorized_commit(*configuration_loop_, root_, std::move(batch), std::move(provider), std::move(source),
-                                          [this, done = std::move(done)](CommitReply reply) {
-                                            review_active_ = false;
-                                            done(std::move(reply));
-                                            if(effect_close_deferred_) {
-                                              auto receipt = std::exchange(effect_close_deferred_, {});
-                                              join_host(std::move(*receipt));
-                                            }
-                                          });
-    if(accepted != Enqueue::queued) review_active_ = false;
-    return accepted;
+    return run_authorized_commit(loop_work_->port(), review_receipt_, root_, std::move(batch), std::move(provider), std::move(source),
+                                 [this, done = std::move(done)](CommitReply reply) {
+                                   done(std::move(reply));
+                                   if(effect_close_deferred_) {
+                                     auto receipt = std::exchange(effect_close_deferred_, {});
+                                     join_host(std::move(*receipt));
+                                   }
+                                 });
   }
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
-    if(!configuration_loop_ || !host_ || !ticket_ || review_active_ || swap_busy() || !done) return Enqueue::full;
+    if(!loop_work_ || !host_ || !ticket_ || review_slot_.busy() || swap_busy() || !done) return Enqueue::full;
     if(review_provider_ && !review_bound()) return Enqueue::closed;
     auto provider = !request.stage && review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
     auto source = provider && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry")
                       ? plugins_.review_source(language_->ports.get(), root_)
                       : nullptr;
-    review_active_ = true;
-    auto accepted = run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), std::move(provider), std::move(source),
-                                      [this, done = std::move(done)](ReviewResponse response) mutable {
-                                        review_active_ = false;
-                                        done(std::move(response));
-                                        if(effect_close_deferred_) {
-                                          auto receipt = std::exchange(effect_close_deferred_, {});
-                                          join_host(std::move(*receipt));
-                                        }
-                                      });
-    if(accepted != Enqueue::queued) review_active_ = false;
-    return accepted;
+    return run_memory_review(loop_work_->port(), review_receipt_, root_, std::move(request), std::move(route), std::move(provider), std::move(source),
+                             [this, done = std::move(done)](ReviewResponse response) mutable {
+                               done(std::move(response));
+                               if(effect_close_deferred_) {
+                                 auto receipt = std::exchange(effect_close_deferred_, {});
+                                 join_host(std::move(*receipt));
+                               }
+                             });
   }
   void join_host(LocalResidentChannelReport receipt) noexcept {
     // The scoped provider and configuration effects may still own the
     // root (and the physical language image) after a lost reply route.
     // Do not release either until the exact FF/owner receipt.
-    if(review_active_ || configuration_done_ || configuration_wait_ || swap_busy() || (package_jobs_ && package_jobs_->busy())) {
+    if(review_slot_.busy() || configuration_done_ || configuration_wait_ || swap_busy() || (package_jobs_ && package_jobs_->busy())) {
       effect_close_deferred_ = std::move(receipt);
       if(swap_background_) swap_background_->stop();
       if(generation_background_) generation_background_->stop();
@@ -2306,7 +2299,7 @@ public:
       auto* retired = watch.release();
       uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
     }
-    package_work_.reset();
+    loop_work_.reset();
     swap_lane_.reset();
     configuration_loop_ = nullptr;
     bool review_retired = !review_retirement_failed_ && !pending_review_mount_;
