@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/sqlite/transient.hpp"
 #include "../history/l3_inventory.hpp"
 #include "../history/memory_recall_facet.hpp"
 namespace pal::native_v1::memory::documents {
@@ -9,7 +10,7 @@ inline std::optional<Json> one(sqlite3* database, const char* sql, std::string_v
   sqlite3_stmt* raw = nullptr;
   auto code = sqlite3_prepare_v2(database, sql, -1, &raw, nullptr);
   sqlite::Statement statement(raw);
-  if(code != SQLITE_OK || sqlite3_bind_text64(raw, 1, ref.data(), ref.size(), SQLITE_TRANSIENT, SQLITE_UTF8) != SQLITE_OK) return {};
+  if(code != SQLITE_OK || sqlite3_bind_text64(raw, 1, ref.data(), ref.size(), sqlite::copy_on_bind(), SQLITE_UTF8) != SQLITE_OK) return {};
   auto step = sqlite3_step(raw);
   if(step == SQLITE_DONE) return Json(nullptr);
   if(step != SQLITE_ROW) return {};

@@ -48,7 +48,7 @@ inline Reply read_persisted_key(sqlite3* database, std::string key) {
   auto* text = sqlite3_column_text(statement.get(), 0);
   if(!text) return detail::sqlite_failure(sqlite3_extended_errcode(database));
   auto count = sqlite3_column_bytes(statement.get(), 0);
-  return {Code::ok, 0, 0, Extent::not_applied, std::string(reinterpret_cast<char const*>(text), static_cast<std::size_t>(count))};
+  return {Code::ok, 0, 0, Extent::not_applied, std::string(text, text + count)};
 }
 
 [[nodiscard]] inline Reply read_persisted(sqlite3* database, Read value) {

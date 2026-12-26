@@ -1,3 +1,4 @@
+#include "pal_native/interop/sqlite/transient.hpp"
 #include "background_inbox.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/utf8_validate.hpp"
@@ -91,7 +92,7 @@ struct Db {
       check(SQLITE_NOMEM);
       return {};
     }
-    return {reinterpret_cast<char const*>(raw), static_cast<std::size_t>(sqlite3_column_bytes(stmt, column))};
+    return std::string(raw, raw + sqlite3_column_bytes(stmt, column));
   }
   std::optional<Item> item() noexcept {
     auto id = text(0), payload = text(1), delivery = text(2);
@@ -151,7 +152,7 @@ Acknowledgement acknowledge(std::string root, std::vector<std::string> ids) noex
         db.check(SQLITE_MISMATCH);
         break;
       }
-      if(!db.check(sqlite3_bind_text64(db.stmt, 1, id.data(), id.size(), SQLITE_TRANSIENT, SQLITE_UTF8))) break;
+      if(!db.check(sqlite3_bind_text64(db.stmt, 1, id.data(), id.size(), sqlite::copy_on_bind(), SQLITE_UTF8))) break;
       int rc = sqlite3_step(db.stmt);
       if(rc != SQLITE_DONE) {
         db.check(rc);

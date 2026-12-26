@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/sqlite/transient.hpp"
 #include "sqlite_ranking.hpp"
 #include "../bootstrap/review_provider.hpp"
 #include <dlfcn.h>
@@ -94,7 +95,7 @@ inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json q
   auto code = sqlite3_prepare_v2(data, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement knn(raw);
   auto payload = query.dump();
-  if(code != SQLITE_OK || sqlite3_bind_text64(raw, 1, payload.data(), payload.size(), SQLITE_TRANSIENT, SQLITE_UTF8) != SQLITE_OK ||
+  if(code != SQLITE_OK || sqlite3_bind_text64(raw, 1, payload.data(), payload.size(), sqlite::copy_on_bind(), SQLITE_UTF8) != SQLITE_OK ||
      sqlite3_bind_int(raw, 2, limit) != SQLITE_OK)
     return {};
   Json distances = Json::object();
@@ -112,7 +113,7 @@ inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json q
   code = sqlite3_prepare_v2(data, resolve, -1, &raw, nullptr);
   sqlite::Statement join(raw);
   auto bind = [&](int slot, std::string_view text) {
-    return sqlite3_bind_text64(raw, slot, text.data(), text.size(), SQLITE_TRANSIENT, SQLITE_UTF8) == SQLITE_OK;
+    return sqlite3_bind_text64(raw, slot, text.data(), text.size(), sqlite::copy_on_bind(), SQLITE_UTF8) == SQLITE_OK;
   };
   if(code != SQLITE_OK || !bind(1, distances.dump()) || !bind(2, id.provider) || !bind(3, id.model) ||
      (id.revision ? !bind(4, *id.revision) : sqlite3_bind_null(raw, 4) != SQLITE_OK) || !bind(5, id.processing))

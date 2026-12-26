@@ -1,5 +1,6 @@
 #pragma once
 
+#include "pal_native/interop/sqlite/transient.hpp"
 #include "sidecar_session.hpp"
 #include <sqlite3.h>
 #include "pal_native/utf8_validate.hpp"
@@ -44,7 +45,7 @@ inline std::optional<Json> model_rows(std::string root, Json selection) noexcept
     if(!p) return nullptr;
     auto length = sqlite3_column_bytes(stmt.get(), i);
     if(length < 0) return nullptr;
-    std::string value(reinterpret_cast<char const*>(p), static_cast<std::size_t>(length));
+    std::string value(p, p + length);
     return utf8::valid_utf8(value) && value.find('\0') == value.npos ? Json(std::move(value)) : Json(nullptr);
   };
   if(!prepare("SELECT endpoint_id,provider,model_id,display_name,wire_shape,transport,base_url,auth_kind,credential_ref,"
@@ -56,7 +57,7 @@ inline std::optional<Json> model_rows(std::string root, Json selection) noexcept
   std::set<std::string> allowed{"active_llm_endpoint_id"};
   for(auto const& item : ids) {
     auto const& id = item.get_ref<std::string const&>();
-    if(sqlite3_bind_text(stmt.get(), 1, id.c_str(), -1, SQLITE_TRANSIENT) || sqlite3_step(stmt.get()) != SQLITE_ROW) return {};
+    if(sqlite3_bind_text(stmt.get(), 1, id.c_str(), -1, sqlite::copy_on_bind()) || sqlite3_step(stmt.get()) != SQLITE_ROW) return {};
     Json row = Json::object();
     for(int i = 0; i < sqlite3_column_count(stmt.get()); ++i) row[sqlite3_column_name(stmt.get(), i)] = column(i);
     if(sqlite3_step(stmt.get()) != SQLITE_DONE || sqlite3_reset(stmt.get())) return {};
@@ -66,7 +67,7 @@ inline std::optional<Json> model_rows(std::string root, Json selection) noexcept
   if(!prepare("SELECT setting_value FROM pal_runtime_settings WHERE setting_key=?")) return {};
   Json settings = Json::object();
   for(auto const& key : allowed) {
-    if(sqlite3_bind_text(stmt.get(), 1, key.c_str(), -1, SQLITE_TRANSIENT)) return {};
+    if(sqlite3_bind_text(stmt.get(), 1, key.c_str(), -1, sqlite::copy_on_bind())) return {};
     rc = sqlite3_step(stmt.get());
     if(rc == SQLITE_ROW) {
       auto value = column(0);

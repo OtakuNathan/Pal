@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/sqlite/transient.hpp"
 #include "sqlite_documents.hpp"
 #include "../history/search_terms.hpp"
 #include <map>
@@ -66,7 +67,7 @@ inline std::optional<Scores> select(sqlite3* db, const char* sql, std::string_vi
   sqlite3_stmt* raw = nullptr;
   auto code = sqlite3_prepare_v2(db, sql, -1, &raw, nullptr);
   sqlite::Statement statement(raw);
-  if(code != SQLITE_OK || sqlite3_bind_text64(raw, 1, query.data(), query.size(), SQLITE_TRANSIENT, SQLITE_UTF8) != SQLITE_OK ||
+  if(code != SQLITE_OK || sqlite3_bind_text64(raw, 1, query.data(), query.size(), sqlite::copy_on_bind(), SQLITE_UTF8) != SQLITE_OK ||
      sqlite3_bind_int(raw, 2, limit) != SQLITE_OK)
     return {};
   Scores scores;
