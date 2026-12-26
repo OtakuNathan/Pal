@@ -27,8 +27,19 @@ For a full check, configure another native bootstrap build with both
 `-DPAL_NATIVE_LIMITED_CPP_DIR=/absolute/path/to/limited_cpp` and
 `-DPAL_NATIVE_LIMITED_CPP_ALL=ON`. This mode is experimental. It enables
 the plugin and all four strict warnings across Pal targets. CCTZ is built
-as an external dependency. The separately packaged Telegram provider
-has its own build.
+as an external dependency. Full checks grant allocation and construction
+only to the fallible unique-owner factories in `include/pal_native/storage`.
+The remaining reinterpretation sites are confined to the SQLite, byte
+and POSIX interoperability directories. The separately packaged Telegram
+provider has its own build.
+
+Run `python3 scripts/native/spec/check_lane_protocols.py --jacquard <source>
+--jar <tla2tools.jar> --output <results>` to regenerate the checked atomic
+relations in memory, compare their configurations and run TLC, including
+the existing per-ticket and publication safety models. The finite models
+do not prove C++ memory ordering or the runtime incarnation comparison.
+The blocking-reply driver also tests exact ticket reuse, rejection of stale
+and duplicate publication, type mismatches, and concurrent consumers.
 
 ```sh
 python3 scripts/native/check_limited_cpp.py build/strict -j 4

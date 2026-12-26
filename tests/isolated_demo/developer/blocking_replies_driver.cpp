@@ -1,5 +1,7 @@
 #include "blocking_replies.hpp"
-#include <atomic>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <exception>
 #include <cstdlib>
 #include <string>
 #include <thread>
@@ -10,7 +12,48 @@ void check(bool value) {
   if(!value) std::abort();
 }
 
+// Invariant failures must reject duplicate, stale, or mistyped receipts
+// before an unrelated live caller can observe a result.
+template <class F> void rejects(F exercise) {
+  const pid_t child = ::fork();
+  check(child >= 0);
+  if(child == 0) {
+    std::set_terminate([] { ::_exit(71); });
+    Pool pool(1);
+    auto ticket = pool.try_reserve();
+    check(ticket.has_value());
+    exercise(&pool, *ticket);
+    ::_exit(0);
+  }
+  int status{};
+  check(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 71);
+}
+
 int main() {
+  rejects([](Pool* pool, Pool::Ticket ticket) {
+    pool->complete(ticket, 1);
+    pool->complete(ticket, 2);
+  });
+  rejects([](Pool* pool, Pool::Ticket ticket) {
+    pool->refuse(ticket);
+    check(pool->try_reserve().has_value());
+    pool->complete(ticket, 1);
+  });
+  rejects([](Pool* pool, Pool::Ticket ticket) {
+    pool->complete(ticket, 1);
+    (void)pool->take<float>(ticket);
+  });
+  check(!Pool(0) && !Pool(17));
+  {
+    Pool pool(1);
+    auto ticket = pool.try_reserve();
+    check(ticket.has_value());
+    std::array<unsigned char, 128> bytes{};
+    bytes.back() = 42;
+    pool.complete(*ticket, bytes);
+    check(pool.take<decltype(bytes)>(*ticket) == bytes);
+  }
+
   {
     Pool pool(2);
     check(bool(pool));

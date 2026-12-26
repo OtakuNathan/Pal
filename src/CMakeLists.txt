@@ -113,6 +113,9 @@ function(pal_native_require variable pin purpose)
     endif()
 endfunction()
 
+# Generated atomic relations have their own include root to avoid exposing
+# unrelated private detail headers to dependency includes.
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/detail/atomic")
 set(PAL_NATIVE_LIMITED_CPP_DIR "" CACHE PATH "Limited C++ source tree for checked Pal targets")
 option(PAL_NATIVE_LIMITED_CPP_ALL "Check every native Pal target with Limited C++ (experimental)" OFF)
 if(PAL_NATIVE_LIMITED_CPP_ALL AND NOT PAL_NATIVE_LIMITED_CPP_DIR)
@@ -143,6 +146,8 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                     continue()
                 endif()
                 limited_cpp_enable("${target}" ROOTS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests"
+                    ALLOCATE "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
+                    CONSTRUCT "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     UNSAFE_REINTERPRET
                         "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/sqlite"
                         "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/octets"
@@ -1203,7 +1208,7 @@ endif()
 if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_executable(native_blocking_replies_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/blocking_replies_driver.cpp)
-    target_include_directories(native_blocking_replies_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/detail ${PAL_NATIVE_FF_INCLUDE_DIR})
+    target_include_directories(native_blocking_replies_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/detail ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
     target_compile_options(native_blocking_replies_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_blocking_replies_driver PRIVATE pthread)
     add_test(NAME native_blocking_replies_test COMMAND native_blocking_replies_driver)
