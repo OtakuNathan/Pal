@@ -1,4 +1,7 @@
 #pragma once
+#include <pal_native/transfer.hpp>
+#include <pal_native/json_write.hpp>
+
 #include "tool_facet.hpp"
 #include "../history/memory_mutation_facet.hpp"
 #include <algorithm>
@@ -83,54 +86,51 @@ inline Prepared prepare(std::string_view alias, Json args, std::string id) {
     if(!star->is_object()) return InvalidArguments{"star must be an object"};
     for(auto field : {"situation", "task", "action", "result"}) {
       auto it = star->find(field);
-      if(it == star->end() || !it->is_string() || text::strip(it->get_ref<std::string const&>()).empty())
+      if(it == star->end() || !it->is_string() || text::strip(*it->get_ptr<std::string const*>()).empty())
         return InvalidArguments{std::string("star.") + field + " is required and must be a nonblank string"};
     }
     if(star->size() != 4) return InvalidArguments{"star contains an unexpected field; allowed fields: situation, task, action, result"};
   }
-  Json payload = Json::object();
-  Json dto = {{"mutation_id", std::move(id)}, {"summary", summary}};
-  if(args.contains("topics")) dto["topics"] = std::move(args["topics"]);
-  if(args.contains("star")) {
-    payload = std::move(args["star"]);
-    for(auto const& [field, value] : payload.items()) dto[field + "_text"] = text::strip(value.get<std::string>());
-  }
+  Json dto = {{"mutation_id", transfer::move(id)}, {"summary", summary}};
+  if(args.contains("topics")) wire_json::put(&dto, "topics", std::exchange(args["topics"], nullptr));
+  auto payload = args.contains("star") ? std::exchange(args["star"], nullptr) : Json::object();
+  for(auto entry = payload.begin(); entry != payload.end(); ++entry) wire_json::put(&dto, entry.key() + "_text", text::strip(entry->get<std::string>()));
   if(write) {
     auto task = text::strip(args.value("task_id", std::string{}));
     if(!task.empty()) {
-      dto["task_id"] = task;
-      dto["scope"] = "task";
+      wire_json::put(&dto, "task_id", task);
+      wire_json::put(&dto, "scope", "task");
     }
-    if(kind == "case" && !args.value("source_event_id", std::string{}).empty()) payload["source_event_id"] = args["source_event_id"];
-    dto["kind"] = kind;
-    dto["title"] = title(summary);
-    dto["search_text"] = search;
-    dto["payload"] = std::move(payload);
+    if(kind == "case" && !args.value("source_event_id", std::string{}).empty()) wire_json::put(&payload, "source_event_id", args["source_event_id"]);
+    wire_json::put(&dto, "kind", kind);
+    wire_json::put(&dto, "title", title(summary));
+    wire_json::put(&dto, "search_text", search);
+    wire_json::put(&dto, "payload", transfer::move(payload));
   } else {
-    dto["document_id"] = ref;
-    dto["search_text"] = summary;
-    dto["payload_patch"] = std::move(payload);
+    wire_json::put(&dto, "document_id", ref);
+    wire_json::put(&dto, "search_text", summary);
+    wire_json::put(&dto, "payload_patch", transfer::move(payload));
   }
   return mutation::Request{write ? Action::commit : Action::correct, {}, dto.dump()};
 }
 
 inline ToolFacetInvokeReply failure(ir::Effect effect, std::string code) {
-  ToolFacetInvokeReply reply;
-  reply.transport_ok = true;
-  reply.status = "error";
-  reply.provider_id = "builtin:memory";
   auto pending = effect == ir::Effect::unknown || effect == ir::Effect::applied;
-  reply.receipt = InvocationReceipt{InvocationKind::failed, effect, pending ? execution::Retry::reconcile_first : execution::Retry::do_not_retry};
-  reply.content = Json{{"ok", false},
-                       {"error",
-                        {{"code", code},
-                         {"retry", pending ? "reconcile_first" : "do_not_retry"},
-                         {"message", effect == ir::Effect::applied ? "Memory change committed. Inspect the record and cleanup status before any further action."
-                                     : pending                     ? "Memory outcome unconfirmed. Reconcile before retrying."
-                                                                   : "Memory change refused. Inspect the active provider."}}}}
-                      .dump();
-  reply.structured_json = reply.content;
-  return reply;
+  auto receipt = InvocationReceipt{InvocationKind::failed, effect, pending ? execution::Retry::reconcile_first : execution::Retry::do_not_retry};
+  auto content = Json{{"ok", false},
+                      {"error",
+                       {{"code", code},
+                        {"retry", pending ? "reconcile_first" : "do_not_retry"},
+                        {"message", effect == ir::Effect::applied ? "Memory change committed. Inspect the record and cleanup status before any further action."
+                                    : pending                     ? "Memory outcome unconfirmed. Reconcile before retrying."
+                                                                  : "Memory change refused. Inspect the active provider."}}}}
+                     .dump();
+  return {.transport_ok = true,
+          .status = "error",
+          .content = content,
+          .structured_json = transfer::move(content),
+          .provider_id = "builtin:memory",
+          .receipt = receipt};
 }
 
 struct Work {
@@ -139,9 +139,9 @@ struct Work {
   ToolFacetInvokeReply execute() noexcept {
     using Evidence = mutation::Evidence;
     auto action = request.action;
-    request.provider = binding.provider;
+    request.provider.assign(binding.provider);
     auto ref = action == Action::check_forget ? Json::parse(request.payload, nullptr, false) : Json(nullptr);
-    auto result = binding.operation->invoke(std::move(request));
+    auto result = binding.operation->invoke(std::exchange(request, {}));
     if(result.provider != binding.provider || result.evidence == Evidence::unconfirmed) return failure(ir::Effect::unknown, "memory_unconfirmed");
     if(result.evidence == Evidence::not_started) return failure(ir::Effect::not_started, "memory_unavailable");
     if(result.evidence == Evidence::applied) return failure(ir::Effect::applied, "memory_receipt_lost");
@@ -158,8 +158,9 @@ struct Work {
       auto purged = binding.operation->invoke({Action::purge, binding.provider, Json(erased.rows).dump()});
       if(purged.evidence != Evidence::returned || purged.provider != binding.provider || purged.status != "ok")
         return failure(ir::Effect::applied, "forget_cleanup_failed");
-      result.status = "ok";
-      result.hit = result.metadata = R"({"deleted":true})";
+      result.status.assign("ok");
+      result.hit.assign(R"({"deleted":true})");
+      result.metadata.assign(result.hit);
     }
     bool ok = result.status == "ok";
     auto hit = Json::parse(result.hit, nullptr, false);
@@ -169,8 +170,8 @@ struct Work {
     if(!ok && result.status != "conflict" && result.status != "invalid" && result.status != "not_found" && result.status != "unavailable")
       return failure(ir::Effect::unknown, "memory_unconfirmed");
     hit.erase("document_id");
-    if(!result.document.empty()) hit["mem_ref"] = result.document;
-    if(!meta.empty()) hit["metadata"] = meta;
+    if(!result.document.empty()) wire_json::put(&hit, "mem_ref", result.document);
+    if(!meta.empty()) wire_json::put(&hit, "metadata", meta);
     std::string output = "Memory ";
     output += action == Action::commit ? "commit" : action == Action::correct ? "update" : "delete";
     output += " result:\nstatus: " + result.status + "\nprovider_id: " + binding.provider;
@@ -181,26 +182,25 @@ struct Work {
     }
     if(auto it = meta.find("successors"); it != meta.end() && it->is_array() && !it->empty()) {
       std::string sep = "\nsuccessors: ";
-      for(auto const& entry : *it)
-        if(entry.is_string()) {
-          output += sep + entry.get<std::string>();
-          sep = ", ";
+      for(auto entry = it->begin(); entry != it->end(); ++entry)
+        if(entry->is_string()) {
+          output += sep + entry->get<std::string>();
+          sep.assign(", ");
         }
     }
     for(auto key : {"replayed", "deduplicated", "deleted", "forgotten", "changed", "no_changes"}) {
       auto it = meta.find(key);
       if(it != meta.end() && it->is_boolean()) output += "\n" + std::string(key) + ": " + (it->get<bool>() ? "True" : "False");
     }
-    ToolFacetInvokeReply reply;
-    reply.ok = ok;
-    reply.transport_ok = true;
-    reply.provider_id = "builtin:memory";
-    reply.status = result.status;
-    reply.content = std::move(output);
-    reply.structured_json = hit.dump();
-    reply.receipt = ok ? InvocationReceipt{InvocationKind::complete, ir::Effect::applied}
-                       : InvocationReceipt{InvocationKind::failed, ir::Effect::not_applied, execution::Retry::do_not_retry};
-    return reply;
+    auto receipt = ok ? InvocationReceipt{InvocationKind::complete, ir::Effect::applied}
+                      : InvocationReceipt{InvocationKind::failed, ir::Effect::not_applied, execution::Retry::do_not_retry};
+    return {.transport_ok = true,
+            .ok = ok,
+            .status = transfer::move(result).status,
+            .content = transfer::move(output),
+            .structured_json = hit.dump(),
+            .provider_id = "builtin:memory",
+            .receipt = receipt};
   }
 };
 }

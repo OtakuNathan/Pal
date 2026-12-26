@@ -564,7 +564,7 @@ public:
     if(executor_) executor_->close();
     if(uv_thread_join(&thread_)) std::terminate();
   }
-  void start_recall(recall_tool::Work work, ToolReplyOwner reply) noexcept { work.start(loop_, std::move(reply)); }
+  void start_recall(recall_tool::Work work, ToolReplyOwner reply) noexcept { work.start(&loop_, transfer::move(reply)); }
   [[nodiscard]] int error() const noexcept { return error_; }
   [[nodiscard]] bool submit(flux_foundry::task_wrapper_sbo task) noexcept { return !error_ && executor_->try_dispatch_batch(&task, 1) == 1; }
 };
