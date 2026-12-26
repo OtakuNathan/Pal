@@ -84,14 +84,14 @@ class CommonTextTrace final : public Observer {
   std::atomic<bool> done_{false};
 
 public:
-  void observe(Trace const&) noexcept override {}
+  void observe(Trace) noexcept override {}
   void stopped() noexcept override {
     done_.store(true, std::memory_order_release);
     done_.notify_all();
   }
   void wait() noexcept { done_.wait(false, std::memory_order_acquire); }
 };
-class CommonTextService final : public LoopService {
+class CommonTextService final {
   // One service write lineage. Facet callbacks borrow the same stable
   // loop-local port until their shutdown continuations have joined.
   struct ServicePort {
@@ -417,13 +417,13 @@ class CommonTextService final : public LoopService {
     if(!deadline_port_) return true;
     if(service_timer_) (void)cancel_service_(std::exchange(service_timer_, 0));
     if(!delay) return true;
-    auto offer = schedule_service_(delay, [this](TimerReceipt receipt) noexcept {
-      if(receipt.identity != service_timer_) return ReceiptDelivery::delivered;
-      service_timer_ = 0;
-      if(receipt.disposition == TimerDisposition::due) run_service();
-      else if(receipt.disposition == TimerDisposition::unavailable) return ReceiptDelivery::refused;
-      return ReceiptDelivery::delivered;
-    });
+    auto offer = schedule_service_(delay, ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{[this](TimerReceipt receipt) noexcept {
+                                     if(receipt.identity != service_timer_) return ReceiptDelivery::delivered;
+                                     service_timer_ = 0;
+                                     if(receipt.disposition == TimerDisposition::due) run_service();
+                                     else if(receipt.disposition == TimerDisposition::unavailable) return ReceiptDelivery::refused;
+                                     return ReceiptDelivery::delivered;
+                                   }});
     if(offer.outcome != Enqueue::queued || !offer.identity) {
       report({{"event", "service_deadline_refused"}, {"code", static_cast<int>(offer.outcome)}});
       return false;
@@ -1321,7 +1321,7 @@ class CommonTextService final : public LoopService {
   bool cache_ready() noexcept {
     if(!resident_view_ || side_active_ || review_active_ || continuation_ || configuration_done_ || swap_busy()) return false;
     auto view = resident_view_();
-    return view.serving && !view.quiescing && !view.pending_users && admission(view, TurnKind::chat) == Admission::eligible;
+    return view.serving && !view.quiescing && !view.pending_users && view.admission(TurnKind::chat) == Admission::eligible;
   }
   Enqueue cache_observe(std::function<void(std::optional<m::HostCacheConfigurationObservation>)> done) {
     if(!cache_ready() || !done) return Enqueue::full;
@@ -1568,11 +1568,28 @@ public:
         language_(std::move(language)), installed_(std::move(installed)), enable_tools_(enable_tools) {
     if(language_) external_factory_.kinds = std::move(language_->kinds);
   }
-  // The Resident ABI borrows this exact stable port until stop_and_join.
-  EffectPort& effect_port() noexcept { return effects_; }
+  // Reuse the service's single write lineage. The resident owns only the
+  // two grants on this forwarding endpoint, never new roots on the service
+  // or on its dialogue owner (also used by the isolated text path).
+  class ResidentEndpoint final : public EffectPort, public LoopService {
+    lease::access::shared_access<ServicePort const> service_;
+
+  public:
+    explicit ResidentEndpoint(lease::access::shared_access<ServicePort const> service) noexcept : service_(transfer::move(service)) {}
+    bool supports_compaction() const noexcept override { return service_->owner->effects_.supports_compaction(); }
+    bool requires_persistence() const noexcept override { return service_->owner->effects_.requires_persistence(); }
+    Enqueue submit(Effect effect) noexcept override { return service_->owner->effects_.submit(transfer::move(effect)); }
+    void cancel_generation(Ticket ticket) noexcept override { service_->owner->effects_.cancel_generation(transfer::move(ticket)); }
+    void stop_latched(Lease value) noexcept override { service_->owner->effects_.stop_latched(transfer::move(value)); }
+    bool attach(uv_loop_s*) noexcept override { return false; }
+    bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept override {
+      return service_->owner->attach(loop, transfer::move(ingress), transfer::move(background));
+    }
+    void shutdown() noexcept override { service_->owner->shutdown(); }
+  };
+  ResidentEndpoint endpoint() { return ResidentEndpoint(callback_); }
   bool report(Json value) { return output_ && output_(std::move(value)); }
-  bool attach(uv_loop_s*) noexcept override { return false; }
-  bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept override {
+  bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept {
     // Cold startup only: the same existing native host composition and
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
@@ -2334,7 +2351,7 @@ public:
       }
     joined = true;
   }
-  void shutdown() noexcept override {
+  void shutdown() noexcept {
     if(package_jobs_) package_jobs_->stop();
     // A replacement may owe cleanup or restoration on the live host.
     // Do not retire its callback handles before the terminal receipt.
@@ -2399,7 +2416,8 @@ ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::s
   CommonTextTrace trace;
   CommonTextService service(std::move(root), std::move(deployment), std::move(output), mode, std::move(factory), std::move(language), std::move(installed),
                             enable_tools);
-  auto created = Resident::create({64, 128, 2}, service.effect_port(), trace, nullptr, &service);
+  auto endpoint = service.endpoint();
+  auto created = Resident::create({64, 128, 2}, {endpoint.bind_effects(), trace.bind_observer(), {}, endpoint.bind_service()});
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {
     service.report({{"event", "error"}, {"stage", "common_resident_start"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}});
     return ResidentBootstrapCode::startup_failed;

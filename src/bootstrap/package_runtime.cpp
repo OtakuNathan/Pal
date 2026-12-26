@@ -83,7 +83,9 @@ void Service::launch(job::Launch request) {
   auto id = request.id;
   if(stopping_) return complete(std::move(id), pkg::Failure{"package manager is stopping"});
   if(request.wait_ms) {
-    auto timer = ports_.schedule(request.wait_ms, [port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); });
+    auto timer =
+        ports_.schedule(request.wait_ms,
+                        ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{[port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); }});
     if(timer.outcome != Enqueue::queued || !timer.identity) return complete(std::move(id), pkg::Failure{"package deadline unavailable"});
     active_->deadline = timer.identity;
   }
@@ -119,7 +121,8 @@ void Service::attempted(std::string id, std::uint64_t ticket, pkg::Preparation v
   if(stopping_) return complete(std::move(id), pkg::Failure{"package manager is stopping", ECANCELED});
   // Legacy install_lock retries at 100 ms. Release the worker between
   // attempts. Neither the caller's deadline nor the job identity changes.
-  auto timer = ports_.schedule(100, [port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); });
+  auto timer = ports_.schedule(
+      100, ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{[port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); }});
   if(timer.outcome != Enqueue::queued || !timer.identity)
     return complete(std::move(id), pkg::Failure{"package lock retry unavailable", static_cast<int>(timer.outcome)});
   active_->retry = timer.identity;
@@ -196,7 +199,8 @@ void Service::inspect(pkg::Jobs query, unsigned wait_ms, Done done) {
   if(stopping_ || !ports_.read) return done(pkg::Failure{"package manager is stopping"});
   if(wait_ms > 5000 || (wait_ms && (!query.id || !ports_.schedule || !ports_.cancel))) return done(pkg::Failure{"invalid package status wait"});
   if(!wait_ms || !active_ || query.id != active_->id) return read(std::move(query), std::move(done));
-  auto timer = ports_.schedule(wait_ms, [port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); });
+  auto timer = ports_.schedule(
+      wait_ms, ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{[port = port_](TimerReceipt receipt) noexcept { port->timer(receipt); }});
   if(timer.outcome != Enqueue::queued || !timer.identity) return done(pkg::Failure{"package status deadline unavailable"});
   waiters_.emplace(timer.identity, std::move(done));
 }

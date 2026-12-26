@@ -14,20 +14,21 @@ Init == /\ current = Nil
         /\ held = [r \in Readers |-> Nil]
         /\ seen = [r \in Readers |-> 0]
 
-Load(r) == /\ loaded[r] = Nil
+\* A reader can inspect any already linked slot. The CAS can only
+\* admit it while published. Retirement preserves existing credits.
+Load(r,s) == /\ loaded[r] = Nil
            /\ held[r] = Nil
            /\ current # Nil
-           /\ loaded' = [loaded EXCEPT ![r] = current]
+           /\ loaded' = [loaded EXCEPT ![r] = s]
            /\ UNCHANGED <<current, writer, values, revision, held, seen>>
 
 Acquire(r) == /\ loaded[r] # Nil
               /\ held[r] = Nil
-              /\ loaded[r] # writer
+              /\ loaded[r] = current
               /\ held' = [held EXCEPT ![r] = loaded[r]]
               /\ UNCHANGED <<current, writer, values, revision, loaded, seen>>
 
 Read(r) == /\ held[r] # Nil
-           /\ held[r] = current
            /\ held[r] # writer
            /\ seen[r] = 0
            /\ seen' = [seen EXCEPT ![r] = values[held[r]]]
@@ -56,21 +57,23 @@ Write == /\ writer # Nil
          /\ values' = [values EXCEPT ![writer] = revision + 1]
          /\ UNCHANGED <<current, writer, revision, loaded, held, seen>>
 
-Publish == /\ writer # Nil
-           /\ writer # current
-           /\ values[writer] = revision + 1
-           /\ current' = writer
-           /\ revision' = revision + 1
-           /\ UNCHANGED <<writer, values, loaded, held, seen>>
+Retire == /\ current # Nil
+          /\ writer # Nil
+          /\ values[writer] = revision + 1
+          /\ current' = Nil
+          /\ UNCHANGED <<writer, values, revision, loaded, held, seen>>
 
 Open == /\ writer # Nil
-        /\ writer = current
+        /\ current = Nil
+        /\ values[writer] = revision + 1
+        /\ current' = writer
+        /\ revision' = revision + 1
         /\ writer' = Nil
-        /\ UNCHANGED <<current, values, revision, loaded, held, seen>>
+        /\ UNCHANGED <<values, loaded, held, seen>>
 
-Next == \/ \E r \in Readers : Load(r) \/ Acquire(r) \/ Read(r) \/ Return(r) \/ Retry(r)
+Next == \/ \E r \in Readers : (\E s \in Slots : Load(r,s)) \/ Acquire(r) \/ Read(r) \/ Return(r) \/ Retry(r)
         \/ \E s \in Slots : Claim(s)
-        \/ Write \/ Publish \/ Open
+        \/ Write \/ Retire \/ Open
 
 Spec == Init /\ [][Next]_vars
 
@@ -84,6 +87,7 @@ TypeOK == /\ current \in Slots \cup {Nil}
 
 ReadWriteExclusive == \A r \in Readers : held[r] # Nil => held[r] # writer
 Coherent == /\ current # Nil => values[current] = revision
+            /\ current = Nil /\ revision # 0 => writer # Nil
             /\ \A r \in Readers : seen[r] # 0 =>
                   /\ held[r] # Nil
                   /\ values[held[r]] = seen[r]

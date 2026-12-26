@@ -24,7 +24,7 @@ class TraceForwarder final : public Observer {
 public:
   explicit TraceForwarder(PythonEdge& edge) noexcept : edge_{edge} {}
 
-  void observe(Trace const& trace) noexcept override {
+  void observe(Trace trace) noexcept override {
     edge_.observe_native(trace);
     receipts_.observe(trace.observation);
     if(std::holds_alternative<TraceEvent<Mark::released, Lease>>(trace.observation)) {

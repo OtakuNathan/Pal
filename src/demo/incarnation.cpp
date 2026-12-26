@@ -119,7 +119,7 @@ int run_incarnation(std::span<std::string const> arguments) {
     DriveOutcome outcome;
     Drain drain{};
     {
-      auto created = Resident::create(kLimits, *edge, forwarder);
+      auto created = Resident::create(kLimits, {edge->bind_effects(),forwarder.bind_observer()});
       if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
         return fail("resident startup refused with code " + std::to_string(static_cast<unsigned>(failure->code)) + ", system " +
                     std::to_string(failure->system));

@@ -1107,7 +1107,7 @@ class LocalResidentTextChannel::Impl {
     if(value.interaction) return select_interaction(std::move(value));
     auto route = value.envelope.route;
     if(auto* body = std::get_if<history::HumanBody>(&value.envelope.input)) {
-      if(history::human_body_code(*body) == history::HumanBodyCode::invalid) {
+      if(body->code() == history::HumanBodyCode::invalid) {
         (void)retire_advice_(route.scope);
         admission(socket_->deliver(route, std::move(value.request_id), error_reply("Invalid native human semantic body.")));
         return;
@@ -1185,8 +1185,7 @@ class LocalResidentTextChannel::Impl {
     // bodies do not acquire slash-control authority.
     if(auto* text = std::get_if<std::string>(&message.envelope.input)) {
       if(text->empty() || text->size() > 1024 * 1024 || !ir::valid_utf8(*text) || text->find('\0') != text->npos) return dispatch_route(std::move(input));
-    } else if(history::human_body_code(std::get<history::HumanBody>(message.envelope.input)) == history::HumanBodyCode::invalid)
-      return dispatch_route(std::move(input));
+    } else if(std::get<history::HumanBody>(message.envelope.input).code() == history::HumanBodyCode::invalid) return dispatch_route(std::move(input));
     if(cache_.activity && !message.interaction) cache_.activity();
     auto route = message.envelope.route;
     auto value = socket_->user_route(route, message.request_id, session_, true);
@@ -1322,7 +1321,7 @@ class LocalResidentTextChannel::Impl {
       return;
     auto view = ingress_->view();
     if(!view.serving || view.quiescing || view.compaction_active || view.control_hold || view.temporary_hold || view.source_scan_pending ||
-       view.owner_work_active || view.pending_owner_events || pal::native_v1::admission(view, TurnKind::background) != Admission::eligible)
+       view.owner_work_active || view.pending_owner_events || view.admission(TurnKind::background) != Admission::eligible)
       return;
     ObservationClaim claim;
     if(task) {
@@ -1349,7 +1348,8 @@ class LocalResidentTextChannel::Impl {
     }
     BackgroundInput input{"observation-" + session_ + "-" + std::to_string(sequence_), sequence_};
     observation_.emplace(Observation{input, std::move(claim), {}, {}, task ? std::move(task->claim) : std::string{}});
-    auto result = offer_({std::move(input), [box = inbox_port_](BackgroundReceipt value) noexcept { return box->post(std::move(value)); }});
+    auto result = offer_({std::move(input), ::pal::native_v1::ReceiptSink<BackgroundReceipt>{
+                                                [box = inbox_port_](BackgroundReceipt value) noexcept { return box->post(std::move(value)); }}});
     if(result != Enqueue::queued) {
       observation_.reset();
       if(result != Enqueue::full) {

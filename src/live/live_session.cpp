@@ -1,3 +1,4 @@
+#include "../kernel/foreground.hpp"
 #include "live_session.hpp"
 #ifdef PAL_NATIVE_HTTP
 #include "http_bridge.hpp"
@@ -429,7 +430,7 @@ struct TransportServices final : LoopService {
 
 class LiveSession::State final : public EffectPort, public Observer, public OwnerWorkPort {
 public:
-  State(unsigned users, unsigned events, bool owner_work, bool persistence_required, std::shared_ptr<ForegroundLoop> foreground)
+  State(unsigned users, unsigned events, bool owner_work, bool persistence_required, ForegroundPin foreground)
       : background_capacity_(static_cast<std::size_t>(events) * 2), timer_capacity_(events), persistence_required_(persistence_required) {
     if(!users || !events || std::size_t(events) > (std::numeric_limits<std::size_t>::max() - 12) / 7)
       throw std::invalid_argument("invalid live resident limits");
@@ -438,12 +439,13 @@ public:
     auto capacity = background_capacity_ + 5 * timer_capacity_ + 12;
     queue_.reserve(capacity);
     mailbox_.initialize(capacity);
+    ResidentPorts ports{bind_effects(), bind_observer()};
+    if(owner_work) ports.work.emplace(bind_work());
 #ifdef PAL_NATIVE_HTTP
     transport_ = std::make_unique<TransportServices>();
-    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, transport_.get(), std::move(foreground));
-#else
-    auto created = Resident::create(Limits{users, events, 1}, *this, *this, owner_work ? this : nullptr, nullptr, std::move(foreground));
+    ports.service.emplace(transport_->bind_service());
 #endif
+    auto created = Resident::create(Limits{users, events, 1}, std::move(ports), std::move(foreground));
     if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
       throw std::runtime_error("resident initialization refused: " + std::to_string(static_cast<unsigned>(failure->code)) + "/" +
                                std::to_string(failure->system));
@@ -494,9 +496,10 @@ public:
     if(user_admissions_.contains(reference)) return AdmissionSubmission::invalid;
     if(user_admissions_.size() >= timer_capacity_) return AdmissionSubmission::full;
     user_admissions_.insert(reference);
-    auto result = resident().post_user_async(std::move(input), [this, reference](UserAdmissionReceipt receipt) noexcept {
-      return push(UserAdmissionValue{reference, receipt.outcome}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
-    });
+    auto result = resident().post_user_async(
+        std::move(input), ::pal::native_v1::ReceiptSink<::pal::native_v1::UserAdmissionReceipt>{[this, reference](UserAdmissionReceipt receipt) noexcept {
+          return push(UserAdmissionValue{reference, receipt.outcome}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+        }});
     if(result != AdmissionSubmission::queued) user_admissions_.erase(reference);
     return result;
   }
@@ -522,9 +525,9 @@ public:
   }
   void discard_owner_event(OwnerEventRef event) noexcept override { (void)push(DiscardOwner{event}); }
   void discard_timer_callback(std::uint64_t reference) noexcept override { (void)push(DiscardTimer{reference}); }
-  void cancel_generation(Ticket const& ticket) noexcept override { (void)push(Cancel{ticket}); }
-  void stop_latched(Lease const& owner) noexcept override { (void)push(StopLatched{owner}); }
-  void observe(Trace const&) noexcept override {} // no synthetic evidence lane
+  void cancel_generation(Ticket ticket) noexcept override { (void)push(Cancel{ticket}); }
+  void stop_latched(Lease owner) noexcept override { (void)push(StopLatched{owner}); }
+  void observe(Trace) noexcept override {} // no synthetic evidence lane
   void view_changed() noexcept override {
     if(!producer_gate_.try_acquire()) return;
     ProducerCredit participant{producer_gate_};
@@ -547,12 +550,12 @@ public:
     }
     Enqueue result;
     try {
-      result = resident().post(BackgroundOffer{{std::move(turn), reference}, [this, reference](BackgroundReceipt receipt) noexcept {
-                                                 // Refusal uses only one of the two reserved receipts.
-                                                 if(std::holds_alternative<BackgroundRefused>(receipt))
-                                                   background_reserved_.fetch_sub(1, std::memory_order_acq_rel);
-                                                 return push(Background{reference, std::move(receipt)}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
-                                               }});
+      result = resident().post(
+          BackgroundOffer{{std::move(turn), reference}, ::pal::native_v1::ReceiptSink<BackgroundReceipt>{[this, reference](BackgroundReceipt receipt) noexcept {
+                            // Refusal uses only one of the two reserved receipts.
+                            if(std::holds_alternative<BackgroundRefused>(receipt)) background_reserved_.fetch_sub(1, std::memory_order_acq_rel);
+                            return push(Background{reference, std::move(receipt)}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+                          }}});
     } catch(...) {
       offers_.erase(reference);
       background_reserved_.fetch_sub(2, std::memory_order_acq_rel);
@@ -574,8 +577,9 @@ public:
     }
     Enqueue result;
     try {
-      result = resident().schedule_timer(TimerOffer{
-          reference, delay_ms, [this](TimerReceipt receipt) noexcept { return push(receipt) ? ReceiptDelivery::delivered : ReceiptDelivery::refused; }});
+      result = resident().schedule_timer(TimerOffer{reference, delay_ms, ::pal::native_v1::ReceiptSink<TimerReceipt>{[this](TimerReceipt receipt) noexcept {
+                                                      return push(receipt) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+                                                    }}});
     } catch(...) {
       timer_receipts_.erase(reference);
       throw;
@@ -600,10 +604,10 @@ public:
     }
     Enqueue result;
     try {
-      result =
-          resident().post(ControlOffer{requested, origin, [this, requested](ControlClaimReceipt receipt) noexcept {
-                                         return push(ControlDecision{requested, std::move(receipt)}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
-                                       }});
+      result = resident().post(
+          ControlOffer{requested, origin, ::pal::native_v1::ReceiptSink<ControlClaimReceipt>{[this, requested](ControlClaimReceipt receipt) noexcept {
+                         return push(ControlDecision{requested, std::move(receipt)}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+                       }}});
     } catch(...) {
       control_claims_.erase(requested.reference);
       throw;
@@ -623,12 +627,11 @@ public:
     }
     Enqueue result;
     try {
-      result =
-          resident().release_control(ControlRelease{owner,
-                                                    [this, owner](ControlReleaseDisposition disposition) noexcept {
-                                                      return push(ControlReleased{owner, disposition}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
-                                                    },
-                                                    reset_committed});
+      result = resident().release_control(
+          ControlRelease{owner, ::pal::native_v1::ReceiptSink<ControlReleaseDisposition>{[this, owner](ControlReleaseDisposition disposition) noexcept {
+                           return push(ControlReleased{owner, disposition}) ? ReceiptDelivery::delivered : ReceiptDelivery::refused;
+                         }},
+                         reset_committed});
     } catch(...) {
       pending = false;
       throw;
@@ -942,7 +945,7 @@ LiveSession::LiveSession(unsigned users, unsigned events) : LiveSession(users, e
 LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work) : LiveSession(users, events, owner_work, true) {}
 LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required)
     : LiveSession(users, events, owner_work, persistence_required, {}) {}
-LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required, std::shared_ptr<ForegroundLoop> foreground)
+LiveSession::LiveSession(unsigned users, unsigned events, bool owner_work, bool persistence_required, ForegroundPin foreground)
     : state_(std::make_unique<State>(users, events, owner_work, persistence_required, std::move(foreground))) {}
 LiveSession::~LiveSession() = default;
 void LiveSession::abandon_owner() { state_->abandon_owner(); }
@@ -1112,7 +1115,7 @@ std::string LiveSession::snapshot_json() const {
                "\"control_hold\":" + (view.control_hold ? control_json(*view.control_hold) : "null"),
                "\"temporary_hold\":" + (view.temporary_hold ? control_json(*view.temporary_hold) : "null"),
                "\"admission_revision\":" + quote(std::to_string(view.admission_revision)), view.serving ? "\"serving\":true" : "\"serving\":false",
-               "\"background_admission\":" + quote(name(admission(view, TurnKind::background)))});
+               "\"background_admission\":" + quote(name(view.admission(TurnKind::background)))});
 }
 std::string LiveSession::drain_json() { return state_->drain_json(); }
 NoticeBatchValue LiveSession::drain_values() { return state_->drain_values(); }

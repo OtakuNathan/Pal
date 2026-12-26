@@ -118,7 +118,7 @@ struct BodyRead {
 };
 // Allocate the detached value before any FF offer can transfer the input.
 inline PinnedBody pin_interjection_body(std::string event_id, InterjectionMember input) {
-  return {std::make_shared<const ::pal::native_v1::history::RegisteredIngress>(std::move(event_id), std::move(input))};
+  return {RegisteredBody(flux_foundry::in_place, ::pal::native_v1::history::RegisteredIngress{std::move(event_id), std::move(input)})};
 }
 inline BodyRead read_interjection_body(RegisteredBody body) { return {std::move(body)}; }
 class ChannelPreview : public ::pal::native_v1::presentation::ChannelPreview {
@@ -886,8 +886,7 @@ public:
   }
   ::pal::native_v1::config::LoadReceipt read() const { return owner_->read(); }
 };
-using Foreground = ::pal::native_v1::ForegroundLoop;
-using ForegroundRef = std::shared_ptr<Foreground>;
+using ForegroundRef = ::pal::native_v1::ForegroundPin;
 constexpr char foreground_capsule[] = "pal.resident.foreground.v1";
 struct SessionPlacement {
   bool persistence;
@@ -1567,7 +1566,8 @@ template <bool Typed> PyObject* read_response_tool_call(PyObject*, PyObject* arg
 PyObject* make_foreground(PyObject*, PyObject*) {
   using namespace portal::pal_live;
   try {
-    auto handle = std::make_unique<ForegroundRef>(std::make_shared<Foreground>());
+    auto handle = std::make_unique<ForegroundRef>(std::in_place);
+    if(!*handle) return PyErr_NoMemory();
     auto* result = PyCapsule_New(handle.get(), foreground_capsule,
                                  [](PyObject* obj) { delete static_cast<ForegroundRef*>(PyCapsule_GetPointer(obj, foreground_capsule)); });
     if(result) handle.release();

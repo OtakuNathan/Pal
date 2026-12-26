@@ -1,105 +1,93 @@
 #pragma once
-#include <atomic>
-#include <limits>
+#include "../include/pal_native/transfer.hpp"
+#include "notification.hpp"
+#include <lease/lease.hpp>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <type_traits>
 #include <utility>
-#include <vector>
-#include <lease/lease.hpp>
+#define SM_DEF "publication_slot.inc"
+#include <jacquard/atomic_machine.hpp>
 
 namespace pal::native_v1::detail {
-// One writer owns the complete inventory. Readers only borrow a coherent
-// immutable publication, then return an owning DTO. Slot addresses remain
-// stable until the joined owner is destroyed. The writer never waits for
-// a reader, never rewrites the current slot, and reuses an inactive slot
-// only after all its read participants have left.
+// One serial writer owns an append-only chain. A link is published once and
+// never revoked. Only the writer mutates the contents of an inactive slot.
+// Readers claim the published slot, then borrow the stable value. A writer
+// retires a slot without waiting for readers that still hold its old value.
 template <class T> class PublishedSlots {
-  static constexpr std::size_t writing = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
-  static_assert(std::atomic<std::size_t>::is_always_lock_free);
+  using Protocol = jacquard::PublicationSlot;
   struct Slot {
-    T value;
-    lease::access::exclusive_access<T, lease::access::shared> authority;
-    std::atomic<std::size_t> claims{writing};
-    explicit Slot(T initial) : value(std::move(initial)), authority(lease::access::make_rw<lease::access::shared>(value)) {}
-    bool claim_read() noexcept {
-      auto prior = claims.load(std::memory_order_acquire);
-      while(!(prior & writing) && prior != writing - 1) {
-        if(claims.compare_exchange_weak(prior, prior + 1, std::memory_order_acq_rel, std::memory_order_acquire)) return true;
-      }
-      return false;
-    }
-    void release_read() noexcept {
-      auto prior = claims.fetch_sub(1, std::memory_order_release);
-      if(!prior || (prior & writing)) std::terminate();
-    }
-    bool claim_write() noexcept {
-      std::size_t expected = 0;
-      return claims.compare_exchange_strong(expected, writing, std::memory_order_acq_rel);
-    }
-    void replace(T next) {
-      authority.write([next = std::move(next)](T& value) mutable { value = std::move(next); });
-    }
-    void open() noexcept {
-      if(claims.load(std::memory_order_relaxed) != writing) std::terminate();
-      claims.store(0, std::memory_order_release);
-    }
+    std::optional<T> value;
+    lease::access::exclusive_access<std::optional<T>, lease::access::shared> authority;
+    Protocol::Machine phase;
+    std::unique_ptr<Slot> next;
+    Notification linked;
+    explicit Slot(T initial) : value(std::in_place, transfer::move(initial)), authority(lease::access::make_rw<lease::access::shared>(value)) {}
   };
   struct ReadGuard {
     Slot* slot;
-    ~ReadGuard() { slot->release_read(); }
+    ~ReadGuard() noexcept {
+      if(!slot->phase.ReturnLive() && !slot->phase.ReturnOld()) std::terminate();
+    }
   };
-  static_assert(std::atomic<Slot*>::is_always_lock_free);
-  std::atomic<Slot*> active_{nullptr};
-  // Only the FF owner touches this inventory. Do not reclaim individual
-  // slot addresses until all calling threads have joined the owner.
-  std::vector<std::unique_ptr<Slot>> owned_;
+  std::unique_ptr<Slot> first_;
+  Notification ready_;
+  std::size_t count_ = 0;
 
 public:
   PublishedSlots() = default;
   PublishedSlots(PublishedSlots const&) = delete;
   PublishedSlots& operator=(PublishedSlots const&) = delete;
   ~PublishedSlots() {
-    for(auto const& slot : owned_)
-      if(slot->claims.load(std::memory_order_acquire)) std::terminate();
+    while(first_) {
+      if(first_->phase.payload()) std::terminate();
+      auto next = std::exchange(first_->next, nullptr);
+      first_.reset(next.release());
+    }
   }
-  // Owner only. Steady state reuses the same two slots, or the additional
-  // slots materialized when independent readers pin previous versions.
   void publish(T value) {
-    auto* previous = active_.load(std::memory_order_relaxed);
+    Slot* previous = nullptr;
     Slot* chosen = nullptr;
-    for(auto const& slot : owned_) {
-      if(slot.get() != previous && slot->claim_write()) {
-        chosen = slot.get();
-        break;
-      }
+    Slot* last = nullptr;
+    for(auto* slot = first_.get(); slot; slot = slot->next.get()) {
+      if(slot->phase.state() == Protocol::State::Published) previous = slot;
+      else if(!chosen && slot->phase.Reuse()) chosen = slot;
+      if(previous && chosen) break;
+      last = slot;
     }
-    if(chosen) chosen->replace(std::move(value));
+    if(chosen) chosen->authority->emplace(transfer::move(value));
     else {
-      auto created = std::make_unique<Slot>(std::move(value));
-      chosen = created.get();
-      owned_.push_back(std::move(created));
+      auto created = std::make_unique<Slot>(transfer::move(value));
+      if(last) {
+        last->next.reset(created.release());
+        chosen = last->next.get();
+        last->linked.notify();
+      } else {
+        first_.reset(created.release());
+        chosen = first_.get();
+      }
+      ++count_;
     }
-    // A stale reader may have loaded this slot address before reuse.
-    // It cannot read the new value until the new publication is visible.
-    active_.store(chosen, std::memory_order_release);
-    chosen->open();
+    // Both CAS operations are no-fail owner operations. A reader arriving
+    // during this gap retries without observing a torn or absent value.
+    if(previous && !previous->phase.Retire()) std::terminate();
+    if(!chosen->phase.Open()) std::terminate();
+    if(!previous) ready_.notify();
   }
   template <class F, class R> R read(F fn, R empty) const {
-    static_assert(std::is_same_v<R, std::invoke_result_t<F, T const&>>);
-    static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>);
+    using Access = decltype(std::declval<Slot>().authority.borrow_ro());
+    static_assert(std::is_same_v<R, std::invoke_result_t<F, Access>>);
+    static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R> && !std::is_same_v<R, Access>);
+    if(!ready_.sent()) return empty;
     for(;;) {
-      auto* slot = active_.load(std::memory_order_acquire);
-      if(!slot) return empty;
-      if(!slot->claim_read()) continue;
-      ReadGuard guard{slot};
-      if(slot != active_.load(std::memory_order_acquire)) continue;
-      // Destroy the read Lease before the slot credit is returned.
-      auto access = slot->authority.borrow_ro();
-      return access.read(std::move(fn));
+      for(auto* slot = first_.get(); slot; slot = slot->linked.sent() ? slot->next.get() : nullptr) {
+        if(!slot->phase.Read()) continue;
+        ReadGuard guard{slot};
+        return fn(slot->authority.borrow_ro());
+      }
     }
   }
-  // Diagnostic, called by the writer only.
-  std::size_t storage_count() const noexcept { return owned_.size(); }
+  std::size_t storage_count() const noexcept { return count_; }
 };
 }

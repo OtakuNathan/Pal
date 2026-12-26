@@ -90,12 +90,13 @@ private:
   std::optional<std::uint64_t> offer(double at) {
     const auto delay = std::ceil(std::max(0., at - now()) * 1000.);
     if(!std::isfinite(delay) || delay >= std::ldexp(1., 64)) return {};
-    auto result = schedule_(static_cast<std::uint64_t>(delay), [this](TimerReceipt receipt) noexcept {
-      // The kernel callback only transfers its exact receipt.
-      if(!on_owner()) return ReceiptDelivery::refused;
-      timers_.push_back(receipt);
-      return ReceiptDelivery::delivered;
-    });
+    auto result =
+        schedule_(static_cast<std::uint64_t>(delay), ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{[this](TimerReceipt receipt) noexcept {
+                    // The kernel callback only transfers its exact receipt.
+                    if(!on_owner()) return ReceiptDelivery::refused;
+                    timers_.push_back(receipt);
+                    return ReceiptDelivery::delivered;
+                  }});
     if(result.outcome != Enqueue::queued || !result.identity) return {};
     return result.identity;
   }

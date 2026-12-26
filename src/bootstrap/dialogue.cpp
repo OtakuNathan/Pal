@@ -2578,7 +2578,7 @@ public:
                                                     (!input.frozen_tools || input.frozen_tools->unique_names))
                                                  : (input.surface.policy.tool_choice == "none" && !input.frozen_tools);
     return valid_identity(input.turn) && valid_identity(input.message) && valid_identity(input.response_id) && ir::valid_utf8(input.text) &&
-           (!input.human_body || (!input.transient && input.text.empty() && h::human_body_code(*input.human_body) != h::HumanBodyCode::invalid)) &&
+           (!input.human_body || (!input.transient && input.text.empty() && input.human_body->code() != h::HumanBodyCode::invalid)) &&
            ir::valid_utf8(input.timestamp) && input.timeout_ms && valid_tools && input.surface.suffix.empty() && input.surface.request_instructions.empty() &&
            !input.policy.persist && text_contributions(input.contributions);
   }
@@ -2667,7 +2667,7 @@ public:
     if(!available_ticket()) return fault(DialogueCode::exhausted);
     if(settings_bound_ && !settings_observed_) return fault(DialogueCode::settings_unobserved);
     if(!valid_text_input(input)) return fault(DialogueCode::invalid);
-    if(input.human_body && h::human_body_code(*input.human_body) == h::HumanBodyCode::requires_artifact_exposure)
+    if(input.human_body && input.human_body->code() == h::HumanBodyCode::requires_artifact_exposure)
       return history_fault({h::TableCode::unsupported, "native human body requires artifact exposure"});
     auto actual = epoch();
     if(auto* error = std::get_if<DialogueFault>(&actual)) return *error;

@@ -31,10 +31,10 @@ static std::unique_ptr<b::Lifetime> acquire() {
 #ifdef PAL_NATIVE_NOTICE_KERNEL_TIMER_TEST
 struct NoEffects final : p::EffectPort {
   p::Enqueue submit(p::Effect) noexcept override { return p::Enqueue::closed; }
-  void cancel_generation(p::Ticket const&) noexcept override {}
+  void cancel_generation(p::Ticket) noexcept override {}
 };
 struct Trace final : p::Observer {
-  void observe(p::Trace const&) noexcept override {}
+  void observe(p::Trace) noexcept override {}
 };
 struct TimerService final : p::LoopService {
   std::unique_ptr<b::Lifetime> notice;
@@ -78,9 +78,12 @@ static void real_timer_lifetime() {
   NoEffects effects;
   Trace trace;
   TimerService service;
-  auto resident = std::get<std::unique_ptr<p::Resident>>(p::Resident::create({2, 16, 1}, effects, trace, nullptr, &service));
-  REQUIRE(resident->schedule_timer({1, 30000, [&](p::TimerReceipt receipt) noexcept { return service.cancel(receipt); }}) == p::Enqueue::queued);
-  REQUIRE(resident->schedule_timer({2, 0, [&](p::TimerReceipt receipt) noexcept { return service.due(receipt); }}) == p::Enqueue::queued);
+  auto resident =
+      std::get<std::unique_ptr<p::Resident>>(p::Resident::create({2, 16, 1}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()}));
+  REQUIRE(resident->schedule_timer({1, 30000, p::ReceiptSink<p::TimerReceipt>{[&](p::TimerReceipt receipt) noexcept { return service.cancel(receipt); }}}) ==
+          p::Enqueue::queued);
+  REQUIRE(resident->schedule_timer({2, 0, p::ReceiptSink<p::TimerReceipt>{[&](p::TimerReceipt receipt) noexcept { return service.due(receipt); }}}) ==
+          p::Enqueue::queued);
   auto wait = [](std::atomic<bool> const& flag) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while(!flag.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));

@@ -2846,7 +2846,7 @@ int main(int argc, char** argv) {
       std::vector<std::pair<std::string, n::TraceOp>> submitted;
       unsigned accepted = 0, rejected = 0, failed = 0;
       std::vector<std::tuple<std::string, n::TraceOp, n::FaultKind, n::Extent>> faults;
-      void observe(n::Trace const& value) noexcept override {
+      void observe(n::Trace value) noexcept override {
         std::visit(
             [&](auto const& event) {
               using Event = std::decay_t<decltype(event)>;
@@ -2927,7 +2927,7 @@ int main(int argc, char** argv) {
       }
       void shutdown() noexcept override { closure = port.detach(); }
     } service(effects, results, directory, mount(argv[1], argv[2]));
-    auto created = n::Resident::create({8, 16, 2}, effects, trace, nullptr, &service);
+    auto created = n::Resident::create({8, 16, 2}, {effects.bind_effects(),trace.bind_observer(),{},service.bind_service()});
     auto resident = take<std::unique_ptr<n::Resident>>(std::move(created));
     const std::array<std::string, 7> messages{"first", "second", "third", "fourth", "invalid", "invalid-body", "artifact-body"};
     const std::string image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";

@@ -1189,7 +1189,7 @@ void interjection_publication() {
   TurnTable table;
   auto open = table.prepare(TableChange::append, {{turn("i")}});
   check(bool(open.outcome) && bool(table.publish(open.ticket)));
-  auto first = std::make_shared<const RegisteredIngress>("event-a", InterjectionMember{IngressText{"a", "one", "{}"}, "first"});
+  auto first = RegisteredBody(flux_foundry::in_place, RegisteredIngress{"event-a", InterjectionMember{IngressText{"a", "one", "{}"}, "first"}});
   InterjectionAppend request{{first, InterjectionMember{fragment("b", "two", ir::Role::user), "second"}}, true, "now", "i"};
   check(table.prepare_interjection("another", request, false).outcome.code == TableCode::stale);
   auto initial = table.lookup("i").token;

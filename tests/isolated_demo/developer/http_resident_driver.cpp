@@ -12,10 +12,10 @@ void check(bool ok) {
 }
 struct Port final : EffectPort {
   Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket const&) noexcept override {}
+  void cancel_generation(Ticket) noexcept override {}
 };
 struct TraceSink final : Observer {
-  void observe(Trace const&) noexcept override {}
+  void observe(Trace) noexcept override {}
 };
 struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Service> {
   explicit Service(std::string u, bool c) : url(std::move(u)), cancel(c) {}
@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
   auto service = std::make_shared<Service>(argv[1], std::string_view(argv[2]) == "shutdown");
   Port port;
   TraceSink trace;
-  auto created = Resident::create({2, 8, 1}, port, trace, nullptr, service.get());
+  auto created = Resident::create({2, 8, 1}, {port.bind_effects(),trace.bind_observer(),{},service->bind_service()});
   check(std::holds_alternative<std::unique_ptr<Resident>>(created));
   auto& resident = *std::get<std::unique_ptr<Resident>>(created);
   {

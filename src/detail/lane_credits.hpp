@@ -20,6 +20,18 @@ public:
     auto returned = count_.Return();
     if(!returned || returned.payload > capacity_) std::terminate();
   }
+  [[nodiscard]] std::size_t used() const noexcept { return capacity_ - count_.payload(); }
+  [[nodiscard]] std::size_t acquire_up_to(std::size_t requested) noexcept {
+    std::size_t taken = 0;
+    while(taken < requested && acquire()) ++taken;
+    return taken;
+  }
+  void release(std::size_t count) noexcept {
+    while(count) {
+      release();
+      --count;
+    }
+  }
   [[nodiscard]] bool idle() const noexcept { return count_.payload() == capacity_; }
   ~LaneCredits() {
     if(!count_.Close()) std::terminate();

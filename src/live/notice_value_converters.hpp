@@ -374,7 +374,7 @@ template <> struct py_backend::converter<::pal::native_v1::View> {
     d.put("temporary_hold", view.temporary_hold ? owner(*view.temporary_hold) : Py_NewRef(Py_None));
     d.put("admission_revision", identity(view.admission_revision));
     d.put("serving", PyBool_FromLong(view.serving));
-    d.str("background_admission", name(admission(view, TurnKind::background)));
+    d.str("background_admission", name(view.admission(TurnKind::background)));
     return d.release();
   }
 };

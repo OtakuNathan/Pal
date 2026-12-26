@@ -9,10 +9,10 @@ void check(bool b) {
 }
 struct Port final : EffectPort {
   Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket const&) noexcept override {}
+  void cancel_generation(Ticket) noexcept override {}
 };
 struct TraceSink final : Observer {
-  void observe(Trace const&) noexcept override {}
+  void observe(Trace) noexcept override {}
 };
 int main(int argc, char** argv) {
   check(argc == 3);
@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
   ws::Bridge bridge(mode == "bad_bridge" ? 0 : 2);
   Port port;
   TraceSink trace;
-  auto created = Resident::create({2, 8, 1}, port, trace, nullptr, &bridge);
+  auto created = Resident::create({2, 8, 1}, {port.bind_effects(),trace.bind_observer(),{},bridge.bind_service()});
   if(mode == "bad_bridge") {
     check(std::get<ResidentCreateFailure>(created).code == ResidentCreateCode::service_attach);
     check(!bridge.await_ready());

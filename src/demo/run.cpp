@@ -268,7 +268,7 @@ Report run_single(DemoInput const& input, Layout const& layout, FixtureCorpus co
     Drain drain{};
     {
       demo::TraceForwarder forwarder{*edge};
-      auto created = Resident::create(input.limits, *edge, forwarder);
+      auto created = Resident::create(input.limits, {edge->bind_effects(),forwarder.bind_observer()});
       if(auto* failure = std::get_if<ResidentCreateFailure>(&created))
         throw std::runtime_error("resident initialization refused: " + std::to_string(static_cast<unsigned>(failure->code)));
       auto& resident = *std::get<std::unique_ptr<Resident>>(created);

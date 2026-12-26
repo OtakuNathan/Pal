@@ -27,7 +27,11 @@ struct ControlFacts {
   ControlActivity activity{ControlActivity::idle};
   ControlBusy busy{ControlBusy::none};
 };
+// Same priority of reasons as scheduling.admission_reason; a decision is not a
+// reservation. Only the native reducer accepts a background offer.
+enum class Admission { eligible, barrier, running, finalizing, draining, user_priority };
 struct View {
+  [[nodiscard]] Admission admission(TurnKind) const;
   Phase phase;
   std::set<std::string> barriers;
   std::size_t pending_users = 0;
@@ -42,10 +46,6 @@ struct View {
   bool compaction_active = false;
   bool quiescing = false;
 };
-// Same priority of reasons as scheduling.admission_reason; a decision is not a
-// reservation. Only the native reducer accepts a background offer.
-enum class Admission { eligible, barrier, running, finalizing, draining, user_priority };
-Admission admission(View const&, TurnKind);
 
 struct Interrupt {
   Lease owner;
@@ -250,7 +250,8 @@ struct Trace {
 // no wait or reentrant drive. Evidence is out of band; not L1 or a provider prefix.
 class Observer {
 public:
-  virtual void observe(Trace const&) noexcept = 0;
+  [[nodiscard]] lease::access::exclusive_access<Observer> bind_observer() { return lease::access::make_rw(*this); }
+  virtual void observe(Trace) noexcept = 0;
   // A new coherent snapshot has been published. An asynchronous owner may
   // coalesce this notification without polling the reducer.
   virtual void view_changed() noexcept {}
@@ -329,6 +330,7 @@ struct HumanLoopIngress {
 using BackgroundIngress = std::function<Enqueue(BackgroundOffer)>;
 class LoopService {
 public:
+  [[nodiscard]] lease::access::exclusive_access<LoopService> bind_service() { return lease::access::make_rw(*this); }
   virtual bool attach(uv_loop_s*) noexcept = 0;
   virtual bool attach(uv_loop_s* loop, HumanLoopIngress) noexcept { return attach(loop); }
   virtual void shutdown() noexcept = 0;
@@ -341,17 +343,26 @@ struct ResidentCreateFailure {
   ResidentCreateCode code;
   int system = 0;
 };
-class ForegroundLoop;
+// All access is handed to one serial loop before startup. The winning
+// joiner releases the grants together after the loop and receipt gate drain.
+// The provider objects themselves remain owned by their callers.
+struct ResidentPorts {
+  lease::access::exclusive_access<EffectPort> effects;
+  lease::access::exclusive_access<Observer> observer;
+  std::optional<lease::access::exclusive_access<OwnerWorkPort>> work{};
+  std::optional<lease::access::exclusive_access<LoopService>> service{};
+};
+class ForegroundPin;
 class Resident final {
 public:
   using Creation = std::variant<std::unique_ptr<Resident>, ResidentCreateFailure>;
   // Ports are stable, already-restored owners; they outlive stop_and_join.
   // No failure publishes an admission-capable resident.
-  [[nodiscard]] static Creation create(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr) noexcept;
-  [[nodiscard]] static Creation create(Limits, EffectPort&, Observer&, OwnerWorkPort*, LoopService*, std::shared_ptr<ForegroundLoop>) noexcept;
+  [[nodiscard]] static Creation create(Limits, ResidentPorts) noexcept;
+  [[nodiscard]] static Creation create(Limits, ResidentPorts, ForegroundPin) noexcept;
   // Only the legacy exception-enabled C++ compatibility build exposes this
   // adapter. The live core and exception-disabled drivers use create().
-  Resident(Limits, EffectPort&, Observer&, OwnerWorkPort* = nullptr, LoopService* = nullptr);
+  Resident(Limits, ResidentPorts);
   Resident(Resident const&) = delete;
   Resident& operator=(Resident const&) = delete;
   // Thread-safe ingress. queued is not admission. Full/closed/invalid/duplicate
@@ -396,7 +407,15 @@ public:
 
 private:
   class State;
-  explicit Resident(std::unique_ptr<State>) noexcept;
+  class CreationKey {
+    CreationKey() noexcept = default;
+    friend class Resident;
+  };
+
+public:
+  Resident(CreationKey, std::unique_ptr<State>) noexcept;
+
+private:
   std::unique_ptr<State> state_;
 };
 

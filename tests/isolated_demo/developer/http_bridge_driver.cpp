@@ -11,17 +11,17 @@ void check(bool b) {
 }
 struct Port final : EffectPort {
   Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket const&) noexcept override {}
+  void cancel_generation(Ticket) noexcept override {}
 };
 struct TraceSink final : Observer {
-  void observe(Trace const&) noexcept override {}
+  void observe(Trace) noexcept override {}
 };
 int main(int argc, char** argv) {
   check(argc == 3);
   h::Bridge bridge(2, 2);
   Port port;
   TraceSink trace;
-  auto created = Resident::create({2, 8, 1}, port, trace, nullptr, &bridge);
+  auto created = Resident::create({2, 8, 1}, {port.bind_effects(),trace.bind_observer(),{},bridge.bind_service()});
   check(std::holds_alternative<std::unique_ptr<Resident>>(created));
   auto& resident = *std::get<std::unique_ptr<Resident>>(created);
   check(bridge.await_ready());

@@ -256,7 +256,7 @@ public:
   [[nodiscard]] bool bind_tool_port(std::unique_ptr<ToolExecutionPort>);
   bool supports_compaction() const noexcept override;
   Enqueue submit(Effect) noexcept override;
-  void cancel_generation(Ticket const&) noexcept override;
-  void stop_latched(Lease const&) noexcept override;
+  void cancel_generation(Ticket) noexcept override;
+  void stop_latched(Lease) noexcept override;
 };
 }

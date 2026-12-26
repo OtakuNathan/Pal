@@ -249,7 +249,7 @@ struct RunOut {
 
 struct Trace final : n::Observer {
   std::atomic<unsigned> releases{0};
-  void observe(n::Trace const& value) noexcept override {
+  void observe(n::Trace value) noexcept override {
     if(std::holds_alternative<n::TraceEvent<n::Mark::released, n::Lease>>(value.observation)) releases.fetch_add(1, std::memory_order_release);
   }
 };
@@ -318,7 +318,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
     void shutdown() noexcept override { closure = port.detach(); }
   } service(effects, out, root, lib_dir, server_url, std::move(shape), std::move(build_options));
 
-  auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, effects, trace, nullptr, &service));
+  auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, {effects.bind_effects(),trace.bind_observer(),{},service.bind_service()}));
   check(resident->post(n::UserInput{"turn-1", std::string{"use native tools"}, "binding-1"}) == n::Enqueue::queued);
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
   while(trace.releases.load(std::memory_order_acquire) < 1 && std::chrono::steady_clock::now() < deadline)

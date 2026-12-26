@@ -1107,7 +1107,7 @@ class DialogueTextEffects::Impl {
       return complete<Open>(Fault{FaultKind::schema, Extent::not_applied, "invalid native human opening"});
     }
     if(user.human_body) {
-      auto body = history::human_body_code(*user.human_body);
+      auto body = user.human_body->code();
       if(body != history::HumanBodyCode::ok) {
         const bool unsupported = body == history::HumanBodyCode::requires_artifact_exposure;
         auto diagnostic = unsupported ? "Native human body requires artifact exposure." : "Invalid native human semantic body.";
@@ -2020,7 +2020,7 @@ public:
     } else fault_pending({FaultKind::unsupported, Extent::not_applied, "human text owner does not accept this effect"});
     return Enqueue::queued;
   }
-  void cancel_generation(Ticket const& ticket) noexcept {
+  void cancel_generation(Ticket ticket) noexcept {
     if(!on_owner() || !pending_) return;
     if(auto* work = std::get_if<Request<Compact>>(&*pending_); work && same(work->ticket, ticket)) {
       if(identity_wait_) auto_cancelled_ = true;
@@ -2031,7 +2031,7 @@ public:
     if(work && same(work->ticket, ticket))
       if(auto error = owner_->stop(waiting_->ticket)) diagnose(std::move(*error));
   }
-  void stop_latched(Lease const& lease) noexcept {
+  void stop_latched(Lease lease) noexcept {
     if(!on_owner() || !active_ || !same(active_->lease, lease)) return;
     active_->stop_latched = true;
     if(tool_port_) tool_port_->interrupt_turn(lease.turn_id);
@@ -2131,6 +2131,6 @@ bool DialogueTextEffects::bind_failure_observer(TurnFailureObserver observer) { 
 bool DialogueTextEffects::bind_tool_port(std::unique_ptr<ToolExecutionPort> port) { return impl_->bind_tool_port(std::move(port)); }
 bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(std::move(effect)); }
-void DialogueTextEffects::cancel_generation(Ticket const& ticket) noexcept { impl_->cancel_generation(ticket); }
-void DialogueTextEffects::stop_latched(Lease const& lease) noexcept { impl_->stop_latched(lease); }
+void DialogueTextEffects::cancel_generation(Ticket ticket) noexcept { impl_->cancel_generation(ticket); }
+void DialogueTextEffects::stop_latched(Lease lease) noexcept { impl_->stop_latched(lease); }
 }

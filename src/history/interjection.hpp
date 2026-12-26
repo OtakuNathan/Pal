@@ -33,7 +33,7 @@ inline ir::Result<ir::Message> read_ingress_message(Input&& input) {
     }
   } else if(auto* typed = std::get_if<IngressParts>(&input)) {
     if(typed->id.find_first_not_of(" \t\r\n\v\f") == typed->id.npos || typed->id.find('\0') != typed->id.npos || !ir::valid_utf8(typed->id) ||
-       human_body_code(typed->body) == HumanBodyCode::invalid)
+       typed->body.code() == HumanBodyCode::invalid)
       return ir::Error{ir::ErrorKind::schema, "invalid native human body"};
     message.message_id = std::move(typed->id);
     message.semantic_kind = "user_request";

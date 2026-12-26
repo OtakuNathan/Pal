@@ -98,11 +98,12 @@ private:
     if(!std::isfinite(when) || when >= entry_->plan.expires_at || current >= entry_->plan.expires_at) return false;
     const auto delay = std::ceil(std::max(0., when - current) * 1000.);
     if(!std::isfinite(delay) || delay >= std::ldexp(1., 64)) return false;
-    auto offered = schedule_(static_cast<std::uint64_t>(delay), [this, generation = generation_](TimerReceipt receipt) noexcept {
-      if(!on_owner() || generation != generation_ || !entry_ || timer_receipt_) return ReceiptDelivery::refused;
-      timer_receipt_ = receipt;
-      return ReceiptDelivery::delivered;
-    });
+    auto offered = schedule_(static_cast<std::uint64_t>(delay),
+                             ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{[this, generation = generation_](TimerReceipt receipt) noexcept {
+                               if(!on_owner() || generation != generation_ || !entry_ || timer_receipt_) return ReceiptDelivery::refused;
+                               timer_receipt_ = receipt;
+                               return ReceiptDelivery::delivered;
+                             }});
     if(offered.outcome != Enqueue::queued || !offered.identity) return false;
     entry_->timer = offered.identity;
     entry_->armed_at = when;

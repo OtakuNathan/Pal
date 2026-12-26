@@ -117,7 +117,7 @@ endfunction()
 # unrelated private detail headers to dependency includes.
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/detail/atomic")
 # Shared immutable IR and reply pins use FF storage and Jacquard signals.
-foreach(dependency IN ITEMS PAL_NATIVE_FF_INCLUDE_DIR PAL_NATIVE_JACQUARD_INCLUDE_DIR)
+foreach(dependency IN ITEMS PAL_NATIVE_FF_INCLUDE_DIR PAL_NATIVE_JACQUARD_INCLUDE_DIR PAL_NATIVE_LEASE_INCLUDE_DIR)
     if(${dependency})
         include_directories("${${dependency}}")
     endif()

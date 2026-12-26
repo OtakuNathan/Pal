@@ -64,6 +64,7 @@ using OwnerWork = std::variant<OwnerRequest<ScanSources>, OwnerRequest<DispatchO
 // A queued request transfers exactly one terminal; no callback on rejection.
 class OwnerWorkPort {
 public:
+  [[nodiscard]] lease::access::exclusive_access<OwnerWorkPort> bind_work() { return lease::access::make_rw(*this); }
   virtual Enqueue submit_owner_work(OwnerWork) noexcept = 0;
   // Unissued references returned at quiescence or a failed dispatch. These
   // notifications never execute business code on the resident thread.

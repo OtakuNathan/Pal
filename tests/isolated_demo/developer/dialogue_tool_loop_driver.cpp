@@ -343,7 +343,7 @@ struct TestTrace final : n::Observer {
   std::atomic<unsigned> releases{0};
   std::vector<std::pair<std::string, n::TraceOp>> submitted;
   std::function<void(n::Trace const&)> on_trace;
-  void observe(n::Trace const& value) noexcept override {
+  void observe(n::Trace value) noexcept override {
     if(on_trace) on_trace(value);
     std::visit(
         [&](auto const& event) {
@@ -468,7 +468,8 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
     }
   } service(effects, out, root, lib_dir, server_url, tools_enabled, std::move(tool_fn), tool_delay_ms, hold_tools, raw_port);
 
-  auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, effects, trace, nullptr, &service));
+  auto resident =
+      take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()}));
   check(bool(resident));
   if(hook) {
     trace.on_trace = [&](n::Trace const& ev) { hook(*resident, ev, raw_port); };
@@ -481,7 +482,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
   };
   if(observation) {
     for(unsigned i = 0; i < 4; ++i) {
-      auto receive = [expected = i == 2](n::BackgroundReceipt receipt) noexcept {
+      auto receive = ::pal::native_v1::ReceiptSink<n::BackgroundReceipt>{[expected = i == 2](n::BackgroundReceipt receipt) noexcept {
         if(auto* started = std::get_if<n::BackgroundAdmitted>(&receipt)) {
           check(started->owner.turn_id == observation_id && started->owner.kind == n::TurnKind::background);
           return;
@@ -491,7 +492,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
         if(expected)
           check(ended->exit == n::ExitKind::completed && ended->close->memory == n::MemoryStatus::closed && ended->close->checkpoint == n::ClosePoint::saved);
         else check(ended->exit == n::ExitKind::aborted);
-      };
+      }};
       check(resident->post(n::BackgroundOffer{{observation_id, i < 2 ? 40u + i : 42u}, std::move(receive)}) == n::Enqueue::queued);
       await_release(i + 1);
     }

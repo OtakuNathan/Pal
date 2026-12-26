@@ -2,6 +2,7 @@
 
 #include "pal_native/ir_ref.hpp"
 #include "pal_native/ingress.hpp"
+#include <lease/lease.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -269,6 +270,7 @@ enum class Enqueue { queued, full, closed, invalid, duplicate };
 // a stale or duplicate receipt cannot publish, free or retry another operation.
 class EffectPort {
 public:
+  [[nodiscard]] lease::access::exclusive_access<EffectPort> bind_effects() { return lease::access::make_rw(*this); }
   // Fixture ports may deliberately lack real compaction. A production
   // owner declares this capability rather than synthesizing a compact.
   virtual bool supports_compaction() const noexcept { return false; }
@@ -276,10 +278,10 @@ public:
   virtual Enqueue submit(Effect) noexcept = 0;
   // Idempotent request to abandon this unaccepted generation, not evidence of
   // cancellation or permission to issue another request before it settles.
-  virtual void cancel_generation(Ticket const&) noexcept = 0;
+  virtual void cancel_generation(Ticket) noexcept = 0;
   // An accepted batch keeps its authority, while optional recovery work
   // in its business owner can observe the exact matching stop boundary.
-  virtual void stop_latched(Lease const&) noexcept {}
+  virtual void stop_latched(Lease) noexcept {}
   virtual ~EffectPort() = default;
 };
 
