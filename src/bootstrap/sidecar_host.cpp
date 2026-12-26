@@ -243,7 +243,7 @@ class Directory final {
                         auto* receipt = std::get_if<sidecar::Receipt>(&result);
                         if(!receipt || !receipt->accepted) return done(UV_EPROTO);
                         auto proposal = Json::parse(receipt->body, nullptr, false);
-                        if(!valid_view(proposal, id)) {
+                        if(!valid_view(&proposal, id)) {
                           self->discard_view(id, revision);
                           return done(UV_EINVAL);
                         }
@@ -358,7 +358,7 @@ class Directory final {
     if(!installation_.observations.empty() && !(initial_observations_ = source(installation_.observations))) return reject("observation stream unavailable");
     if(!installation_.tasks.empty() && members.contains(installation_.tasks) && !(initial_events_ = source(installation_.tasks)))
       return reject("task stream unavailable");
-    auto compiled = compile(installation_, std::move(members), 1, views_);
+    auto compiled = compile(&installation_, std::move(members), 1, &views_);
     if(auto* reason = std::get_if<std::string>(&compiled)) return reject(std::move(*reason));
     auto initial = std::get<Publication>(std::move(compiled));
     generations_.emplace(1, std::move(initial.snapshot));
@@ -626,7 +626,7 @@ class Directory final {
                        : *entry;
       for(auto const& name : facts.dependencies)
         if(!members.contains(name)) return reply->finish(std::string("missing plugin dependency: ") + name);
-      auto plan = recheck(installation_, facts, fresh);
+      auto plan = recheck(&installation_, &facts, fresh);
       if(auto* failure = std::get_if<std::string>(&plan)) return reply->finish(std::move(*failure));
       auto definition = std::get<Provider>(std::move(plan));
       if(fresh) {
@@ -645,13 +645,13 @@ class Directory final {
       project(id, request.generation,
               Notify{[self = access_, id, revision = request.generation, members = std::move(members), reply = std::move(reply)](int rc) mutable {
                 if(rc) return reply->finish(std::string("plugin projection refused: ") + uv_strerror(rc));
-                auto prepared = compile(self->installation_, std::move(members), revision, self->views_);
+                auto prepared = compile(&self->installation_, std::move(members), revision, &self->views_);
                 if(std::holds_alternative<std::string>(prepared)) self->discard_view(id, revision);
                 self->publish(std::move(prepared), std::move(reply), id);
               }});
       return;
     }
-    auto candidate = compile(installation_, std::move(members), request.generation, views_, id);
+    auto candidate = compile(&installation_, std::move(members), request.generation, &views_, id);
     if(definition.create) {
       if(request.attach && !builtin_.contains(id) && std::holds_alternative<Publication>(candidate)) builtin_.emplace(id, definition.create(loop_));
       return publish(std::move(candidate), std::move(reply), id);
