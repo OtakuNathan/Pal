@@ -37,7 +37,6 @@ inline bool valid_utf8(std::string_view text) noexcept {
   }
   return true;
 }
-constexpr std::size_t max_nodes = 4'000'000;
 inline bool plain_json_impl(Json const& v, unsigned depth, std::size_t& nodes) {
   if(depth > 128 || ++nodes > max_nodes || v.is_discarded() || v.is_binary()) return false;
   if(v.is_number_float() && !std::isfinite(v.get<double>())) return false;

@@ -224,39 +224,39 @@ DailyLine daily_line(std::string_view line, std::string_view day, bool header, b
   if(line.starts_with("\xef\xbb\xbf")) line.remove_prefix(3);
   if(!valid_utf8(line)) return false;
   std::optional<std::string_view> type, schema, kind, date, source, identity;
-  std::size_t i = 0;
-  archive_json::space(line, i);
-  if(i == line.size() || line[i++] != '{') return false;
-  archive_json::space(line, i);
+  archive_json::Cursor cursor{line};
+  cursor.space();
+  if(cursor.offset == line.size() || line[cursor.offset++] != '{') return false;
+  cursor.space();
   for(;;) {
-    auto key_start = i;
-    if(!archive_json::string_end(line, i)) return false;
-    auto key = Json::parse(line.substr(key_start, i - key_start), nullptr, false);
+    auto key_start = cursor.offset;
+    if(!cursor.string_end()) return false;
+    auto key = Json::parse(line.substr(key_start, cursor.offset - key_start), nullptr, false);
     if(!key.is_string()) return false;
-    archive_json::space(line, i);
-    if(i == line.size() || line[i++] != ':') return false;
-    archive_json::space(line, i);
-    auto begin = i;
-    if(!archive_json::value_end(line, i)) return false;
-    auto field = line.substr(begin, i - begin);
-    auto const& name = key.get_ref<std::string const&>();
-    if(name == "type") type = field;
-    else if(name == "schema_version") schema = field;
-    else if(name == "kind") kind = field;
-    else if(name == "date") date = field;
-    else if(name == "conversation_id") source = field;
-    else if(name == "message_id") identity = field;
-    archive_json::space(line, i);
-    if(i == line.size()) return false;
-    if(line[i] == '}') {
-      ++i;
+    cursor.space();
+    if(cursor.offset == line.size() || line[cursor.offset++] != ':') return false;
+    cursor.space();
+    auto begin = cursor.offset;
+    if(!cursor.value_end()) return false;
+    auto field = line.substr(begin, cursor.offset - begin);
+    std::string_view name = *key.get_ptr<std::string const*>();
+    if(name == "type") type.emplace(field);
+    else if(name == "schema_version") schema.emplace(field);
+    else if(name == "kind") kind.emplace(field);
+    else if(name == "date") date.emplace(field);
+    else if(name == "conversation_id") source.emplace(field);
+    else if(name == "message_id") identity.emplace(field);
+    cursor.space();
+    if(cursor.offset == line.size()) return false;
+    if(line[cursor.offset] == '}') {
+      ++cursor.offset;
       break;
     }
-    if(line[i++] != ',') return false;
-    archive_json::space(line, i);
+    if(line[cursor.offset++] != ',') return false;
+    cursor.space();
   }
-  archive_json::space(line, i);
-  if(i != line.size() || !type) return false;
+  cursor.space();
+  if(cursor.offset != line.size() || !type) return false;
   auto equals = [](std::optional<std::string_view> field, std::string_view expected) { return field && Json::parse(*field, nullptr, false) == expected; };
   if(header) return equals(type, "header") && schema && Json::parse(*schema, nullptr, false) == 2 && equals(kind, "daily_dialogue") && equals(date, day);
   // The old reader only needed hashable identity values. All JSON scalars

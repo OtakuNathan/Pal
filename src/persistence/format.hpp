@@ -1,4 +1,5 @@
 #pragma once
+#include "record_limits.hpp"
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -18,7 +19,7 @@ namespace pal::native_v1::persistence {
 using Bytes = std::vector<unsigned char>;
 using Hash = std::array<unsigned char, 32>;
 constexpr std::size_t head_size = 120, record_header_size = 104, tag_size = 16;
-constexpr std::uint64_t max_record = 256ull * 1024 * 1024, max_extent = 8ull * 1024 * 1024 * 1024;
+constexpr std::uint64_t max_extent = 8ull * 1024 * 1024 * 1024;
 // OpenSSL's update APIs take signed int byte counts. Dynamic lengths are
 // checked against max_record before conversion in both seal and open_record.
 static_assert(max_record <= std::numeric_limits<int>::max());

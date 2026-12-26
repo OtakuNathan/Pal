@@ -281,115 +281,113 @@ struct TaskFields {
   std::vector<MemberSpan> authored;
   std::size_t end{};
 };
-std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false, bool collect_authored = false) noexcept {
-  std::size_t i = 0;
-  if(!valid_utf8(value)) return {};
-  auto space = [&] { archive_json::space(value, i); };
-  auto string_end = [&] { return archive_json::string_end(value, i); };
-  auto value_end = [&] { return archive_json::value_end(value, i); };
-  auto scan_row = [&]() -> std::optional<RowSpan> {
-    auto begin = i;
-    if(i == value.size() || value[i++] != '{') return {};
-    std::optional<Span> identity, source, type, timestamp;
-    space();
-    for(;;) {
-      auto key = i;
-      if(!string_end()) return {};
-      auto name = value.substr(key, i - key);
-      space();
-      if(i == value.size() || value[i++] != ':') return {};
-      space();
-      auto first = i;
-      if(!value_end()) return {};
-      auto field = [&](std::optional<Span>& dst) {
-        if(dst || value[first] != '"') return false;
-        dst = Span{first, i};
-        return true;
-      };
-      if(name == "\"message_id\"" && !field(identity)) return {};
-      if(name == "\"conversation_id\"" && !field(source)) return {};
-      if(name == "\"type\"" && !field(type)) return {};
-      if(name == "\"timestamp\"") {
-        if(timestamp) return {};
-        timestamp = Span{first, i};
-      }
-      space();
-      if(i == value.size()) return {};
-      if(value[i] == '}') {
-        ++i;
-        break;
-      }
-      if(value[i++] != ',') return {};
-      space();
-    }
-    if(!identity || !source || !type || value.substr(type->first, type->last - type->first) != "\"message\"") return {};
-    return RowSpan{{begin, i}, *identity, *source, timestamp};
-  };
-  TaskFields result;
-  space();
-  if(i == value.size() || value[i++] != '{') return {};
-  space();
-  if(i == value.size() || value[i] == '}') return {};
+std::optional<RowSpan> scan_row(archive_json::Cursor* scan) noexcept {
+  auto value = scan->value;
+  auto begin = scan->offset;
+  if(scan->offset == value.size() || value[scan->offset++] != '{') return {};
+  std::optional<Span> identity, source, type, timestamp;
+  scan->space();
   for(;;) {
-    auto key = i;
-    if(!string_end()) return {};
-    auto name = value.substr(key, i - key);
-    auto key_end = i;
-    space();
-    if(i == value.size() || value[i++] != ':') return {};
-    space();
-    auto first = i;
-    if(collect_rows && name == "\"records\"") {
-      if(result.records || i == value.size() || value[i++] != '[') return {};
-      result.records.emplace();
-      space();
-      if(i == value.size()) return {};
-      if(value[i] == ']') ++i;
-      else
-        for(;;) {
-          auto row = scan_row();
-          if(!row) return {};
-          result.records->push_back(*row);
-          space();
-          if(i == value.size()) return {};
-          if(value[i] == ']') {
-            ++i;
-            break;
-          }
-          if(value[i++] != ',') return {};
-          space();
-        }
-    } else if(!value_end()) return {};
-    Span span{first, i};
-    if(collect_authored && name != "\"state\"" && name != "\"range_version\"" && name != "\"range_task_version\"" && name != "\"range_plan\"")
-      result.authored.push_back({{key, key_end}, span});
-    auto set = [&](std::optional<Span>& dest) {
-      if(dest) return false;
-      dest = span;
+    auto key = scan->offset;
+    if(!scan->string_end()) return {};
+    auto name = value.substr(key, scan->offset - key);
+    scan->space();
+    if(scan->offset == value.size() || value[scan->offset++] != ':') return {};
+    scan->space();
+    auto first = scan->offset;
+    if(!scan->value_end()) return {};
+    auto field = [value, first, limit = scan->offset](std::optional<Span>* dst) {
+      if(*dst || value[first] != '"') return false;
+      dst->emplace(Span{first, limit});
       return true;
     };
-    if(name == "\"operation_id\"" && !set(result.operation)) return {};
-    if(name == "\"state\"" && !set(result.state)) return {};
-    if(name == "\"range_task_version\"" && !set(result.version)) return {};
-    if(name == "\"range_version\"" && !set(result.range_version)) return {};
-    if(name == "\"range_plan\"" && !set(result.plan)) return {};
-    if(name == "\"timezone\"" && !set(result.timezone)) return {};
-    if(name == "\"source_incarnation\"" && !set(result.source)) return {};
-    if(name == "\"kind\"" && !set(result.kind)) return {};
-    if(name == "\"target_incarnation\"" && !set(result.target)) return {};
-    space();
-    if(i == value.size()) return {};
-    if(value[i] == ',') {
-      ++i;
-      space();
+    if(name == "\"message_id\"" && !field(&identity)) return {};
+    if(name == "\"conversation_id\"" && !field(&source)) return {};
+    if(name == "\"type\"" && !field(&type)) return {};
+    if(name == "\"timestamp\"") {
+      if(timestamp) return {};
+      timestamp.emplace(Span{first, scan->offset});
+    }
+    scan->space();
+    if(scan->offset == value.size()) return {};
+    if(value[scan->offset] == '}') {
+      ++scan->offset;
+      break;
+    }
+    if(value[scan->offset++] != ',') return {};
+    scan->space();
+  }
+  if(!identity || !source || !type || value.substr(type->first, type->last - type->first) != "\"message\"") return {};
+  return RowSpan{{begin, scan->offset}, *identity, *source, timestamp};
+}
+std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false, bool collect_authored = false) noexcept {
+  if(!valid_utf8(value)) return {};
+  archive_json::Cursor cursor{value};
+  TaskFields result;
+  cursor.space();
+  if(cursor.offset == value.size() || value[cursor.offset++] != '{') return {};
+  cursor.space();
+  if(cursor.offset == value.size() || value[cursor.offset] == '}') return {};
+  for(;;) {
+    auto key = cursor.offset;
+    if(!cursor.string_end()) return {};
+    auto name = value.substr(key, cursor.offset - key);
+    auto key_end = cursor.offset;
+    cursor.space();
+    if(cursor.offset == value.size() || value[cursor.offset++] != ':') return {};
+    cursor.space();
+    auto first = cursor.offset;
+    if(collect_rows && name == "\"records\"") {
+      if(result.records || cursor.offset == value.size() || value[cursor.offset++] != '[') return {};
+      result.records.emplace();
+      cursor.space();
+      if(cursor.offset == value.size()) return {};
+      if(value[cursor.offset] == ']') ++cursor.offset;
+      else
+        for(;;) {
+          auto row = scan_row(&cursor);
+          if(!row) return {};
+          result.records->push_back(*row);
+          cursor.space();
+          if(cursor.offset == value.size()) return {};
+          if(value[cursor.offset] == ']') {
+            ++cursor.offset;
+            break;
+          }
+          if(value[cursor.offset++] != ',') return {};
+          cursor.space();
+        }
+    } else if(!cursor.value_end()) return {};
+    Span span{first, cursor.offset};
+    if(collect_authored && name != "\"state\"" && name != "\"range_version\"" && name != "\"range_task_version\"" && name != "\"range_plan\"")
+      result.authored.push_back({{key, key_end}, span});
+    auto set = [span](std::optional<Span>* dest) {
+      if(*dest) return false;
+      dest->emplace(span);
+      return true;
+    };
+    if(name == "\"operation_id\"" && !set(&result.operation)) return {};
+    if(name == "\"state\"" && !set(&result.state)) return {};
+    if(name == "\"range_task_version\"" && !set(&result.version)) return {};
+    if(name == "\"range_version\"" && !set(&result.range_version)) return {};
+    if(name == "\"range_plan\"" && !set(&result.plan)) return {};
+    if(name == "\"timezone\"" && !set(&result.timezone)) return {};
+    if(name == "\"source_incarnation\"" && !set(&result.source)) return {};
+    if(name == "\"kind\"" && !set(&result.kind)) return {};
+    if(name == "\"target_incarnation\"" && !set(&result.target)) return {};
+    cursor.space();
+    if(cursor.offset == value.size()) return {};
+    if(value[cursor.offset] == ',') {
+      ++cursor.offset;
+      cursor.space();
       continue;
     }
-    if(value[i] != '}') return {};
-    result.end = i++;
-    space();
-    if(i != value.size()) return {};
+    if(value[cursor.offset] != '}') return {};
+    result.end = cursor.offset++;
+    cursor.space();
+    if(cursor.offset != value.size()) return {};
     if(collect_authored) {
-      auto key = [&](MemberSpan member) { return value.substr(member.name.first, member.name.last - member.name.first); };
+      auto key = [value](MemberSpan member) { return value.substr(member.name.first, member.name.last - member.name.first); };
       std::ranges::sort(result.authored, {}, key);
       for(std::size_t n = 1; n < result.authored.size(); ++n)
         if(key(result.authored[n - 1]) == key(result.authored[n])) return {};

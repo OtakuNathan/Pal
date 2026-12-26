@@ -66,7 +66,7 @@ inline bool truth(display::Node const* node, std::string_view source) {
 }
 inline std::optional<std::string> stringify(display::Node const& node, std::string_view source) {
   if(node.kind == display::Kind::string) return node.text;
-  return display::render(node, source);
+  return node.render(source);
 }
 inline std::optional<std::string> first_text(display::Node const& node, std::string_view source, std::initializer_list<std::string_view> names) {
   for(auto name : names) {

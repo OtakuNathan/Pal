@@ -95,9 +95,9 @@ inline ScopeResult derive_scope(ScopeInput input) {
         return {ScopeCode::invalid, {}};
       // Validate only the scalar spelling; do not decode its opaque
       // numeric or escaped Unicode contents into another value.
-      std::size_t end = 0;
-      if(scalar.ascii.empty() || scalar.ascii.front() == '{' || scalar.ascii.front() == '[' || scalar.ascii == "null" ||
-         !persistence::archive_json::value_end(scalar.ascii, end) || end != scalar.ascii.size())
+      persistence::archive_json::Cursor cursor{scalar.ascii};
+      if(scalar.ascii.empty() || scalar.ascii.front() == '{' || scalar.ascii.front() == '[' || scalar.ascii == "null" || !cursor.value_end() ||
+         cursor.offset != scalar.ascii.size())
         return {ScopeCode::invalid, {}};
       if(!scalars.emplace(std::move(scalar.key), std::move(scalar.ascii)).second) return {ScopeCode::invalid, {}};
     }
