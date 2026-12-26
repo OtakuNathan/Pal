@@ -1029,8 +1029,8 @@ if(PAL_NATIVE_BUILD_TESTS)
         add_executable(native_channel_hub_driver
             ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/channel_hub_driver.cpp)
         target_include_directories(native_channel_hub_driver PRIVATE
-            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/channel)
-        target_link_libraries(native_channel_hub_driver PRIVATE pthread)
+            ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/channel ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+        target_link_libraries(native_channel_hub_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_channel_hub_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_channel_hub_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
