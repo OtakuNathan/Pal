@@ -63,7 +63,7 @@ struct Replacement {
   std::unique_ptr<Port> candidate;
   std::optional<PassiveModuleFault> publish(std::unique_ptr<Port>* slot) {
     if(auto error = candidate->finish_restore()) return error;
-    std::exchange(*slot, std::exchange(candidate, {}));
+    slot->reset(candidate.release());
     return {};
   }
 };
@@ -71,6 +71,18 @@ struct Slot {
   std::string id, schema;
   std::unique_ptr<PreparedPort> prepared;
   std::unique_ptr<Port> owner;
+  std::optional<PassiveModuleFault> stage(Preparation result) {
+    if(std::holds_alternative<PassiveModuleFault>(result)) return std::get<PassiveModuleFault>(transfer::move(result));
+    prepared.reset(std::get<std::unique_ptr<PreparedPort>>(transfer::move(result)).release());
+    return {};
+  }
+  std::optional<PassiveModuleFault> install() {
+    auto result = prepared->install();
+    prepared.reset();
+    if(std::holds_alternative<PassiveModuleFault>(result)) return std::get<PassiveModuleFault>(transfer::move(result));
+    owner.reset(std::get<std::unique_ptr<Port>>(transfer::move(result)).release());
+    return {};
+  }
 };
 class ChecklistPort final : public Port {
   checklist::Owner owner_;
@@ -351,18 +363,13 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
         }
         input.emplace(p::ModuleContribution{slot->id, (*found)["schema_version"].get<std::string>(), {transfer::move(packed).value}});
       }
-      auto prepared = impl_->bindings[step.index].prepare(transfer::move(input), &facts);
-      if(std::holds_alternative<PassiveModuleFault>(prepared)) refused.emplace(std::get<PassiveModuleFault>(transfer::move(prepared)));
-      else std::exchange(slot->prepared, std::get<std::unique_ptr<PreparedPort>>(transfer::move(prepared)));
+      if(auto error = slot->stage(impl_->bindings[step.index].prepare(transfer::move(input), &facts))) refused.emplace(*transfer::move(error));
       if(!refused && !slot->prepared) refused.emplace(transaction_fault(step, tx::Code::invalid));
       break;
     }
     case tx::Action::install: {
       if(!slot->prepared || slot->owner) return transaction_fault(step, tx::Code::invalid);
-      auto prepared = std::exchange(slot->prepared, {});
-      auto installed = prepared->install();
-      if(std::holds_alternative<PassiveModuleFault>(installed)) refused.emplace(std::get<PassiveModuleFault>(transfer::move(installed)));
-      else std::exchange(slot->owner, std::get<std::unique_ptr<Port>>(transfer::move(installed)));
+      if(auto error = slot->install()) refused.emplace(*transfer::move(error));
       if(!refused && !slot->owner) refused.emplace(transaction_fault(step, tx::Code::invalid));
       break;
     }
@@ -406,8 +413,13 @@ std::optional<PassiveModuleFault> PassiveCheckpointPlan::bind_turn_captures(Pass
     if(!seen.insert(*id).second || ((prior == rows.end() || i >= prior->references.size()) && previous.references.contains(*id)))
       return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);
   }
-  if(prior != rows.end()) std::exchange(*prior, transfer::move(incoming));
-  else rows.push_back(transfer::move(incoming));
+  if(prior != rows.end()) {
+    // Retain the turn identity, including the updated coverage of earlier snapshots.
+    prior->references.clear();
+    prior->references.reserve(incoming.references.size());
+    for(auto item : transfer::Drain{std::exchange(incoming.references, {})}) prior->references.push_back(transfer::move(item));
+    prior->token = incoming.token;
+  } else rows.push_back(transfer::move(incoming));
   auto current_clock = slot->owner->capture();
   if(std::holds_alternative<PassiveModuleFault>(current_clock)) return std::get<PassiveModuleFault>(transfer::move(current_clock));
   SnapshotRecoveryFacts facts{impl_->snapshot_root, table, {}, transfer::move(rows)};

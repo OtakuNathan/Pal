@@ -12,7 +12,8 @@ struct Document {
   Json identity, canonical, metadata;
   std::string semantic, key;
   uint64_t uses;
-  Ids terms, edges;
+  Ids terms;
+  std::optional<Ids> discovered;
 };
 using Documents = std::map<std::string, Document>;
 using Frequencies = std::map<std::string, size_t, std::less<>>;
@@ -115,8 +116,10 @@ inline bool discover(sqlite3* data, std::string ref, Documents* docs, Frequencie
   if(!doc->canonical.is_null())
     for(auto item = docs->cbegin(); item != docs->cend(); ++item)
       if(item->first != ref && item->second.identity == doc->identity && item->second.canonical == doc->canonical) scores[item->first] += 1;
-  for(auto item = scores.cbegin(); item != scores.cend(); ++item) doc->edges.push_back(item->first);
-  std::ranges::sort(doc->edges, [scores = &scores](std::string_view a, std::string_view b) {
+  auto* fresh = &doc->discovered.emplace();
+  fresh->reserve(scores.size());
+  for(auto item = scores.cbegin(); item != scores.cend(); ++item) fresh->push_back(item->first);
+  std::ranges::sort(*fresh, [scores = &scores](std::string_view a, std::string_view b) {
     auto x = scores->find(a)->second, y = scores->find(b)->second;
     return x != y ? x > y : a < b;
   });
@@ -187,7 +190,7 @@ inline Receipt discover_all(Json input) noexcept {
     if(old != prior.end() && old->second.key == doc->key) continue;
     changed.insert(*ref);
     if(!discover(raw, *ref, &docs, &freq, int(limit))) return failure();
-    affected.insert(doc->edges.begin(), doc->edges.end());
+    affected.insert(doc->discovered->begin(), doc->discovered->end());
   }
   for(auto pos = docs.begin(); pos != docs.end(); ++pos) {
     auto const* ref = &pos->first;
@@ -197,7 +200,7 @@ inline Receipt discover_all(Json input) noexcept {
     if(affected.contains(*ref) ||
        std::ranges::any_of(*edges, [changed = &changed, removed = &removed](std::string_view id) { return changed->contains(id) || removed->contains(id); })) {
       if(!discover(raw, *ref, &docs, &freq, int(limit))) return failure();
-    } else std::exchange(doc->edges, std::exchange(*edges, {}));
+    }
   }
   auto* db = catalog.get();
   if(sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) return failure();
@@ -211,9 +214,11 @@ inline Receipt discover_all(Json input) noexcept {
   for(auto pos = docs.begin(); pos != docs.end(); ++pos) {
     auto const* ref = &pos->first;
     auto* doc = &pos->second;
-    if(step(save.get(), {*ref, doc->key, Json(doc->edges).dump()}) != SQLITE_DONE) return failure();
+    // Reuse unchanged adjacency in place. An empty refresh still supersedes the cache.
+    auto const* links = doc->discovered ? &*doc->discovered : &prior.find(*ref)->second.edges;
+    if(step(save.get(), {*ref, doc->key, Json(*links).dump()}) != SQLITE_DONE) return failure();
     Json edges = Json::array();
-    for(auto other = doc->edges.cbegin(); other != doc->edges.cend(); ++other) {
+    for(auto other = links->cbegin(); other != links->cend(); ++other) {
       auto const* left = &(*ref < *other ? *ref : *other);
       auto const* right = &(*ref < *other ? *other : *ref);
       auto found = step(pairs.get(), {*left, *right, scope});

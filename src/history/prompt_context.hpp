@@ -516,6 +516,12 @@ public:
     bool new_epoch = !input.epoch.empty() && previous_epoch != input.epoch;
     bool rebuild = (state.contains("boundary") && *field(&state, "boundary") != input.boundary) || (new_epoch && !previous_epoch.empty());
     wire_json::put(&state, "boundary", input.boundary);
+    auto remove_sources = [](ir::Json* sources, auto remove) {
+      std::vector<std::string> obsolete;
+      for(auto it = sources->cbegin(); it != sources->cend(); ++it)
+        if(remove(it.key(), &*it)) obsolete.push_back(it.key());
+      for(auto key = obsolete.cbegin(); key != obsolete.cend(); ++key) sources->erase(*key);
+    };
     if(rebuild) state.erase("date_pin");
     if(new_epoch) {
       // On the first upgrade the existing unmarked canonical preamble wins
@@ -528,17 +534,13 @@ public:
       wire_json::put(&state, "preamble_sources", pinned_sources ? *pinned_sources : ir::Json::object());
       if(pinned_sources) {
         auto* sources = &state["sources"];
-        for(auto it = sources->begin(); it != sources->end();)
-          if(truth(&*it, "instruction")) std::exchange(it, sources->erase(it));
-          else ++it;
+        remove_sources(sources, [](std::string_view, ir::Json const* source) { return truth(source, "instruction"); });
         for(auto it = pinned_sources->begin(); it != pinned_sources->end(); ++it) wire_json::put(sources, it.key(), *it);
       }
     } else if(input.epoch.empty() && rebuild) wire_json::put(&state, "stable", input.stable);
     auto sources = std::exchange(state["sources"], {});
     if(!input.epoch.empty()) {
-      for(auto it = sources.begin(); it != sources.end();)
-        if(it.key().starts_with("instruction:") && it.key().find(":persona:") != std::string::npos) std::exchange(it, sources.erase(it));
-        else ++it;
+      remove_sources(&sources, [](std::string_view key, ir::Json const*) { return key.starts_with("instruction:") && key.find(":persona:") != key.npos; });
     }
     sources.erase(std::string(summary_key));
     std::set<std::string, std::less<>> keys;

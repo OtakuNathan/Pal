@@ -1,10 +1,12 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../config/plugin_service.hpp"
 #include <uv.h>
 #include <cstdio>
 #include <csignal>
 #include <functional>
 #include <memory>
+#include <optional>
 #include "pal_native/storage/owner.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include <string_view>
@@ -33,7 +35,7 @@ using Join = std::function<void(Exit)>;
 using Wake = std::function<void(Number)>;
 struct Process : uv_process_t {
   Number generation;
-  Join join;
+  std::optional<Join> join;
   Process(Number id, Join callback) noexcept : uv_process_t{}, generation(id), join(transfer::move(callback)) {}
   static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<Process> reclaim(static_cast<Process*>(uv_handle_get_data(handle))); }
   void retire() noexcept {
@@ -45,13 +47,13 @@ struct Process : uv_process_t {
     auto* self = static_cast<Process*>(handle);
     auto notify = std::exchange(self->join, {});
     auto id = self->generation;
-    if(notify) notify({id, status, signal});
+    if(notify) (*notify)({id, status, signal});
     else self->retire();
   }
 };
 struct Timer : uv_timer_t {
   Number generation;
-  Wake wake;
+  std::optional<Wake> wake;
   Timer(Number id, Wake callback) noexcept : uv_timer_t{}, generation(id), wake(transfer::move(callback)) {}
   static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<Timer> reclaim(static_cast<Timer*>(uv_handle_get_data(handle))); }
   void retire() noexcept {
@@ -63,7 +65,7 @@ struct Timer : uv_timer_t {
     auto* self = static_cast<Timer*>(handle);
     auto notify = std::exchange(self->wake, {});
     auto id = self->generation;
-    notify(id);
+    (*notify)(id);
   }
 };
 // Ownership passes to the libuv close callback only on retirement. A normal
@@ -77,12 +79,12 @@ class Child final {
       }
       // Last-resort cleanup when the owner is abandoned before graceful join.
       // Keep the watcher until the exact child has been reaped.
-      std::exchange(process->join, {});
+      process->join.reset();
       int error = uv_process_kill(process, SIGKILL);
       if(error && error != UV_ESRCH) std::fprintf(stderr, "plugin child cleanup failed (%d)\n", error);
     }
     void operator()(Timer* timer) const noexcept {
-      std::exchange(timer->wake, {});
+      timer->wake.reset();
       timer->retire();
     }
   };
@@ -198,7 +200,7 @@ public:
       options.stdio_count = 6;
     }
     if(int rc = uv_spawn(loop, process.get(), &options)) {
-      std::exchange(process->join, {});
+      process->join.reset();
       process.release()->retire();
       return rc;
     }

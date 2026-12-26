@@ -38,21 +38,21 @@ inline b::ArchiveTokenizer tokenizer(Json values) {
 inline Receipt audit(Action action, Json request, b::ReviewEmbeddingConfiguration settings = {}) noexcept {
   auto image = load(&request, transfer::move(settings));
   if(!image) return failure("Dreaming SQLite image unavailable");
-  b::CandidateAudit check{b::PrivateCheck::read, {}, {}};
+  std::vector<std::string> expected;
   if(action != Action::snapshot) {
     if(!request["expected"].is_array()) return {Status::invalid, "Missing candidate coverage"};
     for(auto item_it = (request["expected"]).begin(); item_it != (request["expected"]).end(); ++item_it) {
       auto* item = &*item_it;
       if(!item->is_string()) return {Status::invalid, "Invalid candidate identity"};
-      check.expected.push_back(item->get<std::string>());
+      expected.push_back(item->get<std::string>());
     }
-    check.operation = action == Action::verify ? b::PrivateCheck::verify : b::PrivateCheck::queue_missing;
-    if(action == Action::verify) {
-      if(!request["terms"].is_object()) return {Status::invalid, "Missing candidate terms"};
-      std::exchange(check.tokenize, tokenizer(std::exchange(request["terms"], {})));
-    }
+    if(action == Action::verify && !request["terms"].is_object()) return {Status::invalid, "Missing candidate terms"};
   }
-  auto result = image->private_check(transfer::move(check));
+  const auto operation = action == Action::snapshot ? b::PrivateCheck::read
+                         : action == Action::verify ? b::PrivateCheck::verify
+                                                    : b::PrivateCheck::queue_missing;
+  auto result = image->private_check(
+      {operation, transfer::move(expected), action == Action::verify ? tokenizer(std::exchange(request["terms"], {})) : b::ArchiveTokenizer{}});
   if(!result.accepted) return failure(std::exchange(result.diagnostic, {}));
   return {Status::ok, transfer::move(result).documents};
 }
@@ -70,8 +70,8 @@ inline Receipt execute(Action action, Json request) noexcept {
                                            (*cfg)[6].get<double>(),      (*cfg)[7].get<double>(),      (*cfg)[8].get<double>()};
   if(action != Action::index) return audit(action, transfer::move(request), transfer::move(settings));
   auto plan = b::ollama_query::plan_for(settings);
-  auto* routes = std::get_if<o::Routes>(&plan);
-  if(!routes || routes->targets.empty()) return failure("Dreaming embedding route unavailable");
+  if(!std::holds_alternative<o::Routes>(plan) || std::get<o::Routes>(plan).targets.empty()) return failure("Dreaming embedding route unavailable");
+  auto routes = ff_static::pending(std::get<o::Routes>(transfer::move(plan)));
   auto image = load(&request, transfer::move(settings));
   if(!image) return failure("Dreaming SQLite image unavailable");
   if(request.value("bind", Json(false)) == true) {
@@ -86,12 +86,12 @@ inline Receipt execute(Action action, Json request) noexcept {
     if(batch->rows.empty()) return {Status::ok, {}};
     std::vector<std::string> inputs;
     for(auto row = batch->rows.begin(); row != batch->rows.end(); ++row) inputs.push_back(std::exchange(row->text, {}));
-    auto response = oe::drive([delivery = ff_static::pending(std::exchange(*routes, {})), texts = ff_static::pending(transfer::move(inputs)),
+    auto response = oe::drive([delivery = ff_static::pending(routes.steal()), texts = ff_static::pending(transfer::move(inputs)),
                                dimension = batch->dimension](o::PoolAccess pool, std::unique_ptr<oe::Receiver> reply) mutable {
       o::submit(transfer::move(pool), delivery.steal(), texts.steal(), {}, dimension, transfer::move(reply));
     });
     if(!response.routes || !response.result) return failure("Dreaming embedding transport receipt unavailable");
-    std::exchange(*routes, *std::exchange(response.routes, std::nullopt));
+    routes.emplace(*std::exchange(response.routes, std::nullopt));
     auto* vectors = std::get_if<b::RefreshVectors>(&*response.result);
     auto error = b::ollama_query::reason(&*response.result);
     if(!vectors && error.empty()) return failure("Unexpected Dreaming embedding receipt");

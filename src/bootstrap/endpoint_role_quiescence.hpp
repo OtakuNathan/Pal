@@ -53,20 +53,29 @@ inline std::optional<ProcStat> parse_stat(std::string_view value) {
   auto end = value.rfind(')');
   if(end == value.npos) return {};
   auto remainder = value.substr(end + 1);
-  std::array<std::string_view, 20> fields;
-  for(auto field = fields.begin(); field != fields.end(); ++field) {
+  ProcStat result;
+  // /proc/<pid>/stat fields 3, 5 and 22 follow the parenthesized name.
+  for(unsigned index = 3; index <= 22; ++index) {
     auto begin = remainder.find_first_not_of(" \t\r\n");
     if(begin == remainder.npos) return {};
     remainder.remove_prefix(begin);
     auto stop = remainder.find_first_of(" \t\r\n");
-    std::exchange(*field, remainder.substr(0, stop));
+    const auto field = remainder.substr(0, stop);
+    if(index == 3) {
+      if(field.size() != 1) return {};
+      result.state = field.front();
+    } else if(index == 5) {
+      std::uint64_t group = 0;
+      if(!decimal(field, &group) || group > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max())) return {};
+      result.group = static_cast<pid_t>(group);
+    } else if(index == 22) {
+      std::uint64_t start = 0;
+      if(!decimal(field, &start)) return {};
+      result.start.assign(field);
+    }
     remainder.remove_prefix(stop == remainder.npos ? remainder.size() : stop);
   }
-  std::uint64_t group = 0, start = 0;
-  if(fields[0].size() != 1 || !decimal(fields[2], &group) || group > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()) ||
-     !decimal(fields[19], &start))
-    return {};
-  return ProcStat{static_cast<pid_t>(group), fields[0].front(), std::string(fields[19])};
+  return result;
 }
 using ProcResult = std::variant<ProcStat, ProcReadCode>;
 inline ProcResult stat(std::string id) {
