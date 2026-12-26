@@ -627,8 +627,7 @@ class CommonTextService final {
   }
   channel::HumanFrames status(LocalStatusFacts facts) {
     auto observed = effects_.status();
-    if(auto* failure = std::get_if<DialogueFault>(&observed))
-      return {channel::PresentationFailure{channel::FailureKind::terminal, fault_json(*failure).dump()}};
+    if(auto* failure = std::get_if<DialogueFault>(&observed)) return {channel::PresentationFailure{channel::FailureKind::terminal, fault_json(failure).dump()}};
     auto value = std::get<DialogueStatus>(std::move(observed));
     // The dialogue observes native model/usage/record state. The common
     // Resident may already own an admitted turn whose domain Open has
