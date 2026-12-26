@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "resident_bootstrap.hpp"
 #include "resident_debug_dump.hpp"
 #include "native_tool_execution.hpp"
@@ -121,7 +122,7 @@ class CommonTextService final {
     Enqueue removal_work(plugin_inventory_work::Port<package_removal::Work::Result> slot, package_removal::Work work,
                          std::function<void(package_removal::Joined)> done) const {
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return package_removal::submit(*owner->configuration_loop_, std::move(slot), std::move(work), std::move(done));
+      return package_removal::submit(owner->package_work_->port(), std::move(slot), std::move(work), std::move(done));
     }
     Enqueue removal_change(config::packages::removal::Ticket request, std::string id, package_removal::Done done) const {
       if(!owner->package_binding_ || owner->scan_attempt_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
@@ -130,12 +131,12 @@ class CommonTextService final {
     Enqueue package_work(plugin_inventory_work::Port<package_publication::Work::Result> slot, package_publication::Work work,
                          std::function<void(package_publication::Joined)> done) const {
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return package_publication::submit(*owner->configuration_loop_, std::move(slot), std::move(work), std::move(done));
+      return package_publication::submit(owner->package_work_->port(), std::move(slot), std::move(work), std::move(done));
     }
     Enqueue package_scan(plugin_inventory_work::Port<package_activation::Scan::Result> slot, config::packages::Kind kind,
                          package_activation::Scanned done) const {
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return package_activation::submit(*owner->configuration_loop_, std::move(slot), {owner->root_, kind}, std::move(done));
+      return package_activation::submit(owner->package_work_->port(), std::move(slot), {owner->root_, kind}, std::move(done));
     }
     Enqueue package_change(package_publication::Change request, package_publication::ChangedDone done) const {
       if(!owner->package_binding_ || owner->scan_attempt_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
@@ -180,14 +181,14 @@ class CommonTextService final {
                           package_runtime::Done done) const {
       auto root = owner->root_;
       if(!owner->configuration_loop_) return Enqueue::closed;
-      return plugin_inventory_work::submit_read(*owner->configuration_loop_, std::move(slot), std::move(root), std::move(jobs), std::move(active),
+      return plugin_inventory_work::submit_read(owner->package_work_->port(), std::move(slot), std::move(root), std::move(jobs), std::move(active),
                                                 std::move(done));
     }
     Enqueue write_job(plugin_inventory_work::Port<config::packages::job::Stored> slot, config::packages::job::Write write,
                       plugin_inventory_work::WriteDone done) const {
       auto root = owner->root_;
       if(!owner->configuration_loop_ || !owner->host_ || !owner->host_->physical_admission_current()) return Enqueue::closed;
-      return plugin_inventory_work::submit_write(*owner->configuration_loop_, std::move(slot), std::move(root), std::move(write), std::move(done));
+      return plugin_inventory_work::submit_write(owner->package_work_->port(), std::move(slot), std::move(root), std::move(write), std::move(done));
     }
     void package_idle() const {
       if(std::exchange(owner->package_shutdown_pending_, false)) return owner->shutdown_after_package();
@@ -344,6 +345,7 @@ class CommonTextService final {
     int fd;
   };
   uv_loop_t* configuration_loop_ = nullptr;
+  std::optional<plugin_inventory_work::WorkQueue> package_work_;
   std::array<std::unique_ptr<ConfigurationWatch>, 2> configuration_watches_;
   std::optional<ConfigurationReadWait> configuration_wait_;
   LocalConfigurationDone configuration_done_;
@@ -378,7 +380,7 @@ class CommonTextService final {
       return;
     }
     scan_attempt_.emplace(std::move(*request));
-    auto code = plugin_inventory_work::submit(*configuration_loop_, inventory_port_, root_,
+    auto code = plugin_inventory_work::submit(package_work_->port(), inventory_port_, root_,
                                               [port = callback_](InstalledRegistryObservation value) { port->scanned(std::move(value)); });
     if(code != Enqueue::queued) scanned(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
   }
@@ -1217,7 +1219,7 @@ class CommonTextService final {
         return Enqueue::queued;
       }
       auto joined = [port = callback_](InstalledRegistryObservation value) { port->inspected(std::move(value)); };
-      auto admitted = plugin_inventory_work::submit(*configuration_loop_, inventory_port_, root_, joined);
+      auto admitted = plugin_inventory_work::submit(package_work_->port(), inventory_port_, root_, joined);
       if(admitted != Enqueue::queued) joined(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
       return Enqueue::queued;
     }
@@ -2095,6 +2097,7 @@ public:
       if(!external_factory_.port) return false;
     }
     configuration_loop_ = loop;
+    package_work_.emplace(loop);
     swap_background_ = std::make_unique<swap_work::Background>(
         *loop, root_, [this] { finish_deferred_close(); },
         [this](memory::l3_inventory::SwapWorkerFault fault) {
@@ -2296,6 +2299,7 @@ public:
       auto* retired = watch.release();
       uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
     }
+    package_work_.reset();
     configuration_loop_ = nullptr;
     bool review_retired = !review_retirement_failed_ && !pending_review_mount_;
     if(review_retired) {

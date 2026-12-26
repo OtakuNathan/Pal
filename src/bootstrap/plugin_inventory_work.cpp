@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "package_removal_flow.hpp"
 #include "package_activation.hpp"
 #include "package_publication.hpp"
@@ -26,27 +27,30 @@ template <> struct cancel_error<pal::native_v1::bootstrap::plugin_inventory_work
 };
 }
 namespace pal::native_v1::bootstrap::plugin_inventory_work {
+int WorkQueue::post(uv_work_s* request, void (*work)(uv_work_s*), void (*joined)(uv_work_s*, int)) const noexcept {
+  return loop_ ? uv_queue_work(loop_, request, work, joined) : UV_EINVAL;
+}
 namespace {
 struct Inventory {
   using Result = InstalledRegistryObservation;
   std::string root;
-  Result apply() { return observe_installed_plugin_registry(std::move(root)); }
+  Result apply() { return observe_installed_plugin_registry(std::exchange(root, {})); }
 };
 struct ReadJobs {
   using Result = config::packages::Outcome;
   std::string root;
   config::packages::Jobs query;
   std::optional<std::string> active;
-  Result apply() { return config::packages::inspect(std::move(root), std::move(query), std::move(active)); }
+  Result apply() { return config::packages::inspect(std::exchange(root, {}), std::exchange(query, {}), std::exchange(active, {})); }
 };
 struct Persist {
   using Result = config::packages::job::Stored;
   std::string root;
   config::packages::job::Write request;
-  Result apply() { return config::packages::job::persist(std::move(root), std::move(request)); }
+  Result apply() { return config::packages::job::persist(std::exchange(root, {}), std::exchange(request, {})); }
 };
 template <class Work> struct Job {
-  lease::access::exclusive_access<uv_loop_t> loop;
+  QueuePort loop;
   Work work;
 };
 template <class Work> class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable<Work>, typename Work::Result, WorkError> {
@@ -63,23 +67,31 @@ template <class Work> class Awaitable final : public flux_foundry::fast_awaitabl
   static void joined(uv_work_t* request, int status) noexcept {
     auto* self = static_cast<Awaitable*>(request->data);
     self->input_.reset();
-    if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
+    if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, *std::exchange(self->result_, std::nullopt)));
     else self->resume(async_result_type(flux_foundry::error_tag, WorkError{status ? status : UV_EIO}));
   }
 
 public:
   using async_result_type = flux_foundry::result_t<typename Work::Result, WorkError>;
-  explicit Awaitable(flux_foundry::result_t<Job<Work>, WorkError>&& input) noexcept {
-    if(input.has_value()) job_.emplace(std::move(input.value()));
+  explicit Awaitable(flux_foundry::result_t<Job<Work>, WorkError> input) noexcept {
+    if(input.has_value()) job_.emplace(transfer::move(input).value());
   }
   bool available() const noexcept { return bool(job_); }
-  int submit() noexcept {
-    input_.emplace(std::move(job_->work));
+
+private:
+  int post() noexcept {
+    auto queue = job_->loop;
+    auto request = *std::exchange(job_, std::nullopt);
+    input_.emplace(transfer::move(request).work);
     work_.data = this;
-    // The C API borrows the loop only for submission. Release the
-    // exclusive access before FF can deliver a synchronous refusal.
-    auto code = uv_queue_work(job_->loop.operator->().operator->(), &work_, work, joined);
-    job_.reset();
+    // Only the owning payload is needed off-loop. Release the queue
+    // port before any inline refusal can reenter the service.
+    return queue->post(&work_, work, joined);
+  }
+
+public:
+  int submit() noexcept {
+    auto code = post();
     if(code) {
       input_.reset();
       this->resume(async_result_type(flux_foundry::error_tag, WorkError{code}));
@@ -90,78 +102,79 @@ public:
 template <class Work> struct Receiver {
   using value_type = typename Awaitable<Work>::async_result_type;
   Port<typename Work::Result> port;
-  void emplace(value_type&& result) noexcept {
-    if(result.has_value()) port->post(std::move(result.value()));
+  void emplace(value_type result) noexcept {
+    if(result.has_value()) port->post(transfer::move(result).value());
     else port->post(result.error().system);
   }
 };
 template <class Work>
 Enqueue run(Job<Work> job, Port<typename Work::Result> port, std::function<void(std::variant<typename Work::Result, int>)> done) noexcept {
-  if(!port->reserve(std::move(done))) return Enqueue::full;
+  if(!port->reserve(transfer::move(done))) return Enqueue::full;
   static constexpr auto blueprint = flux_foundry::make_blueprint<Job<Work>, WorkError>() | ff_static::await_inline<Awaitable<Work>>() | flux_foundry::end();
   auto runner = flux_foundry::make_runner_view(blueprint, Receiver<Work>{port});
-  if(runner(std::move(job))) return Enqueue::queued;
+  if(runner(transfer::move(job))) return Enqueue::queued;
   port->refuse();
   return Enqueue::full;
 }
 }
-Enqueue submit(uv_loop_s& loop, Port<InstalledRegistryObservation> port, std::string root, Done done) noexcept {
+Enqueue submit(QueuePort loop, Port<InstalledRegistryObservation> port, std::string root, Done done) noexcept {
   if(!done || root.empty()) return Enqueue::invalid;
-  return run<Inventory>({lease::access::make_rw(loop), {std::move(root)}}, std::move(port),
-                        [done = std::move(done)](std::variant<InstalledRegistryObservation, int> result) {
+  return run<Inventory>({transfer::move(loop), {transfer::move(root)}}, transfer::move(port),
+                        [done = transfer::move(done)](std::variant<InstalledRegistryObservation, int> result) {
                           if(auto* error = std::get_if<int>(&result)) done(InstalledLanguageFailure{InstalledLanguageStage::work, 0, *error});
-                          else done(std::get<InstalledRegistryObservation>(std::move(result)));
+                          else done(std::get<InstalledRegistryObservation>(transfer::move(result)));
                         });
 }
-Enqueue submit_prepare(uv_loop_s& loop, Port<packages::Preparation> port, PrepareWork work, PrepareDone done) noexcept {
+Enqueue submit_prepare(QueuePort loop, Port<packages::Preparation> port, PrepareWork work, PrepareDone done) noexcept {
   if(!done || work.root.empty() || work.distribution.python.empty() || work.distribution.source_root.empty()) return Enqueue::invalid;
-  return run<PrepareWork>({lease::access::make_rw(loop), std::move(work)}, std::move(port),
-                          [done = std::move(done)](std::variant<packages::Preparation, int> result) {
+  return run<PrepareWork>({transfer::move(loop), transfer::move(work)}, transfer::move(port),
+                          [done = transfer::move(done)](std::variant<packages::Preparation, int> result) {
                             if(auto* error = std::get_if<int>(&result)) done(packages::Failure{"package preparation submission failed", *error});
-                            else done(std::get<packages::Preparation>(std::move(result)));
+                            else done(std::get<packages::Preparation>(transfer::move(result)));
                           });
 }
-Enqueue submit_read(uv_loop_s& loop, Port<packages::Outcome> port, std::string root, packages::Jobs query, std::optional<std::string> active,
+Enqueue submit_read(QueuePort loop, Port<packages::Outcome> port, std::string root, packages::Jobs query, std::optional<std::string> active,
                     ReadDone done) noexcept {
   if(!done || root.empty()) return Enqueue::invalid;
-  return run<ReadJobs>({lease::access::make_rw(loop), {std::move(root), std::move(query), std::move(active)}}, std::move(port),
-                       [done = std::move(done)](std::variant<packages::Outcome, int> result) {
+  return run<ReadJobs>({transfer::move(loop), {transfer::move(root), transfer::move(query), transfer::move(active)}}, transfer::move(port),
+                       [done = transfer::move(done)](std::variant<packages::Outcome, int> result) {
                          if(auto* error = std::get_if<int>(&result)) done(packages::Failure{"package observation submission failed", *error});
-                         else done(std::get<packages::Outcome>(std::move(result)));
+                         else done(std::get<packages::Outcome>(transfer::move(result)));
                        });
 }
-Enqueue submit_write(uv_loop_s& loop, Port<config::packages::job::Stored> port, std::string root, config::packages::job::Write request,
+Enqueue submit_write(QueuePort loop, Port<config::packages::job::Stored> port, std::string root, config::packages::job::Write request,
                      WriteDone done) noexcept {
   namespace job = config::packages::job;
   if(!done || root.empty()) return Enqueue::invalid;
   auto id = request.id;
   auto revision = request.revision;
-  return run<Persist>({lease::access::make_rw(loop), {std::move(root), std::move(request)}}, std::move(port),
-                      [id = std::move(id), revision, done = std::move(done)](std::variant<job::Stored, int> result) {
+  return run<Persist>({transfer::move(loop), {transfer::move(root), transfer::move(request)}}, transfer::move(port),
+                      [id = transfer::move(id), revision, done = transfer::move(done)](std::variant<job::Stored, int> result) {
                         if(auto* error = std::get_if<int>(&result))
                           done(job::Stored{id, revision, job::Publication::absent, config::packages::Failure{"package persistence submission failed", *error}});
-                        else done(std::get<job::Stored>(std::move(result)));
+                        else done(std::get<job::Stored>(transfer::move(result)));
                       });
 }
 }
 namespace pal::native_v1::bootstrap::package_publication {
-Enqueue submit(uv_loop_s& loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
+Enqueue submit(lane::QueuePort loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
   if(!done) return Enqueue::invalid;
-  return lane::run<Work>({lease::access::make_rw(loop), std::move(work)}, std::move(port), std::move(done));
+  return lane::run<Work>({transfer::move(loop), transfer::move(work)}, transfer::move(port), transfer::move(done));
 }
 }
 namespace pal::native_v1::bootstrap::package_activation {
-Enqueue submit(uv_loop_s& loop, lane::Port<Scan::Result> port, Scan scan, Scanned done) {
+Enqueue submit(lane::QueuePort loop, lane::Port<Scan::Result> port, Scan scan, Scanned done) {
   if(!done || scan.root.empty()) return Enqueue::invalid;
-  return lane::run<Scan>({lease::access::make_rw(loop), std::move(scan)}, std::move(port), [done = std::move(done)](std::variant<Scan::Result, int> reply) {
-    if(auto* error = std::get_if<int>(&reply)) return done(pkg::Failure{"Package scan worker unavailable", *error});
-    done(std::get<Scan::Result>(std::move(reply)));
-  });
+  return lane::run<Scan>({transfer::move(loop), transfer::move(scan)}, transfer::move(port),
+                         [done = transfer::move(done)](std::variant<Scan::Result, int> reply) {
+                           if(auto* error = std::get_if<int>(&reply)) return done(pkg::Failure{"Package scan worker unavailable", *error});
+                           done(std::get<Scan::Result>(transfer::move(reply)));
+                         });
 }
 }
 namespace pal::native_v1::bootstrap::package_removal {
-Enqueue submit(uv_loop_s& loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
+Enqueue submit(lane::QueuePort loop, lane::Port<Work::Result> port, Work work, std::function<void(Joined)> done) noexcept {
   if(!done) return Enqueue::invalid;
-  return lane::run<Work>({lease::access::make_rw(loop), std::move(work)}, std::move(port), std::move(done));
+  return lane::run<Work>({transfer::move(loop), transfer::move(work)}, transfer::move(port), transfer::move(done));
 }
 }

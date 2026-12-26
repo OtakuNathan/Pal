@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "package_job_work.hpp"
 #include "package_completion.hpp"
 #include <deque>
@@ -50,13 +51,17 @@ class Service final {
   Access access_{lease::access::make_rw(*this)};
   lease::access::shared_access<Access const> port_ = lease::access::make_ro(std::as_const(access_));
   struct Attempt {
-    Attempt() : owner{} {}
+    Attempt(std::string key, Done delivered, Request request)
+        : owner{}, id(transfer::move(key)), reply(transfer::move(delivered)), execute(std::exchange(request.execute, {})),
+          notify(std::exchange(request.notify, {})) {
+      if(request.stop) stop.emplace(transfer::move(request).stop);
+    }
     job::Owner owner;
     std::string id;
     Done reply;
-    Execute execute;
+    std::optional<Execute> execute;
     Notify notify;
-    std::function<void()> stop;
+    std::optional<std::function<void()>> stop;
     std::uint64_t deadline{}, retry{}, ticket{};
     std::optional<job::Launch> launch;
   };
@@ -91,7 +96,7 @@ class Service final {
   void report(pkg::Failure failure);
 
 public:
-  explicit Service(Ports ports) : ports_(std::move(ports)) {}
+  explicit Service(Ports ports) : ports_(transfer::move(ports)) {}
   Service(Service const&) = delete;
   Service& operator=(Service const&) = delete;
   [[nodiscard]] bool busy() const noexcept { return bool(active_) || pending_reads_ != 0 || !retiring_timers_.empty(); }
@@ -100,7 +105,7 @@ public:
   [[nodiscard]] Notify notifier(package_completion::Origin origin, std::function<void()> wake);
   void delivered(package_completion::Stamp stamp, std::string scope);
   [[nodiscard]] std::optional<package_completion::Stamp> next_notice() const { return notices_.next(); }
-  [[nodiscard]] std::optional<package_completion::Observation> claim_notice(package_completion::Stamp stamp) { return notices_.claim(std::move(stamp)); }
+  [[nodiscard]] std::optional<package_completion::Observation> claim_notice(package_completion::Stamp stamp) { return notices_.claim(transfer::move(stamp)); }
   void inspect(pkg::Jobs query, unsigned wait_ms, Done done);
   void stop();
 };

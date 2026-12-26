@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "package_job_work.hpp"
 #include "../config/package_transaction.hpp"
 namespace pal::native_v1::bootstrap::package_publication {
@@ -23,7 +24,7 @@ struct Work {
 };
 using Joined = std::variant<Work::Result, int>;
 using Worker = std::function<Enqueue(lane::Port<Work::Result>, Work, std::function<void(Joined)>)>;
-Enqueue submit(uv_loop_s&, lane::Port<Work::Result>, Work, std::function<void(Joined)>) noexcept;
+Enqueue submit(lane::QueuePort, lane::Port<Work::Result>, Work, std::function<void(Joined)>) noexcept;
 struct Change {
   pub::Ticket ticket;
   pkg::Record identity;
@@ -45,10 +46,11 @@ class Flow final {
   lane::Slot<Work::Result> slot_;
   lane::Port<Work::Result> port_ = lease::access::make_ro(std::as_const(slot_));
   struct Attempt {
-    Attempt() : owner{} {}
+    Attempt(std::string id, std::stop_token token, lane::PrepareDone callback)
+        : owner{}, job(transfer::move(id)), stop(token), done(transfer::move(callback)) {}
     pub::Owner owner;
     std::string job;
-    pub::Membership prior{};
+    std::optional<pub::Membership> prior;
     pub::Activation activation = pub::Activation::installed_inactive;
     std::optional<pub::Transaction> transaction;
     std::optional<pub::Ticket> pending;
@@ -69,7 +71,7 @@ class Flow final {
   void complete(pkg::Preparation);
 
 public:
-  explicit Flow(Ports ports) : ports_(std::move(ports)) {}
+  explicit Flow(Ports ports) : ports_(transfer::move(ports)) {}
   [[nodiscard]] Enqueue start(Open, std::stop_token, lane::PrepareDone);
   [[nodiscard]] bool busy() const { return active_.has_value(); }
 };

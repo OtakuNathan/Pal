@@ -161,14 +161,15 @@ struct Mailbox {
 };
 static Stored write_job(std::string root, Write request) {
   uv_loop_t loop{};
+  lane::WorkQueue queue{&loop};
   assert(uv_loop_init(&loop) == 0);
   lane::WriteSlot slot;
   Mailbox box;
   auto port = lease::access::make_ro(std::as_const(slot));
   auto done = [sink = lease::access::make_ro(std::as_const(box))](Stored value) { sink->post(std::move(value)); };
-  assert(lane::submit_write(loop, port, root, request, done) == pal::native_v1::Enqueue::queued);
+  assert(lane::submit_write(queue.port(), port, root, request, done) == pal::native_v1::Enqueue::queued);
   assert(!box.receipt);
-  assert(lane::submit_write(loop, port, root, request, done) == pal::native_v1::Enqueue::full);
+  assert(lane::submit_write(queue.port(), port, root, request, done) == pal::native_v1::Enqueue::full);
   assert(uv_run(&loop, UV_RUN_DEFAULT) == 0 && box.receipt);
   assert(uv_loop_close(&loop) == 0);
   return std::move(*box.receipt);
@@ -229,6 +230,7 @@ struct ActivationHarness {
   std::string root, mode;
   uv_thread_t thread = uv_thread_self();
   mutable uv_loop_t loop{};
+  lane::WorkQueue queue{&loop};
   mutable std::stop_source stop;
   mutable std::optional<pkg::Preparation> result;
   mutable std::vector<std::string> events;
@@ -281,7 +283,7 @@ static void publish_test(std::string root, pkg::Distribution host, std::string a
   ActivationHarness h{root, mode};
   assert(!uv_loop_init(&h.loop));
   auto env = lease::access::make_ro(std::as_const(h));
-  flow::Flow service({[env](auto slot, auto work, auto done) { return flow::submit(env->loop, std::move(slot), std::move(work), std::move(done)); },
+  flow::Flow service({[env](auto slot, auto work, auto done) { return flow::submit(env->queue.port(), std::move(slot), std::move(work), std::move(done)); },
                       [env](auto request, auto done) { return env->change(std::move(request), std::move(done)); },
                       [env](auto job) {
                         env->gated();
@@ -314,6 +316,7 @@ static void publish_test(std::string root, pkg::Distribution host, std::string a
 struct Harness {
   std::string root;
   mutable uv_loop_t loop{};
+  lane::WorkQueue queue{&loop};
   mutable std::map<std::uint64_t, ReceiptSink<TimerReceipt>> timers;
   mutable std::uint64_t next{};
   mutable std::vector<pkg::Outcome> replies;
@@ -332,20 +335,21 @@ struct Harness {
   void drain() { assert(uv_run(&loop, UV_RUN_DEFAULT) == 0); }
 };
 static rt::Ports harness_ports(lease::access::shared_access<Harness const> env) {
-  return {[env](auto port, auto query, auto active, auto done) {
-            return lane::submit_read(env->loop, std::move(port), env->root, std::move(query), std::move(active), std::move(done));
-          },
-          [env](auto port, auto write, auto done) { return lane::submit_write(env->loop, std::move(port), env->root, std::move(write), std::move(done)); },
-          [env](std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
-            assert(ms > 0 && ms <= 5000);
-            if(ms == 100 && env->refuse_retry) return CacheTimerAdmission{Enqueue::full, 0};
-            auto timer = ++env->next;
-            env->timers.emplace(timer, std::move(callback));
-            return CacheTimerAdmission{Enqueue::queued, timer};
-          },
-          [env](std::uint64_t timer) { return env->timers.contains(timer); },
-          [env](pkg::Failure failure) { env->failures.push_back(std::move(failure)); },
-          {}};
+  return {
+      [env](auto port, auto query, auto active, auto done) {
+        return lane::submit_read(env->queue.port(), std::move(port), env->root, std::move(query), std::move(active), std::move(done));
+      },
+      [env](auto port, auto write, auto done) { return lane::submit_write(env->queue.port(), std::move(port), env->root, std::move(write), std::move(done)); },
+      [env](std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
+        assert(ms > 0 && ms <= 5000);
+        if(ms == 100 && env->refuse_retry) return CacheTimerAdmission{Enqueue::full, 0};
+        auto timer = ++env->next;
+        env->timers.emplace(timer, std::move(callback));
+        return CacheTimerAdmission{Enqueue::queued, timer};
+      },
+      [env](std::uint64_t timer) { return env->timers.contains(timer); },
+      [env](pkg::Failure failure) { env->failures.push_back(std::move(failure)); },
+      {}};
 }
 static Json contention_test(std::string root, pkg::Distribution dist, std::string name) {
   Harness h{};
@@ -356,7 +360,7 @@ static Json contention_test(std::string root, pkg::Distribution dist, std::strin
   auto receive = [env](pkg::Outcome result) { env->replies.push_back(std::move(result)); };
   auto prepare = [env, dist](auto port, Prepare op, std::stop_token stop, lane::PrepareDone done) {
     ++env->starts;
-    return lane::submit_prepare(env->loop, std::move(port), {env->root, std::move(op), dist, stop}, std::move(done));
+    return lane::submit_prepare(env->queue.port(), std::move(port), {env->root, std::move(op), dist, stop}, std::move(done));
   };
   auto notify = service.notifier({"opening", {"local", "socket", "{}", "scope", {}}}, [env] { ++env->wakes; });
   assert(notify);
@@ -608,6 +612,7 @@ static void prepare_test(std::string root) {
 struct HookHarness {
   mutable uv_timer_t tick{};
   uv_loop_t loop{};
+  lane::WorkQueue queue{&loop};
   uv_thread_t thread = uv_thread_self();
   std::string marker;
   std::stop_source stop;
@@ -635,8 +640,8 @@ static void hooked(std::string root, pkg::Distribution dist, std::string name, b
   auto port = lease::access::make_ro(std::as_const(slot));
   auto done = [sink = lease::access::make_ro(std::as_const(h))](pkg::Preparation result) mutable { sink->complete(std::move(result)); };
   lane::PrepareWork work{root, {name, pkg::Kind::builtin}, std::move(dist), h.stop.get_token()};
-  assert(lane::submit_prepare(h.loop, port, work, done) == pal::native_v1::Enqueue::queued);
-  assert(lane::submit_prepare(h.loop, port, std::move(work), done) == pal::native_v1::Enqueue::full);
+  assert(lane::submit_prepare(h.queue.port(), port, work, done) == pal::native_v1::Enqueue::queued);
+  assert(lane::submit_prepare(h.queue.port(), port, std::move(work), done) == pal::native_v1::Enqueue::full);
   assert(!uv_run(&h.loop, UV_RUN_DEFAULT) && h.result && !slot.busy() && !uv_loop_close(&h.loop));
   auto status = std::get<Json>(pkg::inspect(root, pkg::Record{pkg::Kind::builtin, name}));
   Json result = {{"ticks", h.ticks}, {"items", status["items"]}};
@@ -662,9 +667,11 @@ static Json notice_test() {
                  {"notification_error", "private"},
                  {"next_step", "private"}};
   pc::Origin origin{"original", {"local", "fixture", R"({"chat_id":123})", "scope", {}}};
-  auto stamp = pc::status_stamp(id, Json{{"jobs", Json::array({record})}});
-  assert(stamp && !pc::status_stamp(std::string(32, 'b'), Json{{"jobs", Json::array({record})}}));
-  assert(!pc::status_stamp(id, Json{{"jobs", Json::array({record, record})}}));
+  Json one{{"jobs", Json::array({record})}};
+  Json two{{"jobs", Json::array({record, record})}};
+  auto stamp = pc::status_stamp(id, &one);
+  assert(stamp && !pc::status_stamp(std::string(32, 'b'), &one));
+  assert(!pc::status_stamp(id, &two));
   pc::Queue queue;
   queue.delivered(*stamp, "scope", true);
   assert(!queue.enqueue({id, record}, origin) && !queue.next());

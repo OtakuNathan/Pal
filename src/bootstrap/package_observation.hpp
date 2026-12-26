@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "observation_tool.hpp"
 #include "package_completion.hpp"
 #include "../config/package_inventory.hpp"
@@ -75,7 +76,8 @@ inline NativeToolSpec declaration(Inspect inspect, Published published) {
     auto* query = std::get_if<Query>(&parsed);
     auto reply = [req = std::move(req), done = std::move(done), published, id = query ? query->jobs.id : std::nullopt](ObservationPayload payload) {
       std::optional<package_completion::Stamp> stamp;
-      if(auto* document = std::get_if<ir::Json>(&payload); published && id && document) stamp = package_completion::status_stamp(*id, *document);
+      if(auto* document = std::get_if<ir::Json>(&payload); published && id && document)
+        if(auto found = package_completion::status_stamp(*id, document)) stamp.emplace(*transfer::move(found));
       auto run = inspection_handler("plugins", [payload = std::move(payload)](ir::Json, std::string) mutable { return std::move(payload); });
       auto result = run(req);
       if(auto* value = std::get_if<ToolCallResult>(&result); stamp && value)
