@@ -278,7 +278,7 @@ class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Rece
     auto* self = static_cast<Awaitable*>(request->data);
     if(!status && self->dispatch_ && self->result_ && self->result_->result.next) {
       auto transport = std::move(self->dispatch_);
-      return transport->start(*self->job_->loop, std::make_unique<Resume>(lease::access::make_rw(*self)));
+      return transport->start(self->job_->loop, std::make_unique<Resume>(lease::access::make_rw(*self)));
     }
     self->job_.reset();
     if(!status && self->result_) self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));

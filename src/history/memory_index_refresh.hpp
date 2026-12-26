@@ -1,4 +1,6 @@
 #pragma once
+#include "pal_native/transfer.hpp"
+#include <utility>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,7 +21,7 @@ struct Receipt {
 };
 struct Binding {
   std::string root, provider, generation;
-  bool operator==(Binding const&) const = default;
+  bool operator==(Binding other) const noexcept { return root == other.root && provider == other.provider && generation == other.generation; }
 };
 struct Publication {
   virtual Receipt apply() noexcept = 0;
@@ -27,15 +29,19 @@ struct Publication {
 };
 struct Reply {
   virtual void publish(std::unique_ptr<Publication> effect) noexcept {
-    auto result = effect->apply();
+    auto value = effect->apply();
+    Receipt owned{value.code, std::exchange(value.provider, {}), std::exchange(value.state, {}), std::exchange(value.diagnostic, {})};
+    // Release the image effect before publishing its owned receipt.
     effect.reset();
-    finish(std::move(result));
+    finish(transfer::move(owned));
   }
   virtual void finish(Receipt) noexcept = 0;
   virtual ~Reply() = default;
 };
 struct Dispatch {
-  virtual void start(uv_loop_s&, std::unique_ptr<Reply>) noexcept = 0;
+  // Borrow the calling lane’s libuv handle for synchronous transport setup.
+  // The lane joins its physical requests before retiring the loop.
+  virtual void start(uv_loop_s*, std::unique_ptr<Reply>) noexcept = 0;
   virtual ~Dispatch() = default;
 };
 class Operation {

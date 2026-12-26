@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include <map>
 #include <set>
 #include <string>
@@ -41,10 +44,10 @@ struct Reply {
 };
 inline Reply plan(Query query) {
   std::map<std::string, Node> nodes;
-  for(auto& node : query.nodes) {
-    if(node.id.empty() || nodes.contains(node.id)) return {Code::invalid, std::move(node.id)};
+  for(auto node : transfer::Drain{std::exchange(query.nodes, {})}) {
+    if(node.id.empty() || nodes.contains(node.id)) return {Code::invalid, std::exchange(node.id, {})};
     auto id = node.id;
-    nodes.emplace(std::move(id), std::move(node));
+    nodes.emplace(transfer::move(id), transfer::move(node));
   }
   Reply result;
   if(auto* order = std::get_if<Topological>(&query.action)) {
@@ -57,41 +60,41 @@ inline Reply plan(Query query) {
     enum class Mark { visiting, visited };
     std::map<std::string, Mark> marks;
     std::vector<Frame> stack;
-    for(auto const& [id, node] : nodes) {
-      if((order->attached_only && !node.retained) || marks.contains(id)) continue;
-      marks.emplace(id, Mark::visiting);
-      stack.push_back({id});
+    for(auto entry = nodes.cbegin(); entry != nodes.cend(); ++entry) {
+      if((order->attached_only && !entry->second.retained) || marks.contains(entry->first)) continue;
+      marks.emplace(entry->first, Mark::visiting);
+      stack.push_back({entry->first});
       while(!stack.empty()) {
-        auto& top = stack.back();
-        auto const& row = nodes.find(top.id)->second;
-        if(top.next == row.plugins.size()) {
-          marks.find(top.id)->second = Mark::visited;
-          result.values.push_back(std::move(top.id));
+        auto* top = &stack.back();
+        auto const* row = &nodes.find(top->id)->second;
+        if(top->next == row->plugins.size()) {
+          marks.find(top->id)->second = Mark::visited;
+          result.values.push_back(std::exchange(top->id, {}));
           stack.pop_back();
           continue;
         }
-        auto const& required = row.plugins[top.next++];
-        auto dependency = nodes.find(required);
+        auto const* required = &row->plugins[top->next++];
+        auto dependency = nodes.find(*required);
         if(dependency == nodes.end()) {
-          result.missing.push_back({row.id, required});
+          result.missing.push_back({row->id, *required});
           continue;
         }
         if(order->attached_only && !dependency->second.retained) continue;
-        auto marked = marks.find(required);
+        auto marked = marks.find(*required);
         if(marked != marks.end()) {
-          if(marked->second == Mark::visiting) return {Code::cycle, required};
+          if(marked->second == Mark::visiting) return {Code::cycle, *required};
           continue;
         }
-        marks.emplace(required, Mark::visiting);
-        stack.push_back({required});
+        marks.emplace(*required, Mark::visiting);
+        stack.push_back({*required});
       }
     }
     return result;
   }
   if(auto* dependents = std::get_if<Dependents>(&query.action)) {
     std::map<std::string, std::vector<std::string>> reverse;
-    for(auto const& [id, node] : nodes)
-      for(auto const& required : node.plugins) reverse[required].push_back(id);
+    for(auto entry = nodes.cbegin(); entry != nodes.cend(); ++entry)
+      for(auto required = entry->second.plugins.cbegin(); required != entry->second.plugins.cend(); ++required) reverse[*required].push_back(entry->first);
     // Traverse detached intermediates as before, but remember visited
     // vertices independently of result membership. Cycles cannot loop.
     std::set<std::string> visited{dependents->id}, selected;
@@ -99,26 +102,26 @@ inline Reply plan(Query query) {
     for(std::size_t at = 0; at < frontier.size(); ++at) {
       auto found = reverse.find(frontier[at]);
       if(found == reverse.end()) continue;
-      for(auto const& candidate : found->second) {
-        if(!visited.emplace(candidate).second) continue;
-        if(!dependents->attached_only || nodes.find(candidate)->second.retained) selected.emplace(candidate);
-        if(dependents->transitive) frontier.push_back(candidate);
+      for(auto candidate = found->second.cbegin(); candidate != found->second.cend(); ++candidate) {
+        if(!visited.emplace(*candidate).second) continue;
+        if(!dependents->attached_only || nodes.find(*candidate)->second.retained) selected.emplace(*candidate);
+        if(dependents->transitive) frontier.push_back(*candidate);
       }
     }
     result.values.assign(selected.begin(), selected.end());
     return result;
   }
-  auto blocked = std::get<Blocked>(std::move(query.action));
+  auto blocked = std::get<Blocked>(transfer::move(query).action);
   auto node = nodes.find(blocked.id);
   if(node == nodes.end()) {
     result.values.push_back("manifest");
     return result;
   }
   std::set<std::string> available(blocked.available_ports.begin(), blocked.available_ports.end()), emitted;
-  for(auto const& required : node->second.plugins)
-    if(!nodes.contains(required) && emitted.emplace(required).second) result.values.push_back(required);
-  for(auto const& required : node->second.ports)
-    if(!available.contains(required) && emitted.emplace(required).second) result.values.push_back(required);
+  for(auto required = node->second.plugins.cbegin(); required != node->second.plugins.cend(); ++required)
+    if(!nodes.contains(*required) && emitted.emplace(*required).second) result.values.push_back(*required);
+  for(auto required = node->second.ports.cbegin(); required != node->second.ports.cend(); ++required)
+    if(!available.contains(*required) && emitted.emplace(*required).second) result.values.push_back(*required);
   return result;
 }
 }

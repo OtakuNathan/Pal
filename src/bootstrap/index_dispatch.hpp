@@ -132,7 +132,7 @@ struct IndexDispatch final : refresh::Dispatch {
     if(image) prepared = image->prepare(std::move(request));
     else prepared = refresh::Receipt{refresh::Code::refused, {}, {}, "Index image retired"};
   }
-  void start(uv_loop_s& loop, std::unique_ptr<refresh::Reply> reply) noexcept override {
+  void start(uv_loop_s* loop, std::unique_ptr<refresh::Reply> reply) noexcept override {
     auto finish = [&](refresh::Receipt receipt) {
       image.reset();
       reply->finish(std::move(receipt));
@@ -150,7 +150,7 @@ struct IndexDispatch final : refresh::Dispatch {
     auto plan = ollama_query::plan_for(image->settings());
     auto* routes = std::get_if<memory::ollama::Routes>(&plan);
     if(!routes) return finish({refresh::Code::refused, {}, {}, "Memory index refresh embedding configuration unavailable."});
-    auto initialized = http::Pool::create(&loop, 1, {}, http::ProxyPolicy::direct);
+    auto initialized = http::Pool::create(loop, 1, {}, http::ProxyPolicy::direct);
     if(!initialized) return finish({refresh::Code::refused, {}, {}, "Memory index transport unavailable."});
     auto resume = std::make_unique<Resume>();
     resume->pool = std::move(initialized.pool);
