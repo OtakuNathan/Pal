@@ -49,7 +49,7 @@ inline bool seed_local(sqlite3* data, bootstrap::ReviewProviderSelection input, 
     if(code != SQLITE_DONE) return false;
   }
   auto value = configuration(input.embedding, id);
-  return !ir::validate_wire_json(value) && execute(data, "INSERT OR REPLACE INTO memory_embedding_configuration VALUES(1,?1)", {value.dump()});
+  return !ir::validate_wire_json(&value) && execute(data, "INSERT OR REPLACE INTO memory_embedding_configuration VALUES(1,?1)", {value.dump()});
 }
 inline bool seed_space(sqlite3* data, sqlite3* catalog, bootstrap::ReviewProviderSelection input, vectors::Identity const& id, bool& claim) noexcept {
   auto published = one(catalog, "SELECT profile_json FROM generation_bindings WHERE generation_id=?1", input.generation);

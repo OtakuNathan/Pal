@@ -30,7 +30,7 @@ public:
   }
   void fire(std::string topic, Json event, Json model = nullptr) {
     const auto has_id = [&](const char* key) { return event.contains(key) && event[key].is_string() && event[key] != ""; };
-    if(topic.empty() || !ir::valid_utf8(topic) || topic == "runtime.snapshot" || !event.is_object() || ir::validate_wire_json(event) ||
+    if(topic.empty() || !ir::valid_utf8(topic) || topic == "runtime.snapshot" || !event.is_object() || ir::validate_wire_json(&event) ||
        ((topic == "turn.start" || topic == "turn.end") && !has_id("turn_id")) ||
        ((topic == "failure.started" || topic == "failure.finished" || topic == "failure.safe_mode_started" || topic == "failure.safe_mode_finished") &&
         !has_id("failure_id")) ||

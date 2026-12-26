@@ -442,9 +442,9 @@ AuthoredVerdict Guard::observe_authored(AuthoredObservation observation) noexcep
 AuthoredVerdict Guard::observe_accepted(AcceptedObservation observation) noexcept {
   if(!digest_) digest_.reset(EVP_MD_CTX_new());
   Stamp stamp;
-  auto result = ir::visit_response_tool_call(std::move(observation.response), observation.part_index, observation.call_id, [&](ir::ToolCall const& call) {
+  auto result = ir::visit_response_tool_call(std::move(observation.response), observation.part_index, observation.call_id, [&](ir::ToolCall const* call) {
     return make_stamp(
-        digest_.get(), call.name, observation.provider_id, [&](DigestWriter& writer) { writer.json(call.arguments, key_order_); }, observation.result, stamp);
+        digest_.get(), call->name, observation.provider_id, [&](DigestWriter& writer) { writer.json(call->arguments, key_order_); }, observation.result, stamp);
   });
   // Avoid turning one unusually wide argument tree into unbounded
   // resident high-water storage. Normal large objects reuse the scratch.

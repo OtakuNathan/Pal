@@ -43,7 +43,7 @@ inline UserContent merge_user_content(UserContent left, UserContent right) {
       auto scalar = end - 1;
       while(scalar && (static_cast<unsigned char>((*a)[scalar]) & 0xc0) == 0x80) --scalar;
       auto next = scalar;
-      if(!utf8::consume_whitespace(*a, next)) break;
+      if(!utf8::consume_whitespace(*a, &next)) break;
       end = scalar;
     }
     if(end && right_start != b->size()) {

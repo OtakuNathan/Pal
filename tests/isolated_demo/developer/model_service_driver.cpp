@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
         } else {
           check(std::holds_alternative<m::Completed>(result));
           auto response = std::get<m::Completed>(result).response;
-          output.push_back({{"response", ir_test::take(ir::encode_response(*response.get()))}, {"observations", observed}});
+          output.push_back({{"response", ir_test::take(ir::encode_response(&*response.get()))}, {"observations", observed}});
           // Exact native replay is a typed response value, not a
           // second JSON boundary. A follow-up reuses that value.
           auto follow = *request.get();
@@ -270,7 +270,7 @@ int main(int argc, char** argv) {
       ir::Json observations = ir::Json::array();
       auto a = terminal(loop, old, id, std::move(pending.value), &observations);
       check(std::holds_alternative<m::Completed>(a));
-      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(a).response.get())));
+      output.push_back(ir_test::take(ir::encode_response(&*std::get<m::Completed>(a).response.get())));
       check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
       old = {};
       check(registry.collect_retired().value == 1);
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
       check(registry.bind("endpoint").status().code == m::RegistryCode::closed);
       auto b = terminal(loop, replacement, second_id, {}, &observations);
       check(std::holds_alternative<m::Completed>(b));
-      output.push_back(ir_test::take(ir::encode_response(*std::get<m::Completed>(b).response.get())));
+      output.push_back(ir_test::take(ir::encode_response(&*std::get<m::Completed>(b).response.get())));
       check(std::holds_alternative<m::Joined>(run(loop, replacement.close({second_id}))));
       replacement = {};
     }

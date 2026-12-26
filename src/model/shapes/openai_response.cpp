@@ -623,9 +623,9 @@ struct ResponsesConverter {
         return invalid_shape_request("invalid reasoning context");
       }
     }
-    if(!ir::tool_definitions(request.tools).empty()) {
+    if(!ir::tool_definitions(&request.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : ir::tool_definitions(request.tools)) {
+      for(auto const& tool : ir::tool_definitions(&request.tools)) {
         ir::Json definition = {{"type", "function"}, {"name", tool.name}, {"description", tool.description}, {"parameters", tool.input_schema}};
         if(conditional_schema(tool.input_schema)) definition["strict"] = false;
         body["tools"].push_back(std::move(definition));
@@ -887,11 +887,11 @@ struct ResponsesConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
       return projection.template project<http::Request>(
-          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish,
-          ProjectionPurpose::ordinary, context.purpose == GenerationPurpose::conversation);
+          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          ProjectionUse::encode, finish, ProjectionPurpose::ordinary, context.purpose == GenerationPurpose::conversation);
     }
     auto state = projection_state(request, false, ProjectionPurpose::ordinary);
-    if(auto error = append_projection(config, state, request.messages)) return std::move(*error);
+    if(auto error = append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
     auto payload = projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
     return finish(state, std::get<0>(payload));
@@ -1004,9 +1004,10 @@ struct ResponsesConverter {
     };
     if(request.has_prefix())
       return cache.template project<PreparedSocketGeneration>(
-          config, request, storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish);
+          config, request, storage, [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          ProjectionUse::encode, finish);
     auto state = projection_state(request, false, ProjectionPurpose::ordinary);
-    if(auto error = append_projection(config, state, request.messages)) return std::move(*error);
+    if(auto error = append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
     auto root = projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
     return finish(state, std::get<0>(root));
@@ -1183,7 +1184,7 @@ struct ResponsesConverter {
     for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
     for(auto it = chain.rbegin(); leading && it != chain.rend(); ++it) {
       auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-      visit(batch);
+      visit(ir::MessageRange(batch));
     }
     if(request.frozen_input)
       for(auto const& slice : request.frozen_input->slices()) {
@@ -1195,9 +1196,9 @@ struct ResponsesConverter {
         if(!leading) break;
         visit(slice.messages());
       }
-    if(leading) visit(request.messages);
+    if(leading) visit(ir::MessageRange(request.messages));
     if(has_preamble && evidence.covered_prefix.empty()) evidence.covered_prefix.push_back({{"role", "user"}, {"content", "Continue."}});
-    if(auto error = validate_wire_json(evidence.covered_prefix)) return request_ir_failure(*error);
+    if(auto error = validate_wire_json(&evidence.covered_prefix)) return request_ir_failure(*error);
     evidence.effective_effort = effort.last;
     return evidence;
   }

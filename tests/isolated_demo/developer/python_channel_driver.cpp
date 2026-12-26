@@ -287,7 +287,7 @@ int tool_bindings(std::string root) {
   require(std::holds_alternative<std::unique_ptr<b::NativeToolExecutionHost>>(created));
   auto host = std::get<std::unique_ptr<b::NativeToolExecutionHost>>(std::move(created));
   auto frozen = host->frozen_tools();
-  auto identity = n::ir::tool_definitions(frozen).data();
+  auto identity = n::ir::tool_definitions(&frozen).data();
   require(identity && host->begin_turn("turn"));
   auto call = [&](std::string name, n::ir::Json args) {
     std::optional<b::ToolCallOutcome> result;
@@ -315,7 +315,7 @@ int tool_bindings(std::string root) {
     auto receipt = binding(b::ToolBindingRelease{retire});
     require(std::holds_alternative<b::ToolBindingReleased>(receipt));
     auto current = host->frozen_tools();
-    require(n::ir::tool_definitions(current).data() == identity);
+    require(n::ir::tool_definitions(&current).data() == identity);
   };
   auto read = [&] { return call("call_tool", {{"alias", "read_checklist"}}); };
   require(call("upsert_checklist", {{"plan", n::ir::Json::array({{{"step", "temporary"}}})}}).result.value.ok);
@@ -338,7 +338,7 @@ int tool_bindings(std::string root) {
     require(result && result->ok && result->diagnostic.empty() && result->attached == attached && result->changed == changed &&
             result->logical_unload_committed == unloaded && result->generation == generation && host->generation() == generation);
     auto surface = host->frozen_tools();
-    require(n::ir::tool_definitions(surface).data() == identity);
+    require(n::ir::tool_definitions(&surface).data() == identity);
   };
   require(host->manage_plugin("memory", Action::detach, [](auto) { std::abort(); }) == n::Enqueue::invalid);
   require(call("upsert_checklist", {{"plan", n::ir::Json::array({{{"step", "keep me"}}})}}).result.value.ok);

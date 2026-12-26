@@ -37,7 +37,7 @@ inline NativeToolHandler inspection_handler(std::string module, std::function<Ob
       result.receipt = InvocationReceipt{InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input};
     } else {
       auto document = std::get<ir::Json>(std::move(payload));
-      if(ir::validate_wire_json(document)) return Fault{FaultKind::unavailable, Extent::not_applied, "invalid observation payload"};
+      if(ir::validate_wire_json(&document)) return Fault{FaultKind::unavailable, Extent::not_applied, "invalid observation payload"};
       value.content = document.dump();
       value.ok = true;
       value.status = "ok";

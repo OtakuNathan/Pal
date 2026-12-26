@@ -258,9 +258,9 @@ struct CompletionConverter {
       body["reasoning_effort"] = std::get<0>(effort);
     } else if(r.policy.thinking_level == ir::Thinking::off && sampling_policy(config) == SamplingPolicy::requires_no_reasoning)
       body["reasoning_effort"] = "none";
-    if(!ir::tool_definitions(r.tools).empty()) {
+    if(!ir::tool_definitions(&r.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : ir::tool_definitions(r.tools))
+      for(auto const& tool : ir::tool_definitions(&r.tools))
         body["tools"].push_back(
             {{"type", "function"}, {"function", {{"name", tool.name}, {"description", tool.description}, {"parameters", tool.input_schema}}}});
       if(r.policy.tool_choice != "omit") body["tool_choice"] = r.policy.tool_choice;
@@ -329,7 +329,7 @@ struct CompletionConverter {
           finish);
     } else {
       auto state = AuditConverter::projection_state(request, false);
-      if(auto error = AuditConverter::append_projection(config, state, request.messages)) return error;
+      if(auto error = AuditConverter::append_projection(config, state, ir::MessageRange(request.messages))) return error;
       auto root = AuditConverter::projection_payload(config, request, state);
       if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
       value = finish(state, std::get<0>(root));
@@ -358,7 +358,7 @@ struct CompletionConverter {
   }
   static ShapeResult<http::Request> encode(EndpointConfig const& config, ir::Request const& r, bool streaming) {
     ProjectionState state;
-    if(auto error = append_projection(config, state, r.messages)) return std::move(*error);
+    if(auto error = append_projection(config, state, ir::MessageRange(r.messages))) return std::move(*error);
     auto body_result = projection_payload(config, r, state);
     if(auto* error = std::get_if<Failure>(&body_result)) return std::move(*error);
     auto body = std::move(std::get<0>(body_result));

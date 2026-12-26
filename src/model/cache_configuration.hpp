@@ -20,7 +20,7 @@ inline std::optional<std::string> decimal(std::string input) {
   std::string digits;
   bool need_digit = true;
   while(pos < input.size()) {
-    auto cp = utf8::consume_scalar(input, pos);
+    auto cp = utf8::consume_scalar(input, &pos);
     if(cp == '_') {
       if(need_digit) return {};
       need_digit = true;

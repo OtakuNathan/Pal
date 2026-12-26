@@ -104,7 +104,7 @@ inline ShapeStatus append_sorted_json(ir::Json const& value, std::string& out) {
   return {};
 }
 inline ShapeResult<std::string> sorted_cache_json(ir::Json const& value) {
-  if(auto error = validate_wire_json(value)) return request_ir_failure(*error);
+  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
   std::string bytes;
   if(auto error = append_sorted_json(value, bytes)) return std::move(*error);
   return bytes;

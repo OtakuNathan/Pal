@@ -1,3 +1,4 @@
+#include <utility>
 #include "bundle_deployment.hpp"
 #include "runtime_root_lease.hpp"
 #include "dialogue.hpp"
@@ -176,7 +177,7 @@ struct Evaluation {
     if(!value || !*value || !(*value)->has_tools()) return false;
     tools = std::move(*value);
     auto frozen = tools->frozen_tools();
-    for(auto const& def : ir::tool_definitions(frozen))
+    for(auto const& def : ir::tool_definitions(&frozen))
       trace["tools"].push_back({{"name", def.name}, {"description", def.description}, {"input_schema", def.input_schema}});
     // The first case freezes the endpoint and wire surface for the suite.
     // Check before a seed effect or model submission in each later process.
@@ -424,7 +425,7 @@ struct Evaluation {
     stage = "transcript";
     trace["messages"] = J::array();
     for(auto const& message : messages) {
-      auto encoded = ir::encode_message(message);
+      auto encoded = ir::encode_message(&message);
       auto* item = std::get_if<J>(&encoded);
       if(!item) return false;
       trace["messages"].push_back(std::move(*item));

@@ -98,7 +98,7 @@ inline std::string trim_render_text(std::string value) {
     auto scalar = end - 1;
     while(scalar > begin && (static_cast<unsigned char>(value[scalar]) & 0xc0) == 0x80) --scalar;
     auto next = scalar;
-    if(!utf8::consume_whitespace(value, next)) break;
+    if(!utf8::consume_whitespace(value, &next)) break;
     end = scalar;
   }
   value.resize(end);

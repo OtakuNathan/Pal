@@ -28,7 +28,7 @@ inline std::string python_array(Json value) {
   return result + ']';
 }
 inline std::optional<std::string> digest(Json value) {
-  if(ir::validate_wire_json(value)) return {};
+  if(ir::validate_wire_json(&value)) return {};
   auto bytes = python_array(std::move(value));
   p::Hash hash{};
   unsigned length = 0;

@@ -40,7 +40,7 @@ struct Attempt {
     auto& record = candidate.record;
     record["stage"] = std::move(stage);
     record["updated_at"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if(ir::validate_wire_json(record)) return Failure{"Invalid package receipt", EINVAL};
+    if(ir::validate_wire_json(&record)) return Failure{"Invalid package receipt", EINVAL};
     if(auto failure = storage::publish(records.get(), filename, record.dump(), false)) return std::move(failure->failure);
     return {};
   }
@@ -76,7 +76,7 @@ struct Attempt {
     }
     if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
     auto payload = std::get<Json>(std::move(result));
-    if(!payload.is_object() || !payload.contains("ok") || payload["ok"] != true || ir::validate_wire_json(payload))
+    if(!payload.is_object() || !payload.contains("ok") || payload["ok"] != true || ir::validate_wire_json(&payload))
       return Failure{name + " failed: invalid installation hook receipt", EINVAL};
     if(name != "check") {
       auto key = name + "_result";
@@ -223,7 +223,7 @@ Receipt Transaction::perform(Ticket ticket, Activation activation, std::stop_tok
   record["stage"] = "complete";
   record["status"] = "ready";
   record["updated_at"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-  if(ir::validate_wire_json(record)) return {ticket, Failure{"Invalid final package receipt", EINVAL}};
+  if(ir::validate_wire_json(&record)) return {ticket, Failure{"Invalid final package receipt", EINVAL}};
   if(auto error = storage::publish(fence.records.get(), filename(candidate.identity), record.dump(), false)) {
     auto failure = std::move(error->failure);
     failure.diagnostic =

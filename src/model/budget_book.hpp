@@ -32,7 +32,7 @@ inline ir::Result<Fingerprint> fingerprint(ir::MessageView message) {
   ir::Json proof =
       ir::Json::array({std::move(value.at("role")), message.prompt_region == ir::Region::active_dynamic,
                        message.instruction_scope == ir::Scope::persistent ? "persistent" : "next_user_message", std::move(content), std::move(effort)});
-  if(auto error = ir::validate_wire_json(proof)) return *error;
+  if(auto error = ir::validate_wire_json(&proof)) return *error;
   auto bytes = proof.dump();
   Fingerprint result{};
   if(!SHA256(reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size(), result.data())) return schema("native budget fingerprint unavailable");
@@ -224,7 +224,7 @@ inline Reply guard_semantic_request(ir::RequestRef request, replay::HistoryAdmis
   if(!request->request_instructions.empty() && !admission.root_instructions) return {Code::request_feature, "request-scoped instructions not supported"};
   if(policy.tool_choice != "auto" && policy.tool_choice != "omit" && policy.tool_choice != "required" && policy.tool_choice != "none")
     return {Code::request_feature, "unsupported tool choice"};
-  if(policy.tool_choice == "required" && ir::tool_definitions(request->tools).empty())
+  if(policy.tool_choice == "required" && ir::tool_definitions(&request->tools).empty())
     return {Code::request_feature, "required tool choice without definitions"};
   return {};
 }
@@ -447,7 +447,7 @@ class Book {
       auto batch = ir::decode_messages(std::move(std::get<0>(p)));
       if(auto* error = std::get_if<ir::Error>(&batch)) return *error;
       auto source = std::move(std::get<0>(batch));
-      auto facts = segment_facts(source);
+      auto facts = segment_facts(ir::MessageRange(source));
       if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
       recipe.preamble = std::move(std::get<0>(facts));
       value.stable_prepared = source->size();
@@ -456,7 +456,7 @@ class Book {
     if(input.frozen_input && (input.right_batch || !input.stable.empty())) return schema("conflicting detached budget prefix");
     if(input.active_input && input.right_batch) return schema("conflicting native active budget inputs");
     auto* prior = previous == recipes_.end() ? nullptr : &previous->second;
-    if(prior && prior->stable_identity && prior->stable_identity->matches(input.stable) && !input.frozen_input) {
+    if(prior && prior->stable_identity && prior->stable_identity->matches(&input.stable) && !input.frozen_input) {
       recipe.stable_identity = prior->stable_identity;
       recipe.stable = prior->stable;
       recipe.stable_aggregate = prior->stable_aggregate;
@@ -514,7 +514,7 @@ class Book {
         for(auto const& message : *source.get())
           for(auto const& part : message.parts)
             if(std::holds_alternative<ir::ArtifactRef>(part)) return schema("unresolved artifact at request boundary");
-        auto built = segment_facts(source);
+        auto built = segment_facts(ir::MessageRange(source));
         if(auto* error = std::get_if<ir::Error>(&built)) return *error;
         facts = std::move(std::get<0>(built));
       }
@@ -554,7 +554,7 @@ class Book {
         if(auto error = value.sequence.append(part.second)) return *error;
     }
     if(!value.request->messages->empty()) {
-      auto facts = segment_facts(value.request->messages);
+      auto facts = segment_facts(ir::MessageRange(value.request->messages));
       if(auto* error = std::get_if<ir::Error>(&facts)) return *error;
       if(auto error = value.sequence.append(std::move(std::get<0>(facts)))) return *error;
     }
@@ -562,7 +562,7 @@ class Book {
   }
   ir::Result<Size> measure_surface(Prepared const& value, bool matched, std::string_view instructions) {
     if(matched) return measure_tools({}, instructions);
-    auto tools = ir::tool_definitions(value.request->tools);
+    auto tools = ir::tool_definitions(&value.request->tools);
     if(!value.frozen_tools) return measure_tools(tools, instructions);
     auto result = measure_tools({}, instructions);
     if(auto* error = std::get_if<ir::Error>(&result)) return *error;
@@ -639,7 +639,7 @@ public:
     auto found = boundaries_.find(bk);
     bool matched =
         !boundary_empty(bk.identity) && found != boundaries_.end() && found->second.reasoning == value.request->policy.reasoning_context &&
-        (found->second.tools == value.request->tools || tools_equal(ir::tool_definitions(found->second.tools), ir::tool_definitions(value.request->tools))) &&
+        (found->second.tools == value.request->tools || tools_equal(ir::tool_definitions(&found->second.tools), ir::tool_definitions(&value.request->tools))) &&
         prefix_matches(value.sequence, found->second.prefix);
     auto start = matched ? found->second.prefix.count : 0;
     auto measured = measure_tail(value.sequence, start);
@@ -650,7 +650,8 @@ public:
     auto extra = measure_surface(value, matched, instructions);
     if(auto* error = std::get_if<ir::Error>(&extra)) return reply_error(*error);
     if(auto error = sum(size, std::get<0>(extra))) return reply_error(*error);
-    auto tokens = token_count(size, start < value.sequence.count || (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty());
+    auto tokens =
+        token_count(size, start < value.sequence.count || (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty());
     if(auto* error = std::get_if<ir::Error>(&tokens)) return reply_error(*error);
     auto growth = std::get<0>(tokens);
     auto baseline = matched ? found->second.tokens : 0;
@@ -668,8 +669,8 @@ public:
       const bool catalogue = context.has_value();
       recovery =
           std::make_shared<RecoveryFacts const>(RecoveryFacts{std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
-                                                              (!matched && !ir::tool_definitions(value.request->tools).empty()) || !instructions.empty(), rules,
-                                                              std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}, generation_call});
+                                                              (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty(),
+                                                              rules, std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}, generation_call});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
     return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active), std::move(recovery)};
@@ -714,7 +715,7 @@ private:
     // A native terminal is already a sealed semantic value. The usage
     // boundary consumes it directly and does not cross the JSON edge.
     auto const& message = pin ? pin->message : *legacy;
-    auto facts = segment_facts(std::span<ir::Message const>(&message, 1));
+    auto facts = segment_facts(ir::MessageRange(std::span<ir::Message const>(&message, 1)));
     if(auto* error = std::get_if<ir::Error>(&facts)) return reply_error(*error);
     if(auto error = boundary.prefix.append(std::move(std::get<0>(facts)))) return reply_error(*error);
     auto found = boundaries_.find(bk);

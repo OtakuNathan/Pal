@@ -264,9 +264,9 @@ template <class Equal> inline bool adaptation_equal(ir::MessageOwnerRecord const
 // original annotations live in the owner record. Only these facts may
 // prevent projection reuse; revision/diagnostic changes alone do not.
 inline bool model_context_equal(ir::Message const& a, ir::Message const& b) noexcept {
-  if(ir::invalid_model_context(a) != ir::invalid_model_context(b) || ir::authored_tool_context(a) != ir::authored_tool_context(b)) return false;
+  if(ir::invalid_model_context(&a) != ir::invalid_model_context(&b) || ir::authored_tool_context(&a) != ir::authored_tool_context(&b)) return false;
   if(a.semantic_kind != "pal_prompt_context") return true;
-  if(ir::context_author(a) != ir::context_author(b) || ir::context_scope_empty(a) != ir::context_scope_empty(b)) return false;
+  if(ir::context_author(&a) != ir::context_author(&b) || ir::context_scope_empty(&a) != ir::context_scope_empty(&b)) return false;
   constexpr std::string_view omitted = "reference:memory.prompt.default:memory_current_summary:Conversation summary";
   return (a.owner.context.text(ir::ContextField::key) == omitted) == (b.owner.context.text(ir::ContextField::key) == omitted);
 }

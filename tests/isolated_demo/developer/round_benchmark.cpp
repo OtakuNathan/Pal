@@ -12,7 +12,7 @@ int main() {
       ir::Message m;
       m.message_id = "m" + std::to_string(i);
       m.parts.emplace_back(ir::Text{"prefix"});
-      messages.push_back(std::get<ir::Json>(ir::encode_message(m)));
+      messages.push_back(std::get<ir::Json>(ir::encode_message(&m)));
     }
     auto data = ir::Json{{"turn_id", "r"}, {"state", "active"}, {"revision", 0}, {"metadata", ir::Json::object()}, {"messages", std::move(messages)}}.dump();
     auto p = table.prepare(TableChange::append, {{std::move(data)}});

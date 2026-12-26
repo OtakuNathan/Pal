@@ -76,7 +76,7 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
   for(unsigned i = 0; i < 1000; ++i) {
     auto value = host.next(id).value;
     if(auto* complete = std::get_if<m::Completed>(&value)) {
-      auto encoded = ir::encode_response(*complete->response.get());
+      auto encoded = ir::encode_response(&*complete->response.get());
       check(std::holds_alternative<ir::Json>(encoded));
       check(std::holds_alternative<m::Joined>(host.close(id)));
       return std::move(std::get<ir::Json>(encoded));
@@ -394,7 +394,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
       check(std::holds_alternative<m::HostObservation>(observed));
       auto& event = std::get<m::HostObservation>(observed).value;
       if(auto* complete = std::get_if<m::Completed>(&event)) {
-        if(scoped) std::cerr << "paid fixture usage " << ir::encode_usage_facts(complete->response->usage).dump() << "\n";
+        if(scoped) std::cerr << "paid fixture usage " << ir::encode_usage_facts(&complete->response->usage).dump() << "\n";
         completed = terminal = true;
         break;
       }
@@ -512,7 +512,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
           auto prefix = std::get<ir::FrozenInput>(ir::NativeValues::seal_input({std::move(selected)}));
           ir::Message tail{ir::Role::user, {ir::Text{"Produce a bounded continuity checkpoint for the preceding conversation."}}, "compact:request"};
           tail.semantic_kind = "compaction_request";
-          auto encoded = std::get<ir::Json>(ir::encode_message(tail));
+          auto encoded = std::get<ir::Json>(ir::encode_message(&tail));
           m::budget::Input budget{{"endpoint", "pal:resident"}, m::budget::BoundaryProfile{1, digest}, "[]", {}, ""};
           budget.frozen_input = prefix;
           ir::Policy surface;
@@ -1073,7 +1073,7 @@ int main(int argc, char** argv) {
       for(unsigned i = 0; i < 1000; ++i) {
         auto value = consumer.call<m::Observed>(m::AsyncObserve{id, stream}).raw().value;
         if(auto* complete = std::get_if<m::Completed>(&value)) {
-          auto encoded = ir::encode_response(*complete->response.get());
+          auto encoded = ir::encode_response(&*complete->response.get());
           check(std::holds_alternative<ir::Json>(encoded));
           final = std::get<ir::Json>(std::move(encoded));
           check(std::holds_alternative<m::Joined>(consumer.call<m::CloseResult>(m::AsyncClose{id})));

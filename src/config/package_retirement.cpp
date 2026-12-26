@@ -291,7 +291,7 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
 Error Transaction::save(std::string stage) {
   record["stage"] = std::move(stage);
   record["updated_at"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-  if(ir::validate_wire_json(record)) return Failure{"Invalid removal record", EINVAL};
+  if(ir::validate_wire_json(&record)) return Failure{"Invalid removal record", EINVAL};
   auto result = storage::publish(fence.records.get(), "plugin-" + id + ".json", record.dump(), false);
   intent_visible = intent_visible || !result || result->visible;
   if(result) return std::move(result->failure);

@@ -27,7 +27,7 @@ inline bool reset(sqlite3* data, Selection input, vectors::Identity const& id) n
       return false;
   }
   auto config = changes::configuration(input.embedding, id);
-  return !ir::validate_wire_json(config) && execute(data, "DELETE FROM memory_embedding_vec") && execute(data, "DELETE FROM memory_embeddings") &&
+  return !ir::validate_wire_json(&config) && execute(data, "DELETE FROM memory_embedding_vec") && execute(data, "DELETE FROM memory_embeddings") &&
          execute(data, "INSERT OR REPLACE INTO memory_embedding_space VALUES(1,?1,NULL)", {indexing::profile(id).dump()}) &&
          execute(data, "INSERT OR REPLACE INTO memory_embedding_configuration VALUES(1,?1)", {config.dump()}) && execute(data, "DELETE FROM memories_fts");
 }

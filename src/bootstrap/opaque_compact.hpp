@@ -58,7 +58,7 @@ public:
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
        seed.opaque_prefix != prefix_ || seed.opaque_successor != preparation_.opaque_successor || seed.semantic_prefix || seed.active_input || !seed.right ||
        (preparation_.budget.request.frozen_tools ? preparation_.budget.request.frozen_tools != seed.right->tools
-                                                 : !ir::tool_definitions(seed.right->tools).empty()) ||
+                                                 : !ir::tool_definitions(&seed.right->tools).empty()) ||
        seed.right->policy.tool_choice != "none")
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "opaque compact measured binding changed");
     m::CountProjection layout{0, "", {}};

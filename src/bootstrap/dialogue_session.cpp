@@ -203,7 +203,7 @@ bool valid_human_text(std::string_view text) noexcept { return text.size() <= 10
 std::optional<std::string> side_question_body(std::string raw_text) {
   auto raw = std::string_view(raw_text);
   std::size_t at = 0;
-  while(at < raw.size() && !utf8::consume_whitespace(raw, at)) {}
+  while(at < raw.size() && !utf8::consume_whitespace(raw, &at)) {}
   auto tail = raw.substr(at);
   auto begin = utf8::first_nonspace(tail);
   if(begin == tail.size()) return {};

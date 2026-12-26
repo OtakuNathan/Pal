@@ -58,7 +58,7 @@ inline ir::Result<ir::Message> read_ingress_message(Input&& input) {
     message = std::get<ir::Message>(std::move(decoded));
     if(message.role != ir::Role::user) return ir::Error{ir::ErrorKind::schema, "initial message requires user role"};
   }
-  if(auto error = ir::import_conversation_record(message)) return *error;
+  if(auto error = ir::import_conversation_record(&message)) return *error;
   return message;
 }
 template <class Member>
@@ -108,7 +108,7 @@ inline ir::Result<ir::Message> merge_interjection(std::vector<InterjectionSource
     // A merged source is a durable provenance record, not model input.
     // Preserve the individual source's typed annotations in its old format.
     auto local = std::move(current.metadata);
-    ir::export_conversation_record(local, current.owner.conversation);
+    ir::export_conversation_record(&local, &current.owner.conversation);
     source.source_metadata = std::move(local);
     std::string text;
     for(auto& part : current.parts) {

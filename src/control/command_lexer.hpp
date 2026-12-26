@@ -78,7 +78,7 @@ inline std::vector<std::string> whitespace_words(std::string_view input) {
   std::size_t start = 0;
   for(std::size_t pos = 0; pos < input.size();) {
     auto boundary = pos;
-    if(utf8::consume_whitespace(input, pos)) {
+    if(utf8::consume_whitespace(input, &pos)) {
       if(start < boundary) result.emplace_back(input.substr(start, boundary - start));
       start = pos;
     }

@@ -176,10 +176,10 @@ inline ir::Result<Size> measure_messages(ir::MessageBatch const& messages) noexc
   if(!messages) return schema("missing native budget batch");
   std::size_t last_user = 0;
   for(std::size_t i = 0; i < messages->size(); ++i)
-    if(user_boundary((*messages.get())[i])) last_user = i;
+    if(user_boundary(ir::MessageRange(messages)[i])) last_user = i;
   Size result;
   for(std::size_t i = 0; i < messages->size(); ++i) {
-    auto const& message = (*messages.get())[i];
+    auto message = ir::MessageRange(messages)[i];
     if(i < last_user && message.instruction_scope == ir::Scope::next_user_message) continue;
     auto measured = measure_message(message);
     if(auto* error = std::get_if<ir::Error>(&measured)) return *error;
@@ -193,7 +193,7 @@ inline ir::Result<std::uint64_t> estimate(ir::Request const& request) noexcept {
   if(request.has_prefix()) return schema("split budget requires exact recipe");
   auto messages = measure_messages(request.messages);
   if(auto* error = std::get_if<ir::Error>(&messages)) return *error;
-  auto tools = measure_tools(ir::tool_definitions(request.tools), request.request_instructions);
+  auto tools = measure_tools(ir::tool_definitions(&request.tools), request.request_instructions);
   if(auto* error = std::get_if<ir::Error>(&tools)) return *error;
   auto total = std::get<0>(messages);
   if(auto error = sum(total, std::get<0>(tools))) return *error;

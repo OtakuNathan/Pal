@@ -1,5 +1,6 @@
 // Exercise the actual production image through its native ABI. The owner
 // port is a finite in-memory fixture; no network, runtime or model SDK.
+#include <utility>
 #include "pal_native/model_service.hpp"
 #include "ir_test_support.hpp"
 #include <dlfcn.h>
@@ -136,7 +137,7 @@ int stream_corpus(m::ModuleV1 descriptor, std::string shape, bool stateless) {
     else if(std::holds_alternative<m::ToolDelta>(value)) ++tool_observations;
     else if(auto* commit = std::get_if<m::ItemCommitted>(&value); commit && commit->kind == m::ItemKind::tool_call) ++tool_commits;
     else if(auto* completed = std::get_if<m::Completed>(&value))
-      output = {{"status", "completed"}, {"response", ir_test::take(ir::encode_response(*completed->response.get()))}};
+      output = {{"status", "completed"}, {"response", ir_test::take(ir::encode_response(&*completed->response.get()))}};
     else if(auto* failure = std::get_if<m::Failure>(&value))
       output = {{"status", "failed"},
                 {"kind", static_cast<int>(failure->kind)},
@@ -724,7 +725,7 @@ int main(int argc, char** argv) {
     for(unsigned i = 0; i < 16 && !response; ++i) {
       auto receipt = run(service->next({id}), *io);
       if(auto* completed = std::get_if<m::Completed>(&receipt)) {
-        response.emplace(ir_test::take(ir::encode_response(*completed->response.get())));
+        response.emplace(ir_test::take(ir::encode_response(&*completed->response.get())));
       } else {
         check(std::holds_alternative<m::Activity>(receipt));
       }

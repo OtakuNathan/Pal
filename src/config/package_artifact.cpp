@@ -232,7 +232,7 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
   if(manifest == files.end()) return Failure{"Missing package manifest", ENOENT};
   auto decoded = ir::parse_json(manifest->second);
   auto* doc = std::get_if<ir::Json>(&decoded);
-  if(!doc || !doc->is_object() || ir::validate_wire_json(*doc)) return Failure{"Invalid package manifest", EINVAL};
+  if(!doc || !doc->is_object() || ir::validate_wire_json(&*doc)) return Failure{"Invalid package manifest", EINVAL};
   auto field = [&](char const* key) {
     auto value = doc->find(key);
     return value != doc->end() && value->is_string() ? value->get<std::string>() : std::string{};
@@ -388,7 +388,7 @@ std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_
                       {"wheel_filename", path.substr(path.find_last_of('/') + 1)},
                       {"wheel_sha256", wheel.sha256},
                       {"installed_at", time}};
-  if(ir::validate_wire_json(receipt) || !wheel.host.emplace(".pal-provider-install.json", receipt.dump(2) + "\n").second)
+  if(ir::validate_wire_json(&receipt) || !wheel.host.emplace(".pal-provider-install.json", receipt.dump(2) + "\n").second)
     return Failure{"Invalid provider wheel receipt", EINVAL};
   return wheel;
 }

@@ -106,7 +106,7 @@ inline void next(o::PoolAccess pool, Work work) noexcept {
                {"providers", std::move(work.providers)},
                {"last_error", active.empty() ? errors : ""}};
   }
-  if(ir::validate_wire_json(summary)) return work.reply->finish({});
+  if(ir::validate_wire_json(&summary)) return work.reply->finish({});
   auto routes = std::move(work.routes);
   std::vector<std::string> batch;
   batch.push_back(std::move(work.text));

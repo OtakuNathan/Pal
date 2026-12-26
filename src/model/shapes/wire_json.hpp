@@ -16,7 +16,7 @@ inline Failure request_ir_failure(ir::Error error) {
 using ir::valid_utf8;
 using ir::validate_wire_json;
 inline ShapeResult<std::string> dump_wire(ir::Json const& value) {
-  if(auto error = validate_wire_json(value)) return request_ir_failure(*error);
+  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
   return value.dump();
 }
 }

@@ -38,7 +38,7 @@ inline Json defaults(bool update) noexcept {
   return dto;
 }
 inline std::optional<Json> request(Json input, bool update) noexcept {
-  if(!input.is_object() || ir::validate_wire_json(input)) return {};
+  if(!input.is_object() || ir::validate_wire_json(&input)) return {};
   auto dto = defaults(update);
   for(auto& [name, value] : input.items()) {
     if(!dto.contains(name)) return {};

@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 #include "result_retirement.hpp"
 #include "../persistence/background_inbox.hpp"
 #include "visibility.hpp"
@@ -736,7 +737,7 @@ inline TableRead read_diagnostic_right(DiagnosticRightPin pin) {
   messages.get_ref<ir::Json::array_t&>().reserve(pin.value->count);
   for(auto const& span : pin.value->spans)
     for(std::size_t i = 0; i < span.size(); ++i) {
-      auto value = ir::encode_message(span.at(i));
+      auto value = ir::encode_message(&span.at(i));
       if(auto* error = std::get_if<ir::Error>(&value)) return {table_error(*error), {}};
       messages.push_back(std::get<ir::Json>(std::move(value)));
     }
@@ -750,7 +751,7 @@ inline TableRead read_frozen_turn(FrozenSpanPin pin, TableNumber position) {
   auto messages = ir::Json::array();
   messages.get_ref<ir::Json::array_t&>().reserve(turn.messages.size());
   for(std::size_t n = 0; n < turn.messages.size(); ++n) {
-    auto encoded = ir::encode_message(turn.messages.at(n));
+    auto encoded = ir::encode_message(&turn.messages.at(n));
     if(auto* e = std::get_if<ir::Error>(&encoded)) return {table_error(*e), {}};
     messages.push_back(std::move(std::get<ir::Json>(encoded)));
   }
@@ -775,7 +776,7 @@ inline TableIdRange read_frozen_ids(FrozenSpanPin pin) {
   auto messages = ir::Json::array();
   messages.get_ref<ir::Json::array_t&>().reserve(turn.messages->size());
   for(auto const& message : *turn.messages) {
-    auto encoded = ir::encode_message(message);
+    auto encoded = ir::encode_message(&message);
     if(auto* error = std::get_if<ir::Error>(&encoded)) return table_error(*error);
     messages.push_back(std::get<ir::Json>(std::move(encoded)));
   }
@@ -1312,7 +1313,7 @@ class TurnTable final {
       if(!message || (message->role != ir::Role::system && message->role != ir::Role::developer) || message->replay ||
          !std::all_of(message->parts.begin(), message->parts.end(), [](auto const& part) { return std::holds_alternative<ir::Text>(part); }))
         return false;
-      auto encoded = ir::encode_message(*message);
+      auto encoded = ir::encode_message(&*message);
       auto* canonical = std::get_if<ir::Json>(&encoded);
       if(!canonical || *canonical != value) return false;
     }
@@ -1977,9 +1978,9 @@ public:
     // A restored draft already has its original stamp; preserve it instead
     // of making a subsequent fragment appear to belong to a new day.
     auto const& row = *record->second;
-    if(row.draft && row.draft->message.message_id == message && ir::conversation_truthy(row.draft->message.owner.conversation.timestamp))
+    if(row.draft && row.draft->message.message_id == message && ir::conversation_truthy(&row.draft->message.owner.conversation.timestamp))
       offered = row.draft->message.owner.conversation.timestamp;
-    if(!ir::conversation_truthy(offered)) {
+    if(!ir::conversation_truthy(&offered)) {
       auto now = persistence::archive_calendar::now();
       if(!now) return {{TableCode::invalid, "conversation clock unavailable"}, {}};
       offered = std::move(now->recorded_at);
@@ -2049,9 +2050,9 @@ public:
     if(message.state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // Active requests preserve authored control text. The compact/source
     // path still refuses developer context whose lifetime cannot be proved.
-    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && ir::context_author(message) != ir::ContextAuthor::absent &&
+    if(message.role == ir::Role::developer && message.semantic_kind == "pal_prompt_context" && ir::context_author(&message) != ir::ContextAuthor::absent &&
        message.instruction_scope != ir::Scope::next_user_message) {
-      if(!active_generation || !ir::authored_prompt_context(message)) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
+      if(!active_generation || !ir::authored_prompt_context(&message)) return TableOutcome{TableCode::unsupported, "projection requires model metadata"};
       facts.control_exact = false;
     }
     bool unavailable = false;
@@ -2067,7 +2068,7 @@ public:
       facts.image |= std::holds_alternative<ir::Image>(part);
       facts.unbound_reasoning |= std::holds_alternative<ir::Reasoning>(part) && !message.replay;
     }
-    if(ir::invalid_model_context(message)) return TableOutcome{TableCode::unsupported, "invalid authored context identity"};
+    if(ir::invalid_model_context(&message)) return TableOutcome{TableCode::unsupported, "invalid authored context identity"};
     facts.effort_update |= message.controls.has_effort();
     facts.observe_replay(message);
     if(message.controls.recovery_replay != ir::RecoveryReplay::none &&
@@ -2077,7 +2078,7 @@ public:
     return unavailable || detached_model_copy_needed(message);
   }
   static ir::Message normalized_message(ir::Message const& source) {
-    auto view = ir::MetadataView(source, ir::MetadataSelection::model);
+    auto view = ir::MetadataView(lease::access::make_ro(std::as_const(source)), ir::MetadataSelection::model);
     auto metadata = view.materialize();
     return {source.role,
             source.parts,
@@ -2088,7 +2089,7 @@ public:
             source.replay,
             std::move(metadata),
             source.instruction_scope,
-            ir::projected_context_owner(source),
+            ir::projected_context_owner(&source),
             source.controls};
   }
   static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const& message, ir::Region region, ProjectionFacts& facts,
@@ -3267,7 +3268,7 @@ public:
           auto outcome = append_text_stamp(lines, scratch, message, printable);
           if(outcome) continue;
           if(!printable || outcome.code != TableCode::unsupported) return {{outcome}};
-          auto encoded = ir::encode_message(message);
+          auto encoded = ir::encode_message(&message);
           if(auto* error = std::get_if<ir::Error>(&encoded)) return {{table_error(*error)}};
           spellings.emplace_back(std::get<ir::Json>(encoded).dump());
         }
@@ -3352,7 +3353,7 @@ public:
     auto messages = ir::Json::array();
     messages.get_ref<ir::Json::array_t&>().reserve(end - begin);
     for(auto i = begin; i < end; ++i) {
-      auto encoded = ir::encode_message(visible_at(record, i));
+      auto encoded = ir::encode_message(&visible_at(record, i));
       if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
       messages.push_back(std::move(std::get<ir::Json>(encoded)));
     }
@@ -3421,7 +3422,7 @@ private:
         auto const& message = visible_at(*record, i);
         if(!ids.contains(message.message_id)) continue;
         if(selected < frozen) {
-          auto encoded = ir::encode_message(message);
+          auto encoded = ir::encode_message(&message);
           if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
           if(!submission_detail::json_equal(std::get<ir::Json>(encoded), (*messages)[selected])) result.changed_left = true;
         }
@@ -3867,7 +3868,7 @@ public:
     if(key.token.value != token.value) return {{TableCode::stale, "round changed"}, {}};
     auto const& draft = current_.index.find(id)->second->draft;
     if(!draft) return {{}, {}};
-    auto encoded = ir::encode_message(draft->message);
+    auto encoded = ir::encode_message(&draft->message);
     if(auto* e = std::get_if<ir::Error>(&encoded)) return {table_error(*e), {}};
     return {{}, RoundWire{draft->base_token, draft->revision, draft->prefix_count, draft->message.message_id, std::get<ir::Json>(encoded).dump()}};
   }
@@ -4369,7 +4370,7 @@ private:
       if(kind == ContextAppendKind::user) {
         if(record.turn.conversation.tracked()) {
           message.owner.conversation.origin = std::string("user");
-          if(!ir::conversation_truthy(message.owner.conversation.timestamp)) {
+          if(!ir::conversation_truthy(&message.owner.conversation.timestamp)) {
             // A public append timestamp is generated once. On an interjection
             // retry compare against its original timestamp and all actual input.
             auto stamp = timestamp;
@@ -4565,7 +4566,7 @@ public:
         input.request.stable = ir::Json::array();
         for(auto const& message : *(*typed).get()) {
           if(message.role != ir::Role::system && message.role != ir::Role::developer) return {{TableCode::plan, "non-instruction in authored stable pin"}};
-          auto encoded = ir::encode_message(message);
+          auto encoded = ir::encode_message(&message);
           if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
           input.request.stable.push_back(std::get<ir::Json>(std::move(encoded)));
         }
@@ -4864,7 +4865,7 @@ private:
         for(auto const& part : old.parts)
           if(auto* call = std::get_if<ir::ToolCall>(&part); call && committed.contains(call->call_id))
             return {{TableCode::schema, "unaccepted response has consumed tool calls"}};
-        auto encoded = ir::encode_message(old);
+        auto encoded = ir::encode_message(&old);
         if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
         if(!metadata.contains("discarded_assistant_drafts")) metadata["discarded_assistant_drafts"] = ir::Json::array();
         auto& drafts = metadata["discarded_assistant_drafts"];
@@ -5065,7 +5066,7 @@ public:
       if(seed.metadata.contains("prompt_context_state")) return {{TableCode::schema, "duplicate compact preamble authority"}};
       ir::Json stable = ir::Json::array();
       for(auto const& message : *next_preamble->messages.get()) {
-        auto encoded = ir::encode_message(message);
+        auto encoded = ir::encode_message(&message);
         if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error)};
         stable.push_back(std::get<ir::Json>(std::move(encoded)));
       }

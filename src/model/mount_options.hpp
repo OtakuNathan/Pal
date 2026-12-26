@@ -41,7 +41,7 @@ inline Receipt compile(Input input) {
     if(origin == policy.origin) policy.aliases.insert(std::move(name));
   }
   if(!bind_catalogue_replay(*data, policy)) return {Code::replay_conflict};
-  if(ir::validate_wire_json(*data)) return {};
+  if(ir::validate_wire_json(&*data)) return {};
   return {Code::ok, data->dump()};
 }
 }

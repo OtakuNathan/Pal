@@ -252,7 +252,7 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   auto const& p = r.policy;
   if(!r.messages) return invalid_shape_request("invalid prompt: request.messages missing");
   if(!p.max_output_tokens) return invalid_shape_request("invalid prompt: request.policy.max_output_tokens is unset");
-  auto const tools = ir::tool_definitions(r.tools);
+  auto const tools = ir::tool_definitions(&r.tools);
   if(!features.tools && !tools.empty())
     return failure(FailureKind::unsupported, Extent::not_submitted,
                    "native converter feature not yet implemented: request.tools unsupported (count=" + std::to_string(tools.size()) + ")");
@@ -281,7 +281,7 @@ inline std::optional<Failure> validate_basic(EndpointConfig const& config, ir::R
   if(tools.empty() && p.tool_choice == "required")
     return failure(FailureKind::unsupported, Extent::not_submitted, "required tool choice without definitions: request.policy.tool_choice=\"required\"");
   if(r.tools && !r.tools->unique_names) return invalid_shape_request("invalid tool definition: request.tools contains duplicate names");
-  return validate_messages(config, r.messages, features);
+  return validate_messages(config, ir::MessageRange(r.messages), features);
 }
 using JsonRead = lease::access::shared_access<ir::Json const>;
 inline ir::Result<std::int64_t> counter_value(JsonRead input) {

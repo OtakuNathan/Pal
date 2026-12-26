@@ -32,7 +32,7 @@ struct SummaryPresentation {
 // detached values, not authority to alter the history or selected model.
 inline SummaryPresentation summary_presentation(ir::Message const& seed, ir::Json const& turn_metadata) {
   SummaryPresentation result{{}, seed.message_id};
-  auto metadata = ir::MessageView(seed).legacy_owner_fields();
+  auto metadata = ir::MessageView(lease::access::make_ro(std::as_const(seed))).legacy_owner_fields();
   // The existing record-to-Python converter separates assistant diagnostics
   // from message.metadata. The public summary view has the same boundary.
   if(seed.role == ir::Role::assistant) metadata.erase("provider_response_metadata");

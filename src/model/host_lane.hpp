@@ -109,11 +109,11 @@ struct RecoveryCountBinding {
 };
 inline bool valid_human_tools(ir::RequestRef request, bool allows_calls) {
   if(!request) return false;
-  if(!allows_calls) return ir::tool_definitions(request->tools).empty() && request->policy.tool_choice == "none";
+  if(!allows_calls) return ir::tool_definitions(&request->tools).empty() && request->policy.tool_choice == "none";
   return request->policy.tool_choice == "none" || request->policy.tool_choice == "auto";
 }
 inline bool valid_semantic_compact_tools(ir::ToolBatch const& tools, std::string_view choice) noexcept {
-  if(ir::tool_definitions(tools).empty()) return choice == "none";
+  if(ir::tool_definitions(&tools).empty()) return choice == "none";
   return tools && tools->unique_names && (choice == "auto" || choice == "none");
 }
 struct HumanUsageEvidence {
@@ -4681,7 +4681,7 @@ private:
         handoff |= (message.replay && message.replay->payload.contains("_pal_compaction")) ||
                    (message.semantic_kind != "conversation_continuity" && message.semantic_kind != "runtime_context_summary");
       else fixed_messages.push_back(message);
-      incompatible |= !message.replay && replay::has_opaque(ir::MessageView(message));
+      incompatible |= !message.replay && replay::has_opaque(ir::MessageView(lease::access::make_ro(std::as_const(message))));
     }
     auto sealed = ir::NativeValues::seal_messages(std::move(fixed_messages));
     if(auto* error = std::get_if<ir::Error>(&sealed)) {

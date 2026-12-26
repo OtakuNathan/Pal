@@ -17,7 +17,7 @@ inline TableOutcome append_stamp_string(std::string& out, std::string const& tex
     if(c >= 128) {
       if(!printable) return {TableCode::unsupported, "portable compact Unicode spelling required"};
       auto next = i;
-      auto scalar = utf8::consume_scalar(text, next);
+      auto scalar = utf8::consume_scalar(text, &next);
       if(!printable(scalar)) {
         out.append(text, literal, i - literal);
         auto digits = scalar < 256 ? 2 : scalar < 65536 ? 4 : 8;

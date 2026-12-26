@@ -1,3 +1,4 @@
+#include <utility>
 #include "image_wire.hpp"
 #include "replay_repair.hpp"
 #include "gemini_decoder.hpp"
@@ -132,7 +133,7 @@ struct GeminiConverter {
       generation["thinking_level"] = std::get<0>(effort);
     }
     if(allows_temperature(config, request.policy, true)) generation["temperature"] = *request.policy.temperature;
-    if(!ir::tool_definitions(request.tools).empty() && request.policy.tool_choice != "omit")
+    if(!ir::tool_definitions(&request.tools).empty() && request.policy.tool_choice != "omit")
       generation["tool_choice"] = request.policy.tool_choice == "required" ? "any" : request.policy.tool_choice;
     // The endpoint declares its store policy. The shape builds full replay;
     // only a bound model policy may authorize a proved parent suffix.
@@ -149,9 +150,9 @@ struct GeminiConverter {
       state.system.append(request.request_instructions);
     }
     if(!state.system.empty()) body["system_instruction"] = std::move(state.system.tail);
-    if(!ir::tool_definitions(request.tools).empty()) {
+    if(!ir::tool_definitions(&request.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : ir::tool_definitions(request.tools))
+      for(auto const& tool : ir::tool_definitions(&request.tools))
         body["tools"].push_back({{"type", "function"}, {"name", tool.name}, {"description", tool.description}, {"parameters", tool.input_schema}});
     }
     return body;
@@ -262,10 +263,11 @@ struct GeminiConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
       return cache.template project<http::Request>(
-          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, batch, features); }, false, ProjectionUse::encode, finish);
+          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          ProjectionUse::encode, finish);
     }
     ProjectionState state;
-    if(auto error = append_projection(config, state, request.messages)) return std::move(*error);
+    if(auto error = append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
     auto root = projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&root)) return std::move(*error);
     return finish(state, std::get<0>(root));

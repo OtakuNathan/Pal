@@ -1,3 +1,4 @@
+#include <utility>
 #include <fcntl.h>
 #include "../../../src/bootstrap/tool_group_abort.hpp"
 #include "../../../src/bootstrap/tool_failure.hpp"
@@ -1592,7 +1593,7 @@ void test_live_registry() {
   options.facet = std::make_unique<ReloadFacet>();
   auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
   auto frozen = host->frozen_tools();
-  auto identity = ir::tool_definitions(frozen).data();
+  auto identity = ir::tool_definitions(&frozen).data();
   check(identity && host->generation() == 1 && host->begin_turn("live"));
   std::vector<std::uint64_t> drained;
   auto retire = [&](std::uint64_t generation) { drained.push_back(generation); };
@@ -1618,7 +1619,7 @@ void test_live_registry() {
   check(!host->publish_routes(1, ReloadFacet::manifest(2, false), retire));
   check(host->generation() == 2 && drained.empty() && host->indirect_tool_count() == 0);
   auto current = host->frozen_tools();
-  check(ir::tool_definitions(current).data() == identity);
+  check(ir::tool_definitions(&current).data() == identity);
   auto absent = take<b::ToolCallResult>(invoke(weather("absent")));
   check(!absent.result.value.ok && old && old->result.value.content == "1");
   auto direct = take<b::ToolCallResult>(invoke({"live", "direct", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));

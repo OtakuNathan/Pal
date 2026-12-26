@@ -102,7 +102,7 @@ inline std::optional<ir::Json> render(Observation data, std::string timestamp) {
       {"thinking", std::move(thinking)},
       {"diagnostics",
        {{"observed_at", std::move(timestamp)}, {"source", "resident"}, {"partial", !missing.empty()}, {"unavailable_sections", std::move(missing)}}}};
-  if(ir::validate_wire_json(result)) return {};
+  if(ir::validate_wire_json(&result)) return {};
   return result;
 }
 }

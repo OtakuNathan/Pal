@@ -167,7 +167,7 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
   auto vector = Json::parse(evidence.embedding, nullptr, false);
   auto health = Json::parse(evidence.health, nullptr, false);
   if(!vector.is_array() || !health.is_object() || !health.contains("healthy") || !health["healthy"].is_boolean() || (!evidence.available && !vector.empty()) ||
-     ir::validate_wire_json(health))
+     ir::validate_wire_json(&health))
     return refused;
   std::optional<memory::recall::FacetReply> reply;
   auto proof = inspect(input, [&](sqlite3* data) noexcept {
@@ -194,7 +194,7 @@ memory::recall::FacetReply search(ReviewProviderSelection input, memory::recall:
     auto sources = rank::candidates(data, std::move(*lowered), std::move((*tokens)[0]), std::move(topics), limit, std::move(vectors));
     if(!sources) return false;
     auto result = rank::score(data, catalog->get(), input.generation, query, *sources);
-    if(db::close_read(std::move(*catalog)) || !result || ir::validate_wire_json(*result)) return false;
+    if(db::close_read(std::move(*catalog)) || !result || ir::validate_wire_json(&*result)) return false;
     std::string mode;
     auto add = [&](std::string_view name) {
       if(!mode.empty()) mode += '+';
@@ -318,7 +318,7 @@ mut::Reply mutate(ReviewProviderSelection input, mut::Request request, ArchiveTo
   auto id = memory::embedding_identity::from_configuration(memory::vectors::configuration(input.embedding));
   if(!id) return refused;
   auto value = ir::Json::parse(request.payload, nullptr, false);
-  if(value.is_discarded() || ir::validate_wire_json(value)) return refused;
+  if(value.is_discarded() || ir::validate_wire_json(&value)) return refused;
   bool check = request.action == mut::Action::check_forget;
   bool purge = request.action == mut::Action::purge;
   bool update = request.action == mut::Action::correct;
@@ -432,7 +432,7 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
           if(!opened) return false;
           auto space = memory::indexing::verify(data, opened->get(), input, *id);
           auto config = change::configuration(input.embedding, *id);
-          return space && space->available && !ir::validate_wire_json(config) &&
+          return space && space->available && !ir::validate_wire_json(&config) &&
                  memory::indexing::execute(data, "INSERT OR REPLACE INTO memory_embedding_configuration VALUES(1,?1)", {config.dump()}) &&
                  !db::close_read(std::move(*opened));
         },

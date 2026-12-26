@@ -129,7 +129,7 @@ public:
     if(!input.batches.valid()) return {LeftCode::invalid, "missing native history batch"};
     auto* old = present && found->second.recipe ? &*found->second.recipe : nullptr;
     const bool same_preamble = old && old->preamble == input.preamble;
-    const bool prefix = same_preamble && old->batches.prefix_of(input.batches);
+    const bool prefix = same_preamble && old->batches.prefix_of(&input.batches);
     if(prefix && input.batches.size() == old->batches.size()) return {LeftCode::ok, {}, found->second.token, found->second.count};
     ir::MessageBatch preamble;
     if(same_preamble) preamble = old->preamble_batch;

@@ -141,8 +141,8 @@ m::Joined join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id, 
         auto const& message = completed->response->message;
         check(message.controls.recovery_replay == ir::RecoveryReplay::preserve && message.replay);
         check(!message.metadata.contains("preserve_replay_for_output_recovery"));
-        check(ir::MessageView(message, ir::MetadataSelection::model).metadata.size() == 0);
-        check(ir_test::take(ir::encode_message(message))["metadata"]["preserve_replay_for_output_recovery"] == true);
+        check(ir::MessageView(lease::access::make_ro(std::as_const(message)), ir::MetadataSelection::model).metadata.size() == 0);
+        check(ir_test::take(ir::encode_message(&message))["metadata"]["preserve_replay_for_output_recovery"] == true);
       }
       if(cancel_joined) check(std::holds_alternative<m::CancelSignalled>(run(loop, service.cancel({id}))));
       auto disposition = accept && !expect_failure && !cancel_joined ? m::GenerationDisposition::accept : m::GenerationDisposition::discard;
@@ -343,7 +343,7 @@ int main(int argc, char** argv) {
           auto current = run(loop, service.next({stream->id}));
           if(auto* done = std::get_if<m::KeepaliveCompleted>(&current)) {
             check(bool(done->evidence.usage));
-            usage = ir::encode_usage_facts(*done->evidence.usage);
+            usage = ir::encode_usage_facts(&*done->evidence.usage);
             ended = true;
             break;
           }

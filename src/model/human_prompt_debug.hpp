@@ -49,7 +49,7 @@ inline PromptDebugCode append(std::string text) {
   return PromptDebugCode::ok;
 }
 inline PromptDebugCode request(ir::RequestRef value, std::string id) {
-  auto encoded = ir::encode_request(*value.get());
+  auto encoded = ir::encode_request(&*value.get());
   if(std::holds_alternative<ir::Error>(encoded)) {
     std::fputs("native prompt debug semantic encoding failed\n", stderr);
     return PromptDebugCode::encoding_failed;

@@ -16,7 +16,7 @@ Stored persist(std::string root, Write request) {
   auto parsed = ir::parse_json(request.content);
   auto* object = std::get_if<Json>(&parsed);
   if(!object || !object->is_object() || !object->contains("job_id") || (*object)["job_id"] != request.id || !object->contains("status") ||
-     !(*object)["status"].is_string() || ir::validate_wire_json(*object))
+     !(*object)["status"].is_string() || ir::validate_wire_json(&*object))
     return fail("invalid job record", EINVAL);
   Descriptor base(::open(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
   if(!base.valid()) return fail("package root unavailable", errno);

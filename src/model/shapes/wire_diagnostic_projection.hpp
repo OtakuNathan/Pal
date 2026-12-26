@@ -31,7 +31,7 @@ inline ShapeStatus append_ordered_diagnostic_json(ir::Json const& value, std::st
   return {};
 }
 inline ShapeResult<std::string> diagnostic_json(ir::Json const& value) {
-  if(auto error = validate_wire_json(value)) return request_ir_failure(*error);
+  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
   std::string bytes;
   if(auto error = append_ordered_diagnostic_json(value, bytes)) return std::move(*error);
   return bytes;

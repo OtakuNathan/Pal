@@ -99,9 +99,9 @@ public:
     auto scope = hot ? std::string("pal:resident") : "compact:" + run;
     ir::Message tail{ir::Role::user, {ir::Text{std::move(instruction)}}, "compact:" + run + ":request"};
     tail.semantic_kind = "compaction_request";
-    auto encoded = ir::encode_message(tail);
+    auto encoded = ir::encode_message(&tail);
     if(auto* failure = std::get_if<ir::Error>(&encoded)) return h::table_error(*failure);
-    const bool has_tools = !ir::tool_definitions(frozen_tools).empty();
+    const bool has_tools = !ir::tool_definitions(&frozen_tools).empty();
     if(!has_tools ? (bool(frozen_tools) || tool_choice != "none")
                   : (!frozen_tools || !frozen_tools->unique_names || (tool_choice != "auto" && tool_choice != "none")))
       return h::TableOutcome{h::TableCode::invalid, "invalid semantic compact tool surface"};
@@ -138,7 +138,7 @@ public:
                      seed.semantic_handoff->target.endpoint != expected->target.endpoint || seed.semantic_handoff->target.digest != expected->target.digest ||
                      seed.semantic_handoff->history_budget != expected->history_budget)))
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "portable compact measured target changed");
-    const bool same_tools = frozen_tools_ ? seed.right->tools == frozen_tools_ : ir::tool_definitions(seed.right->tools).empty();
+    const bool same_tools = frozen_tools_ ? seed.right->tools == frozen_tools_ : ir::tool_definitions(&seed.right->tools).empty();
     if(!timeout || !seed.catalog || seed.catalog->owner != binding_.owner || seed.catalog->generation != binding_.generation ||
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
        seed.semantic_prefix != prefix_ || seed.active_input || seed.recovery || !seed.right || !same_tools || seed.right->policy.tool_choice != tool_choice_)

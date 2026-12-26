@@ -223,7 +223,7 @@ Outcome run_hook(Distribution distribution, std::variant<HookRequest, FileHook> 
       child.stage = builtin->stage;
     } else {
       auto& file = std::get<FileHook>(op);
-      if(!leaf(file.filename) || !file.context.is_object() || ir::validate_wire_json(file.context)) return Failure{"Invalid file hook", EINVAL};
+      if(!leaf(file.filename) || !file.context.is_object() || ir::validate_wire_json(&file.context)) return Failure{"Invalid file hook", EINVAL};
       if(auto error = write_private(dir.get(), file.filename, file.bytes)) return std::move(*error);
       context = std::move(file.context);
       child.stage = std::move(file.stage);

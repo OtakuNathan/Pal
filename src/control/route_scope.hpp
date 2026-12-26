@@ -38,7 +38,7 @@ inline std::string scope_piece(std::string_view text) {
   bool space = false;
   for(std::size_t pos = 0; pos < text.size() && scalars < 160;) {
     auto begin = pos;
-    if(utf8::consume_whitespace(text, pos)) {
+    if(utf8::consume_whitespace(text, &pos)) {
       if(!space) {
         output += '_';
         ++scalars;

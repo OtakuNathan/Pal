@@ -18,7 +18,7 @@ template <class Decimal> std::optional<std::pair<std::size_t, std::size_t>> reti
   auto pos = mark + label.size();
   for(unsigned i = 0; i < 10; ++i) {
     if(pos == end) return {};
-    auto cp = utf8::consume_scalar(tail, pos);
+    auto cp = utf8::consume_scalar(tail, &pos);
     if(i == 4 || i == 7) {
       if(cp != '-') return {};
     } else if(!decimal(cp)) return {};

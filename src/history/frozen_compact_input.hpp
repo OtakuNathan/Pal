@@ -380,7 +380,8 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
         if(shell.is_object() && alternate->is_object()) {
           auto rm = shell.find("metadata"), wm = alternate->find("metadata");
           if(rm != shell.end() && wm != alternate->end() && rm->is_object() && wm->is_object() &&
-             submission_detail::frozen_json_equal(ir::MetadataView(*rm, ir::MetadataSelection::model).materialize(), *wm)) {
+             submission_detail::frozen_json_equal(ir::MetadataView(lease::access::make_ro(std::as_const(*rm)), ir::MetadataSelection::model).materialize(),
+                                                  *wm)) {
             auto raw_fields = shell, wire_fields = *alternate;
             raw_fields.erase("metadata");
             wire_fields.erase("metadata");

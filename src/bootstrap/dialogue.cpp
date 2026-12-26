@@ -1,3 +1,4 @@
+#include <utility>
 #include "pal_native/transfer.hpp"
 #include "../execution/tool_activity.hpp"
 #include "dialogue.hpp"
@@ -2843,7 +2844,7 @@ public:
       directive.semantic_kind = "runtime_context";
       directive.prompt_region = ir::Region::active_dynamic;
       directive.parts.emplace_back(ir::Text{finalization_directive_text});
-      auto encoded = ir::encode_message(directive);
+      auto encoded = ir::encode_message(&directive);
       if(std::holds_alternative<ir::Error>(encoded)) return fail_before_stream(fault(DialogueCode::prompt));
       turn.input.surface.suffix = ir::Json::array({std::get<ir::Json>(std::move(encoded))}).dump();
     } else {

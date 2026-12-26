@@ -1,3 +1,4 @@
+#include <utility>
 #include "tool_snapshot.hpp"
 #include "native_tool_execution.hpp"
 #include "discovery_controls.hpp"
@@ -91,7 +92,7 @@ execution::search::Words intent_terms(std::string const& text) {
       continue;
     }
     auto const begin = position;
-    auto const scalar = utf8::consume_scalar(text, position);
+    auto const scalar = utf8::consume_scalar(text, &position);
     if(scalar < 0x4E00 || scalar > 0x9FFF) {
       flush();
       cjk = false;
@@ -1229,7 +1230,7 @@ struct NativeToolExecutionHost::Impl {
     };
     // Discovery builtins are frozen on the wire but have no provider dispatch row.
     if(alias == "search_tools" || alias == "man_tool" || alias == "call_tool" || (snapshot_reader_builtin_ && alias == "read_result_snapshot")) {
-      for(auto const& def : ir::tool_definitions(frozen_tools_))
+      for(auto const& def : ir::tool_definitions(&frozen_tools_))
         if(def.name == alias) return project({{"alias", alias}, {"description", def.description}, {"input_schema", def.input_schema}});
     }
     auto raw = catalog_->payload(alias, static_cast<int>(execution::CatalogView::contract));
@@ -1661,7 +1662,7 @@ struct NativeToolExecutionHost::Impl {
     if(!req.allow_tools) return schedule_deferred(std::move(finish), Fault{FaultKind::revoked, Extent::not_applied, "tool invocation disabled for this round"});
     if(!ir::valid_utf8(req.tool_name) || !ir::valid_utf8(req.call_id) || !ir::valid_utf8(req.turn_id))
       return schedule_deferred(std::move(finish), Fault{FaultKind::schema, Extent::not_applied, "invalid tool invocation identity encoding"});
-    if(!req.arguments.is_object() || ir::validate_wire_json(req.arguments))
+    if(!req.arguments.is_object() || ir::validate_wire_json(&req.arguments))
       return schedule_deferred(std::move(finish), make_error_result(req, "invalid_arguments", "expected a JSON object with valid wire values"));
     // Only resident discovery, snapshot reads and the canonical file read are
     // audited here. In particular call_tool cannot tunnel a mutation.
@@ -1938,7 +1939,7 @@ NativeToolExecutionHost::CreateResult NativeToolExecutionHost::create(uv_loop_s*
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
   auto impl = std::get<std::unique_ptr<Impl>>(std::move(assembled));
   impl->loop_ = loop;
-  for(auto const& tool : ir::tool_definitions(impl->frozen_tools_))
+  for(auto const& tool : ir::tool_definitions(&impl->frozen_tools_))
     impl->frozen_bindings_.emplace(tool.name, impl->dispatch_ ? impl->dispatch_->canonical(tool.name).canonical : std::string{});
   for(auto& [name, canonical] : reserved) {
     auto found = impl->frozen_bindings_.find(name);
@@ -2352,7 +2353,7 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
 }
 
 std::uint64_t NativeToolExecutionHost::parallel_generation(ir::ToolCall const& call) const noexcept {
-  if(!impl_->dispatch_ || !call.arguments.is_object() || ir::validate_wire_json(call.arguments)) return 0;
+  if(!impl_->dispatch_ || !call.arguments.is_object() || ir::validate_wire_json(&call.arguments)) return 0;
   auto alias = call.name;
   auto mode = execution::Mode::direct;
   if(alias == "call_tool") {
@@ -2393,8 +2394,8 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   auto assembled = Impl::assemble(std::move(candidate), std::move(options), true);
   if(auto* error = std::get_if<ToolHostError>(&assembled)) return std::move(*error);
   auto next = std::get<std::unique_ptr<Impl>>(std::move(assembled));
-  auto before = ir::tool_definitions(impl_->frozen_tools_);
-  auto after = ir::tool_definitions(next->frozen_tools_);
+  auto before = ir::tool_definitions(&impl_->frozen_tools_);
+  auto after = ir::tool_definitions(&next->frozen_tools_);
   if(next->discovery_builtins_ != impl_->discovery_builtins_ || !std::ranges::includes(before, after, {}, &ir::ToolDefinition::name, &ir::ToolDefinition::name))
     return ToolHostError{ToolHostCode::surface_error, "new direct tool"};
   for(auto const& tool : before) {

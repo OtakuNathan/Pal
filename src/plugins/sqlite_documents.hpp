@@ -17,7 +17,7 @@ inline std::optional<Json> one(sqlite3* database, const char* sql, std::string_v
   auto text = l3_inventory::detail::text_column(raw, 0);
   if(!text || sqlite3_step(raw) != SQLITE_DONE) return {};
   auto value = Json::parse(*text, nullptr, false);
-  if(value.is_discarded() || value.is_null() || ir::validate_wire_json(value)) return {};
+  if(value.is_discarded() || value.is_null() || ir::validate_wire_json(&value)) return {};
   return value;
 }
 inline std::optional<Json> document(sqlite3* data, std::string_view ref, std::string generation) noexcept {
@@ -89,7 +89,7 @@ inline std::optional<recall::FacetReply> exact(sqlite3* data, sqlite3* catalog, 
       metadata["successors"] = std::move(*links);
     }
   }
-  if(ir::validate_wire_json(hits) || ir::validate_wire_json(metadata)) return {};
+  if(ir::validate_wire_json(&hits) || ir::validate_wire_json(&metadata)) return {};
   return recall::FacetReply{true, std::move(query.provider), hits.dump(), metadata.dump(), {}};
 }
 }

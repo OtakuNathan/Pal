@@ -28,7 +28,7 @@ Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
   auto save = [&](std::string stage) -> std::optional<Failure> {
     record["stage"] = std::move(stage);
     record["updated_at"] = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if(ir::validate_wire_json(record)) return Failure{"Invalid builtin installation record"};
+    if(ir::validate_wire_json(&record)) return Failure{"Invalid builtin installation record"};
     if(auto error = storage::publish(dir, "builtin-" + name + ".json", record.dump(), false)) {
       if(error->visible) error->failure.diagnostic += " (publication durability uncertain)";
       return std::move(error->failure);
@@ -51,7 +51,7 @@ Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
     Outcome receipt = manifest.module ? ports.hook({*manifest.module, stage, root, stop}) : Outcome{Json{{"ok", true}, {"skipped", true}}};
     if(auto* error = std::get_if<Failure>(&receipt)) return failed(stage, std::move(*error));
     auto result = std::get<Json>(std::move(receipt));
-    if(!result.is_object() || !result.contains("ok") || !result["ok"].is_boolean() || ir::validate_wire_json(result))
+    if(!result.is_object() || !result.contains("ok") || !result["ok"].is_boolean() || ir::validate_wire_json(&result))
       return failed(stage, Failure{stage + " failed: invalid installation hook receipt"});
     if(result["ok"] == false) return failed(stage, Failure{stage + " failed: " + result.dump()});
     record[stage + "_result"] = std::move(result);

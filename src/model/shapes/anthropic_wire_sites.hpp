@@ -66,7 +66,7 @@ class WireSites {
     }
     ShapeStatus block(ir::Json const& block, Path path, bool allow = true) {
       if(!allow || !cacheable_block(block)) return json(block);
-      if(auto error = validate_wire_json(block)) return request_ir_failure(*error);
+      if(auto error = validate_wire_json(&block)) return request_ir_failure(*error);
       text("{");
       bool first = true, found = false;
       for(auto it = block.begin(); it != block.end(); ++it) {

@@ -126,7 +126,7 @@ Outcome storage::read(int directory, std::string name) {
   if(int rc = file.close()) return Failure{"package record close failed", rc};
   auto parsed = ir::parse_json(bytes);
   auto* value = std::get_if<Json>(&parsed);
-  if(!value || !value->is_object() || ir::validate_wire_json(*value)) return Failure{"expected a JSON object in package record"};
+  if(!value || !value->is_object() || ir::validate_wire_json(&*value)) return Failure{"expected a JSON object in package record"};
   return std::move(*value);
 }
 namespace {

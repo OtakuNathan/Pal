@@ -1,3 +1,4 @@
+#include <utility>
 #include <openssl/rand.h>
 #include "dialogue_effects.hpp"
 #include "tool_group_abort.hpp"
@@ -248,7 +249,7 @@ class DialogueTextEffects::Impl {
     model::budget::Size size{};
     bool invalid = false;
     void measure(ir::Message message) noexcept {
-      auto measured = model::budget::measure_message(message);
+      auto measured = model::budget::measure_message(ir::MessageView(lease::access::make_ro(std::as_const(message))));
       auto* value = std::get_if<model::budget::Size>(&measured);
       if(!value || model::budget::sum(size, *value)) invalid = true;
     }
@@ -1346,7 +1347,7 @@ class DialogueTextEffects::Impl {
       if(next.part_index >= parts.size()) break;
       auto candidate = std::get_if<ir::ToolCall>(&parts[next.part_index]);
       if(!candidate || candidate->name != call.name || candidate->call_id != next.call_id || !candidate->arguments.is_object() ||
-         ir::validate_wire_json(candidate->arguments) || !ir::valid_utf8(candidate->call_id))
+         ir::validate_wire_json(&candidate->arguments) || !ir::valid_utf8(candidate->call_id))
         break;
       request.following.push_back(candidate->arguments);
     }
@@ -1425,7 +1426,7 @@ class DialogueTextEffects::Impl {
     auto now = dialogue_timestamp();
     if(!now) return abort_unpublished({FaultKind::unavailable, Extent::applied, "native timestamp unavailable for tool result"});
     auto const& value = result.result.value;
-    if(!ir::valid_utf8(value.content) || (value.structured && ir::validate_wire_json(*value.structured)))
+    if(!ir::valid_utf8(value.content) || (value.structured && ir::validate_wire_json(&*value.structured)))
       return abort_unpublished({FaultKind::schema, Extent::applied, "invalid native tool result encoding"});
     const bool tool_ok = result.result.value.ok;
     tool_done(tool_ok);
@@ -1609,9 +1610,9 @@ public:
   std::pair<ir::ToolBatch, std::string> compact_tools() const {
     if(tool_port_ && tool_port_->tools_enabled()) {
       auto tools = tool_port_->frozen_tools();
-      if(tools && !ir::tool_definitions(tools).empty()) return {std::move(tools), tool_port_->tool_choice()};
+      if(tools && !ir::tool_definitions(&tools).empty()) return {std::move(tools), tool_port_->tool_choice()};
     }
-    if(recipe_ && recipe_->tools_enabled && recipe_->frozen_tools && !ir::tool_definitions(recipe_->frozen_tools).empty())
+    if(recipe_ && recipe_->tools_enabled && recipe_->frozen_tools && !ir::tool_definitions(&recipe_->frozen_tools).empty())
       return {recipe_->frozen_tools, recipe_->surface.policy.tool_choice};
     return {{}, "none"};
   }

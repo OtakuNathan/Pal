@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
         auto* done = std::get_if<m::Completed>(&finish);
         check(done);
         auto response = done->response;
-        output["response"] = ir_test::take(ir::encode_response(*response.get()));
+        output["response"] = ir_test::take(ir::encode_response(&*response.get()));
         if(mode == "length") {
           check(response->finish_reason == ir::Finish::length);
           check(response->message.replay && response->message.replay->source_payload);
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
           // Native replay must not smuggle a different call or
           // argument object into the accepted semantic history.
           auto altered = *follow_ref.get();
-          auto batch = *altered.messages;
+          auto batch = *altered.messages.get();
           for(auto& part : batch[batch.size() - 2].parts)
             if(auto* call = std::get_if<ir::ToolCall>(&part)) {
               call->arguments["injected"] = true;

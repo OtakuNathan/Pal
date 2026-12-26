@@ -146,7 +146,7 @@ inline Result decode_value(ir::Json row, std::string repair_root) {
   normalized.reserve(messages.size() - draft_ids.size());
   for(auto& message : messages) {
     if(draft_ids.contains(message.message_id)) {
-      auto encoded = ir::encode_message(message);
+      auto encoded = ir::encode_message(&message);
       if(auto* error = std::get_if<ir::Error>(&encoded)) return invalid_ir(*error);
       if(!metadata.contains("discarded_assistant_drafts")) metadata["discarded_assistant_drafts"] = ir::Json::array();
       if(!metadata["discarded_assistant_drafts"].is_array()) return invalid("invalid discarded assistant draft ledger");

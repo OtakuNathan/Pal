@@ -33,7 +33,7 @@ std::string turn(std::string id, std::string state = "active", std::uint64_t rev
     ir::Message message;
     message.message_id = "m";
     message.parts.emplace_back(ir::Text{std::move(text)});
-    messages.push_back(std::get<ir::Json>(ir::encode_message(message)));
+    messages.push_back(std::get<ir::Json>(ir::encode_message(&message)));
   }
   return ir::Json{
       {"turn_id", std::move(id)}, {"state", std::move(state)}, {"revision", revision}, {"metadata", ir::Json::object()}, {"messages", std::move(messages)}}
@@ -44,7 +44,7 @@ std::string fragment(std::string id, std::string text, ir::Role role = ir::Role:
   message.role = role;
   message.message_id = std::move(id);
   message.parts.emplace_back(ir::Text{std::move(text)});
-  return std::get<ir::Json>(ir::encode_message(message)).dump();
+  return std::get<ir::Json>(ir::encode_message(&message)).dump();
 }
 ir::AssistantDeltaRef delta_pin(ir::AssistantDelta value) {
   auto result = ir::NativeValues::seal_assistant_delta(std::move(value));
@@ -75,7 +75,7 @@ void delta_round_parity() {
   auto step = [&](std::uint64_t seq, ir::AssistantDeltaRef delta) {
     auto one = direct.stream_delta("t", "preview-id", {seq}, delta, "stamp");
     check(bool(one.outcome));
-    auto two = legacy.stream_assistant("t", std::get<ir::Json>(ir::encode_message(expected)).dump());
+    auto two = legacy.stream_assistant("t", std::get<ir::Json>(ir::encode_message(&expected)).dump());
     check(bool(two.outcome));
     check(direct.read("t", one.token).payload == legacy.read("t", two.token).payload);
     return one.token;
@@ -112,7 +112,7 @@ void delta_round_parity() {
     if(!first_preview) first_preview = preview;
   }
   check(preview->sequence == 7 && preview->part_count == 4 && preview->has_tool_calls);
-  check(std::get<ir::Json>(ir::encode_assistant_preview_parts(preview)) == std::get<ir::Json>(ir::encode_message(expected))["parts"]);
+  check(std::get<ir::Json>(ir::encode_assistant_preview_parts(preview)) == std::get<ir::Json>(ir::encode_message(&expected))["parts"]);
   check(std::get<ir::Json>(ir::encode_assistant_preview_parts(first_preview))[0]["text"] == "hello");
   check(std::get<ir::Json>(ir::encode_assistant_preview_commits(preview)) == expected.metadata["committed_items"]);
   check(std::get<ir::Json>(ir::encode_assistant_preview_commits(first_preview)).empty());
@@ -123,7 +123,7 @@ void delta_round_parity() {
   response.finish_reason = ir::Finish::tool_calls;
   auto pinned = std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(response)));
   auto final = direct.stream_response("t", pinned, true, "stamp");
-  auto old_final = legacy.stream_assistant("t", std::get<ir::Json>(ir::encode_message(expected)).dump());
+  auto old_final = legacy.stream_assistant("t", std::get<ir::Json>(ir::encode_message(&expected)).dump());
   check(bool(final.outcome) && bool(old_final.outcome));
   check(direct.read("t", final.token).payload == legacy.read("t", old_final.token).payload);
   check(pinned->message.state == ir::State::complete);
@@ -150,7 +150,7 @@ void delta_benchmark() {
     message.parts.emplace_back(ir::Text{""});
     for(unsigned i = 0; i < count; ++i) {
       std::get<ir::Text>(message.parts.front()).text += std::get<ir::Text>(*pin.get()).text;
-      cumulative.push_back(std::get<ir::Json>(ir::encode_message(message)).dump());
+      cumulative.push_back(std::get<ir::Json>(ir::encode_message(&message)).dump());
     }
     TurnTable direct, legacy;
     for(auto* table : {&direct, &legacy}) {
@@ -187,7 +187,7 @@ void typed_tool_result_fields() {
     message.role = ir::Role::tool;
     message.message_id = "r";
     message.parts.emplace_back(std::move(result));
-    return std::get<ir::Json>(ir::encode_message(message))["parts"][0];
+    return std::get<ir::Json>(ir::encode_message(&message))["parts"][0];
   };
   auto expected = value;
   expected.structured = std::get<ir::Json>(ir::parse_json(structured));
@@ -348,7 +348,7 @@ void tool_result_publication() {
   assistant.message_id = "accepted";
   assistant.parts.emplace_back(ir::ToolCall{"c", "call_tool", {{"name", "inspect"}}});
   assistant.parts.emplace_back(ir::ToolCall{"d", "other", ir::Json::object()});
-  auto accepted = std::get<ir::Json>(ir::encode_message(assistant)).dump();
+  auto accepted = std::get<ir::Json>(ir::encode_message(&assistant)).dump();
   auto draft = table.stream_assistant("t", accepted);
   check(bool(draft.outcome) && table.open_round("t").token.value != 0);
   auto original = table.read("t", draft.token).payload;
@@ -364,7 +364,7 @@ void tool_result_publication() {
   result.content = "result";
   result.snapshot_refs.push_back({"ref", "path", "digest", 3, "c", "all"});
   tool.parts.emplace_back(result);
-  auto tool_json = std::get<ir::Json>(ir::encode_message(tool));
+  auto tool_json = std::get<ir::Json>(ir::encode_message(&tool));
   auto part = tool_json["parts"][0];
   auto unknown = part;
   unknown["call_id"] = "unknown";
@@ -465,7 +465,7 @@ void tool_result_publication() {
                                           "call_tool"
                                           "\xc2\xa0",
                                           {{"alias", " inspect "}}});
-  auto inserted = table.stream_assistant("t", std::get<ir::Json>(ir::encode_message(another)).dump());
+  auto inserted = table.stream_assistant("t", std::get<ir::Json>(ir::encode_message(&another)).dump());
   check(bool(inserted.outcome));
   auto repeated_part = part;
   repeated_part["call_id"] = "e";
@@ -524,7 +524,7 @@ void diagnostic_right_contract() {
   auto json = ir::Json::parse(read.payload, nullptr, false);
   check(json.is_array() && json.size() == 3);
   check(json[0]["message_id"] == "left-tail" && json[1]["message_id"] == "m" && json[2]["message_id"] == "draft");
-  check(json[2] == std::get<ir::Json>(ir::encode_message(*snapshot.spans[1].draft)));
+  check(json[2] == std::get<ir::Json>(ir::encode_message(&*snapshot.spans[1].draft)));
   check(std::get<ir::Text>(snapshot.spans[1].draft->parts.front()).text == "original draft");
   auto empty = table.capture_diagnostic_right({0, 0});
   check(bool(empty.outcome) && read_diagnostic_right(empty.pin).payload == "[]");
@@ -606,8 +606,8 @@ void frozen_span_contract() {
   auto unknown = ir::Json{{"future_policy", true}, {"conversation_timestamp", 1}, {"committed_items", ir::Json::array()}};
   // The record retains arbitrary owner data, but a model view cannot grant
   // wire authority to an untyped future annotation (eb3418be).
-  check(ir::MetadataView(unknown, ir::MetadataSelection::all).materialize() == unknown);
-  check(ir::MetadataView(unknown, ir::MetadataSelection::model).materialize().empty());
+  check(ir::MetadataView(lease::access::make_ro(std::as_const(unknown)), ir::MetadataSelection::all).materialize() == unknown);
+  check(ir::MetadataView(lease::access::make_ro(std::as_const(unknown)), ir::MetadataSelection::model).materialize().empty());
   // A noncanonical old commitment record is still exactly exportable,
   // but cannot authorize settlement or change the model-semantic bytes.
   auto old_message = std::get<ir::Json>(ir::encode_message(logical[1]));
@@ -616,8 +616,9 @@ void frozen_span_contract() {
     old_message["metadata"]["committed_items"] = legacy;
     auto restored = std::get<ir::Message>(ir::decode_message(old_message));
     check(!restored.metadata.contains("committed_items"));
-    check(std::get<ir::Json>(ir::encode_message(restored)) == old_message);
-    check(std::get<ir::Json>(ir::encode_semantic_message(ir::MessageView(restored, ir::MetadataSelection::model))) == old_semantic);
+    check(std::get<ir::Json>(ir::encode_message(&restored)) == old_message);
+    check(std::get<ir::Json>(ir::encode_semantic_message(ir::MessageView(lease::access::make_ro(std::as_const(restored)), ir::MetadataSelection::model))) ==
+          old_semantic);
   }
   // A genuine recovery control has typed presence and still refuses
   // settled history. Arbitrary legacy spelling stays on the owner.
@@ -627,7 +628,7 @@ void frozen_span_contract() {
     record["metadata"]["protocol_tool_inventory_adapted"] = true;
     auto restored = std::get<ir::Message>(ir::decode_message(record));
     {
-      auto view = ir::MessageView(restored, ir::MetadataSelection::model);
+      auto view = ir::MessageView(lease::access::make_ro(std::as_const(restored)), ir::MetadataSelection::model);
       check(view.metadata.size() == 0);
       check(view.recovery_replay() == (raw == true ? ir::RecoveryReplay::preserve : ir::RecoveryReplay::malformed));
       auto projected = view.legacy_owner_fields();
@@ -635,7 +636,7 @@ void frozen_span_contract() {
       check(!projected.contains("protocol_tool_inventory_adapted"));
     }
     check(restored.owner.protocol_adapted());
-    auto exported = std::get<ir::Json>(ir::encode_message(restored));
+    auto exported = std::get<ir::Json>(ir::encode_message(&restored));
     check(exported["metadata"]["preserve_replay_for_output_recovery"] == raw);
     check(exported["metadata"]["protocol_tool_inventory_adapted"] == true);
     ProjectionFacts facts;
@@ -743,7 +744,7 @@ void tool_context_pin_publication() {
       result.role = ir::Role::tool;
       result.message_id = std::string("result-") + id;
       result.parts.emplace_back(ir::ToolResult{id, name, "body"});
-      auto payload = std::get<ir::Json>(ir::encode_message(result)).at("parts").at(0).dump();
+      auto payload = std::get<ir::Json>(ir::encode_message(&result)).at("parts").at(0).dump();
       auto prepared = table->prepare_tool_result("t", result.message_id, payload, "time", false, false);
       check(bool(prepared.outcome) && bool(table->publish(prepared.ticket)));
       if(std::string_view(id) == "c") check(table->prepare_tool_contexts("t", values, false).outcome.code == TableCode::schema);
@@ -779,7 +780,7 @@ void tool_context_pin_publication() {
   second.metadata = {{"source_tool_name", "other"}, {"source_tool_call_id", "d"}};
   auto legacy = portable.prepare_context("t",
                                          {ContextAppendKind::user_batch,
-                                          {{std::get<ir::Json>(ir::encode_message(first)).dump(), std::get<ir::Json>(ir::encode_message(second)).dump()}},
+                                          {{std::get<ir::Json>(ir::encode_message(&first)).dump(), std::get<ir::Json>(ir::encode_message(&second)).dump()}},
                                           {},
                                           "",
                                           "null",
@@ -845,7 +846,7 @@ void context_publication_and_active_facts() {
   prompt.message_id = "prompt";
   prompt.semantic_kind = "pal_prompt_context";
   prompt.parts.emplace_back(ir::Text{"instruction"});
-  ContextAppend p{ContextAppendKind::prompt, {{std::get<ir::Json>(ir::encode_message(prompt)).dump()}}, 4, "", "{\"excluded\":[]}", ""};
+  ContextAppend p{ContextAppendKind::prompt, {{std::get<ir::Json>(ir::encode_message(&prompt)).dump()}}, 4, "", "{\"excluded\":[]}", ""};
   auto three = table.prepare_context("ctx", p, true);
   check(three.changed && bool(three.outcome) && bool(table.publish(three.ticket)));
   auto facts = table.active_record("ctx", three.token);
@@ -855,7 +856,7 @@ void context_publication_and_active_facts() {
   assistant.role = ir::Role::assistant;
   assistant.message_id = "call";
   assistant.parts.emplace_back(ir::ToolCall{"c", "probe", ir::Json::object()});
-  auto draft = table.stream_assistant("ctx", std::get<ir::Json>(ir::encode_message(assistant)).dump());
+  auto draft = table.stream_assistant("ctx", std::get<ir::Json>(ir::encode_message(&assistant)).dump());
   check(bool(draft.outcome));
   p.expected_revision = 6;
   auto unchanged = table.prepare_context("ctx", p, true);
@@ -1075,7 +1076,7 @@ void record_actions() {
   pending.message_id = "pending";
   pending.state = ir::State::in_progress;
   pending.parts.emplace_back(ir::ToolCall{"call", "probe", ir::Json::object()});
-  auto round = table.stream_assistant("record", std::get<ir::Json>(ir::encode_message(pending)).dump());
+  auto round = table.stream_assistant("record", std::get<ir::Json>(ir::encode_message(&pending)).dump());
   check(bool(round.outcome));
   check(table.prepare_record_action("record", CloseAction{CloseKind::settle}, false).outcome.code == TableCode::schema);
   auto interrupted = table.prepare_record_action("record", CloseAction{CloseKind::interrupt, 0, "cancel"}, false);
@@ -1218,7 +1219,7 @@ void pinned_history_range_contract() {
   shell.message_id = "response";
   shell.prompt_region = ir::Region::active_history;
   shell.replay = ir::Replay{{"openai_response"}, "endpoint", "model", ir::Json::object(), ir::Json::object()};
-  auto wire = std::get<ir::Json>(ir::encode_message(shell));
+  auto wire = std::get<ir::Json>(ir::encode_message(&shell));
   auto raw = wire;
   raw["metadata"]["conversation_timestamp"] = "private";
   auto composed = compose_history_ranges({{PinnedHistoryMessage{wire.dump(), raw.dump(), owner, owner}}});
@@ -1236,7 +1237,7 @@ void pinned_history_range_contract() {
   auto batch = replay::decode_message_slots(ir::Json::array({wire}), slots);
   check(std::holds_alternative<ir::MessageBatch>(batch));
   auto pinned = std::get<ir::MessageBatch>(std::move(batch));
-  check(pinned->size() == 1 && same_range_message(ir::MessageView((*pinned.get())[0]), w[0]));
+  check(pinned->size() == 1 && same_range_message(ir::MessageView(lease::access::make_ro(std::as_const((*pinned.get())[0]))), w[0]));
   auto invalid_slots = slots;
   invalid_slots.push_back(slots[0]);
   check(std::holds_alternative<ir::Error>(replay::decode_message_slots(ir::Json::array({wire}), std::move(invalid_slots))));
@@ -1321,7 +1322,7 @@ void typed_owner_equality_and_projection_reuse() {
 
   auto row = [](ir::Message value, std::uint64_t revision) {
     auto record = ir::Json::parse(turn("context-equality", "settled", revision, "ordinary request"), nullptr, false);
-    record["messages"].push_back(std::get<ir::Json>(ir::encode_message(value)));
+    record["messages"].push_back(std::get<ir::Json>(ir::encode_message(&value)));
     return record.dump();
   };
   TurnTable table;
@@ -1463,7 +1464,7 @@ void selected_seed_contract() {
   check(query({0, 0}).wire.outcome.code == TableCode::unsupported);
   auto issued = query({2, 0});
   check(bool(issued.wire.outcome) && issued.wire.ids == std::vector<std::string>{"continuity:seed"} && issued.raw);
-  auto original = ir::encode_message(issued.raw->front());
+  auto original = ir::encode_message(&issued.raw->front());
   check(std::holds_alternative<ir::Json>(original));
   auto other = table.select_history("other");
   check(bool(other.outcome) && other.token.value != selected.token.value);
@@ -1479,7 +1480,7 @@ void selected_seed_contract() {
   pending = table.prepare(TableChange::replace, {{summary_row(1, "changed")}});
   check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
   check(query({2, 0}).wire.outcome.code == TableCode::stale);
-  auto retained = ir::encode_message(issued.raw->front());
+  auto retained = ir::encode_message(&issued.raw->front());
   check(std::holds_alternative<ir::Json>(retained) && std::get<ir::Json>(retained) == std::get<ir::Json>(original));
 }
 void summary_index_publication_contract() {
@@ -1490,7 +1491,7 @@ void summary_index_publication_contract() {
     message.semantic_kind = "runtime_context_summary";
     message.message_id = std::move(source);
     message.parts.emplace_back(ir::Text{std::move(body)});
-    row["messages"].push_back(std::get<ir::Json>(ir::encode_message(message)));
+    row["messages"].push_back(std::get<ir::Json>(ir::encode_message(&message)));
     return row.dump();
   };
   TurnTable table;
@@ -1703,7 +1704,7 @@ void checkpoint_owner_graph() {
       message.message_id = "replay-check";
       message.parts.emplace_back(ir::Text{"stored body"});
       message.replay = ir::Replay{{"fixture-shape"}, "local", "model", ir::Json::object(), {}};
-      payload["l1_turns"][0]["messages"][0] = std::get<ir::Json>(ir::encode_message(message));
+      payload["l1_turns"][0]["messages"][0] = std::get<ir::Json>(ir::encode_message(&message));
     }
     auto encoded = storage::encode_value(std::move(candidate));
     check(encoded.failure.ok());
@@ -1861,7 +1862,7 @@ void exact_control_projection() {
   TurnTable table;
   auto record = [](std::string id, std::vector<ir::Message> messages) {
     auto out = ir::Json::parse(turn(std::move(id), "settled"), nullptr, false);
-    for(auto& message : messages) out["messages"].push_back(std::get<ir::Json>(ir::encode_message(message)));
+    for(auto& message : messages) out["messages"].push_back(std::get<ir::Json>(ir::encode_message(&message)));
     return out.dump();
   };
   auto project = [](auto const& seed) { return compact_continuity(seed, pal::native_v1::model::replay::window_schema); };

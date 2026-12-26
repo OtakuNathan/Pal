@@ -176,7 +176,7 @@ Staged stage_files(Input value, std::stop_token stop) {
     receipt[key] = value.record[key];
   }
   auto kind = plugin ? "plugin" : "provider";
-  if(receipt["kind"] != kind || receipt["id"] != id || ir::validate_wire_json(receipt)) return Failure{"Invalid package receipt", EINVAL};
+  if(receipt["kind"] != kind || receipt["id"] != id || ir::validate_wire_json(&receipt)) return Failure{"Invalid package receipt", EINVAL};
   if(!value.host.emplace(".pal-package.json", receipt.dump(2) + "\n").second) return Failure{"Reserved package receipt", EINVAL};
   Descriptor base(::open(value.root.c_str(), directory));
   if(!base.valid()) return Failure{"Package root unavailable", errno};

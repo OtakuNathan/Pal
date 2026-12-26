@@ -144,8 +144,8 @@ public:
   [[nodiscard]] Step completed(Completed receipt) {
     if(receipt.id != id_) return {Rejected::stale};
     if(!std::isfinite(receipt.finished) || receipt.finished < 0) return {Rejected::invalid};
-    if(auto* result = std::get_if<Json>(&receipt.result); result && ir::validate_wire_json(*result)) return {Rejected::invalid};
-    if(auto* failure = std::get_if<Failure>(&receipt.result); failure && (failure->diagnostic.empty() || ir::validate_wire_json(Json(failure->diagnostic))))
+    if(auto* result = std::get_if<Json>(&receipt.result); result && ir::validate_wire_json(&*result)) return {Rejected::invalid};
+    if(auto* failure = std::get_if<Failure>(&receipt.result); failure && (failure->diagnostic.empty() || !ir::valid_utf8(failure->diagnostic)))
       return {Rejected::invalid};
     if(!advance(E::Complete)) return {Rejected::stale};
     joined_.emplace(std::move(receipt));
@@ -154,7 +154,7 @@ public:
   }
   [[nodiscard]] Step delivered(Delivery receipt) {
     if(receipt.id != id_) return {Rejected::stale};
-    if(receipt.error && (receipt.error->diagnostic.empty() || ir::validate_wire_json(Json(receipt.error->diagnostic)))) return {Rejected::invalid};
+    if(receipt.error && (receipt.error->diagnostic.empty() || !ir::valid_utf8(receipt.error->diagnostic))) return {Rejected::invalid};
     if(!advance(E::Receipt)) return {Rejected::stale};
     record_["notification"] = receipt.error ? "failed" : "queued";
     if(receipt.error) record_["notification_error"] = std::move(receipt.error->diagnostic);

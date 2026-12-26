@@ -189,7 +189,7 @@ inline ShapeStatus append_marker_item(ir::Json const& item, std::span<MarkerPath
     return {};
   }
   if(!item.is_object()) return invalid_shape_request("marker item is not an object");
-  if(auto error = validate_wire_json(item)) return request_ir_failure(*error);
+  if(auto error = validate_wire_json(&item)) return request_ir_failure(*error);
   auto before = offsets.size();
   bytes += '{';
   bool first = true;

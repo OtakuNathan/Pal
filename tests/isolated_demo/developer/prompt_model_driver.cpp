@@ -191,7 +191,8 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   auto warm = capture(memory, id, token, gen);
   h::TurnTable foreign;
   check(memory.write([&](b::ColdMemory& state) { return warm.current(foreign, *state.cut); }).code == h::TableCode::stale);
-  check(warm.reused_settled() && warm.layout().leading.same_seals(projected.layout().leading) && warm.layout().active_input == projected.layout().active_input);
+  const auto warm_prior = projected.layout();
+  check(warm.reused_settled() && warm.layout().leading.same_seals(&warm_prior.leading) && warm.layout().active_input == projected.layout().active_input);
   // Selecting a different history view supersedes the projection even
   // when this active record and its semantic messages are unchanged.
   memory.write([](b::ColdMemory& state) {
@@ -210,7 +211,7 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   if(interject) {
     token = memory.write([&](b::ColdMemory& state) {
       ir::Message next{ir::Role::user, {ir::Text{"private clarification"}}, id + "-clarification"};
-      auto value = take<ir::Json>(ir::encode_message(next)).dump();
+      auto value = take<ir::Json>(ir::encode_message(&next)).dump();
       auto appended = state.records->prepare_context(id, {h::ContextAppendKind::user, {{std::move(value)}}, {}, "", "null", ""}, false);
       check(appended.changed && bool(appended.outcome) && bool(state.records->publish(appended.ticket)));
       return appended.token;
@@ -219,7 +220,8 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
     auto not_opened = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), config, 3000, stream); });
     check(std::get<h::TableOutcome>(not_opened).code == h::TableCode::stale);
     auto revised = capture(memory, id, token, gen);
-    check(revised.reused_settled() && revised.layout().leading.same_seals(projected.layout().leading) &&
+    const auto revised_prior = projected.layout();
+    check(revised.reused_settled() && revised.layout().leading.same_seals(&revised_prior.leading) &&
           revised.layout().active_input != projected.layout().active_input);
     projected = std::move(revised);
     prepared = consumer.call<m::HostCataloguePrepared>(host, projected.preparation());
@@ -317,7 +319,7 @@ void epoch_only() {
   check(bool(pinned.outcome) && pinned.wire && pinned.wire->size() == 2);
   check(expected_fixed->size() == pinned.wire->size());
   for(std::size_t i = 0; i < expected_fixed->size(); ++i)
-    check(take<ir::Json>(ir::encode_message((*expected_fixed.get())[i])) == take<ir::Json>(ir::encode_message((*pinned.wire.get())[i])));
+    check(take<ir::Json>(ir::encode_message(&((*expected_fixed.get())[i]))) == take<ir::Json>(ir::encode_message(&((*pinned.wire.get())[i]))));
   auto initial_ledger = state.records->frozen_preamble(warm.epoch, {});
   check(bool(initial_ledger.outcome) &&
         h::submission_detail::json_equal(take<ir::Json>(ir::parse_json(initial_ledger.payload))["sources"], initial_baseline.sources));
@@ -333,7 +335,7 @@ void epoch_only() {
   auto current = take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
   check(current.same(warm) && state.records->preamble_batch(warm.epoch, warm.preamble).wire == pinned.wire);
   auto after = state.records->model_projection("", "epoch-turn", token);
-  check(bool(after.outcome) && after.reused_settled && after.stable.same_seals(prior.stable) && after.right->count > prior.right->count);
+  check(bool(after.outcome) && after.reused_settled && after.stable.same_seals(&prior.stable) && after.right->count > prior.right->count);
   // Runtime placement is supplied by the strategy, not inferred here.
   auto model_guidance = contributions(false, "", "changed guidance");
   model_guidance.push_back(
@@ -381,7 +383,7 @@ void epoch_only() {
         std::get<ir::Text>((*refreshed.wire.get())[1].parts.front()).text.find("new persona") != std::string::npos);
   check(next_fixed.epoch == frozen.epoch && next_fixed.messages->size() == refreshed.wire->size());
   for(std::size_t i = 0; i < next_fixed.messages->size(); ++i)
-    check(take<ir::Json>(ir::encode_message((*next_fixed.messages.get())[i])) == take<ir::Json>(ir::encode_message((*refreshed.wire.get())[i])));
+    check(take<ir::Json>(ir::encode_message(&((*next_fixed.messages.get())[i]))) == take<ir::Json>(ir::encode_message(&((*refreshed.wire.get())[i]))));
   check(bool(state.records->model_projection("", "epoch-turn", token).outcome));
 }
 // The advice projection is pure data: no model host, request submission,
@@ -393,7 +395,7 @@ void switch_continuity_only(bool borrowed = false) {
       h::CutAuthority cut(h::OwnerStamp{"switch-private", "switch-cut", cut_owned ? 1u : 0u, 0, 0, 0});
       auto row = [](std::string id, std::vector<ir::Message> messages, ir::Json metadata = ir::Json::object()) {
         ir::Json parts = ir::Json::array();
-        for(auto& m : messages) parts.push_back(take<ir::Json>(ir::encode_message(m)));
+        for(auto& m : messages) parts.push_back(take<ir::Json>(ir::encode_message(&m)));
         return ir::Json{{"turn_id", std::move(id)}, {"state", "settled"}, {"revision", 0}, {"metadata", std::move(metadata)}, {"messages", std::move(parts)}}
             .dump();
       };
@@ -427,7 +429,7 @@ void switch_continuity_only(bool borrowed = false) {
       check(first.fixed && first.fixed->stable.size() == 1 && first.fixed->stable[0] == fixed);
       // Only one selected batch is adjusted and subsequent advice reuses its
       // exact seals. The fixed-only baseline stays byte-for-byte identical.
-      check(stable.same_seals(second.history.request.stable));
+      check(stable.same_seals(&second.history.request.stable));
       std::vector<ir::Message> observed;
       for(std::size_t i = 1; i < stable.size(); ++i)
         for(auto const& m : *stable[i].get()) observed.push_back(m);
@@ -499,7 +501,7 @@ void ordinary_continuity_only() {
     };
     auto row = [](std::string id, std::string state, std::vector<ir::Message> messages, std::uint64_t revision = 0) {
       ir::Json values = ir::Json::array();
-      for(auto& m : messages) values.push_back(take<ir::Json>(ir::encode_message(m)));
+      for(auto& m : messages) values.push_back(take<ir::Json>(ir::encode_message(&m)));
       return ir::Json{
           {"turn_id", std::move(id)}, {"state", std::move(state)}, {"revision", revision}, {"metadata", ir::Json::object()}, {"messages", std::move(values)}}
           .dump();
@@ -522,7 +524,7 @@ void ordinary_continuity_only() {
     };
     auto before = capture(token).preparation().budget.request;
     auto again = capture(token).preparation().budget.request;
-    check(before.stable.same_seals(again.stable));
+    check(before.stable.same_seals(&again.stable));
     auto stable_ids = [](ir::StableBatchList value) {
       std::vector<std::string> ids;
       for(std::size_t i = 0; i < value.size(); ++i)
@@ -547,7 +549,7 @@ void ordinary_continuity_only() {
     auto fresh = capture({changed.tokens.front()}).preparation().budget.request;
     auto expected = active_expected[shape];
     expected.push_back("followup");
-    check(before.stable.same_seals(fresh.stable) && active_ids(fresh.active_input) == expected);
+    check(before.stable.same_seals(&fresh.stable) && active_ids(fresh.active_input) == expected);
     // Rejected duplicate is a typed data refusal, not a second summary.
     active.push_back(text("continuity:seed", ir::Role::user, "duplicate"));
     changed = table.prepare(h::TableChange::replace, {{row("active-turn", "active", active, 2)}});
@@ -572,7 +574,7 @@ void legacy_model_continuity_only() {
     };
     auto row = [](std::string id, std::string phase, std::vector<ir::Message> messages, ir::Json metadata = ir::Json::object(), std::uint64_t revision = 0) {
       ir::Json values = ir::Json::array();
-      for(auto& m : messages) values.push_back(take<ir::Json>(ir::encode_message(m)));
+      for(auto& m : messages) values.push_back(take<ir::Json>(ir::encode_message(&m)));
       return ir::Json{
           {"turn_id", std::move(id)}, {"state", std::move(phase)}, {"revision", revision}, {"metadata", std::move(metadata)}, {"messages", std::move(values)}}
           .dump();
@@ -639,7 +641,7 @@ void legacy_model_continuity_only() {
       }
     check(hits == 1);
     auto repeated = capture(active_token).preparation().budget.request;
-    check(wire.stable.same_seals(repeated.stable) && observe(repeated) == rows && table.summary_identity().value.token == after.token);
+    check(wire.stable.same_seals(&repeated.stable) && observe(repeated) == rows && table.summary_identity().value.token == after.token);
     // A changed cut invalidates the exact retained data observation.
     h::CutAuthority changed(h::OwnerStamp{"legacy-private", "legacy-cut", 1, 0, 1, 0});
     check(first.current(table, changed).code == h::TableCode::stale);
@@ -648,7 +650,7 @@ void legacy_model_continuity_only() {
     check(bool(pending.outcome) && bool(table.publish(pending.ticket)));
     auto fresh = capture({pending.tokens.front()}).preparation().budget.request;
     rows.emplace_back("followup", std::vector<std::string>{"new input"});
-    check(wire.stable.same_seals(fresh.stable) && observe(fresh) == rows && table.summary_identity().value.token == after.token);
+    check(wire.stable.same_seals(&fresh.stable) && observe(fresh) == rows && table.summary_identity().value.token == after.token);
   }
 }
 int main(int argc, char** argv) {

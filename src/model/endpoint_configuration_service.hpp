@@ -152,7 +152,7 @@ class EndpointConfigurationService {
       presentation.erase(field);
     }
     if(!cache.is_null()) summary["prompt_cache_policy"] = std::move(cache);
-    if(ir::validate_wire_json(summary)) return false;
+    if(ir::validate_wire_json(&summary)) return false;
     row.public_summary.emplace(summary.dump());
     for(auto it = presentation.begin(); it != presentation.end(); ++it) facts[it.key()] = std::move(it.value());
     return true;
@@ -188,7 +188,7 @@ class EndpointConfigurationService {
       facts["effort_append_from"] = std::move(relation);
     }
     if(declaration.presentation && !append_public_presentation(row, *declaration.presentation, facts)) return false;
-    if(ir::validate_wire_json(facts)) return false;
+    if(ir::validate_wire_json(&facts)) return false;
     row.public_metadata.emplace(facts.dump());
     return true;
   }
@@ -197,7 +197,7 @@ class EndpointConfigurationService {
     if(row.cache_declaration && (!row.replay_policy || row.cache_declaration->provider.empty() || !row.cache_declaration->options.is_object() ||
                                  !ir::valid_utf8(row.cache_declaration->provider) || !ir::valid_utf8(row.cache_declaration->base_url) ||
                                  !ir::valid_utf8(row.endpoint) || !ir::valid_utf8(row.replay_policy->target.model) ||
-                                 !ir::valid_utf8(row.replay_policy->target.shape) || ir::validate_wire_json(row.cache_declaration->options)))
+                                 !ir::valid_utf8(row.replay_policy->target.shape) || ir::validate_wire_json(&row.cache_declaration->options)))
       return false;
     if(row.cache_declaration && row.cache_declaration->reminder) {
       auto const& value = *row.cache_declaration->reminder;

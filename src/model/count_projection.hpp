@@ -20,7 +20,7 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
   auto pinned = layout.active ? std::span<ir::Message const>(*layout.active.get()) : std::span<ir::Message const>{};
   bool normalize = false;
   for(auto const& message : tail) {
-    if(ir::invalid_model_context(message)) return invalid("invalid authored context identity");
+    if(ir::invalid_model_context(&message)) return invalid("invalid authored context identity");
     if(message.controls.recovery_replay != ir::RecoveryReplay::none &&
        (message.controls.recovery_replay != ir::RecoveryReplay::preserve || message.role != ir::Role::assistant || message.state != ir::State::complete ||
         !message.replay || message.prompt_region == ir::Region::stable_system || message.prompt_region == ir::Region::settled_history))
@@ -72,10 +72,10 @@ inline std::variant<ir::RequestRef, Failure> project_measured_input(ir::RequestR
     }
     joined.insert(joined.end(), pinned.begin(), pinned.end());
     for(auto const& m : tail) {
-      auto view = ir::MetadataView(m, ir::MetadataSelection::model);
+      auto view = ir::MetadataView(lease::access::make_ro(std::as_const(m)), ir::MetadataSelection::model);
       auto metadata = view.materialize();
       joined.push_back({m.role, m.parts, m.message_id, m.state, m.semantic_kind, m.prompt_region, m.replay, std::move(metadata), m.instruction_scope,
-                        ir::projected_context_owner(m), m.controls});
+                        ir::projected_context_owner(&m), m.controls});
     }
     auto sealed = ir::NativeValues::seal_messages(std::move(joined));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return invalid(error->diagnostic);

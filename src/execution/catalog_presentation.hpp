@@ -44,13 +44,13 @@ inline std::size_t scalar_count(std::string_view value) noexcept {
 }
 inline std::string_view prefix(std::string_view value, std::size_t count) noexcept {
   std::size_t end = 0;
-  for(std::size_t n = 0; n < count && end < value.size(); ++n) (void)utf8::consume_scalar(value, end);
+  for(std::size_t n = 0; n < count && end < value.size(); ++n) (void)utf8::consume_scalar(value, &end);
   return value.substr(0, end);
 }
 inline bool word_at(std::string_view value, std::size_t position, CatalogWordAlnum alnum) noexcept {
   if(position == value.size()) return false;
   auto ch = static_cast<unsigned char>(value[position]);
-  return ch < 128 ? ascii_word(ch) : alnum(utf8::consume_scalar(value, position));
+  return ch < 128 ? ascii_word(ch) : alnum(utf8::consume_scalar(value, &position));
 }
 inline bool word_before(std::string_view value, std::size_t position, CatalogWordAlnum alnum) noexcept {
   if(!position) return false;

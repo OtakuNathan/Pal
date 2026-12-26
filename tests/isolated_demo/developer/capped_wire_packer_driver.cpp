@@ -124,8 +124,8 @@ void test_marker_at_split() {
   };
   auto first = make("first"), second = make("second");
   m::MarkerPath p0{0, s::MarkerLane::content, 0}, p1{1, s::MarkerLane::content, 0};
-  marks.index().observe(ir::MessageView(first), p0);
-  marks.index().observe(ir::MessageView(second), p1);
+  marks.index().observe(ir::MessageView(lease::access::make_ro(std::as_const(first))), p0);
+  marks.index().observe(ir::MessageView(lease::access::make_ro(std::as_const(second))), p1);
   auto item = [](std::string str) { return ir::Json{{"role", "user"}, {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(str)}}})}}; };
   auto items = ir::Json::array({item("marker exact block edge"), item("中文 suffix")});
   std::string probe;

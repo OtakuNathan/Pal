@@ -319,9 +319,9 @@ struct AnthropicConverter {
         else body["thinking"] = {{"type", "adaptive"}};
       }
     }
-    if(!ir::tool_definitions(r.tools).empty()) {
+    if(!ir::tool_definitions(&r.tools).empty()) {
       body["tools"] = ir::Json::array();
-      for(auto const& tool : ir::tool_definitions(r.tools))
+      for(auto const& tool : ir::tool_definitions(&r.tools))
         body["tools"].push_back({{"name", tool.name}, {"description", tool.description}, {"input_schema", tool.input_schema}});
       if(policy.tool_choice != "auto" && policy.tool_choice != "omit") {
         auto const choice = policy.tool_choice == "required" ? "any" : policy.tool_choice;
@@ -388,7 +388,7 @@ struct AnthropicConverter {
     static std::string projection_key(ir::Request const& request) { return request.request_instructions; }
     static ProjectionState projection_state(ir::Request const& request, bool, ProjectionPurpose) { return ProjectionState(request.request_instructions); }
     static ShapeStatus append_projection(EndpointConfig const& config, ProjectionState& state, ir::MessageRange batch) {
-      return AnthropicConverter::append_projection(config, state, batch);
+      return AnthropicConverter::append_projection(config, state, ir::MessageRange(batch));
     }
     static ShapeStatus freeze_projection(ProjectionState& state, WireStorage&) {
       if(auto error = state.diagnostics.freeze()) return error;
@@ -499,7 +499,7 @@ struct AnthropicConverter {
           finish);
     }
     auto state = DiagnosticConverter::projection_state(request, false, ProjectionPurpose::ordinary);
-    if(auto error = DiagnosticConverter::append_projection(config, state, request.messages)) return std::move(*error);
+    if(auto error = DiagnosticConverter::append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
     auto body = DiagnosticConverter::projection_payload(config, request, state);
     if(auto* error = std::get_if<Failure>(&body)) return std::move(*error);
     return finish(state, std::get<0>(body));
@@ -599,7 +599,7 @@ struct AnthropicConverter {
           finish, ProjectionPurpose::anthropic_economic);
     } else {
       auto state = projection_state(request, false, ProjectionPurpose::anthropic_economic);
-      if(auto error = append_projection(config, state, request.messages)) return std::move(*error);
+      if(auto error = append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
       auto payload = projection_payload(config, request, state);
       if(auto* error = std::get_if<Failure>(&payload)) return std::move(*error);
       result = finish(state, std::get<0>(payload));

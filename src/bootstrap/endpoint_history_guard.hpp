@@ -54,7 +54,8 @@ inline EndpointHistoryReceipt observe_endpoint_snapshot(persistence::Json snapsh
       if(!local || !local->is_object() || !effort(*local, "pal_effort_update")) return fail(EndpointHistoryCode::schema);
       auto message = ir::decode_message(ir::Json(raw));
       if(auto* value = std::get_if<ir::Message>(&message)) {
-        if(value->replay && model::replay::has_opaque(ir::MessageView(*value))) result.bindings.insert(value->replay->endpoint_id);
+        if(value->replay && model::replay::has_opaque(ir::MessageView(lease::access::make_ro(std::as_const(*value)))))
+          result.bindings.insert(value->replay->endpoint_id);
       } else return fail(EndpointHistoryCode::message);
     }
   }

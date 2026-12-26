@@ -60,7 +60,7 @@ inline ir::Json export_conversation_reply(ConversationReplyRow const& row) {
   result["message_id"] = value.id;
   result["source_message_id"] = value.source;
   result["text"] = value.text;
-  ir::export_conversation_annotation(result, "timestamp", value.timestamp);
+  ir::export_conversation_annotation(&result, "timestamp", &value.timestamp);
   export_conversation_flag(result, "partial", value.partial);
   return result;
 }
@@ -98,7 +98,7 @@ struct TurnConversationRecord {
   }
   [[nodiscard]] ir::Json export_fields(ir::Json fields) const {
     export_conversation_flag(fields, "conversation_tracking", tracking);
-    ir::export_conversation_annotation(fields, "conversation_input_kind", input_kind);
+    ir::export_conversation_annotation(&fields, "conversation_input_kind", &input_kind);
     if(auto* legacy = std::get_if<ir::Json>(&replies)) fields["conversation_replies"] = *legacy;
     else if(auto* rows = std::get_if<ConversationReplies>(&replies)) {
       auto output = ir::Json::array();

@@ -78,7 +78,7 @@ inline std::optional<std::string> declaration_digest(endpoints::Row const& row) 
 #undef PAL_ENDPOINT_INT
 #undef PAL_ENDPOINT_BOOL
 #undef PAL_ENDPOINT_JSON
-  if(ir::validate_wire_json(raw)) return {};
+  if(ir::validate_wire_json(&raw)) return {};
   return sha256(raw.dump(-1, ' ', true));
 }
 inline std::optional<std::string> configuration_digest(HostEndpointPolicyRecord const& value, std::uint64_t minimum, std::uint64_t threshold) {
@@ -114,7 +114,7 @@ inline std::optional<std::string> configuration_digest(HostEndpointPolicyRecord 
                                         std::move(marker), std::move(economic), policy.wire_options,
                                         ir::Json::array({route.counter, route.compact, route.physical_window, route.max_input, route.standard_input}),
                                         std::move(allowed), reply.effort_append, std::move(compiled)})});
-  if(ir::validate_wire_json(material)) return {};
+  if(ir::validate_wire_json(&material)) return {};
   return sha256(nlohmann::json(material).dump(-1, ' ', true));
 }
 inline HostEndpointPolicyInventory refuse(HostEndpointPolicyCode code, std::string endpoint, std::string diagnostic) {

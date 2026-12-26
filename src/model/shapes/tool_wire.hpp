@@ -77,7 +77,7 @@ inline void write_argument(std::string& out, ir::Json const& value) {
 }
 inline ShapeResult<std::string> argument_string(ir::Json const& value) {
   if(!value.is_object()) return invalid_shape_request("tool arguments must be an object");
-  if(auto error = validate_wire_json(value)) return request_ir_failure(*error);
+  if(auto error = validate_wire_json(&value)) return request_ir_failure(*error);
   std::string out;
   write_argument(out, value);
   return out;

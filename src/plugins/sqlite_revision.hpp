@@ -44,7 +44,7 @@ inline std::optional<Json> original(sqlite3* data, std::string ref) noexcept {
     auto value = l3_inventory::detail::text_column(raw, 0);
     if(!value) return {};
     auto metadata = Json::parse(*value, nullptr, false);
-    if(!metadata.is_object() || ir::validate_wire_json(metadata)) return {};
+    if(!metadata.is_object() || ir::validate_wire_json(&metadata)) return {};
     Json encoded = nullptr;
     if(sqlite3_column_type(raw, 1) != SQLITE_NULL) {
       auto* bytes = static_cast<unsigned char const*>(sqlite3_column_blob(raw, 1));

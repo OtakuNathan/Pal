@@ -19,7 +19,7 @@ std::optional<Stamp> status_stamp(std::string job, ir::Json const& payload) {
 Result render(pkg::job::Notify notice, Origin origin) {
   if(origin.turn.empty() || origin.route.scope.empty()) return pkg::Failure{"missing package completion binding"};
   auto stamp = terminal(notice.id, notice.record);
-  if(!stamp || ir::validate_wire_json(notice.record)) return pkg::Failure{"invalid package completion record"};
+  if(!stamp || ir::validate_wire_json(&notice.record)) return pkg::Failure{"invalid package completion record"};
   for(auto key : {"notification", "notification_error", "next_step"}) notice.record.erase(key);
   auto projected = pkg::project_record(std::move(notice.record));
   if(auto* fault = std::get_if<pkg::Failure>(&projected)) return std::move(*fault);
