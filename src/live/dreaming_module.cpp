@@ -1,29 +1,55 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include "../plugins/dreaming_image.hpp"
-#include <dlfcn.h>
+#include "python_object.hpp"
+#include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/transfer.hpp"
+#include <optional>
 #include <memory>
 #include <sys/stat.h>
 namespace {
 using namespace pal::native_v1::dreaming;
+using portal::image::Object;
+namespace transfer = pal::native_v1::transfer;
+class Callback final {
+  PyMethodDef method_;
+
+public:
+  constexpr Callback(char const* name, PyCFunction call, int flags) : method_{name, call, flags, nullptr} {}
+  Callback(Callback const&) = delete;
+  Callback& operator=(Callback const&) = delete;
+  template <class T> Object bind(std::unique_ptr<T> owner, const char* label, PyCapsule_Destructor release) noexcept {
+    auto* raw = owner.release();
+    auto* capsule = PyCapsule_New(raw, label, release);
+    if(!capsule) {
+      std::unique_ptr<T> reclaim(raw);
+      return {};
+    }
+    Object retained(capsule);
+    return Object(PyCFunction_New(&method_, capsule));
+  }
+};
 constexpr auto tag = "pal.dreaming.v4";
 PyObject* reply_text(std::string_view text) noexcept {
-  if(text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) return PyErr_Format(PyExc_OverflowError, "Dreaming reply too large");
+  if(text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {
+    PyErr_SetString(PyExc_OverflowError, "Dreaming reply too large");
+    return nullptr;
+  }
   return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
 }
 struct Mount {
   void* handle{};
-  Contract contract{};
+  std::optional<Contract> contract;
   // The bound capsule pins Mount. Count physical calls under the GIL so a
   // concurrent release cannot unload the code while SQLite runs without it.
   std::size_t calls{};
-  Mount() = default;
+  explicit Mount(std::string path) : handle(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {}
   Mount(Mount const&) = delete;
   Mount& operator=(Mount const&) = delete;
   bool close() noexcept {
     if(handle && dlclose(handle)) return false;
     handle = nullptr;
-    contract = {};
+    contract.reset();
     return true;
   }
   ~Mount() {
@@ -33,27 +59,27 @@ struct Mount {
     }
   }
 };
-void release(PyObject* capsule) noexcept { delete static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag)); }
+void release(PyObject* capsule) noexcept { std::unique_ptr<Mount> reclaim(static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag))); }
 constexpr auto plan_tag = "pal.dreaming.batch.v4";
 struct BoundPlan {
-  PyObject* owner;
+  Object owner;
   std::unique_ptr<BatchPlan> plan;
   void finish() noexcept {
     if(!plan) return;
     plan.reset();
-    auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
+    auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner.get(), tag));
     --mount->calls;
-    Py_CLEAR(owner);
+    owner.reset();
   }
   ~BoundPlan() { finish(); }
 };
-void release_plan(PyObject* capsule) noexcept { delete static_cast<BoundPlan*>(PyCapsule_GetPointer(capsule, plan_tag)); }
+void release_plan(PyObject* capsule) noexcept { std::unique_ptr<BoundPlan> reclaim(static_cast<BoundPlan*>(PyCapsule_GetPointer(capsule, plan_tag))); }
 PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
   auto* bound = static_cast<BoundPlan*>(PyCapsule_GetPointer(capsule, plan_tag));
   if(!bound) return nullptr;
   if(arg == Py_None) {
     bound->finish();
-    Py_RETURN_NONE;
+    return Py_BuildValue("");
   }
   if(!bound->plan) {
     PyErr_SetString(PyExc_RuntimeError, "Dreaming plan retired");
@@ -72,31 +98,24 @@ PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
 }
 PyObject* open_plan(PyObject* owner) noexcept {
   auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
-  auto plan = mount->contract.plan();
+  auto plan = mount->contract->plan();
   if(!plan) return PyErr_NoMemory();
   ++mount->calls;
-  auto* bound = new BoundPlan{Py_NewRef(owner), std::move(plan)};
-  auto* capsule = PyCapsule_New(bound, plan_tag, release_plan);
-  if(!capsule) {
-    delete bound;
-    return nullptr;
-  }
-  static PyMethodDef method{"resume", step_plan, METH_O, nullptr};
-  auto* step = PyCFunction_New(&method, capsule);
-  Py_DECREF(capsule);
-  return step;
+  auto bound = std::make_unique<BoundPlan>(Object(Py_NewRef(owner)), transfer::move(plan));
+  static Callback method{"resume", step_plan, METH_O};
+  return method.bind(transfer::move(bound), plan_tag, release_plan).release();
 }
 constexpr auto pin_tag = "pal.dreaming.pin.v4";
 struct BoundPin {
-  PyObject* owner;
+  Object owner;
   std::unique_ptr<CandidatePin> pin;
   Receipt close() noexcept {
     if(!pin) return {Status::ok, {}};
     auto result = pin->close();
     pin.reset();
-    auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
+    auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner.get(), tag));
     --mount->calls;
-    Py_CLEAR(owner);
+    owner.reset();
     return result;
   }
   ~BoundPin() {
@@ -107,12 +126,12 @@ struct BoundPin {
     }
   }
 };
-void release_pin(PyObject* capsule) noexcept { delete static_cast<BoundPin*>(PyCapsule_GetPointer(capsule, pin_tag)); }
+void release_pin(PyObject* capsule) noexcept { std::unique_ptr<BoundPin> reclaim(static_cast<BoundPin*>(PyCapsule_GetPointer(capsule, pin_tag))); }
 PyObject* close_pin(PyObject* capsule, PyObject*) noexcept {
   auto* bound = static_cast<BoundPin*>(PyCapsule_GetPointer(capsule, pin_tag));
   if(!bound) return nullptr;
   auto result = bound->close();
-  if(result.status == Status::ok) Py_RETURN_NONE;
+  if(result.status == Status::ok) return Py_BuildValue("");
   PyErr_SetString(PyExc_RuntimeError, result.text.c_str());
   return nullptr;
 }
@@ -120,23 +139,16 @@ PyObject* open_pin(PyObject* owner, std::string request) noexcept {
   auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
   ++mount->calls;
   auto* thread = PyEval_SaveThread();
-  auto result = mount->contract.pin(std::move(request));
+  auto result = mount->contract->pin(transfer::move(request));
   PyEval_RestoreThread(thread);
   if(auto* failure = std::get_if<Receipt>(&result)) {
     --mount->calls;
     PyErr_SetString(failure->status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, failure->text.c_str());
     return nullptr;
   }
-  auto* bound = new BoundPin{Py_NewRef(owner), std::move(std::get<0>(result))};
-  auto* capsule = PyCapsule_New(bound, pin_tag, release_pin);
-  if(!capsule) {
-    delete bound;
-    return nullptr;
-  }
-  static PyMethodDef method{"close", close_pin, METH_NOARGS, nullptr};
-  auto* close = PyCFunction_New(&method, capsule);
-  Py_DECREF(capsule);
-  return close;
+  auto bound = std::make_unique<BoundPin>(Object(Py_NewRef(owner)), std::get<0>(transfer::move(result)));
+  static Callback method{"close", close_pin, METH_NOARGS};
+  return method.bind(transfer::move(bound), pin_tag, release_pin).release();
 }
 PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
   auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag));
@@ -154,7 +166,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
       PyErr_SetString(PyExc_RuntimeError, "Dreaming unload failed");
       return nullptr;
     }
-    Py_RETURN_NONE;
+    return Py_BuildValue("");
   }
   if(!mount->handle) {
     PyErr_SetString(PyExc_RuntimeError, "Dreaming generation retired");
@@ -162,11 +174,11 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
   }
   if(action == static_cast<int>(Action::plan)) return open_plan(capsule);
   auto request = std::string(body, static_cast<std::size_t>(length));
-  if(action == static_cast<int>(Action::pin_candidate)) return open_pin(capsule, std::move(request));
-  auto invoke = mount->contract.invoke;
+  if(action == static_cast<int>(Action::pin_candidate)) return open_pin(capsule, transfer::move(request));
+  auto invoke = mount->contract->invoke;
   ++mount->calls;
   auto* thread = PyEval_SaveThread();
-  auto result = invoke(static_cast<Action>(action), std::move(request));
+  auto result = invoke(static_cast<Action>(action), transfer::move(request));
   PyEval_RestoreThread(thread);
   --mount->calls;
   if(result.status == Status::constraint) {
@@ -188,7 +200,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
 }
 PyObject* open_image(PyObject*, PyObject*) noexcept {
   Dl_info source{};
-  if(!dladdr(reinterpret_cast<void*>(&open_image), &source) || !source.dli_fname) {
+  if(!dladdr(&tag, &source) || !source.dli_fname) {
     PyErr_SetString(PyExc_ImportError, "Missing Dreaming bundle");
     return nullptr;
   }
@@ -196,28 +208,28 @@ PyObject* open_image(PyObject*, PyObject*) noexcept {
   path.resize(path.rfind('/') + 1);
   path += "dreaming.so";
   struct stat info{};
-  auto owner = std::make_unique<Mount>();
-  if(path.front() != '/' || lstat(path.c_str(), &info) || !S_ISREG(info.st_mode) || !(owner->handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL))) {
+
+  if(path.front() != '/' || lstat(path.c_str(), &info) || !S_ISREG(info.st_mode)) {
     PyErr_SetString(PyExc_ImportError, "Missing Dreaming image");
     return nullptr;
   }
-  auto entry = reinterpret_cast<Entry>(dlsym(owner->handle, "pal_dreaming_v4"));
+  auto owner = std::make_unique<Mount>(path);
+  if(!owner->handle) {
+    PyErr_SetString(PyExc_ImportError, "Missing Dreaming image");
+    return nullptr;
+  }
   Dl_info loaded{};
-  auto* table = entry && dladdr(reinterpret_cast<void*>(entry), &loaded) && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
+  auto entry = pal::native_v1::interop::symbol<Entry>(owner->handle, "pal_dreaming_v4", &loaded);
+  auto* table = entry && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
   if(!table || table->version != 4 || table->size != sizeof(Contract) || !table->invoke || !table->plan || !table->pin) {
     PyErr_SetString(PyExc_ImportError, "Incompatible Dreaming image");
     return nullptr;
   }
-  owner->contract = *table;
-  auto* capsule = PyCapsule_New(owner.get(), tag, release);
-  if(!capsule) return nullptr;
-  owner.release();
-  static PyMethodDef invoke{"invoke", dispatch, METH_VARARGS, nullptr};
-  auto* fn = PyCFunction_New(&invoke, capsule);
-  Py_DECREF(capsule);
-  return fn;
+  owner->contract.emplace(*table);
+  static Callback invoke{"invoke", dispatch, METH_VARARGS};
+  return invoke.bind(transfer::move(owner), tag, release).release();
 }
 PyMethodDef methods[] = {{"open_image", open_image, METH_NOARGS, nullptr}, {nullptr, nullptr, 0, nullptr}};
-PyModuleDef module = {PyModuleDef_HEAD_INIT, "_pal_dreaming", nullptr, -1, methods, nullptr, nullptr, nullptr, nullptr};
+portal::image::Module module{"_pal_dreaming", methods};
 }
-PyMODINIT_FUNC PyInit__pal_dreaming() { return PyModule_Create(&module); }
+PyMODINIT_FUNC PyInit__pal_dreaming() { return module.create().release(); }

@@ -64,8 +64,8 @@ struct Fixture {
     auto ns = std::accumulate(samples.begin(), samples.end(), std::uint64_t{});
     std::printf(R"({"bytes":%zu,"width":%u,"batches":%u,"batch_p50_us":%.2f,"batch_p95_us":%.2f,"batch_p99_us":%.2f,"calls_per_s":%.0f})"
                 "\n",
-                bytes, width, count, samples[count / 2 - 1] / 1e3, samples[count * 95 / 100 - 1] / 1e3, samples[count * 99 / 100 - 1] / 1e3,
-                width * count * 1e9 / ns);
+                bytes, width, count, static_cast<double>(samples[count / 2 - 1]) / 1e3, static_cast<double>(samples[count * 95 / 100 - 1]) / 1e3,
+                static_cast<double>(samples[count * 99 / 100 - 1]) / 1e3, width * count * 1e9 / static_cast<double>(ns));
     // A normal control request gives the next run the last issued serial.
     call<api::ProbeIdle>();
   }
@@ -230,7 +230,7 @@ void reject_bad_correlation(bool stale) {
     assert(decoded && decoded.value.serial == std::uint64_t(i + 1));
   }
   Bytes bad;
-  assert(api::respond(bad, api::Invoke::id, {stale ? 6u : 7u, stale ? 1u : 99u, true, "bad"}) == wire::errc::ok);
+  assert(api::respond(&bad, api::Invoke::id, {stale ? 6u : 7u, stale ? 1u : 99u, true, "bad"}) == wire::errc::ok);
   assert(::write(*pair.child, bad.data(), bad.size()) == ssize_t(bad.size()));
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(failed == 2 && port.disconnect_code() == UV_EPROTO);
@@ -262,7 +262,7 @@ void isolated_deadline() {
   assert(uv_run(&loop, UV_RUN_ONCE));
   auto reply = [&](auto method, std::uint64_t serial) {
     Bytes bytes;
-    assert(api::respond(bytes, method, {7, serial, true, "ok"}) == wire::errc::ok);
+    assert(api::respond(&bytes, method, {7, serial, true, "ok"}) == wire::errc::ok);
     assert(::write(*pair.child, bytes.data(), bytes.size()) == ssize_t(bytes.size()));
   };
   reply(api::ProbeIdle::id, 2);

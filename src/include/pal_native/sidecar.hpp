@@ -1,4 +1,5 @@
 #pragma once
+#include "transfer.hpp"
 #include <portal/rpc/typed.h>
 #include <cstdint>
 #include <string>
@@ -38,8 +39,7 @@ template <class M> inline w::result<Request> unpack(rpc::envelope e) noexcept {
     result.error = w::errc::malformed;
     return result;
   }
-  result.value = {M::id, std::get<0>(args), std::get<1>(args), std::move(std::get<2>(args))};
-  return result;
+  return {w::errc::ok, {M::id, std::get<0>(args), std::get<1>(args), std::get<2>(transfer::move(args))}};
 }
 inline w::result<Request> decode(w::view bytes) noexcept {
   rpc::envelope e;
@@ -70,12 +70,12 @@ inline w::result<Receipt> read_reply(w::view bytes, std::uint64_t method) noexce
     return result;
   }
 }
-inline w::errc respond(w::bytes& bytes, std::uint64_t method, Receipt value) noexcept {
-  if(!value.serial || !value.attachment) return w::errc::invalid_value;
+inline w::errc respond(w::bytes* bytes, std::uint64_t method, Receipt value) noexcept {
+  if(!bytes || !value.serial || !value.attachment) return w::errc::invalid_value;
   switch(method) {
 #define PAL_SIDECAR(name, id, bound)                                                                                                                           \
   case id:                                                                                                                                                     \
-    return rpc::encode_response<name>(bytes, value, limits);
+    return rpc::encode_response<name>(*bytes, value, limits);
 #include "sidecar.def"
 #undef PAL_SIDECAR
   default:
