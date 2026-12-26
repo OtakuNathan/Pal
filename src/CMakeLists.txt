@@ -965,7 +965,7 @@ if(PAL_NATIVE_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/snapshot_transaction_driver.cpp)
         target_include_directories(native_snapshot_transaction_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
             ${PAL_NATIVE_JACQUARD_INCLUDE_DIR})
-        target_link_libraries(native_snapshot_transaction_driver PRIVATE pthread)
+        target_link_libraries(native_snapshot_transaction_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_snapshot_transaction_driver PRIVATE -fno-exceptions)
         endif()
