@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
+#include <lease/lease.hpp>
 #include <compare>
 #include <array>
 #include <cmath>
@@ -74,20 +75,9 @@ public:
   auto end() const noexcept { return values_.begin() + static_cast<std::ptrdiff_t>(count_); }
   bool push(Breakpoint point) {
     if(count_ == values_.size()) return false;
-    // Points crosses the shape image boundary. Keep the fixed layout and
-    // publish the slot only once its complete span has been recorded.
-    auto* slot = &values_[count_];
-    slot->label = point.label;
-    slot->ttl = point.ttl;
-    slot->span.message_id.assign(std::exchange(point.span.message_id, {}));
-    slot->span.fingerprint.assign(std::exchange(point.span.fingerprint, {}));
-    slot->span.tokens = point.span.tokens;
-    slot->span.position = point.span.position;
-    if(point.span.target) slot->span.target.emplace(*point.span.target);
-    else slot->span.target.reset();
-    slot->span.region = point.span.region;
-    slot->span.complete = point.span.complete;
-    slot->span.parent = point.span.parent;
+    // The fixed array is part of the shape ABI. Write the whole unpublished
+    // breakpoint so additions to SpanFact cannot be lost at this boundary.
+    lease::access::make_rw(values_[count_]).assign(transfer::move(point));
     ++count_;
     return true;
   }

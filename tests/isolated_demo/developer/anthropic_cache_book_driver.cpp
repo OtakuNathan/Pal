@@ -125,8 +125,30 @@ Json run(Json input) {
   }
   return output;
 }
+void check_breakpoint_slots() {
+  ac::Points points;
+  check(points.begin() == points.end());
+  for(std::uint64_t i = 0; i < 4; ++i) {
+    ac::SpanFact span{"cache-message-" + std::to_string(i), std::string(64, 'b'), 1024 + i, i, {}, ir::Region::active_input, true, ac::Parent::user};
+    if(i) span.target.emplace(ac::Path{ac::Root::messages, i, i + 1});
+    check(points.push({ac::Label::frontier_candidate, ac::Ttl::five_minutes, transfer::move(span)}));
+  }
+  check(!points.push({}));
+  check(points.size() == 4);
+  std::uint64_t i = 0;
+  for(auto point = points.begin(); point != points.end(); ++point, ++i) {
+    check(point->label == ac::Label::frontier_candidate && point->ttl == ac::Ttl::five_minutes);
+    check(point->span.message_id == "cache-message-" + std::to_string(i) && point->span.fingerprint == std::string(64, 'b'));
+    check(point->span.tokens == 1024 + i && point->position() == i);
+    check(point->span.region == ir::Region::active_input && point->span.complete && point->span.parent == ac::Parent::user);
+    if(i) check(point->span.target == ac::Path{ac::Root::messages, i, i + 1});
+    else check(!point->span.target);
+  }
+  check(i == points.size());
+}
 int main(int argc, char** argv) {
   if(argc == 2 && std::string_view(argv[1]) == "--self-test") {
+    check_breakpoint_slots();
     ac::Book book(1, 50);
     FixtureIndex index;
     index.spans.push_back({"stable", std::string(64, 'a'), 2000, 0, ac::Path{ac::Root::system, 0, {}}, ir::Region::stable_system, true});
