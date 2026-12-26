@@ -138,6 +138,11 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
         include_directories(SYSTEM "${PAL_NATIVE_FF_INCLUDE_DIR}")
     endif()
     if(PAL_NATIVE_LIMITED_CPP_ALL)
+        add_subdirectory("../scripts/native/limited_cpp" pal_exchange)
+        set(exchange_stamp "${CMAKE_CURRENT_BINARY_DIR}/pal-exchange.h")
+        add_custom_command(OUTPUT "${exchange_stamp}" COMMAND "${CMAKE_COMMAND}" -E touch "${exchange_stamp}"
+            DEPENDS pal_exchange_check VERBATIM)
+        add_custom_target(pal_exchange_stamp DEPENDS "${exchange_stamp}")
         # Defer until all targets exist, including the shapes-only configuration.
         function(pal_check_all_native_targets)
             get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
@@ -146,6 +151,14 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 if(kind MATCHES "^(UTILITY|INTERFACE_LIBRARY)$" OR target STREQUAL "pal_native_cctz")
                     continue()
                 endif()
+                add_dependencies("${target}" pal_exchange_stamp)
+                file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../tests" test_root)
+                target_compile_options("${target}" PRIVATE
+                    "$<$<COMPILE_LANGUAGE:CXX>:-include${exchange_stamp}>"
+                    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -add-plugin -Xclang pal_exchange>"
+                    "$<$<COMPILE_LANGUAGE:CXX>:-fplugin=$<TARGET_FILE:pal_exchange_check>>"
+                    "$<$<COMPILE_LANGUAGE:CXX>:-fplugin-arg-pal_exchange-root=${CMAKE_CURRENT_SOURCE_DIR}>"
+                    "$<$<COMPILE_LANGUAGE:CXX>:-fplugin-arg-pal_exchange-root=${test_root}>")
                 # These targets already opt in below, including PCRE2's scoped permission.
                 if(target STREQUAL "pal_checked_compact" OR target STREQUAL "pal_native_archive_redaction"
                    OR target STREQUAL "native_identity_projection_driver")

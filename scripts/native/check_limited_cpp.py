@@ -7,6 +7,36 @@ import shlex
 import subprocess
 
 
+def check_exchange_policy(build: Path, audit: Path, compiler: str, plugin: str) -> None:
+    """Check the Pal-only policy with the module just built by Ninja."""
+    audit.mkdir(parents=True, exist_ok=True)
+    probe = audit / "exchange_policy.cpp"
+    prefix = """#include <utility>
+struct Value { int x; };
+struct Other { void exchange(int) {} };
+"""
+    for bad, sample in (
+        (False, """Value take(Value& value) {return std::exchange(value, {});}
+void other() {Other{}.exchange(1);}
+void callback(void (*&fn)()) {std::exchange(fn, nullptr)();}
+"""),
+        (True, """void bad(Value& v) { std::exchange(v, {}); }
+void branch(Value& v) { if (v.x) (void)std::exchange(v, {}); }
+template<class T> void in_template(T& v) { std::exchange(v, T{}); }
+"""),
+    ):
+        probe.write_text(prefix + sample)
+        result = subprocess.run(
+            [compiler, "-std=c++20", "-fsyntax-only", plugin, "-Xclang", "-add-plugin",
+             "-Xclang", "pal_exchange", f"-fplugin-arg-pal_exchange-root={audit}", str(probe)],
+            cwd=build, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if (bad and (result.returncode != 1 or result.stdout.count("[PAL001]") != 3)) or (
+            not bad and result.returncode
+        ):
+            raise RuntimeError(f"Unexpected Pal exchange diagnostics for {sample}\n{result.stdout}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="Strict Clang build directory (Ninja)")
@@ -22,6 +52,7 @@ def main() -> int:
     )
     jobs = []
     stamps = set()
+    policies = set()
     for line in commands.splitlines():
         argv = shlex.split(line)
         if "-c" not in argv or "-o" not in argv:
@@ -30,12 +61,18 @@ def main() -> int:
         if not source.is_relative_to(root):
             continue
         required = {
+            "pal_exchange", f"-fplugin-arg-pal_exchange-root={root}",
             "lcpp", "-add-plugin", f"-fplugin-arg-lcpp-roots={root}",
             "-Werror=return-stack-address", "-Werror=unsequenced",
             "-Werror=dangling-gsl", "-Werror=conversion",
         }
         if not required.issubset(argv) or not any(flag.startswith("-fplugin=") for flag in argv):
             parser.error(f"{source} is missing strict checks. Enable PAL_NATIVE_LIMITED_CPP_ALL")
+        modules = [flag for flag in argv if flag.startswith("-fplugin=")]
+        policy = [flag for flag in modules if "pal_exchange_check" in Path(flag.split("=", 1)[1]).name]
+        if len(policy) != 1 or len(modules) < 2:
+            parser.error(f"{source} must load both Limited C++ and the Pal exchange check")
+        policies.add((argv[0], policy[0]))
         for flag in argv:
             if flag.startswith("-include") and flag.endswith("-lcpp.h"):
                 stamps.add(str(Path(flag.removeprefix("-include")).relative_to(build)))
@@ -56,7 +93,9 @@ def main() -> int:
     ]
     # CMake attaches order-only link dependencies even to stamp files. Run
     # the build's own standalone generators without those unrelated edges.
-    subprocess.run(["ninja", "-j", str(args.j), "lcpp_plugin"], cwd=build, check=True)
+    subprocess.run(["ninja", "-j", str(args.j), "lcpp_plugin", "pal_exchange_stamp"], cwd=build, check=True)
+    for compiler, plugin in sorted(policies):
+        check_exchange_policy(build, audit, compiler, plugin)
     generators = subprocess.check_output(
         ["ninja", "-t", "commands", "-s", *sorted(stamps), *generated], cwd=build, text=True
     )

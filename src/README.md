@@ -46,6 +46,13 @@ python3 scripts/native/check_limited_cpp.py build/strict -j 4
 cmake --build build/strict --target pal-native-bundle -j 4
 ```
 
+With the all-target option Pal loads an additional Clang check. It rejects
+discarded results of `std::exchange` (PAL001). Use extraction to take a
+pending value or call a detached callback. A replacement without an old-value
+consumer should construct a new value, fill a vacant slot or use the owning
+type's state transition. The audit exercises both accepted and rejected cases
+before checking the bundle.
+
 The first command compiles each production translation unit in the bundle
 graph even if one of its link dependencies fails. It requires a freshly
 configured Ninja build tree and runs the generated header commands from
