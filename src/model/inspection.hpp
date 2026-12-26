@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/json_values.hpp"
 #include "pal_native/model_usage_values.hpp"
 #include <charconv>
@@ -27,22 +30,22 @@ inline ir::Json report(usage::Report row) {
           {"reported", row.reported},
           {"token_cache_ratio", row.token_cache_ratio},
           {"cache_partition_unknown_attempt_count", row.cache_partition_unknown_attempt_count},
-          {"usage_anomaly", std::move(row.usage_anomaly)}};
+          {"usage_anomaly", transfer::move(row).usage_anomaly}};
 }
-inline ir::Json text(std::optional<std::string> value) { return value ? ir::Json(std::move(*value)) : ir::Json(nullptr); }
+inline ir::Json text(std::optional<std::string> value) { return value ? ir::Json(*transfer::move(value)) : ir::Json(nullptr); }
 inline std::optional<ir::Json> render(Observation data, std::string timestamp) {
   ir::Json rows = ir::Json::array(), missing = ir::Json::object();
   ir::Json thinking = {{"available", false}, {"current", nullptr}}, total;
   std::optional<std::string> active;
   if(data.usage) {
-    total = report(std::move(data.usage->total));
-    total["started_at"] = std::move(data.usage->started_at);
+    wire_json::replace(&total, report(std::exchange(data.usage->total, {})));
+    wire_json::put(&total, "started_at", std::exchange(data.usage->started_at, {}));
   } else {
-    total = {{"scope", "resident_process"}, {"status", "unavailable"}, {"reason", "usage_source_unavailable"}};
-    missing["usage"] = "usage_source_unavailable";
+    wire_json::replace(&total, {{"scope", "resident_process"}, {"status", "unavailable"}, {"reason", "usage_source_unavailable"}});
+    wire_json::put(&missing, "usage", "usage_source_unavailable");
   }
-  for(auto& summary : data.summaries) {
-    auto parsed = ir::parse_json(summary);
+  for(auto summary = data.summaries.begin(); summary != data.summaries.end(); ++summary) {
+    auto parsed = ir::parse_json(*summary);
     auto* source = std::get_if<ir::Json>(&parsed);
     if(!source || !source->is_object()) return {};
     ir::Json row = ir::Json::object();
@@ -52,56 +55,56 @@ inline std::optional<ir::Json> render(Observation data, std::string timestamp) {
                     "default_thinking_level", "supports_tools", "supports_streaming", "supports_vision", "priority", "enabled"}) {
       auto value = source->find(key);
       if(value == source->end()) return {};
-      row[key] = std::move(*value);
+      wire_json::put(&row, key, std::exchange(*value, {}));
     }
     if(!row["endpoint_id"].is_string() || !row["thinking_levels"].is_array() || !row["enabled"].is_boolean()) return {};
     if(!row["enabled"].get<bool>()) continue;
     auto id = row["endpoint_id"].get<std::string>();
     for(auto key : {"context_window", "max_output_tokens", "priority"}) {
-      auto& value = row[key];
-      if(value.is_null()) continue;
-      if(!value.is_string()) return {};
-      auto const& raw = value.get_ref<std::string const&>();
+      auto* value = &row[key];
+      if(value->is_null()) continue;
+      auto* raw = value->get_ptr<std::string const*>();
+      if(!raw) return {};
       std::int64_t n{};
-      auto end = raw.data() + raw.size();
-      auto converted = std::from_chars(raw.data(), end, n);
-      if(converted.ec == std::errc::result_out_of_range) missing[id + "." + key] = "exact decimal retained as text";
+      auto end = raw->data() + raw->size();
+      auto converted = std::from_chars(raw->data(), end, n);
+      if(converted.ec == std::errc::result_out_of_range) wire_json::put(&missing, id + "." + key, "exact decimal retained as text");
       else if(converted.ec != std::errc{} || converted.ptr != end) return {};
-      else value = n;
+      else wire_json::replace(value, n);
     }
-    if(row["default_thinking_level"].is_null()) row["default_thinking_level"] = "off";
+    if(row["default_thinking_level"].is_null()) wire_json::put(&row, "default_thinking_level", "off");
     if(data.selected == id) {
-      active = id;
-      thinking = {{"available", !row["thinking_levels"].empty()}, {"current", text(data.requested)}};
-      if(data.pin_unavailable) missing["thinking.applied"] = "effort_pin_unavailable";
+      active.emplace(id);
+      wire_json::replace(&thinking, {{"available", !row["thinking_levels"].empty()}, {"current", text(data.requested)}});
+      if(data.pin_unavailable) wire_json::put(&missing, "thinking.applied", "effort_pin_unavailable");
       else if(data.applied) {
-        thinking["requested"] = text(data.requested);
-        thinking["applied"] = *data.applied;
-        thinking["root_effort"] = text(data.root);
-        thinking["pending"] = data.requested != data.applied;
+        wire_json::put(&thinking, "requested", text(data.requested));
+        wire_json::put(&thinking, "applied", *data.applied);
+        wire_json::put(&thinking, "root_effort", text(data.root));
+        wire_json::put(&thinking, "pending", data.requested != data.applied);
       }
     }
-    row["label"] = id + (data.selected == id ? " (active)" : "");
-    if(!data.usage) row["usage"] = total;
+    wire_json::put(&row, "label", id + (data.selected == id ? " (active)" : ""));
+    if(!data.usage) wire_json::put(&row, "usage", total);
     else {
-      row["usage"] = {{"scope", "resident_process"}, {"status", "not_recorded"}, {"reason", "no_recorded_usage"}};
-      for(auto& usage : data.usage->by_endpoint)
-        if(usage.endpoint_id == id) {
-          row["usage"] = report(std::move(usage));
+      wire_json::put(&row, "usage", {{"scope", "resident_process"}, {"status", "not_recorded"}, {"reason", "no_recorded_usage"}});
+      for(auto usage = data.usage->by_endpoint.begin(); usage != data.usage->by_endpoint.end(); ++usage)
+        if(usage->endpoint_id == id) {
+          wire_json::put(&row, "usage", report(std::exchange(*usage, {})));
           break;
         }
     }
-    rows.push_back(std::move(row));
+    rows.push_back(transfer::move(row));
   }
   ir::Json result = {
       {"configured_active_endpoint_id", text(data.selected)},
       {"effective_primary_endpoint_id", text(active)},
       {"endpoint_count", rows.size()},
-      {"endpoints", std::move(rows)},
-      {"usage", std::move(total)},
-      {"thinking", std::move(thinking)},
+      {"endpoints", transfer::move(rows)},
+      {"usage", transfer::move(total)},
+      {"thinking", transfer::move(thinking)},
       {"diagnostics",
-       {{"observed_at", std::move(timestamp)}, {"source", "resident"}, {"partial", !missing.empty()}, {"unavailable_sections", std::move(missing)}}}};
+       {{"observed_at", transfer::move(timestamp)}, {"source", "resident"}, {"partial", !missing.empty()}, {"unavailable_sections", transfer::move(missing)}}}};
   if(ir::validate_wire_json(&result)) return {};
   return result;
 }
