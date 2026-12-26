@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "memory_swap_precommit.hpp"
 
 namespace pal::native_v1::memory::publication {
@@ -23,7 +26,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
   if(auto code = data::detail::registered(db, candidate, true); code != SQLITE_OK) return fault(swap::Stage::candidate, code);
   auto binding = metadata::detail::read_binding(db, source);
   if(auto* error = std::get_if<int>(&binding)) return fault(swap::Stage::read, *error);
-  auto selected = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
+  auto selected = std::get<std::optional<metadata::detail::Binding>>(transfer::move(binding));
   if(!selected || !valid_provider_id(selected->provider)) return fault(swap::Stage::guard, SQLITE_MISMATCH);
   auto identity = metadata::detail::parse_profile(db, selected->json);
   if(auto* error = std::get_if<int>(&identity)) return fault(swap::Stage::read, *error);
@@ -51,7 +54,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
            {"candidate_generation", candidate},
            {"phase", swap::spelling(State::Preparing)},
            {"cursor", approval->source_cursor},
-           {"profile", std::move(profile)},
+           {"profile", transfer::move(profile)},
            {"verified_digest", approval->candidate_digest},
            {"source_digest", approval->source_digest},
            {"dreaming_run_id", approval->run},
@@ -65,7 +68,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
                                               "AND json_extract(report_json,'$.outcome')='merged'",
                                               job.dump());
   if(auto* error = std::get_if<int>(&prepared)) return fault(swap::Stage::read, *error);
-  auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+  auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
   int index = 2;
   for(std::string_view value : std::initializer_list<std::string_view>{approval->run, source, approval->report, candidate})
     if(auto code = sqlite::bind_text(stmt.get(), index++, value); code != SQLITE_OK) return fault(swap::Stage::read, code);
@@ -77,9 +80,9 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
   if((code = metadata::detail::done(stmt.get())) != SQLITE_OK) return fault(swap::Stage::read, code);
   auto decoded = swap::detail::decode_job(*row.value);
   if(!decoded) return fault(swap::Stage::read, SQLITE_CORRUPT);
-  decoded->original = std::move(*row.value);
+  decoded->original.assign(std::exchange(*row.value, {}));
   if((code = canonical_job(db, &*decoded)) != SQLITE_OK) return fault(swap::Stage::read, code);
-  return std::move(*decoded);
+  return *transfer::move(decoded);
 }
 
 inline Result adopt_reviewed(sqlite3* db, Job job, std::string stamp) {
@@ -94,8 +97,8 @@ inline Result adopt_reviewed(sqlite3* db, Job job, std::string stamp) {
                       "WHERE NOT EXISTS(SELECT 1 FROM memory_swap_jobs WHERE candidate_generation=?4 OR json_extract(state_json,'$.dreaming_run_id')=?7)",
                       {job.id, swap::spelling(job.phase), job.source, job.candidate, job.original, stamp, job.dreaming});
   if(code != SQLITE_OK) return fault(swap::Stage::write, code);
-  job.value["phase"] = swap::spelling(job.phase);
-  return readback(db, std::move(job));
+  wire_json::put(&job.value, "phase", swap::spelling(job.phase));
+  return readback(db, transfer::move(job));
 }
 }
 }

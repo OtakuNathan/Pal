@@ -60,7 +60,7 @@ inline InstalledLanguagePlan installed_language_plan(std::string root, RuntimeRo
     cache = CacheControlMount::configured;
   }
   if(explicitly_enabled_cache && cache == CacheControlMount::absent) return InstalledLanguageFailure{InstalledLanguageStage::cache_declaration};
-  auto memory_declarations = review_declarations(roster);
+  auto memory_declarations = review_declarations(&roster);
   if(auto* failure = std::get_if<InstalledLanguageFailure>(&memory_declarations)) return *failure;
   auto memory_ports = std::get<std::vector<ReviewProviderRegistration>>(std::move(memory_declarations));
   if((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return InstalledLanguageFailure{InstalledLanguageStage::preferences, code};

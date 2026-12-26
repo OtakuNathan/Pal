@@ -15,6 +15,9 @@ struct Request {
 struct Reply {
   Code code = Code::refused;
   std::string provider, generation, profile, payload, diagnostic;
+  bool confirms(std::string_view expected_provider, std::string_view expected_generation) const noexcept {
+    return code == Code::complete && provider == expected_provider && generation == expected_generation && diagnostic.empty();
+  }
 };
 struct Source {
   std::string root, provider, generation;

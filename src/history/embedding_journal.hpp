@@ -279,7 +279,7 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
     auto* config = std::get_if<cfg::Source>(&source);
     if(!config) return {Stage::backup};
     auto hash = cfg::digest(config->text);
-    if(!hash || *hash != next->value["config_before_digest"].get_ref<std::string const&>() || !cfg::unchanged(directory.get(), *config))
+    if(!hash || *hash != next->value["config_before_digest"].get_ref<std::string const&>() || !cfg::unchanged(directory.get(), &*config))
       return {Stage::evidence};
     if(!next->value["patch"].empty()) {
       auto edits = cfg::decode(next->value["patch"].dump());
@@ -302,7 +302,7 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
         auto source = cfg::read(directory.get());
         auto* config = std::get_if<cfg::Source>(&source);
         auto hash = config ? cfg::digest(config->text) : std::nullopt;
-        if(!hash || *hash != next->value["config_target_digest"].get_ref<std::string const&>() || !cfg::unchanged(directory.get(), *config))
+        if(!hash || *hash != next->value["config_target_digest"].get_ref<std::string const&>() || !cfg::unchanged(directory.get(), &*config))
           return {Stage::evidence};
       }
     }

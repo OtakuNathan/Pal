@@ -85,7 +85,7 @@ inline Resolve resolve(std::string source, Json patch) {
   }
   auto edits = cfg::decode(patch.dump());
   if(!edits) return ResolveCode::invalid_patch;
-  auto urls = embedding_url_policy::validate(*edits);
+  auto urls = embedding_url_policy::validate(&*edits);
   if(urls == embedding_url_policy::Code::invalid) return ResolveCode::invalid_url;
   if(urls == embedding_url_policy::Code::unavailable) return ResolveCode::url_validator_unavailable;
   auto rendered = config::render_embedding_config(std::move(source), std::move(*edits));

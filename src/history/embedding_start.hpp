@@ -40,7 +40,7 @@ inline Receipt start(std::string root, Json patch, std::string expected, bool re
   if(!before) return {Stage::observation, {}, "Native configuration digest unavailable"};
   auto target = std::get<config::EmbeddingRender>(std::move(rendered));
   auto after = cfg::digest(target.bytes);
-  if(!after || !cfg::unchanged(directory.get(), *current_config)) return {Stage::observation, {}, "Native configuration changed during declaration"};
+  if(!after || !cfg::unchanged(directory.get(), &*current_config)) return {Stage::observation, {}, "Native configuration changed during declaration"};
   if(auto error = current_config->file.close()) return {Stage::observation, {}, "Native configuration close refused", 0, error};
   if(auto error = directory.close()) return {Stage::observation, {}, "Native runtime directory close refused", 0, error};
   if(remote_only && target.configuration.embedding_ollama_remote_base_urls.empty())

@@ -64,13 +64,18 @@ public:
   }
   std::optional<swap_work::Receipt> memory_work(swap_work::Command command) noexcept {
     if(!ready_) return {};
-    std::optional<swap_work::Receipt> joined;
-    // A cold synchronous join scope, not a second resident consumer.
-    // The FF result callback runs on this loop before the cell retires.
-    if(swap_work::submit(loop_, std::move(command), [&joined](swap_work::Receipt result) { joined.emplace(std::move(result)); }) != Enqueue::queued) return {};
-    while(!joined)
-      if(!uv_run(&loop_, UV_RUN_ONCE) && !joined) std::terminate();
-    return joined;
+    struct Join {
+      mutable std::optional<swap_work::Receipt> result;
+      void post(swap_work::Receipt value) const { result.emplace(transfer::move(value)); }
+    } joined;
+    // This cold join scope owns both the callback and the destination
+    // until the one FF receiver on this loop has completed.
+    swap_work::Lane work(&loop_);
+    auto receive = [port = lease::access::make_ro(std::as_const(joined))](swap_work::Receipt value) { port->post(transfer::move(value)); };
+    if(swap_work::submit(work.port(), transfer::move(command), transfer::move(receive)) != Enqueue::queued) return {};
+    while(!joined.result)
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !joined.result) std::terminate();
+    return std::exchange(joined.result, {});
   }
   std::optional<DialogueStep> finish(DialogueOwner& owner, DialogueStep step) override {
     if(!ready_) return {};
@@ -346,6 +351,7 @@ class CommonTextService final {
   };
   uv_loop_t* configuration_loop_ = nullptr;
   std::optional<plugin_inventory_work::WorkQueue> package_work_;
+  std::optional<swap_work::Lane> swap_lane_;
   std::array<std::unique_ptr<ConfigurationWatch>, 2> configuration_watches_;
   std::optional<ConfigurationReadWait> configuration_wait_;
   LocalConfigurationDone configuration_done_;
@@ -821,12 +827,11 @@ class CommonTextService final {
     if(target == detached_review_mounts_.end() || !exact_review_mount(provider, target->membership)) return {};
     return target->factory->make_swap_generation(std::move(source));
   }
-  bool mount_generation(memory::swap_generation::Result const& value) {
-    auto row = memory::swap::detail::decode_job(value.job);
-    if(!row || !value.publication || value.publication->settlement.extent != memory::swap::Extent::committed || !review_bound() || !language_ ||
+  bool mount_generation(swap_work::GenerationBackground::Published value) {
+    auto row = memory::swap::detail::decode_job(value->job);
+    if(!row || !value->publication || value->publication->settlement.extent != memory::swap::Extent::committed || !review_bound() || !language_ ||
        !language_->ports || row->source_provider != review_selection_->provider || row->source != review_selection_->generation ||
-       value.stage != memory::swap_generation::Stage::published || !value.physical ||
-       !memory::swap_generation::detail::physical_ok(*value.physical, row->target_provider, row->candidate))
+       value->stage != memory::swap_generation::Stage::published || !value->physical || !value->physical->confirms(row->target_provider, row->candidate))
       return false;
     auto selected = *review_selection_;
     selected.generation = row->candidate;
@@ -856,7 +861,7 @@ class CommonTextService final {
     // Final work already joined the exact physical target bind effect.
     auto pin = begin_review_binding(selected, target_mount);
     if(!settle_review_binding(std::move(pin),
-                              {ReviewBindingCode::complete, value.physical->provider, value.physical->generation, value.physical->generation, true, {}}))
+                              {ReviewBindingCode::complete, value->physical->provider, value->physical->generation, value->physical->generation, true, {}}))
       return false;
     if(retired_source) {
       detached_review_mounts_.erase(detached);
@@ -993,7 +998,7 @@ class CommonTextService final {
       auto id = std::move(swap.job_id);
       auto request = id;
       auto submitted = swap_work::submit(
-          *configuration_loop_, swap_work::Probe{root_, std::move(request)},
+          swap_lane_->port(), swap_work::Probe{root_, std::move(request)},
           [this, query, id = std::move(id), done = std::move(done)](swap_work::Receipt receipt) mutable {
             auto* status = receipt.status ? std::get_if<l3::SwapStatusSnapshot>(&*receipt.status) : nullptr;
             if(!status) return background_reply(query, receipt.status ? std::move(*receipt.status) : l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_IOERR}});
@@ -1108,7 +1113,7 @@ class CommonTextService final {
           return lifecycle_refused(std::move(request.provider), "Native installed Memory declaration lineage changed or mounted provider missing");
         provider_lifecycle_admitted(std::move(request));
       };
-      auto admitted = swap_work::submit(*configuration_loop_, swap_work::ObserveReviewRegistry{root_}, done);
+      auto admitted = swap_work::submit(swap_lane_->port(), swap_work::ObserveReviewRegistry{root_}, done);
       if(admitted != Enqueue::queued) done({{}, {}, UV_EBUSY});
       return;
     }
@@ -1165,7 +1170,7 @@ class CommonTextService final {
         }
         lifecycle_reply({ProviderLifecycleCode::complete, std::move(provider), true});
       };
-      auto admitted = swap_work::submit(*configuration_loop_, swap_work::BindReview{*review_selection_, review_provider_->make_binding()}, checked);
+      auto admitted = swap_work::submit(swap_lane_->port(), swap_work::BindReview{*review_selection_, review_provider_->make_binding()}, checked);
       if(admitted != Enqueue::queued) checked({{}, {}, UV_EBUSY});
       return;
     }
@@ -1192,13 +1197,13 @@ class CommonTextService final {
         }
         lifecycle_reply({ProviderLifecycleCode::complete, std::move(request.provider), false});
       };
-      auto admitted = swap_work::submit(*configuration_loop_, swap_work::CheckReview{anchor}, finish);
+      auto admitted = swap_work::submit(swap_lane_->port(), swap_work::CheckReview{anchor}, finish);
       if(admitted != Enqueue::queued) finish({{}, {}, UV_EBUSY});
       return;
     }
     auto admission = begin_detached_mount(std::move(request.provider), std::move(anchor));
     if(auto* refused = std::get_if<ProviderLifecycleReceipt>(&admission)) return lifecycle_reply(std::move(*refused));
-    auto admitted = swap_work::submit(*configuration_loop_, std::get<swap_work::BindReview>(std::move(admission)),
+    auto admitted = swap_work::submit(swap_lane_->port(), std::get<swap_work::BindReview>(std::move(admission)),
                                       [this](swap_work::Receipt receipt) { finish_detached_attach(std::move(receipt)); });
     if(admitted != Enqueue::queued) finish_detached_attach({{}, {}, UV_EBUSY});
   }
@@ -2098,8 +2103,9 @@ public:
     }
     configuration_loop_ = loop;
     package_work_.emplace(loop);
+    swap_lane_.emplace(loop);
     swap_background_ = std::make_unique<swap_work::Background>(
-        *loop, root_, [this] { finish_deferred_close(); },
+        loop, root_, [this] { finish_deferred_close(); },
         [this](memory::l3_inventory::SwapWorkerFault fault) {
           report({{"event", "memory_swap_worker_failed"},
                   {"stage", fault.stage},
@@ -2112,6 +2118,7 @@ public:
                   {"work_error", fault.work_error},
                   {"diagnostic", std::move(fault.diagnostic)}});
         });
+    if(!swap_background_->valid()) return false;
     resident_view_ = ingress.view;
     LocalCacheReminderPort cache_port;
     if(cache_selected) {
@@ -2144,7 +2151,7 @@ public:
                                           }};
     }
     generation_background_ = std::make_unique<swap_work::GenerationBackground>(
-        *loop, root_, ingress.claim_memory, ingress.release_memory,
+        loop, root_, ingress.claim_memory, ingress.release_memory,
         [this] {
           return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && (!cache_owner_ || !cache_owner_->observing()) &&
                  resident_view_ && resident_view_().serving && !resident_view_().quiescing;
@@ -2153,7 +2160,7 @@ public:
         [this](channel::UserRoute route, swap_work::GenerationBackground::Notice done) {
           return effects_.maintenance_notice(std::move(route), std::move(done));
         },
-        [this](memory::swap_generation::Result const& value) { return mount_generation(value); },
+        [this](swap_work::GenerationBackground::Published value) { return mount_generation(transfer::move(value)); },
         [this](std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released, bool skip) {
           generation_final(std::move(id), std::move(value), mounted, released, skip);
         },
@@ -2300,6 +2307,7 @@ public:
       uv_close(reinterpret_cast<uv_handle_t*>(&retired->handle), [](uv_handle_t* handle) { delete static_cast<ConfigurationWatch*>(handle->data); });
     }
     package_work_.reset();
+    swap_lane_.reset();
     configuration_loop_ = nullptr;
     bool review_retired = !review_retirement_failed_ && !pending_review_mount_;
     if(review_retired) {

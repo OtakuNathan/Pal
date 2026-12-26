@@ -62,7 +62,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       uv_loop_t loop{};
       if(uv_loop_init(&loop)) return recall::FacetReply{};
       std::optional<recall::FacetReply> value;
-      operation->start(loop, std::move(q), std::make_unique<Capture>(lease::access::make_rw(value)));
+      operation->start(&loop, std::move(q), std::make_unique<Capture>(lease::access::make_rw(value)));
       uv_run(&loop, UV_RUN_DEFAULT);
       if(uv_loop_close(&loop) || !value) return recall::FacetReply{};
       return std::move(*value);
@@ -74,9 +74,10 @@ int swap_worker(std::string root, std::string id, std::string mode) {
   uv_loop_t loop{};
   if(uv_loop_init(&loop)) return 2;
   std::optional<w::Receipt> joined;
+  w::Lane lane(&loop);
   auto step = [&](w::Command command) -> bool {
     joined.reset();
-    if(w::submit(loop, std::move(command), [&joined](w::Receipt receipt) { joined.emplace(std::move(receipt)); }) != n::Enqueue::queued) return false;
+    if(w::submit(lane.port(), std::move(command), [&joined](w::Receipt receipt) { joined.emplace(std::move(receipt)); }) != n::Enqueue::queued) return false;
     while(!joined)
       if(!uv_run(&loop, UV_RUN_ONCE) && !joined) return false;
     return true;
@@ -102,7 +103,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       std::optional<Owner::ReviewResult> result;
       std::vector<std::pair<std::string, bool>> sleep;
       Owner owner(
-          loop, root,
+          &loop, root,
           [&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
             if(++claims == 1) return n::Enqueue::full;
             held = true;

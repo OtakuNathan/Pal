@@ -2090,6 +2090,15 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                 endif()
             endif()
             if(PAL_NATIVE_BUILD_TESTS)
+                add_executable(native_memory_swap_lane_driver
+                    ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/memory_swap_lane_driver.cpp)
+                target_link_libraries(native_memory_swap_lane_driver PRIVATE pal_native_resident_bootstrap pal_native_model_compile_mode
+                    ${PAL_NATIVE_LIBUV_LIBRARY} SQLite::SQLite3 OpenSSL::Crypto)
+                target_include_directories(native_memory_swap_lane_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap
+                    ${CMAKE_CURRENT_SOURCE_DIR}/config ${CMAKE_CURRENT_SOURCE_DIR}/history "${CMAKE_CURRENT_BINARY_DIR}/generated"
+                    ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR} ${PAL_NATIVE_FF_INCLUDE_DIR})
+                target_compile_options(native_memory_swap_lane_driver PRIVATE -UNDEBUG -fno-exceptions)
+                add_test(NAME native_memory_swap_lane_test COMMAND native_memory_swap_lane_driver)
                 add_executable(native_package_job_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/package_job_driver.cpp)
                 target_link_libraries(native_package_job_driver PRIVATE pal_native_resident_bootstrap pal_native_model_compile_mode ${PAL_NATIVE_LIBUV_LIBRARY})
                 target_include_directories(native_package_job_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/config ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
