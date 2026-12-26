@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "package_transaction.hpp"
 #include "package_storage.hpp"
 #include "../persistence/io.hpp"
@@ -167,7 +168,7 @@ Failure reject(Candidate value, persistence::Descriptor records, Failure failure
 namespace {
 Opened stage(Fence fence, std::string job, Candidate candidate, std::stop_token stop) {
   auto files = stage_files({std::move(job), candidate.root, candidate.identity, std::move(candidate.host), candidate.record}, stop);
-  if(auto* failure = std::get_if<Failure>(&files)) return reject(std::move(candidate), std::move(fence.records), std::move(*failure));
+  if(auto* failure = std::get_if<Failure>(&files)) return reject(std::move(candidate), fence.records.take(), std::move(*failure));
   return Transaction{std::move(fence), std::get<Files>(std::move(files)), std::move(candidate)};
 }
 Opened legacy_provider(Fence fence, std::string root, std::string path, std::string job, std::stop_token stop) {
@@ -178,10 +179,10 @@ Opened legacy_provider(Fence fence, std::string root, std::string path, std::str
   ir::Json record = {{"kind", "provider"},     {"id", wheel.id},      {"version", wheel.version},
                      {"sha256", wheel.sha256}, {"status", "running"}, {"environment", nullptr}};
   Candidate value{root, root + "/channel/providers/" + wheel.id, identity, std::move(wheel.host), std::move(record), {}};
-  Attempt attempt{{}, std::move(value), std::move(fence.records), filename(identity), stop, {}, {}};
+  Attempt attempt{{}, std::move(value), fence.records.take(), filename(identity), stop, {}, {}};
   if(auto error = attempt.save("install")) return std::move(*error);
-  fence.records = std::move(attempt.records);
-  return stage(std::move(fence), std::move(job), std::move(attempt.candidate), stop);
+  fence.records.reset(attempt.records.take());
+  return stage(std::move(fence), std::move(job), transfer::move(attempt).candidate, stop);
 }
 }
 Opened open(std::string root, Distribution distribution, job::Launch launch, std::stop_token stop) {
@@ -242,6 +243,6 @@ Outcome Transaction::finish(Closed closed) {
   if(!closed.installed) {
     if(auto error = files.discard_candidate()) failure.diagnostic += "; " + error->diagnostic;
   } else failure.diagnostic += "; installed files retained";
-  return reject(std::move(candidate), std::move(fence.records), std::move(failure), closed.installed);
+  return reject(std::move(candidate), fence.records.take(), std::move(failure), closed.installed);
 }
 }

@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "package_artifact.hpp"
 #include "../persistence/io.hpp"
 #include "pal_native/json_values.hpp"
@@ -292,7 +293,7 @@ Result cached(CachedArtifact request) {
   for(auto name : {"packages", "artifacts", request.sha256.c_str()}) {
     Descriptor next(::openat(folder.get(), name, dir_flags));
     if(!next.valid()) return Failure{"Cached package directory unavailable", errno};
-    folder = std::move(next);
+    folder.reset(transfer::move(next));
   }
   Tree tree{{}, max_bytes, 0, request.stop};
   if(auto error = tree.read(std::move(folder), {}, 0)) return std::move(*error);

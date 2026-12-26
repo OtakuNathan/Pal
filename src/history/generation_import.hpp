@@ -296,13 +296,13 @@ struct Candidate {
   Descriptor root, memory, generations, directory, writer, readers;
   std::string path;
   int open(std::string base, std::string id) {
-    root = Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    root.reset(Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!root.valid()) return errno;
-    memory = Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    memory.reset(Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!memory.valid()) return errno;
-    generations = Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    generations.reset(Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!generations.valid()) return errno;
-    directory = Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    directory.reset(Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     if(!::pal::native_v1::memory::fence::detail::regular(directory.get(), "memory.sqlite3")) return errno;
     path = base + "/memory/generations/" + id + "/memory.sqlite3";
@@ -310,7 +310,7 @@ struct Candidate {
   }
   int lock() {
     for(auto item : {std::pair{&writer, "writer.lock"}, std::pair{&readers, "readers.lock"}}) {
-      *item.first = Descriptor(::openat(directory.get(), item.second, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
+      item.first->reset(Descriptor(::openat(directory.get(), item.second, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
       if(!item.first->valid()) return errno;
       struct stat st{}, named{};
       if(::fstat(item.first->get(), &st) || !S_ISREG(st.st_mode)) return EINVAL;

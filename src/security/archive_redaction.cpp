@@ -1,6 +1,6 @@
 #include "archive_redaction.hpp"
 #include "archive_unicode.inc"
-#include "pcre2/bytes.hpp"
+#include "../include/pal_native/interop/octets/character.hpp"
 #include <array>
 #include "../include/pal_native/transfer.hpp"
 #include <memory>
@@ -69,7 +69,7 @@ struct CompiledPattern {
   PCRE2_SIZE at{};
   Code code;
   explicit CompiledPattern(Pattern pattern)
-      : code(pcre2_compile(pcre_bytes(pattern.text), PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP | pattern.flags, &error, &at, nullptr)) {}
+      : code(pcre2_compile(interop::octets(pattern.text), PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP | pattern.flags, &error, &at, nullptr)) {}
 };
 template <std::size_t... I> auto compile_rules(std::index_sequence<I...>) { return std::array{CompiledPattern(patterns[I])...}; }
 // All matches consume at least one byte. Use an independent output buffer;
@@ -92,7 +92,7 @@ struct Masker {
     std::size_t at = 0;
     bool found = false;
     for(;;) {
-      auto count = pcre2_match(code, pcre_bytes(text->data()), text->size(), at, found ? PCRE2_NO_UTF_CHECK : 0, match.get(), context.get());
+      auto count = pcre2_match(code, interop::octets(text->data()), text->size(), at, found ? PCRE2_NO_UTF_CHECK : 0, match.get(), context.get());
       if(count == PCRE2_ERROR_NOMATCH) break;
       if(count <= 0) {
         if(count == PCRE2_ERROR_MATCHLIMIT || count == PCRE2_ERROR_DEPTHLIMIT || count == PCRE2_ERROR_HEAPLIMIT || count == PCRE2_ERROR_NOMEMORY)

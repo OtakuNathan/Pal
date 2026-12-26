@@ -464,7 +464,7 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
   if(auto* error = std::get_if<int>(&frozen)) return finish(Stage::read, 0, *error);
   auto selection = std::get<fence::detail::Selection>(std::move(frozen));
   if(selection.frozen) protected_ids.insert(std::move(selection.generation));
-  directory = Descriptor(::openat(connection.directory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  directory.reset(Descriptor(::openat(connection.directory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!directory.valid()) return finish(Stage::open, errno);
   std::vector<std::string> marked;
   for(auto row : std::get<std::vector<GenerationRow>>(std::move(rows))) {
@@ -478,7 +478,7 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
     if(auto* error = std::get_if<int>(&pinned)) return finish(Stage::read, 0, *error);
     if(std::get<bool>(pinned)) continue;
     data::detail::Files files;
-    files.directory = Descriptor(::openat(directory.get(), row.id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    files.directory.reset(Descriptor(::openat(directory.get(), row.id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!files.directory.valid()) {
       if(errno != ENOENT) return finish(Stage::open, errno);
       // A previous pass may have removed the directory but failed before

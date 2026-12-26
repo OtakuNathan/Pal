@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "package_environment.hpp"
 #include "../security/archive_redaction.hpp"
 #include "package_artifact.hpp"
@@ -73,7 +74,7 @@ std::variant<int, Failure> join(pid_t child, std::stop_token stop, unsigned time
   auto until = Clock::now() + std::chrono::milliseconds(timeout_ms);
   Descriptor ready;
 #if defined(__linux__) && defined(SYS_pidfd_open)
-  ready = Descriptor(static_cast<int>(::syscall(SYS_pidfd_open, child, 0)));
+  ready.reset(Descriptor(static_cast<int>(::syscall(SYS_pidfd_open, child, 0))));
 #endif
   for(;;) {
     int status{};
@@ -298,7 +299,7 @@ EnvironmentResult reserve_environment(Distribution host, BackendIdentity wheel, 
   for(auto component : {"packages", "environments", wheel.target.kind == Kind::plugin ? "plugin" : "provider", wheel.target.id.c_str()}) {
     auto next = persistence::open_child(base.get(), component, true);
     if(!next.failure.ok()) return Failure{"Backend parent directory unavailable", next.failure.system};
-    base = std::move(next.value);
+    base.reset(transfer::move(next).value);
     parent += "/";
     parent += component;
   }

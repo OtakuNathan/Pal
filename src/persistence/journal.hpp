@@ -127,7 +127,7 @@ template <class Sync = HeadSync> class JournalOwner {
     if(phase_.state() == JournalMachine::State::Closed) return {Code::unavailable};
     Loaded loaded;
     if(head) {
-      auto replayed = replay(dir, key_, *head);
+      auto replayed = replay(dir, &key_, *head);
       if(!replayed.failure.ok()) return replayed.failure;
       loaded = std::move(replayed.value);
     } else {
@@ -152,7 +152,7 @@ template <class Sync = HeadSync> class JournalOwner {
     if(!force && stamp.value == stamp_) return {};
     // An uncommitted tail, another writer, or unexpected file modification
     // must not be treated as a valid append cursor without authentication.
-    auto restored = replay(dir, key_, *cursor_);
+    auto restored = replay(dir, &key_, *cursor_);
     if(!restored.failure.ok()) return restored.failure;
     if(restored.value.indexed != indexed_) return {Code::authentication};
     stamp_ = restored.value.fingerprint;
@@ -162,7 +162,7 @@ template <class Sync = HeadSync> class JournalOwner {
   Outcome<Descriptor> save_directory(bool& rebase) {
     auto dir = directory(root_, true);
     if(!dir.failure.ok()) return {dir.failure};
-    auto head = read_head(dir.value.get(), key_);
+    auto head = read_head(dir.value.get(), &key_);
     if(!head.failure.ok()) return {failed_read(head.failure).failure};
     if(phase_.state() == JournalMachine::State::Uncertain) {
       auto loaded = load(dir.value.get(), head.value);
@@ -180,7 +180,7 @@ template <class Sync = HeadSync> class JournalOwner {
   template <class Finish> Reply commit_record(int dir, Bytes encoded, bool base, Finish finish) {
     auto sequence = cursor_ ? cursor_->sequence + 1 : 1;
     auto result = publish<Sync>(
-        dir, key_, cursor_,
+        dir, &key_, cursor_,
         Record{base ? RecordKind::base : RecordKind::delta, sequence, base ? 0 : sequence - 1, base ? Hash{} : cursor_->tail, std::move(encoded)}, base);
     if(result.failure.extent == Extent::unknown) {
       history_ = {};
@@ -201,7 +201,7 @@ public:
   [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) {
     auto dir = directory(root_, false);
     if(!dir.failure.ok()) return failed_read(dir.failure);
-    auto head = read_head(dir.value.get(), key_);
+    auto head = read_head(dir.value.get(), &key_);
     if(!head.failure.ok()) return failed_read(head.failure);
     auto loaded = load(dir.value.get(), head.value);
     if(!loaded.ok()) return failed_read(loaded);
@@ -290,7 +290,7 @@ public:
     if(!candidate.failure.ok()) return reply(candidate.failure);
     auto dir = directory(root_, true);
     if(!dir.failure.ok()) return reply(dir.failure);
-    auto head = read_head(dir.value.get(), key_);
+    auto head = read_head(dir.value.get(), &key_);
     if(!head.failure.ok() && head.failure.code != Code::invalid && head.failure.code != Code::authentication) return reply(head.failure);
     if(head.failure.ok() && !head.value) {
       auto generations = generation_exists(dir.value.get());
@@ -304,7 +304,7 @@ public:
     if(last == std::numeric_limits<std::uint64_t>::max()) return reply({Code::overflow});
     auto packed = encode_snapshot(&candidate.value);
     if(!packed.failure.ok()) return reply(packed.failure);
-    auto result = publish<Sync>(dir.value.get(), key_, {}, Record{RecordKind::base, last + 1, 0, {}, std::move(packed.value)}, true);
+    auto result = publish<Sync>(dir.value.get(), &key_, {}, Record{RecordKind::base, last + 1, 0, {}, std::move(packed.value)}, true);
     if(result.failure.extent == Extent::unknown) {
       history_ = {};
       if(!phase_.dispatch<JournalMachine::Event::ResetUnknown>()) return reply({Code::invalid, 0, Extent::unknown});
@@ -327,7 +327,7 @@ public:
     auto dir = directory(root_, false);
     if(!dir.failure.ok()) return dir;
     if(!dir.value.valid()) return {{Code::stale}};
-    auto head = read_head(dir.value.get(), key_);
+    auto head = read_head(dir.value.get(), &key_);
     if(!head.failure.ok()) return {head.failure};
     if(head.value != cursor_) return {{Code::stale}};
     auto verified = verify_current(dir.value.get(), false);

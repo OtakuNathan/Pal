@@ -123,9 +123,9 @@ inline Receipt recover(std::string root) {
     return std::move(result);
   };
   if(root.empty() || root.find('\0') != root.npos) return finish(Stage::root, EINVAL);
-  base = Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  base.reset(Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!base.valid()) return finish(Stage::root, errno);
-  memory = Descriptor(::openat(base.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  memory.reset(Descriptor(::openat(base.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!memory.valid() || !regular(memory.get(), "archive.sqlite3")) return finish(Stage::catalogue, errno ? errno : EINVAL);
   auto opened = open(root + "/memory/archive.sqlite3");
   if(auto* code = std::get_if<int>(&opened)) return finish(Stage::catalogue, 0, *code);
@@ -134,11 +134,11 @@ inline Receipt recover(std::string root) {
   if(auto* code = std::get_if<int>(&selected)) return finish(Stage::capture, 0, *code);
   auto initial = std::get<Selection>(std::move(selected));
   result.generation = initial.generation;
-  generations = Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  generations.reset(Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!generations.valid()) return finish(Stage::generation, errno);
-  generation = Descriptor(::openat(generations.get(), initial.generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  generation.reset(Descriptor(::openat(generations.get(), initial.generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!generation.valid()) return finish(Stage::generation, errno);
-  writer = Descriptor(::openat(generation.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
+  writer.reset(Descriptor(::openat(generation.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
   struct stat lock{};
   if(!writer.valid() || ::fstat(writer.get(), &lock) || !S_ISREG(lock.st_mode)) return finish(Stage::writer, errno ? errno : EINVAL);
   int locked;

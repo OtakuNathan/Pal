@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "package_retirement.hpp"
 #include "package_storage.hpp"
 #include "plugin_data.hpp"
@@ -23,7 +24,7 @@ Directory directory(int base, std::string path, bool create = false) {
     auto split = path.find('/');
     auto child = persistence::open_child(base, path.substr(0, split).c_str(), create);
     if(!child.failure.ok()) return Failure{"Unsafe or inaccessible package directory", child.failure.system};
-    current = std::move(child.value);
+    current.reset(transfer::move(child).value);
     if(!current.valid() || split == path.npos) return current;
     base = current.get();
     path.erase(0, split + 1);
@@ -213,14 +214,9 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
   auto admission = publication::acquire(root, stop);
   if(auto* error = std::get_if<Failure>(&admission)) return std::move(*error);
   if(std::holds_alternative<InstallBusy>(admission)) return InstallBusy{};
-  Transaction tx{};
-  tx.fence = std::get<publication::Fence>(std::move(admission));
-  tx.root = root;
-  tx.source = source;
-  tx.job = launch.id;
-  tx.id = op->name;
+  Transaction tx{.fence = std::get<publication::Fence>(transfer::move(admission)), .root = root, .source = source, .id = op->name, .job = launch.id};
   auto id = tx.id;
-  tx.base = Descriptor(::open(root.c_str(), flags));
+  tx.base.reset(Descriptor(::open(root.c_str(), flags)));
   if(!tx.base.valid()) return Failure{"Runtime root unavailable", errno};
   auto builtin = directory(tx.base.get(), "plugins/_builtin/" + id);
   if(auto* failure = std::get_if<Failure>(&builtin)) return std::move(*failure);
@@ -230,11 +226,11 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
   if(errno != ENOENT) return Failure{"Builtin identity unavailable", errno};
   auto community = directory(tx.base.get(), "plugins/community");
   if(auto* error = std::get_if<Failure>(&community)) return std::move(*error);
-  tx.community = std::get<Descriptor>(std::move(community));
+  tx.community.reset(std::get<Descriptor>(transfer::move(community)));
   if(tx.community.valid()) {
     auto target = directory(tx.community.get(), id);
     if(auto* error = std::get_if<Failure>(&target)) return std::move(*error);
-    tx.installed = std::get<Descriptor>(std::move(target));
+    tx.installed.reset(std::get<Descriptor>(transfer::move(target)));
   }
   if(!tx.installed.valid()) {
     auto channel = directory(tx.base.get(), "channel/providers/" + id);
@@ -279,7 +275,7 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
   if(record["status"] == "uninstalled" && (!purge || (record.contains("data_purged") && record["data_purged"] == true))) return std::move(tx.previous);
   auto archive = directory(tx.base.get(), "packages/previous/plugin/" + id, true);
   if(auto* failure = std::get_if<Failure>(&archive)) return std::move(*failure);
-  tx.archive = std::get<Descriptor>(std::move(archive));
+  tx.archive.reset(std::get<Descriptor>(transfer::move(archive)));
   auto retired = directory(tx.archive.get(), tx.retired);
   if(auto* failure = std::get_if<Failure>(&retired)) return std::move(*failure);
   if(tx.installed.valid() && std::get<Descriptor>(retired).valid())

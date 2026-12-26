@@ -48,7 +48,7 @@ template <class Read> ReviewBindingProof inspect(ReviewProviderSelection input, 
   auto path = input.root + "/memory/generations/" + input.generation + "/memory.sqlite3";
   sqlite::Database connection;
   if(write) {
-    writer = Descriptor(::openat(directory.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600));
+    writer.reset(Descriptor(::openat(directory.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600)));
     struct stat lock{};
     if(!writer.valid() || ::fstat(writer.get(), &lock) || !S_ISREG(lock.st_mode) || ::flock(writer.get(), LOCK_EX | LOCK_NB) ||
        !db::same_entry(directory.get(), "writer.lock", writer.get()))

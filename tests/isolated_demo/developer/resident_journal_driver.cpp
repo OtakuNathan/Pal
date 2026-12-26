@@ -234,7 +234,8 @@ int main() {
     auto reader = directory(root, false);
     check(reader.failure.ok());
     check(a.save(packed(value), false).failure.code == Code::busy);
-    auto head = read_head(reader.value.get(), Key(key));
+    Key active(key);
+    auto head = read_head(reader.value.get(), &active);
     check(head.failure.ok() && head.value);
     auto name = log_name(head.value->generation);
     std::ifstream encrypted(std::string(root) + "/data/core/" + name, std::ios::binary);
@@ -252,7 +253,8 @@ int main() {
   {
     auto dir = directory(root, true);
     check(dir.failure.ok());
-    auto head = read_head(dir.value.get(), Key(key));
+    Key active(key);
+    auto head = read_head(dir.value.get(), &active);
     check(head.failure.ok() && head.value);
     old_name = log_name(head.value->generation);
     Descriptor out(::openat(dir.value.get(), old_name.c_str(), O_WRONLY | O_APPEND));
@@ -264,7 +266,8 @@ int main() {
   {
     auto dir = directory(root, true);
     check(dir.failure.ok());
-    auto head = read_head(dir.value.get(), Key(key));
+    Key active(key);
+    auto head = read_head(dir.value.get(), &active);
     check(head.failure.ok() && head.value);
     Descriptor out(::openat(dir.value.get(), old_name.c_str(), O_RDWR));
     unsigned char byte = 0;

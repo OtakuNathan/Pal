@@ -76,7 +76,7 @@ inline bool unchanged(int directory, Source const& source) {
 inline std::variant<Source, Receipt> read(int directory) {
   constexpr std::size_t limit = 16 * 1024 * 1024;
   Source source;
-  source.file = p::Descriptor(::openat(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  source.file.reset(p::Descriptor(::openat(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)));
   if(!source.file.valid()) {
     if(errno == ENOENT) return source;
     return Receipt{Stage::open, errno};

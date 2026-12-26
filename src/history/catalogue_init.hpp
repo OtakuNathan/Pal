@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "catalogue_schema.hpp"
 #include "../persistence/io.hpp"
 #include "pal_native/sqlite_helpers.hpp"
@@ -170,11 +171,11 @@ inline Receipt initialize(std::string root) {
     return std::move(result);
   };
   if(root.empty() || root.find('\0') != root.npos) return finish(Stage::root, EINVAL);
-  base = Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  base.reset(Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!base.valid()) return finish(Stage::root, errno);
   auto directory = persistence::open_child(base.get(), "memory", true);
   if(!directory.failure.ok() || !directory.value.valid()) return finish(Stage::directory, directory.failure.system);
-  memory = std::move(directory.value);
+  memory.reset(transfer::move(directory).value);
   struct stat present{};
   if(::fstatat(memory.get(), "archive.sqlite3", &present, AT_SYMLINK_NOFOLLOW) == 0) {
     if(!S_ISREG(present.st_mode)) return finish(Stage::open, EINVAL);

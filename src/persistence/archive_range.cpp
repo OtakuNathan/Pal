@@ -115,7 +115,7 @@ Receipt publish_opened(int dir, Partition value) noexcept {
   if(!file.valid()) {
     if(errno != ENOENT) return refused(Code::io, errno);
     if(value.base.stamp) return refused(Code::conflict);
-    file = Descriptor(::openat(dir, name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    file.reset(Descriptor(::openat(dir, name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
     if(!file.valid()) return refused(errno == EEXIST ? Code::conflict : Code::io, errno);
   }
   auto info = fingerprint(file.get(), 0);

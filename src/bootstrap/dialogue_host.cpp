@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "dialogue_host.hpp"
 #include "plugin_storage.hpp"
 #include "../channel/configured_local_endpoint.hpp"
@@ -190,7 +191,7 @@ class HumanDialogueHost::Impl {
 public:
   const std::thread::id thread = std::this_thread::get_id();
   bool on_owner() const noexcept { return std::this_thread::get_id() == thread; }
-  RuntimeRootLease guard;
+  std::optional<RuntimeRootLease> guard;
   std::string root;
   config::RuntimeConfig storage_configuration;
   std::unique_ptr<memory::l3_inventory::Lane> memory_inspection;
@@ -221,7 +222,7 @@ public:
     auto failure = [query](persistence::Failure value) -> ConfigurationStep {
       return ConfigurationReply{MemoryInspectionReceipt{query, l3::InspectionFailure{value, std::nullopt}}};
     };
-    auto directory = guard.directory();
+    auto directory = guard->directory();
     if(!directory.valid()) return failure({persistence::Code::io, errno});
     auto admission = memory_inspection->submit({root, std::move(directory), storage_configuration,
                                                 query == ConfigurationQuery::memory_refresh     ? l3::InspectionKind::refresh
@@ -279,7 +280,7 @@ public:
       memory_inspection.reset();
     }
     // Release both host/offline fences only after the physical owner join.
-    return {true, {true, {}}, guard.close()};
+    return {true, {true, {}}, guard ? guard->close() : RuntimeLeaseCleanup{}};
   }
 };
 HumanDialogueHost::HumanDialogueHost() : impl_(std::make_unique<Impl>()) {}
@@ -506,11 +507,11 @@ ConfigurationReply HumanDialogueHost::finish_text_cache(std::uint64_t ticket, Ca
   return impl_->settle_configuration(receipt());
 }
 HumanHostClose HumanDialogueHost::close() { return impl_->close(); }
-bool HumanDialogueHost::physical_admission_current() const noexcept { return impl_->on_owner() && impl_->guard.matches(impl_->root); }
+bool HumanDialogueHost::physical_admission_current() const noexcept { return impl_->on_owner() && impl_->guard->matches(impl_->root); }
 std::optional<ReviewProviderSelection> HumanDialogueHost::review_provider_selection() const noexcept {
   if(!impl_->on_owner()) return {};
   namespace l3 = memory::l3_inventory;
-  auto observed = l3::providers(impl_->root, impl_->guard.directory());
+  auto observed = l3::providers(impl_->root, impl_->guard->directory());
   auto* selected = std::get_if<l3::ProviderSnapshot>(&observed);
   if(!selected) return {};
   auto const& config = impl_->storage_configuration;
@@ -558,7 +559,7 @@ ConfigurationReply HumanDialogueHost::read_configuration(ConfigurationQuery quer
       auto failure = [&](persistence::Failure value) -> ConfigurationReply {
         return MemoryInspectionReceipt{query, l3::InspectionFailure{value, std::nullopt}};
       };
-      auto directory = impl_->guard.directory();
+      auto directory = impl_->guard->directory();
       if(!directory.valid()) return failure({persistence::Code::io, errno});
       auto admission = lane.submit({impl_->root,
                                     std::move(directory),
@@ -630,18 +631,18 @@ HumanHostStartup HumanDialogueHost::open(std::string root, std::optional<std::st
     return HumanStartupFailure{stage, std::move(evidence), impl.close()};
   };
   const bool preadmitted = admitted.has_value();
-  if(preadmitted) impl.guard = std::move(*admitted);
+  if(preadmitted) impl.guard.emplace(*transfer::move(admitted));
   std::error_code ec;
   root = std::filesystem::canonical(root, ec).string();
   if(ec || !std::filesystem::is_directory(root, ec) || ec) return fail(Stage::root);
   if(preadmitted) {
-    if(!impl.guard.matches(root)) return fail(Stage::root_lock, RuntimeLeaseFailure{RuntimeLeaseCode::replaced, 0});
+    if(!impl.guard->matches(root)) return fail(Stage::root_lock, RuntimeLeaseFailure{RuntimeLeaseCode::replaced, 0});
   } else {
     auto lease = RuntimeRootLease::acquire(root);
     if(auto* failure = std::get_if<RuntimeLeaseFailure>(&lease)) return fail(Stage::root_lock, std::move(*failure));
-    impl.guard = std::get<RuntimeRootLease>(std::move(lease));
+    impl.guard.emplace(std::get<RuntimeRootLease>(transfer::move(lease)));
   }
-  if(auto migration = impl.guard.endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
+  if(auto migration = impl.guard->endpoint_migration_fence()) return fail(Stage::endpoint_migration, *migration);
   auto artifact_state = plugin_storage_root(root, "artifact");
   if(!artifact_state) return fail(Stage::database);
   auto db = root + "/pal.sqlite3";

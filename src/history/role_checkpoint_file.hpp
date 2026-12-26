@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "role_checkpoint_auth.hpp"
 #include "../persistence/io.hpp"
 
@@ -35,7 +36,7 @@ inline Directory checkpoint_directory(std::string root, bool create) {
     auto child = p::open_child(parent.get(), name, create);
     if(!child.failure.ok()) return io(Stage::directory, child.failure.system);
     if(!child.value.valid()) return Receipt{Code::absent, Stage::directory};
-    parent = std::move(child.value);
+    parent.reset(transfer::move(child).value);
   }
   return parent;
 }
@@ -94,7 +95,7 @@ inline Receipt read_selected_attempt(std::string root, std::string session, std:
     auto child = p::open_child(opened.get(), name, false);
     if(!child.failure.ok()) return io(Stage::directory, child.failure.system);
     if(!child.value.valid()) return {Code::absent, Stage::directory};
-    opened = std::move(child.value);
+    opened.reset(transfer::move(child).value);
   }
   return read_record(std::move(opened), RecordKind::continuation);
 }

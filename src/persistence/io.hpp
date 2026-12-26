@@ -4,7 +4,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/mman.h>
+#include "../include/pal_native/interop/posix/mapping.hpp"
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,13 +22,12 @@ public:
   Descriptor(Descriptor const&) = delete;
   Descriptor& operator=(Descriptor const&) = delete;
   Descriptor(Descriptor&& x) noexcept : fd_(std::exchange(x.fd_, -1)) {}
-  Descriptor& operator=(Descriptor&& x) noexcept {
-    if(this != &x) {
-      (void)close();
-      fd_ = std::exchange(x.fd_, -1);
-    }
-    return *this;
+  // As with destruction, explicitly close first if the caller needs a receipt.
+  void reset(Descriptor next) noexcept {
+    (void)close();
+    fd_ = std::exchange(next.fd_, -1);
   }
+  [[nodiscard]] Descriptor take() noexcept { return Descriptor(std::exchange(fd_, -1)); }
   ~Descriptor() { (void)close(); }
   [[nodiscard]] int get() const noexcept { return fd_; }
   [[nodiscard]] bool valid() const noexcept { return fd_ >= 0; }
@@ -39,12 +38,12 @@ public:
 };
 inline Outcome<Descriptor> open_child(int parent, char const* name, bool create) {
   Descriptor child(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  if(child.valid()) return {{}, std::move(child)};
+  if(child.valid()) return {{}, transfer::move(child)};
   if(errno != ENOENT || !create) return errno == ENOENT ? Outcome<Descriptor>{} : Outcome<Descriptor>{io_failure()};
   if(::mkdirat(parent, name, 0700) != 0 && errno != EEXIST) return {io_failure()};
   if(::fsync(parent) != 0) return {io_failure()};
-  child = Descriptor(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  return child.valid() ? Outcome<Descriptor>{{}, std::move(child)} : Outcome<Descriptor>{io_failure()};
+  Descriptor created(::openat(parent, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  return created.valid() ? Outcome<Descriptor>{{}, transfer::move(created)} : Outcome<Descriptor>{io_failure()};
 }
 inline Outcome<Descriptor> directory(std::string root, bool write) {
   if(root.empty() || root.find('\0') != std::string::npos) return {{Code::invalid}};
@@ -129,7 +128,7 @@ inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept {
   }
   return true;
 }
-inline Outcome<std::optional<Head>> read_head(int dir, Key const& key) {
+inline Outcome<std::optional<Head>> read_head(int dir, Key const* key) {
   if(dir < 0) return {};
   Descriptor input(::openat(dir, head_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!input.valid()) return errno == ENOENT ? Outcome<std::optional<Head>>{} : Outcome<std::optional<Head>>{io_failure()};
@@ -138,14 +137,14 @@ inline Outcome<std::optional<Head>> read_head(int dir, Key const& key) {
   if(!S_ISREG(info.st_mode) || info.st_size != head_size) return {{Code::invalid}};
   Bytes bytes(head_size);
   if(!read_all(input.get(), bytes)) return {io_failure()};
-  auto result = key.decode_head(std::move(bytes));
+  auto result = key->decode_head(transfer::move(bytes));
   if(!result.failure.ok()) return {result.failure};
   return {{}, result.value};
 }
 struct Fingerprint {
   std::uint64_t device = 0, inode = 0, size = 0;
   std::int64_t mseconds = 0, mnano = 0, cseconds = 0, cnano = 0;
-  bool operator==(Fingerprint const&) const = default;
+  friend bool operator==(Fingerprint, Fingerprint) = default;
 };
 inline Outcome<Fingerprint> fingerprint(int file, std::uint64_t minimum) {
   struct stat info{};
@@ -161,7 +160,8 @@ inline Outcome<Fingerprint> fingerprint(int file, std::uint64_t minimum) {
            c.tv_sec, c.tv_nsec}};
 }
 class Mapping {
-  void* data_ = MAP_FAILED;
+  void* const failed_ = posix::failed_mapping();
+  void* data_;
   std::size_t size_ = 0;
 
 public:
@@ -169,9 +169,9 @@ public:
   Mapping(Mapping const&) = delete;
   Mapping& operator=(Mapping const&) = delete;
   ~Mapping() {
-    if(data_ != MAP_FAILED) (void)::munmap(data_, size_);
+    if(valid()) (void)::munmap(data_, size_);
   }
-  bool valid() const noexcept { return data_ != MAP_FAILED; }
+  bool valid() const noexcept { return data_ != failed_; }
   // Only synchronous decoding borrows this encrypted mapping under the read fence.
   std::span<unsigned char const> bytes() const noexcept { return {static_cast<unsigned char const*>(data_), size_}; }
 };
@@ -179,7 +179,7 @@ struct Loaded {
   Json indexed;
   Fingerprint fingerprint;
 };
-inline Outcome<Loaded> replay(int dir, Key const& key, Head head) {
+inline Outcome<Loaded> replay(int dir, Key const* key, Head head) {
   auto name = log_name(head.generation);
   Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
   if(!file.valid()) return {io_failure()};
@@ -192,48 +192,49 @@ inline Outcome<Loaded> replay(int dir, Key const& key, Head head) {
   Json indexed;
   Hash prior{};
   std::uint64_t sequence = 0;
-  while(!bytes.empty()) {
-    auto decoded = key.open_record(head.generation, bytes);
+  std::size_t offset = 0;
+  while(offset < bytes.size()) {
+    auto decoded = key->open_record(head.generation, bytes.subspan(offset));
     if(!decoded.failure.ok()) return {decoded.failure};
-    auto record = std::move(decoded.value.record);
-    if(!record.sequence || !equal_hash(record.prior, prior) || record.sequence > head.sequence) return {{Code::invalid}};
-    auto value = decode_value(std::move(record.payload));
+    auto* record = &decoded.value.record;
+    if(!record->sequence || !equal_hash(record->prior, prior) || record->sequence > head.sequence) return {{Code::invalid}};
+    auto value = decode_value(std::exchange(record->payload, {}));
     if(!value.failure.ok()) return {value.failure};
     if(!sequence) {
-      if(record.kind != RecordKind::base || record.previous != 0 || !identity(&value.value, true)) return {{Code::invalid}};
-      indexed = std::move(value.value);
+      if(record->kind != RecordKind::base || record->previous != 0 || !identity(&value.value, true)) return {{Code::invalid}};
+      indexed.swap(value.value);
     } else {
-      if(record.kind != RecordKind::delta || record.previous != sequence || record.sequence != sequence + 1) return {{Code::invalid}};
+      if(record->kind != RecordKind::delta || record->previous != sequence || record->sequence != sequence + 1) return {{Code::invalid}};
       auto hash = spec(&indexed);
-      if(!apply(&indexed, std::move(value.value)) || !identity(&indexed, true) || spec(&indexed) != hash) return {{Code::invalid}};
+      if(!apply(&indexed, transfer::move(value).value) || !identity(&indexed, true) || spec(&indexed) != hash) return {{Code::invalid}};
     }
-    sequence = record.sequence;
-    prior = decoded.value.digest;
-    bytes = bytes.subspan(decoded.value.consumed);
+    sequence = record->sequence;
+    std::copy_n(decoded.value.digest.begin(), prior.size(), prior.begin());
+    offset += decoded.value.consumed;
   }
   if(sequence != head.sequence || !equal_hash(prior, head.tail)) return {{Code::authentication}};
   // Validate logical order and identity before any restored state becomes live.
   if(!validate_indexed(&indexed)) return {{Code::invalid}};
-  return {{}, {std::move(indexed), stamp.value}};
+  return {{}, {transfer::move(indexed), stamp.value}};
 }
 struct HeadSync {
   static int sync(int directory) noexcept { return ::fsync(directory); }
 };
-template <class Sync = HeadSync> inline Failure publish_head(int dir, Key const& key, Head head) {
-  auto encoded = key.encode_head(head);
+template <class Sync = HeadSync> inline Failure publish_head(int dir, Key const* key, Head head) {
+  auto encoded = key->encode_head(head);
   if(!encoded.failure.ok()) return encoded.failure;
   auto nonce = random_hash();
   if(!nonce.failure.ok()) return nonce.failure;
   auto name = std::string(".resident_state.v2.head.") + hex(nonce.value) + ".tmp";
   Descriptor output(::openat(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return io_failure();
-  Failure failure;
-  if(!write_all(output.get(), encoded.value, 0) || ::fsync(output.get()) != 0) failure = io_failure();
-  if(auto error = output.close(); error && failure.ok()) failure = io_failure(error);
-  if(failure.ok() && ::renameat(dir, name.c_str(), dir, head_name) != 0) failure = io_failure();
-  if(!failure.ok()) {
-    if(::unlinkat(dir, name.c_str(), 0) != 0 && errno != ENOENT) failure.cleanup = errno;
-    return failure;
+  std::optional<Failure> failure;
+  if(!write_all(output.get(), encoded.value, 0) || ::fsync(output.get()) != 0) failure.emplace(io_failure());
+  if(auto error = output.close(); error && !failure) failure.emplace(io_failure(error));
+  if(!failure && ::renameat(dir, name.c_str(), dir, head_name) != 0) failure.emplace(io_failure());
+  if(failure.has_value()) {
+    if(::unlinkat(dir, name.c_str(), 0) != 0 && errno != ENOENT) failure->cleanup = errno;
+    return *failure;
   }
   if(Sync::sync(dir) != 0) return {Code::uncertain, errno, Extent::unknown};
   return {};
@@ -243,47 +244,45 @@ struct Published {
   Fingerprint fingerprint;
   std::uint64_t bytes;
 };
-template <class Sync = HeadSync> inline Outcome<Published> publish(int dir, Key const& key, std::optional<Head> old, Record record, bool rebase) {
+template <class Sync = HeadSync> inline Outcome<Published> publish(int dir, Key const* key, std::optional<Head> old, Record record, bool rebase) {
   // A base generation is never overwritten. A tail may be trimmed only
   // above the authenticated committed extent, while the exclusive fence holds.
-  Hash generation{};
-  if(rebase) {
-    auto fresh = random_hash();
-    if(!fresh.failure.ok()) return {fresh.failure};
-    generation = fresh.value;
-  } else {
-    if(!old) return {{Code::invalid}};
-    generation = old->generation;
-  }
-  auto packed = key.seal(generation, std::move(record));
+  if(!rebase && !old) return {{Code::invalid}};
+  auto selected = rebase ? random_hash() : Outcome<Hash>{{}, old->generation};
+  if(!selected.failure.ok()) return {selected.failure};
+  auto generation = selected.value;
+  auto packed = key->seal(generation, transfer::move(record));
   if(!packed.failure.ok()) return {packed.failure};
   auto offset = rebase ? 0 : old->extent;
   if(offset > max_extent || packed.value.bytes.size() > max_extent - offset) return {{Code::overflow}};
   auto name = log_name(generation);
   Descriptor output(::openat(dir, name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (rebase ? O_CREAT | O_EXCL : 0), 0600));
   if(!output.valid()) return {io_failure()};
-  Failure failure;
+  std::optional<Failure> failure;
   auto before = fingerprint(output.get(), offset);
-  if(!before.failure.ok()) failure = before.failure;
-  if(failure.ok() && before.value.size != offset && ::ftruncate(output.get(), static_cast<off_t>(offset)) != 0) failure = io_failure();
-  if(failure.ok() && (!write_all(output.get(), packed.value.bytes, offset) || ::fsync(output.get()) != 0)) failure = io_failure();
+  if(!before.failure.ok()) failure.emplace(before.failure);
+  if(!failure && before.value.size != offset && ::ftruncate(output.get(), static_cast<off_t>(offset)) != 0) failure.emplace(io_failure());
+  if(!failure && (!write_all(output.get(), packed.value.bytes, offset) || ::fsync(output.get()) != 0)) failure.emplace(io_failure());
   auto extent = offset + packed.value.bytes.size();
   auto after = fingerprint(output.get(), extent);
-  if(failure.ok() && !after.failure.ok()) failure = after.failure;
-  if(auto error = output.close(); error && failure.ok()) failure = io_failure(error);
-  if(failure.ok() && rebase && ::fsync(dir) != 0) failure = io_failure();
+  if(!failure && !after.failure.ok()) failure.emplace(after.failure);
+  if(auto error = output.close(); error && !failure) failure.emplace(io_failure(error));
+  if(!failure && rebase && ::fsync(dir) != 0) failure.emplace(io_failure());
   Head head{generation, read64(packed.value.bytes, 16), extent, packed.value.digest};
-  if(failure.ok()) failure = publish_head<Sync>(dir, key, head);
-  if(!failure.ok()) {
-    if(rebase && failure.extent == Extent::not_applied && ::unlinkat(dir, name.c_str(), 0) != 0 && errno != ENOENT) failure.cleanup = errno;
-    return {failure};
+  if(!failure) {
+    auto published = publish_head<Sync>(dir, key, head);
+    if(!published.ok()) failure.emplace(published);
+  }
+  if(failure.has_value()) {
+    if(rebase && failure->extent == Extent::not_applied && ::unlinkat(dir, name.c_str(), 0) != 0 && errno != ENOENT) failure->cleanup = errno;
+    return {*failure};
   }
   Published result{head, after.value, packed.value.bytes.size() + head_size};
   if(rebase && old) {
     auto retired = log_name(old->generation);
-    if(::unlinkat(dir, retired.c_str(), 0) != 0 && errno != ENOENT) return {{Code::cleanup, errno, Extent::committed}, std::move(result)};
-    if(::fsync(dir) != 0) return {{Code::cleanup, errno, Extent::committed}, std::move(result)};
+    if(::unlinkat(dir, retired.c_str(), 0) != 0 && errno != ENOENT) return {{Code::cleanup, errno, Extent::committed}, result};
+    if(::fsync(dir) != 0) return {{Code::cleanup, errno, Extent::committed}, result};
   }
-  return {{Code::ok, 0, Extent::committed}, std::move(result)};
+  return {{Code::ok, 0, Extent::committed}, result};
 }
 }

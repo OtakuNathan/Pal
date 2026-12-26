@@ -32,15 +32,16 @@ public:
       return RoleLeaseFailure{code, system, a ? a : b ? b : c};
     };
     if(!root.valid()) return fail(RoleLeaseCode::inspection, errno);
-    data = persistence::Descriptor(::openat(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    data.reset(persistence::Descriptor(::openat(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!data.valid() && errno == ENOENT) {
       if(::mkdirat(root.get(), "data", 0700) != 0 && errno != EEXIST) return fail(RoleLeaseCode::inspection, errno);
-      data = persistence::Descriptor(::openat(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+      data.reset(persistence::Descriptor(::openat(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     }
     if(!data.valid()) return fail(RoleLeaseCode::inspection, errno);
     // The existing Manager/cutover lifecycle fence; holding it neither
     // starts nor stops a process and grants no execution authority.
-    lock = persistence::Descriptor(::openat(data.get(), ".bunshin-lifecycle.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
+    lock.reset(
+        persistence::Descriptor(::openat(data.get(), ".bunshin-lifecycle.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
     if(!lock.valid()) return fail(RoleLeaseCode::lock, errno);
     struct stat lock_info{}, data_info{}, path_lock{}, path_data{}, role{};
     if(::fstat(lock.get(), &lock_info) || ::fstat(data.get(), &data_info)) return fail(RoleLeaseCode::inspection, errno);

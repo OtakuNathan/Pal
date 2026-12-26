@@ -168,7 +168,7 @@ Result initialize(std::string root, p::Descriptor directory) {
     return result;
   };
   if(!stage.valid()) return finish({"stage_open", errno});
-  file = p::Descriptor(::openat(stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  file.reset(p::Descriptor(::openat(stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
   if(!file.valid()) return finish({"database_create", errno});
   auto path = root + "/" + stage_name + "/" + database_name;
   auto result = prepare(std::move(path), std::move(*stamp));

@@ -84,8 +84,8 @@ public:
       init_ = io_failure();
       return;
     }
-    reader_ = Descriptor(ends[0]);
-    writer_ = Descriptor(ends[1]);
+    reader_.reset(Descriptor(ends[0]));
+    writer_.reset(Descriptor(ends[1]));
     for(int fd : ends) {
       if(::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
         init_ = io_failure();

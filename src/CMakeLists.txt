@@ -143,7 +143,10 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                     continue()
                 endif()
                 limited_cpp_enable("${target}" ROOTS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests"
-                    UNSAFE_REINTERPRET "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/sqlite")
+                    UNSAFE_REINTERPRET
+                        "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/sqlite"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/octets"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix")
             endforeach()
         endfunction()
         cmake_language(DEFER CALL pal_check_all_native_targets)
@@ -208,7 +211,7 @@ if(PAL_NATIVE_BUILD_RESIDENT_OWNER OR PAL_NATIVE_BUILD_LIVE OR
     target_compile_definitions(pal_native_archive_redaction PRIVATE JSON_NOEXCEPTION)
     if(PAL_NATIVE_LIMITED_CPP_DIR)
         limited_cpp_enable(pal_native_archive_redaction ROOTS "${CMAKE_CURRENT_SOURCE_DIR}"
-            UNSAFE_REINTERPRET "${CMAKE_CURRENT_SOURCE_DIR}/security/pcre2")
+            UNSAFE_REINTERPRET "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/octets")
     endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(pal_native_archive_redaction PRIVATE -fno-exceptions)

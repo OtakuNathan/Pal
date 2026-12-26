@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "package_retirement.hpp"
 #include "package_files.hpp"
 #include <dirent.h>
@@ -17,7 +18,7 @@ Error write_entry(int parent, std::string_view name, std::string_view bytes) {
   for(auto slash = name.find('/'); slash != name.npos; slash = name.find('/')) {
     auto node = persistence::open_child(parent, std::string(name.substr(0, slash)).c_str(), true);
     if(!node.failure.ok()) return Failure{"Package directory staging failed", node.failure.system};
-    child = std::move(node.value);
+    child.reset(transfer::move(node).value);
     parent = child.get();
     name.remove_prefix(slash + 1);
   }
@@ -184,28 +185,29 @@ Staged stage_files(Input value, std::stop_token stop) {
   files.job = std::move(value.job);
   auto descend = [root = base.get()](std::initializer_list<char const*> nodes) {
     auto fd = root;
-    persistence::Outcome<Descriptor> child;
+    Descriptor parent;
     for(auto node : nodes) {
-      child = persistence::open_child(fd, node, true);
-      if(!child.failure.ok()) break;
-      fd = child.value.get();
+      auto child = persistence::open_child(fd, node, true);
+      if(!child.failure.ok()) return child;
+      parent.reset(transfer::move(child).value);
+      fd = parent.get();
     }
-    return child;
+    return persistence::Outcome<Descriptor>{{}, transfer::move(parent)};
   };
   auto archive = descend({"packages", "previous", kind, id.c_str()});
   if(!archive.failure.ok()) return Failure{"Package archive unavailable", archive.failure.system};
-  files.archive = std::move(archive.value);
+  files.archive.reset(transfer::move(archive).value);
   auto dest = plugin ? descend({"plugins", "community"}) : descend({"channel", "providers"});
   if(!dest.failure.ok()) return Failure{"Package destination unavailable", dest.failure.system};
-  files.destination = std::move(dest.value);
-  files.prior = Descriptor(::openat(files.destination.get(), id.c_str(), directory));
+  files.destination.reset(transfer::move(dest).value);
+  files.prior.reset(Descriptor(::openat(files.destination.get(), id.c_str(), directory)));
   if(!files.prior.valid() && errno != ENOENT) return Failure{"Invalid package target", errno};
   auto token = persistence::random_hash();
   if(!token.failure.ok()) return Failure{"Package staging name unavailable", EIO};
   files.name = persistence::hex(token.value).substr(0, 32);
   int parent = files.archive.get();
   if(::mkdirat(parent, files.name.c_str(), 0700)) return Failure{"Package staging failed", errno};
-  files.candidate = Descriptor(::openat(parent, files.name.c_str(), directory));
+  files.candidate.reset(Descriptor(::openat(parent, files.name.c_str(), directory)));
   if(!files.candidate.valid()) {
     int rc = errno;
     if(::unlinkat(parent, files.name.c_str(), AT_REMOVEDIR)) return Failure{"Cannot open or remove package staging directory", errno};
@@ -253,7 +255,7 @@ Error Transaction::cleanup(std::string relative) {
     auto child = persistence::open_child(parent, relative.substr(0, slash).c_str(), false);
     if(!child.failure.ok()) return Failure{"Plugin cleanup ancestor unavailable", child.failure.system};
     if(!child.value.valid()) return {};
-    folder = std::move(child.value);
+    folder.reset(transfer::move(child).value);
     parent = folder.get();
     relative.erase(0, slash + 1);
   }

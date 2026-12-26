@@ -39,21 +39,21 @@ struct Files {
   Descriptor root, memory, generations, directory, reader, writer;
   std::string path;
   int open(std::string base, std::string id, bool create) {
-    root = Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    root.reset(Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!root.valid()) return errno;
-    memory = Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    memory.reset(Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!memory.valid()) return errno;
-    generations = Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    generations.reset(Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!generations.valid()) return errno;
     if(create && ::mkdirat(generations.get(), id.c_str(), 0700) && errno != EEXIST) return errno;
-    directory = Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    directory.reset(Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     path = base + "/memory/generations/" + id + "/memory.sqlite3";
     if(!create && !fence::detail::regular(directory.get(), "memory.sqlite3")) return errno;
     return 0;
   }
   int lock(Descriptor& value, char const* name, bool exclusive, bool create) {
-    value = Descriptor(::openat(directory.get(), name, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600));
+    value.reset(Descriptor(::openat(directory.get(), name, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
     if(!value.valid()) return errno;
     struct stat held{}, named{};
     if(::fstat(value.get(), &held) || !S_ISREG(held.st_mode)) return EINVAL;
@@ -69,7 +69,7 @@ struct Files {
        destination.find('\0') != destination.npos)
       return EINVAL;
     auto parent = destination.substr(0, slash);
-    directory = Descriptor(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    directory.reset(Descriptor(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     path = std::move(destination);
     return lock(writer, "source.snapshot.lock", true, true);
@@ -493,7 +493,7 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
       // Dreaming can recapture the same private run after a source change.
       // SQLite backup replaces its own committed private database, not
       // the registered generation. An alias to the source is refused.
-      file = Descriptor(::openat(candidate_files.directory.get(), name, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+      file.reset(Descriptor(::openat(candidate_files.directory.get(), name, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)));
       if(!file.valid()) return finish(Stage::generation, errno);
       struct stat target{}, origin{};
       if(::fstat(file.get(), &target) || ::fstatat(source_files.directory.get(), "memory.sqlite3", &origin, AT_SYMLINK_NOFOLLOW))

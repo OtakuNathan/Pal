@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "endpoint_history_guard.hpp"
 #include "endpoint_role_quiescence.hpp"
 #include "../persistence/runtime_key.hpp"
@@ -152,7 +153,7 @@ inline std::optional<RoleHistoryFailure> artifact_bindings(std::filesystem::path
   for(auto part : {std::string("artifacts"), std::string("sha256"), digest->substr(0, 2)}) {
     p::Descriptor next(::openat(directory.get(), part.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if(!next.valid()) return RoleHistoryFailure{RoleHistoryCode::artifact, errno};
-    directory = std::move(next);
+    directory.reset(transfer::move(next));
   }
   p::Descriptor file(::openat(directory.get(), digest->c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   struct stat info{};
