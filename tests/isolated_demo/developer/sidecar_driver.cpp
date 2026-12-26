@@ -1,4 +1,6 @@
 #include "sidecar_session.hpp"
+#include "scoped_models.hpp"
+#include <filesystem>
 #include "sidecar_result.hpp"
 #include "sidecar_events.hpp"
 #include "sidecar_device.hpp"
@@ -364,7 +366,42 @@ void device_completion() {
     assert(result == "delivered");
   }
 }
+void scoped_model_selection() {
+  namespace host = pal::native_v1::bootstrap::sidecar_host;
+  using host::Json;
+  std::error_code ec;
+  auto path = std::filesystem::temp_directory_path(ec);
+  assert(!ec);
+  auto root = (path / "pal-sidecar-models-XXXXXX").string();
+  assert(::mkdtemp(root.data()));
+  auto file = root + "/pal.sqlite3";
+  sqlite3* db{};
+  assert(sqlite3_open(file.c_str(), &db) == SQLITE_OK);
+  assert(sqlite3_exec(db,
+                      "CREATE TABLE llm_endpoints (endpoint_id,provider,model_id,display_name,wire_shape,transport,base_url,auth_kind,credential_ref,"
+                      "context_window,max_output_tokens,thinking_levels_blob,default_thinking_level,supports_tools,supports_streaming,"
+                      "supports_vision,input_modalities_blob,output_modalities_blob,priority,enabled,capabilities_blob);"
+                      "INSERT INTO llm_endpoints(endpoint_id,transport,auth_kind,credential_ref,enabled) VALUES"
+                      " ('first','http','api_key_ref','TEST_FIRST',1), ('other','http','api_key_ref','TEST_OTHER',1);"
+                      "CREATE TABLE pal_runtime_settings (setting_key,setting_value);"
+                      "INSERT INTO pal_runtime_settings VALUES ('active_llm_endpoint_id','other'),('think_level:first','low'),('think_level:other','high');",
+                      nullptr, nullptr, nullptr) == SQLITE_OK);
+  assert(sqlite3_close(db) == SQLITE_OK);
+  // A missing environment list is valid. The provider must still receive
+  // exactly its own endpoint and the corresponding per-model settings.
+  auto rows = host::model_rows(root, Json::parse(R"({"endpoints":["first"]})"));
+  assert(rows && (*rows)["rows"].size() == 1 && (*rows)["rows"][0]["endpoint_id"] == "first");
+  assert((*rows)["environment"] == Json::array());
+  assert((*rows)["settings"].size() == 1 && (*rows)["settings"]["think_level:first"] == "low");
+  auto allowed = host::model_rows(root, Json::parse(R"({"endpoints":["first"],"environment":["TEST_FIRST"]})"));
+  assert(allowed && (*allowed)["environment"] == Json::array({"TEST_FIRST"}));
+  assert(!host::model_rows(root, Json::parse(R"({"endpoints":["first"],"environment":["TEST_OTHER"]})")));
+  assert(!host::model_rows(root, Json::parse(R"({"endpoints":["first","first"]})")));
+  assert(::unlink(file.c_str()) == 0);
+  assert(::rmdir(root.c_str()) == 0);
+}
 int main(int argc, char** argv) {
+  scoped_model_selection();
   event_ownership();
   device_completion();
   assert(argc == 4 || argc == 5);

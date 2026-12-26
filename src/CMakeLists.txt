@@ -1991,7 +1991,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
                         ${PAL_NATIVE_PORTAL_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/bootstrap)
                     # The receipt fixture uses the generated history contracts.
                     target_include_directories(native_sidecar_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/history)
-                    target_link_libraries(native_sidecar_driver PRIVATE nlohmann_json::nlohmann_json ${PAL_NATIVE_LIBUV_LIBRARY})
+                    target_link_libraries(native_sidecar_driver PRIVATE SQLite::SQLite3 nlohmann_json::nlohmann_json ${PAL_NATIVE_LIBUV_LIBRARY})
                     target_compile_definitions(native_sidecar_driver PRIVATE JSON_NOEXCEPTION)
                     target_compile_options(native_sidecar_driver PRIVATE -UNDEBUG -fno-exceptions)
                     add_dependencies(native_sidecar_driver _pal_sidecar)
