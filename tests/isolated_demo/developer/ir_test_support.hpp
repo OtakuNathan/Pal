@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/transfer.hpp"
 #include <cstdlib>
 #include <iostream>
 namespace ir_test {
@@ -10,6 +11,6 @@ template <class T> T take(pal::native_v1::ir::Result<T> result) {
     std::cerr << "unexpected fixture IR error: " << error->diagnostic << '\n';
     std::abort();
   }
-  return std::get<0>(std::move(result));
+  return std::get<0>(pal::native_v1::transfer::move(result));
 }
 }

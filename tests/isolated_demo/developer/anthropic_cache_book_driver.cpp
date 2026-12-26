@@ -1,4 +1,5 @@
 #include "anthropic_cache_book.hpp"
+#include "pal_native/json_write.hpp"
 #include "anthropic_cache_test_support.hpp"
 #include "ir_test_support.hpp"
 #include <iostream>
@@ -23,13 +24,15 @@ struct FixtureIndex {
     ++id_reads;
     if(refused || (!refused_id.empty() && id == refused_id))
       return model::shapes::failure(model::FailureKind::unavailable, model::Extent::not_submitted, "fixture span refusal");
-    auto it = std::find_if(spans.begin(), spans.end(), [&](auto const& f) { return f.message_id == id; });
-    return it == spans.end() ? ac::Fact{} : ac::Fact(*it);
+    for(auto it = spans.begin(); it != spans.end(); ++it)
+      if(it->message_id == id) return ac::Fact(*it);
+    return ac::Fact{};
   }
   ac::Lookup first_fingerprint(std::string_view fingerprint) {
     ++fingerprint_reads;
-    auto it = std::find_if(spans.begin(), spans.end(), [&](auto const& f) { return f.fingerprint == fingerprint; });
-    return it == spans.end() ? ac::Fact{} : ac::Fact(*it);
+    for(auto it = spans.begin(); it != spans.end(); ++it)
+      if(it->fingerprint == fingerprint) return ac::Fact(*it);
+    return ac::Fact{};
   }
   ac::Lookup latest(ir::Region region, bool complete) {
     ++target_reads;
@@ -44,84 +47,84 @@ using anthropic_test::fingerprint;
 using anthropic_test::epoch;
 using anthropic_test::plan_json;
 constexpr std::string_view settlements[] = {"accepted", "stale", "wrong_phase", "invalid_receipt"};
-Json state(ac::TrackState const& value) {
-  return {{"submitted_message_id", id(value.submitted)},
-          {"submitted_fingerprint", fingerprint(value.submitted)},
-          {"submitted_prefix_tokens", ac::tokens(&value.submitted)},
-          {"submitted_sequence", value.submitted_sequence},
-          {"last_recorded_sequence", value.last_recorded_sequence},
-          {"accumulated_reprocessed_tokens", value.accumulated}};
+Json state(ac::TrackState const* value) {
+  return {{"submitted_message_id", id(&value->submitted)},
+          {"submitted_fingerprint", fingerprint(&value->submitted)},
+          {"submitted_prefix_tokens", ac::tokens(&value->submitted)},
+          {"submitted_sequence", value->submitted_sequence},
+          {"last_recorded_sequence", value->last_recorded_sequence},
+          {"accumulated_reprocessed_tokens", value->accumulated}};
 }
 Json snapshot(std::optional<ac::Snapshot> value) {
   if(!value) return nullptr;
   return {{"incarnation", value->incarnation},
           {"sequence", value->sequence},
           {"last_success", value->last_success},
-          {"anchor", state(value->data.anchor)},
-          {"frontier", state(value->data.frontier)},
+          {"anchor", state(&value->data.anchor)},
+          {"frontier", state(&value->data.frontier)},
           {"anchor_base_fingerprint", value->data.anchor_base},
-          {"frontier_epoch", epoch(value->data.frontier_epoch)}};
+          {"frontier_epoch", epoch(&value->data.frontier_epoch)}};
 }
 Json run(Json input) {
   ac::Book book(input.value("maximum", 256u), input.value("ttl_ms", 1800000u));
   std::map<std::string, ac::Ticket> tickets;
   Json output = Json::array();
-  for(auto const& step : input.at("steps")) {
-    auto action = step.at("action").get<std::string>();
-    ac::ScopeKey key{step.value("scope", std::string("resident")), step.value("turn", std::string("turn"))};
-    auto now = step.value("now", std::uint64_t{1});
+  auto* steps = &input.at("steps");
+  for(auto step = steps->begin(); step != steps->end(); ++step) {
+    auto action = step->at("action").get<std::string>();
+    ac::ScopeKey requested{step->value("scope", std::string("resident")), step->value("turn", std::string("turn"))};
+    const bool settlement = action != "prepare" && action != "retire" && action != "snapshot";
+    const auto* ticket = settlement ? &tickets.at(step->at("ticket").get<std::string>()) : nullptr;
+    auto* key = ticket ? &ticket->scope : &requested;
+    auto now = step->value("now", std::uint64_t{1});
     Json row = Json::object();
     if(action == "prepare") {
-      FixtureIndex index;
-      index.refused = step.value("refuse", false);
-      index.refused_id = step.value("refuse_id", std::string{});
-      for(auto const& data : step.at("spans")) {
-        ac::SpanFact fact;
-        fact.message_id = data.at("message_id").get<std::string>();
-        fact.fingerprint = data.at("fingerprint").get<std::string>();
-        fact.tokens = data.at("tokens").get<std::uint64_t>();
-        fact.position = data.at("position").get<std::uint64_t>();
-        fact.region = static_cast<ir::Region>(data.at("region").get<unsigned>());
-        fact.complete = data.at("complete").get<bool>();
-        if(data.contains("path") && !data.at("path").is_null()) {
-          auto const& path = data.at("path");
-          fact.target = ac::Path{path[0] == "system" ? ac::Root::system : ac::Root::messages, path[1].get<std::uint64_t>(),
-                                 path.size() == 4 ? std::optional(path[3].get<std::uint64_t>()) : std::nullopt};
+      FixtureIndex index{{}, step->value("refuse", false), step->value("refuse_id", std::string{})};
+      auto* spans = &step->at("spans");
+      for(auto data = spans->begin(); data != spans->end(); ++data) {
+        ac::SpanFact fact{data->at("message_id").get<std::string>(),
+                          data->at("fingerprint").get<std::string>(),
+                          data->at("tokens").get<std::uint64_t>(),
+                          data->at("position").get<std::uint64_t>(),
+                          {},
+                          static_cast<ir::Region>(data->at("region").get<unsigned>()),
+                          data->at("complete").get<bool>()};
+        if(data->contains("path") && !data->at("path").is_null()) {
+          auto* path = &data->at("path");
+          fact.target.emplace(ac::Path{path->at(0) == "system" ? ac::Root::system : ac::Root::messages, path->at(1).get<std::uint64_t>(),
+                                       path->size() == 4 ? std::optional(path->at(3).get<std::uint64_t>()) : std::nullopt});
         }
-        index.spans.push_back(std::move(fact));
+        index.spans.push_back(transfer::move(fact));
       }
-      auto options = step.value("economics", Json::object());
+      auto options = step->value("economics", Json::object());
       ac::Economics policy{options.value("minimum", 1024u), options.value("threshold", 1024u), options.value("read", .10), options.value("anchor_write", 2.),
                            options.value("frontier_write", 1.25)};
-      auto result = book.prepare(key, step.value("frontier_turn", key.turn), policy, &index, now);
-      if(auto* error = std::get_if<model::Failure>(&result)) row["failure"] = error->diagnostic;
+      auto result = book.prepare(*key, step->value("frontier_turn", key->turn), policy, &index, now);
+      if(auto* error = std::get_if<model::Failure>(&result)) wire_json::put(&row, "failure", error->diagnostic);
       else {
-        auto const& plan = std::get<0>(result);
-        tickets.insert_or_assign(step.at("ticket").get<std::string>(), plan.ticket);
-        row["plan"] = plan_json(plan);
+        auto plan = std::get<0>(transfer::move(result));
+        tickets.insert_or_assign(step->at("ticket").get<std::string>(), plan.ticket);
+        wire_json::put(&row, "plan", plan_json(transfer::move(plan)));
       }
-      row["lookups"] = {index.id_reads, index.fingerprint_reads, index.target_reads};
-    } else if(action == "retire") row["retired"] = book.retire(&key);
-    else if(action == "snapshot") {
-    } else {
-      auto const& ticket = tickets.at(step.at("ticket").get<std::string>());
-      key = ticket.scope;
-      if(action == "admit") row["settlement"] = settlements[static_cast<unsigned>(book.admit(&ticket))];
-      else if(action == "join") row["settlement"] = settlements[static_cast<unsigned>(book.join(&ticket))];
-      else if(action == "fail") row["settlement"] = settlements[static_cast<unsigned>(book.fail(&ticket))];
+      wire_json::put(&row, "lookups", {index.id_reads, index.fingerprint_reads, index.target_reads});
+    } else if(action == "retire") wire_json::put(&row, "retired", book.retire(key));
+    else if(ticket) {
+      if(action == "admit") wire_json::put(&row, "settlement", settlements[static_cast<unsigned>(book.admit(ticket))]);
+      else if(action == "join") wire_json::put(&row, "settlement", settlements[static_cast<unsigned>(book.join(ticket))]);
+      else if(action == "fail") wire_json::put(&row, "settlement", settlements[static_cast<unsigned>(book.fail(ticket))]);
       else if(action == "success" || action == "accept") {
-        auto applied = step.at("applied").get<std::vector<std::string>>();
+        auto applied = step->at("applied").get<std::vector<std::string>>();
         // Existing combined oracle action models a joined, accepted
         // response. Separate join/accept actions exercise the new fence.
-        auto joined = action == "success" ? book.join(&ticket) : ac::Settlement::accepted;
-        auto result = joined == ac::Settlement::accepted ? book.succeed(&ticket, applied, now) : model::shapes::ShapeResult<ac::Settlement>(joined);
-        if(auto* error = std::get_if<model::Failure>(&result)) row["failure"] = error->diagnostic;
-        else row["settlement"] = settlements[static_cast<unsigned>(std::get<0>(result))];
+        auto joined = action == "success" ? book.join(ticket) : ac::Settlement::accepted;
+        auto result = joined == ac::Settlement::accepted ? book.succeed(ticket, applied, now) : model::shapes::ShapeResult<ac::Settlement>(joined);
+        if(auto* error = std::get_if<model::Failure>(&result)) wire_json::put(&row, "failure", error->diagnostic);
+        else wire_json::put(&row, "settlement", settlements[static_cast<unsigned>(std::get<0>(result))]);
       } else check(false);
     }
-    row["snapshot"] = snapshot(book.snapshot(&key));
-    row["scope_count"] = book.size();
-    output.push_back(std::move(row));
+    wire_json::put(&row, "snapshot", snapshot(book.snapshot(key)));
+    wire_json::put(&row, "scope_count", book.size());
+    output.push_back(transfer::move(row));
   }
   return output;
 }
@@ -208,5 +211,5 @@ int main(int argc, char** argv) {
   }
   auto raw = std::string(std::istreambuf_iterator<char>(std::cin), {});
   auto input = ir_test::take(ir::parse_json(raw));
-  std::cout << run(std::move(input)).dump() << '\n';
+  std::cout << run(transfer::move(input)).dump() << '\n';
 }
