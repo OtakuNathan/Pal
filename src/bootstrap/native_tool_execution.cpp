@@ -54,7 +54,7 @@ namespace {
 std::string to_lower_ascii(std::string_view input) {
   std::string out;
   out.reserve(input.size());
-  for(unsigned char ch : input) out.push_back(static_cast<char>(std::tolower(ch)));
+  for(char ch : input) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
   return out;
 }
 
@@ -1065,7 +1065,7 @@ struct NativeToolExecutionHost::Impl {
     auto eligible_count = [explicit_limit](auto const& rows) -> std::size_t {
       if(explicit_limit || rows.empty() || rows.front().tier < 3) return rows.size();
       auto best = rows.front().score;
-      return std::count_if(rows.begin(), rows.end(), [best](auto const& row) { return row.score == best; });
+      return static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(), [best](auto const& row) { return row.score == best; }));
     };
     auto plan = rank_scope(selected.selected);
     if(plan.code != execution::CatalogCode::ok) return make_error_result(req, "catalog_error", "search rank rejected the query");
@@ -2186,8 +2186,8 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     }
   }
   if(!merged.dispatch.aliases.empty() || !merged.dispatch.bindings.empty()) {
-    impl->indirect_count_ =
-        std::count_if(merged.dispatch.aliases.begin(), merged.dispatch.aliases.end(), [](auto const& item) { return item.mode == execution::Mode::indirect; });
+    impl->indirect_count_ = static_cast<std::size_t>(
+        std::count_if(merged.dispatch.aliases.begin(), merged.dispatch.aliases.end(), [](auto const& item) { return item.mode == execution::Mode::indirect; }));
     if(merged.inspect_registry) {
       std::unordered_set<std::string_view> modules;
       for(auto const& row : merged.catalog.rows) modules.insert(row.module);

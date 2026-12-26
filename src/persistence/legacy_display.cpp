@@ -175,9 +175,10 @@ std::optional<std::string> number(std::string_view raw) {
       out.append(static_cast<std::size_t>(position) - digits.size(), '0');
       out += ".0";
     } else {
-      out.append(digits, 0, position);
+      auto split = static_cast<std::size_t>(position);
+      out.append(digits, 0, split);
       out += '.';
-      out.append(digits, position);
+      out.append(digits, split);
     }
   } else {
     out += digits.front();

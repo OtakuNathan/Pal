@@ -986,7 +986,7 @@ struct ResponsesConverter {
           auto skip = point->coordinate.items - frozen_items;
           auto& tail = root.at("input");
           if(skip > tail.size()) return invalid_shape_request("socket active parent coordinate missing");
-          tail.erase(tail.begin(), tail.begin() + skip);
+          tail.erase(tail.begin(), tail.begin() + static_cast<std::ptrdiff_t>(skip));
           suffix.clear();
         }
         root["previous_response_id"] = chosen->provider_id;

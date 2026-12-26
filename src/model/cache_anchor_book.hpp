@@ -189,7 +189,7 @@ public:
     bool compact_scope_safe = true;
     for(auto slice : selected_prefix->slices()) {
       auto messages = slice.messages();
-      if(!messages.empty()) last = messages[messages.size() - 1].message_id;
+      if(!messages.empty()) last = messages[static_cast<std::ptrdiff_t>(messages.size() - 1)].message_id;
       for(auto message : messages) {
         if(message.semantic_kind != "pal_prompt_context" || message.role != ir::Role::developer) continue;
         if(source.point.shape == "anthropic_messages" && message.instruction_scope == ir::Scope::next_user_message) continue;

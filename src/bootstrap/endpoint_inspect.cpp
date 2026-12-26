@@ -73,7 +73,7 @@ std::optional<std::string> row_json(e::Row row, bool active) {
 }
 std::size_t characters(std::string_view text) {
   // All text has already passed the persisted declaration's UTF-8 check.
-  return std::ranges::count_if(text, [](unsigned char c) { return (c & 0xc0) != 0x80; });
+  return static_cast<std::size_t>(std::ranges::count_if(text, [](unsigned char c) { return (c & 0xc0) != 0x80; }));
 }
 std::string table(e::PersistedInventory inventory) {
   if(inventory.rows.empty()) return "No configured LLM endpoints.\n";

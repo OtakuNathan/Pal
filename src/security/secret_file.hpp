@@ -55,9 +55,9 @@ public:
     auto derive_one = [](std::string identity) -> StoreResult<fernet::Key> {
       constexpr unsigned char salt[] = "pal_v2_secret_salt";
       if(identity.size() > std::size_t(std::numeric_limits<int>::max())) return StoreFailure{StoreCode::limit};
-      fernet::Cleansed raw(fernet::Bytes(32));
-      if(PKCS5_PBKDF2_HMAC(identity.data(), static_cast<int>(identity.size()), salt, sizeof(salt) - 1, 200000, EVP_sha256(), raw.value.size(),
-                           raw.value.data()) != 1)
+      constexpr int key_bytes = 32;
+      fernet::Cleansed raw{fernet::Bytes(key_bytes)};
+      if(PKCS5_PBKDF2_HMAC(identity.data(), static_cast<int>(identity.size()), salt, sizeof(salt) - 1, 200000, EVP_sha256(), key_bytes, raw.value.data()) != 1)
         return StoreFailure{StoreCode::crypto};
       auto key = fernet::Key::from_bytes(std::move(raw.value));
       if(auto* error = std::get_if<fernet::Failure>(&key)) return crypto_failure(*error);

@@ -266,7 +266,8 @@ constexpr std::string_view embedding_key(EmbeddingField field) {
 std::string quote_embedding(std::string_view text) {
   constexpr char digits[] = "0123456789abcdef";
   std::string out = "\"";
-  for(unsigned char ch : text) {
+  for(char raw_byte : text) {
+    auto ch = static_cast<unsigned char>(raw_byte);
     switch(ch) {
     case '"':
       out += "\\\"";

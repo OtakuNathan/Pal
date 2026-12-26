@@ -65,11 +65,11 @@ inline PreparedAttachment prepare(TaskAttachment file) {
     std::array<unsigned char, 65536> buf;
     auto remaining = after.st_size;
     while(remaining > 0) {
-      auto n = ::read(fd, buf.data(), std::min<off_t>(remaining, buf.size()));
+      auto n = ::read(fd, buf.data(), static_cast<std::size_t>(std::min<off_t>(remaining, buf.size())));
       if(n < 0 && errno == EINTR) continue;
       if(n < 0) return F::io;
       if(!n) return F::changed;
-      if(EVP_DigestUpdate(ctx.get(), buf.data(), n) != 1) return F::crypto;
+      if(EVP_DigestUpdate(ctx.get(), buf.data(), static_cast<std::size_t>(n)) != 1) return F::crypto;
       remaining -= n;
     }
     if(::fstat(fd, &before)) return F::io;

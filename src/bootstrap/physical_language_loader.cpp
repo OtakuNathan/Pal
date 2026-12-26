@@ -52,7 +52,8 @@ std::optional<std::string> field(Json const& value, std::string_view key) {
 }
 bool module_name(std::string_view value) noexcept {
   bool first = true;
-  for(unsigned char ch : value) {
+  for(char raw_byte : value) {
+    auto ch = static_cast<unsigned char>(raw_byte);
     if(ch == '.') {
       if(first) return false;
       first = true;

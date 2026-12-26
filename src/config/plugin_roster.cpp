@@ -24,9 +24,9 @@ namespace fs = std::filesystem;
 using File = std::variant<std::string, RosterFault>;
 constexpr auto limit = 1024 * 1024;
 bool package_id(std::string_view value) {
-  auto alnum = [](unsigned char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+  auto alnum = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
   return !value.empty() && value.size() <= 128 && alnum(value.front()) &&
-         std::ranges::all_of(value, [&](unsigned char c) { return alnum(c) || c == '.' || c == '_' || c == '-'; });
+         std::ranges::all_of(value, [alnum](char c) { return alnum(c) || c == '.' || c == '_' || c == '-'; });
 }
 bool safe_text(std::string const& value) {
   return !value.empty() && value.size() <= 4096 && utf8::valid_utf8(value) && text::strip(value) == value &&
@@ -208,7 +208,8 @@ std::optional<RosterFault> scan(fs::path root, Source source, std::vector<Manife
 bool module_name(std::string_view value) {
   if(!safe_text(std::string(value))) return false;
   bool first = true;
-  for(unsigned char c : value) {
+  for(char raw_byte : value) {
+    auto c = static_cast<unsigned char>(raw_byte);
     if(c == '.') {
       if(first) return false;
       first = true;

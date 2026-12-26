@@ -40,7 +40,7 @@ inline constexpr bool ascii_word(unsigned char ch) noexcept {
 }
 inline constexpr bool continuation(unsigned char ch) noexcept { return (ch & 0xc0) == 0x80; }
 inline std::size_t scalar_count(std::string_view value) noexcept {
-  return std::count_if(value.begin(), value.end(), [](unsigned char ch) { return !continuation(ch); });
+  return static_cast<std::size_t>(std::count_if(value.begin(), value.end(), [](unsigned char ch) { return !continuation(ch); }));
 }
 inline std::string_view prefix(std::string_view value, std::size_t count) noexcept {
   std::size_t end = 0;

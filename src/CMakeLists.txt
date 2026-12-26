@@ -124,6 +124,10 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
     # Inline definitions must use the same transfer primitive in every Pal TU.
     add_compile_definitions(PAL_LIMITED_CPP=1)
     include_directories(SYSTEM "${PAL_NATIVE_LIMITED_CPP_DIR}/include")
+    if(PAL_NATIVE_FF_INCLUDE_DIR)
+        # Keep the pinned FF dependency outside Pal's numeric diagnostics.
+        include_directories(SYSTEM "${PAL_NATIVE_FF_INCLUDE_DIR}")
+    endif()
     if(PAL_NATIVE_LIMITED_CPP_ALL)
         # Defer until all targets exist, including the shapes-only configuration.
         function(pal_check_all_native_targets)

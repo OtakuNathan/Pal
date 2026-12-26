@@ -37,15 +37,16 @@ inline ir::Result<std::uint64_t> token_count(Size size, bool nonempty = true) no
 inline ir::Result<std::uint64_t> unicode_length(std::string_view text) noexcept {
   if(!ir::valid_utf8(text)) return schema("invalid budget UTF-8");
   std::uint64_t n = 0;
-  for(unsigned char c : text)
-    if((c & 0xc0) != 0x80) ++n;
+  for(char c : text)
+    if((static_cast<unsigned char>(c) & 0xc0) != 0x80) ++n;
   return n;
 }
 inline ir::Result<std::uint64_t> string_json_bytes(std::string_view text) noexcept {
   if(!ir::valid_utf8(text)) return schema("invalid budget UTF-8");
   std::uint64_t n = 2;
-  for(unsigned char c : text) {
-    auto amount = c == '"' || c == '\\' || c == '\b' || c == '\t' || c == '\n' || c == '\f' || c == '\r' ? 2 : c < 0x20 ? 6 : 1;
+  for(char raw_byte : text) {
+    auto c = static_cast<unsigned char>(raw_byte);
+    auto amount = c == '"' || c == '\\' || c == '\b' || c == '\t' || c == '\n' || c == '\f' || c == '\r' ? 2u : c < 0x20 ? 6u : 1u;
     if(!add(n, amount)) return limit();
   }
   return n;
@@ -65,7 +66,7 @@ inline ir::Result<std::uint64_t> python_float_bytes(double value) noexcept {
   char buffer[64];
   auto result = std::to_chars(buffer, buffer + sizeof(buffer), std::abs(value), std::chars_format::scientific);
   if(result.ec != std::errc{}) return limit();
-  std::string_view rendered(buffer, result.ptr - buffer);
+  std::string_view rendered(buffer, result.ptr);
   auto e = rendered.find('e');
   if(e == rendered.npos) return schema("invalid budget float representation");
   auto exponent_text = rendered.substr(e + 1);

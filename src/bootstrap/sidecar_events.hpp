@@ -60,19 +60,19 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
   auto& body = value[2];
   if(background && !origins && body.is_array() && body.size() == 2 && body[0] == "observation") {
     if(!text(body[1]) || body[1] == "" || body[1].get_ref<std::string const&>().size() > 16384) return {};
-    for(unsigned i : {0, 1})
+    for(unsigned i : {0u, 1u})
       if(!text(value[i]) || value[i] == "" || value[i].get_ref<std::string const&>().size() > 256) return {};
     TaskNotice task{value[0], value[1], TaskObservation{body[1]}, {}};
     // A missing reply binding never defaults to the last active user.
     if(value[3] != "" || value[4] != "" || value[5] != "" || value[6] != "") {
-      for(unsigned i : {3, 4, 5, 6})
+      for(unsigned i : {3u, 4u, 5u, 6u})
         if(!text(value[i]) || value[i] == "") return {};
       task.route = {value[3], value[4], value[5], value[6], {}};
     }
     return {std::move(task), {}};
   }
   std::array<std::string, 7> fields;
-  for(unsigned i : {0, 1, 3, 4, 5, 6}) {
+  for(unsigned i : {0u, 1u, 3u, 4u, 5u, 6u}) {
     if(!text(value[i]) || value[i].get_ref<std::string const&>().empty()) return {};
     fields[i] = std::move(value[i].get_ref<std::string&>());
   }

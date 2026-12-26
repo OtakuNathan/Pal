@@ -57,7 +57,7 @@ inline std::optional<std::string> table_name(Identity id, std::size_t dimension)
   if(EVP_Digest(text.data(), text.size(), bytes.data(), &length, EVP_sha1(), nullptr) != 1 || length < 8) return {};
   auto name = "memory_vec_idx_" + std::to_string(dimension) + "_";
   constexpr auto hex = "0123456789abcdef";
-  for(int i = 0; i < 8; ++i) {
+  for(std::size_t i = 0; i < 8; ++i) {
     name += hex[bytes[i] >> 4];
     name += hex[bytes[i] & 15];
   }

@@ -14,7 +14,7 @@ public:
     if(facts.stable) paths.push_back(*facts.stable);
     if(anchor && anchor != facts.stable) paths.push_back(*anchor);
     std::sort(paths.begin(), paths.end());
-    auto fixed = paths.size();
+    auto fixed = std::ssize(paths);
     if(facts.mode == CacheMarkerMode::explicit_tail)
       for(auto it = facts.recent.rbegin(); it != facts.recent.rend() && paths.size() < facts.limit; ++it)
         if(!std::binary_search(paths.begin(), paths.begin() + fixed, *it)) paths.push_back(*it);

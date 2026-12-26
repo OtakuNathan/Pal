@@ -69,7 +69,7 @@ inline ir::Result<Segment> segment_facts(ir::MessageRange messages) {
   SegmentFacts candidate;
   candidate.facts.reserve(messages.size());
   for(std::size_t i = 0; i < messages.size(); ++i) {
-    auto const& message = messages[i];
+    auto message = messages[static_cast<std::ptrdiff_t>(i)];
     candidate.replay.add(message, python_equal);
     auto measured = measure_message(message);
     if(auto* error = std::get_if<ir::Error>(&measured)) return *error;

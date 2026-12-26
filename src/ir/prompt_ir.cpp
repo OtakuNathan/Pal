@@ -579,7 +579,8 @@ Result<ToolResult> decode_authored_tool_result(AuthoredToolResult input) {
     auto measure_extra = [&](std::string_view value) -> Status {
       std::size_t escaped = 0;
       // Valid UTF-8: a continuation byte contributes nothing beyond its lead.
-      for(unsigned char c : value) {
+      for(char raw_byte : value) {
+        auto c = static_cast<unsigned char>(raw_byte);
         if(c < 0x80) {
           if(c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') escaped += 2;
           else escaped += c < 0x20 || c == 0x7f ? 6 : 1;

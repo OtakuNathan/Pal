@@ -39,7 +39,7 @@ inline std::array<char, 64> digest(std::string_view value) noexcept {
 }
 inline bool utf8(std::string_view value) noexcept {
   file_commit::Utf8 state;
-  for(unsigned char byte : value) state.consume(byte);
+  for(char byte : value) state.consume(static_cast<unsigned char>(byte));
   return state.valid && !state.left;
 }
 struct Lines {

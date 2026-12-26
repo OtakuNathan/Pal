@@ -44,7 +44,7 @@ inline std::optional<Query> prepare(Input input) {
 // Local non-escaping borrows of the detached receipt's owning parse tree.
 inline display::Node const* field(display::Node const& node, std::string_view name) {
   auto found = std::ranges::find(node.keys, name);
-  return found == node.keys.end() ? nullptr : &node.children[found - node.keys.begin()];
+  return found == node.keys.end() ? nullptr : &node.children[static_cast<std::size_t>(found - node.keys.begin())];
 }
 inline bool truth(display::Node const* node, std::string_view source) {
   if(!node) return false;

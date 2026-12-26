@@ -26,7 +26,7 @@ static_assert(AccessMachine::validate_rulebook());
 inline double access_now() noexcept { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 inline std::string safe_field(std::string field) {
   if(field.size() > 160) return {};
-  for(unsigned char c : field)
+  for(char c : field)
     if(!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == ':' || c == '[' || c == ']'))
       return {};
   return field;

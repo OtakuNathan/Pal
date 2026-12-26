@@ -139,7 +139,8 @@ inline bool json_string(std::string& out, std::string_view value) {
   if(!utf8::valid_utf8(value)) return false;
   constexpr char hex[] = "0123456789abcdef";
   out += '"';
-  for(unsigned char ch : value) {
+  for(char byte : value) {
+    auto ch = static_cast<unsigned char>(byte);
     switch(ch) {
     case '"':
       out += "\\\"";
@@ -188,7 +189,7 @@ inline bool json_float(std::string& out, double value) {
   char buffer[128];
   auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::scientific);
   if(result.ec != std::errc{}) return false;
-  std::string_view raw(buffer, result.ptr - buffer);
+  std::string_view raw(buffer, result.ptr);
   if(raw.starts_with('-')) {
     out += '-';
     raw.remove_prefix(1);
@@ -226,9 +227,10 @@ inline bool json_float(std::string& out, double value) {
       out.append(static_cast<std::size_t>(point) - digits.size(), '0');
       out += ".0";
     } else {
-      out += digits.substr(0, point);
+      auto split = static_cast<std::size_t>(point);
+      out.append(digits, 0, split);
       out += '.';
-      out += digits.substr(point);
+      out.append(digits, split);
     }
   }
   return true;

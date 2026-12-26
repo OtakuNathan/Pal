@@ -21,9 +21,9 @@ PyObject* respond(PyObject*, PyObject* args) {
   if(!PyArg_ParseTuple(args, "KKKpy#", &method, &attachment, &serial, &accepted, &p, &n)) return nullptr;
   if(n > 1048576) return PyErr_Format(PyExc_ValueError, "sidecar reply too large");
   api::w::bytes frame;
-  auto code = api::respond(frame, method, {attachment, serial, accepted != 0, std::string(p, n)});
+  auto code = api::respond(frame, method, {attachment, serial, accepted != 0, std::string(p, static_cast<std::size_t>(n))});
   if(code != api::w::errc::ok) return PyErr_Format(PyExc_ValueError, "invalid Portal response (%d)", int(code));
-  return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(frame.data()), frame.size());
+  return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(frame.data()), static_cast<Py_ssize_t>(frame.size()));
 }
 template <class Method> PyObject* peer_request(PyObject*, PyObject* args) {
   unsigned long long channel, serial;
@@ -32,9 +32,10 @@ template <class Method> PyObject* peer_request(PyObject*, PyObject* args) {
   if(!PyArg_ParseTuple(args, "KKy#", &channel, &serial, &data, &length)) return nullptr;
   if(!channel || !serial || length > 1048576) return PyErr_Format(PyExc_ValueError, "invalid peer request");
   api::w::bytes frame;
-  auto rc = api::rpc::encode_request<Method>(frame, api::limits, std::uint64_t(channel), std::uint64_t(serial), std::string(data, length));
+  auto rc =
+      api::rpc::encode_request<Method>(frame, api::limits, std::uint64_t(channel), std::uint64_t(serial), std::string(data, static_cast<std::size_t>(length)));
   if(rc != api::w::errc::ok) return PyErr_Format(PyExc_ValueError, "invalid peer payload");
-  return PyBytes_FromStringAndSize(reinterpret_cast<char const*>(frame.data()), frame.size());
+  return PyBytes_FromStringAndSize(reinterpret_cast<char const*>(frame.data()), static_cast<Py_ssize_t>(frame.size()));
 }
 PyObject* peer_receipt(PyObject*, PyObject* args) {
   unsigned long long channel, serial;

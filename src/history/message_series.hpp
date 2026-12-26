@@ -4,6 +4,7 @@
 #include <compare>
 #include <iterator>
 #include <limits>
+#include <span>
 
 namespace pal::native_v1::history {
 // Physical L1 owns immutable message leaves. A publication can share whole
@@ -101,6 +102,7 @@ public:
       friend auto operator<=>(Iterator a, Iterator b) noexcept { return a.position_ <=> b.position_; }
     };
     Iterator begin() const noexcept { return {this, 0}; }
+    Iterator from(std::size_t first) const noexcept { return {this, std::min(first, size())}; }
     Iterator end() const noexcept { return {this, size()}; }
     auto rbegin() const noexcept { return std::reverse_iterator(end()); }
     auto rend() const noexcept { return std::reverse_iterator(begin()); }
@@ -176,7 +178,8 @@ public:
         if(first == start && end == leaf.end) {
           if(auto error = append(leaf.batch)) return error;
         } else {
-          std::vector<ir::Message> boundary(leaf.batch->begin() + (first - start), leaf.batch->begin() + (end - start));
+          auto slice = std::span(*leaf.batch).subspan(first - start, end - first);
+          std::vector<ir::Message> boundary(slice.begin(), slice.end());
           if(auto error = append(std::move(boundary))) return error;
         }
         first = end;

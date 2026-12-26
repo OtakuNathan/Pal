@@ -95,7 +95,7 @@ template <> struct CheckedPython::converter<b::PluginTextRead> {
       if(!PyUnicode_CheckExact(at(i))) return read;
       auto item = string_value(ctx, at(i));
       if(!item || item->empty()) return read;
-      parts[i] = std::move(*item);
+      parts[static_cast<std::size_t>(i)].assign(std::move(*item));
     }
     if(parts[0] != "measure" && parts[0] != "generate") return read;
     auto output = unsigned_value(at(6)), timeout = unsigned_value(at(8));
@@ -259,7 +259,7 @@ template <> struct CheckedPython::converter<b::TaskRead> {
         for(Py_ssize_t k = 0; k < 5; ++k) {
           auto part = field(PyTuple_GET_ITEM(item, k));
           if(!part) return {};
-          parts[k] = std::move(*part);
+          parts[static_cast<std::size_t>(k)].assign(std::move(*part));
         }
         content = b::TaskAttachment{std::move(parts[0]), std::move(parts[1]), std::move(parts[2]), std::move(parts[3]), std::move(parts[4])};
         continue;
@@ -267,7 +267,7 @@ template <> struct CheckedPython::converter<b::TaskRead> {
       auto text = field(item);
       if(!text || text->empty()) return {};
       if(i == 2) content = std::move(*text);
-      else fields[i] = std::move(*text);
+      else fields[static_cast<std::size_t>(i)].assign(std::move(*text));
     }
     return b::TaskRead{b::TaskNotice{std::move(fields[0]),
                                      std::move(fields[1]),
@@ -821,7 +821,7 @@ template <> struct CheckedPython::converter<b::QueuedHumanIngress> {
     } else {
       if(!PyTuple_CheckExact(body) || PyTuple_GET_SIZE(body) > static_cast<Py_ssize_t>(h::human_part_limit)) return {};
       h::HumanBody rich;
-      rich.parts.reserve(PyTuple_GET_SIZE(body));
+      rich.parts.reserve(static_cast<std::size_t>(PyTuple_GET_SIZE(body)));
       for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(body); ++i) {
         auto* part = PyTuple_GET_ITEM(body, i);
         if(!PyTuple_CheckExact(part) || PyTuple_GET_SIZE(part) < 2) return {};

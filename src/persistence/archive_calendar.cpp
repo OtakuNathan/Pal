@@ -193,7 +193,7 @@ TimedReceipt resolve_impl(Query value, bool timed) noexcept {
       if(*moment < minimum || *moment >= maximum) return {Code::out_of_range, result.days.size(), {}, {}};
       auto local = cctz::convert(floor<seconds>(*moment), zone);
       if(local.year() < 1 || local.year() > 9999) return {Code::out_of_range, result.days.size(), {}, {}};
-      result.days.push_back(date_text(static_cast<int>(local.year()), local.month(), local.day()));
+      result.days.push_back(date_text(static_cast<int>(local.year()), static_cast<unsigned>(local.month()), static_cast<unsigned>(local.day())));
       if(timed) result.micros.emplace_back(moment->time_since_epoch().count());
     }
   }

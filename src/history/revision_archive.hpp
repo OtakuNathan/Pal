@@ -67,7 +67,7 @@ inline std::variant<Rows, int> read_rows(sqlite3* db, char const* sql, std::opti
     for(auto index : {0, 2, 3, 4}) {
       auto text = column(stmt.get(), index);
       if(!text) return SQLITE_CORRUPT;
-      row[index] = std::move(*text);
+      row[static_cast<std::size_t>(index)].assign(std::move(*text));
     }
     rows.push_back(std::move(row));
   }

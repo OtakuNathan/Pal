@@ -243,7 +243,7 @@ public:
   LineNumber characters = 0;
   bool append(std::string_view value) noexcept {
     std::size_t chars = 0;
-    for(unsigned char byte : value) chars += (byte & 0xc0) != 0x80;
+    for(char byte : value) chars += (static_cast<unsigned char>(byte) & 0xc0) != 0x80;
     if(chars > static_cast<std::size_t>(std::numeric_limits<LineNumber>::max() - characters) || !bytes.append(value.data(), value.size())) return false;
     characters += static_cast<LineNumber>(chars);
     return true;

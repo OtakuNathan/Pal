@@ -134,7 +134,7 @@ public:
     if(auto code = job->process_.start(std::move(input))) {
       uv_close(reinterpret_cast<uv_handle_t*>(&job->timer_), dispose);
       local::Result result;
-      result.error = code;
+      result.error = static_cast<int>(code);
       job->done_(finish(std::move(job->args_), std::move(result)));
       return {};
     }

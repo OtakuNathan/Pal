@@ -134,7 +134,8 @@ inline std::string form_component(std::string value) {
   security::fernet::Cleansed input(std::move(value));
   constexpr char hex[] = "0123456789ABCDEF";
   std::string output;
-  for(unsigned char c : input.value) {
+  for(char raw_byte : input.value) {
+    auto c = static_cast<unsigned char>(raw_byte);
     if((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') output.push_back(char(c));
     else if(c == ' ') output.push_back('+');
     else {

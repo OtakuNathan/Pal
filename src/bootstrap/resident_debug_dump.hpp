@@ -61,7 +61,9 @@ struct Capture {
       json += turn.payload;
     }
     json += "]}";
-    auto sealed = std::get<fern::Key>(key).seal(std::move(json), std::time(nullptr), fern::max_wire_plaintext);
+    const auto now = std::time(nullptr);
+    if(now < 0) return {"clock", EIO};
+    auto sealed = std::get<fern::Key>(key).seal(std::move(json), static_cast<std::uint64_t>(now), fern::max_wire_plaintext);
     if(auto* e = std::get_if<fern::Failure>(&sealed)) return {"seal", static_cast<int>(*e)};
     return publish(std::move(root), std::get<std::string>(std::move(sealed)));
   }

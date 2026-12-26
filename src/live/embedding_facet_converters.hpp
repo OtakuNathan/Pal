@@ -6,7 +6,9 @@ inline PyObject* embedding_provider_configuration(EmbeddingBackend::context_t& c
   if(!config) return Py_NewRef(Py_None);
   auto value = std::move(*config);
   auto text = [&](std::string field) { return EmbeddingBackend::converter<std::string>::to(ctx, std::move(field)); };
-  image::Object urls(PyTuple_New(value.embedding_ollama_remote_base_urls.size()));
+  const auto count = value.embedding_ollama_remote_base_urls.size();
+  if(count > static_cast<std::size_t>(PY_SSIZE_T_MAX)) return PyErr_Format(PyExc_OverflowError, "Too many embedding URLs");
+  image::Object urls(PyTuple_New(static_cast<Py_ssize_t>(count)));
   if(!urls) return nullptr;
   for(std::size_t i = 0; i < value.embedding_ollama_remote_base_urls.size(); ++i) {
     auto* item = text(std::move(value.embedding_ollama_remote_base_urls[i]));

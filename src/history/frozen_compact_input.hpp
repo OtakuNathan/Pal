@@ -290,7 +290,7 @@ inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::stri
   if(auto* error = std::get_if<TableOutcome>(&normalized)) return {*error};
   next.leading = prior.leading;
   next.ids = prior.ids;
-  next.ids.insert(next.ids.begin() + next.leading, message.message_id);
+  next.ids.insert(next.ids.begin() + static_cast<std::ptrdiff_t>(next.leading), message.message_id);
   std::vector<ir::Message> single;
   single.push_back(std::move(message));
   auto batch = ir::NativeValues::seal_messages(std::move(single));
@@ -450,7 +450,8 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
         }
         if(ri == logical.end()) return {{TableCode::invalid, "history range raw extent mismatch"}};
         auto original = (*ri).messages();
-        if(!same_range_message(message, original[position++])) return {{TableCode::invalid, "history range semantic identity mismatch"}};
+        if(!same_range_message(message, original[static_cast<std::ptrdiff_t>(position++)]))
+          return {{TableCode::invalid, "history range semantic identity mismatch"}};
       }
       if(message.state != ir::State::complete || !seen.insert(message.message_id).second)
         return {{TableCode::invalid, "history range contains unclosed or duplicate message"}};

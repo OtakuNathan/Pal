@@ -34,7 +34,7 @@ inline bool metadata(sqlite3* data, Documents& docs) noexcept {
   return code == SQLITE_DONE;
 }
 inline size_t length(std::string const& text) {
-  return std::ranges::count_if(text, [](unsigned char c) { return (c & 192) != 128; });
+  return static_cast<std::size_t>(std::ranges::count_if(text, [](unsigned char c) { return (c & 192) != 128; }));
 }
 inline bool discover(sqlite3* data, std::string ref, Documents& docs, Frequencies const& freq, int limit) noexcept {
   auto& doc = docs.find(ref)->second;
@@ -44,7 +44,7 @@ inline bool discover(sqlite3* data, std::string ref, Documents& docs, Frequencie
     for(auto const& other : hits) {
       ++rank;
       auto it = docs.find(other);
-      if(other != ref && it != docs.end() && it->second.identity == doc.identity) scores[other] += 1.0 / rank;
+      if(other != ref && it != docs.end() && it->second.identity == doc.identity) scores[other] += 1.0 / static_cast<double>(rank);
     }
   };
   auto fetch = [&](char const* sql, std::string text) {

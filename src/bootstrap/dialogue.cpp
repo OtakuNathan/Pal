@@ -2078,7 +2078,7 @@ class DialogueOwner::Impl {
         std::string_view through;
         for(auto const& slice : sealed->slices()) {
           auto messages = slice.messages();
-          if(!messages.empty()) through = messages[messages.size() - 1].message_id;
+          if(!messages.empty()) through = messages[static_cast<std::ptrdiff_t>(messages.size() - 1)].message_id;
         }
         if(!through.empty()) turn_->sealed_round_through = through;
       }
@@ -2720,7 +2720,7 @@ public:
         auto before = state.metadata->read();
         if(before.code != p::memory_metadata::Code::ok) return h::TableContextPrepared{{h::TableCode::stale, "background ledger unreadable"}};
         auto ids = std::move(before.background_ids);
-        auto retained = ids.size();
+        auto retained = std::ssize(ids);
         for(auto& item : turn.input.handoffs) {
           if(std::binary_search(ids.begin(), ids.begin() + retained, item.id)) continue;
           ids.push_back(item.id);

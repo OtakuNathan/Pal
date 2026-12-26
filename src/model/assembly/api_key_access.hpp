@@ -132,7 +132,7 @@ public:
       if(header.name.size() != header_->name.size()) continue;
       bool match = true;
       for(std::size_t i = 0; i < header.name.size(); ++i) {
-        auto lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+        auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
         if(lower(header.name[i]) != lower(header_->name[i])) {
           match = false;
           break;

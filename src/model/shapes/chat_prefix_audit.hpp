@@ -86,7 +86,7 @@ class ChatPrefixAudit {
       if(auto* error = std::get_if<Failure>(&encoded)) return std::move(*error);
       auto const& bytes = std::get<0>(encoded);
       std::uint64_t extra = std::string_view(key).size() + 4; // comma, quotes, colon
-      for(unsigned char c : bytes) extra += (c & 0xc0) != 0x80;
+      for(char c : bytes) extra += (static_cast<unsigned char>(c) & 0xc0) != 0x80;
       if(extra > std::numeric_limits<std::uint64_t>::max() - removed_controls_) return invalid_shape_request("chat raw control extent");
       removed_controls_ += extra;
     }
@@ -358,7 +358,8 @@ public:
     std::uint64_t context_estimate = 0;
     if(context_) {
       auto chars = context_->raw_characters;
-      for(unsigned char ch : suffix) {
+      for(char raw_byte : suffix) {
+        auto ch = static_cast<unsigned char>(raw_byte);
         if((ch & 0xc0) == 0x80) continue;
         if(chars == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("chat context extent");
         ++chars;

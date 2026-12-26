@@ -1468,7 +1468,7 @@ class LocalHumanSocket::Impl {
     if(index >= slots_.size()) {
       auto match = std::ranges::find_if(slots_, [index](auto const& slot) { return slot->route_slot == index; });
       if(match == slots_.end()) return nullptr;
-      index = match - slots_.begin();
+      index = static_cast<std::size_t>(match - slots_.begin());
     }
     if(!belongs(index, route)) return nullptr;
     auto* slot = slots_[index].get();

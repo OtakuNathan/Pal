@@ -556,7 +556,8 @@ inline int verify_revisions(sqlite3* db, Json const& rows) {
       return SQLITE_CONSTRAINT;
     for(auto i : {0, 2, 3, 4}) {
       auto value = sqlite::column_text(stmt.get(), i);
-      if(!value.valid || !value.value || !row[i].is_string() || row[i] != *value.value) return SQLITE_CONSTRAINT;
+      const auto index = static_cast<std::size_t>(i);
+      if(!value.valid || !value.value || !row[index].is_string() || row[index] != *value.value) return SQLITE_CONSTRAINT;
     }
   }
   if(code != SQLITE_DONE) return code;

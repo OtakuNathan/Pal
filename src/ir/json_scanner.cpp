@@ -169,7 +169,7 @@ template <auto Classify> struct BatchCursor {
         masks = Classify(input.substr(base, std::min<std::size_t>(64, input.size() - base)));
       }
       auto mask = (in_string ? masks.special : masks.nonspace) & (~std::uint64_t{0} << (at - base));
-      if(mask) return base + std::countr_zero(mask);
+      if(mask) return base + static_cast<std::size_t>(std::countr_zero(mask));
       at = base + std::min<std::size_t>(64, input.size() - base);
     }
     return input.size();

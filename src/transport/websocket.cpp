@@ -435,7 +435,7 @@ struct Connection::State {
     // masking/framing; CURLWS_CONT is present on every nonfinal fragment.
     // Bound work per wake while releasing only fully consumed pins.
     for(unsigned batch = 0; batch < 8; ++batch) {
-      auto flags = send.message.kind == MessageKind::text ? CURLWS_TEXT : CURLWS_BINARY;
+      unsigned flags = send.message.kind == MessageKind::text ? CURLWS_TEXT : CURLWS_BINARY;
       std::string_view bytes = send.message.bytes;
       if(send.chunks) {
         auto& chunks = send.chunks->chunks;

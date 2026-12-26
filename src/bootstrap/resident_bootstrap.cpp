@@ -442,7 +442,7 @@ class CommonTextService final : public LoopService {
     auto code = deadline_port_(service_routes_(), [this](int delay) {
       if(!deadline_port_ || service_timer_ || resident_view_().quiescing) return;
       if(delay < 0) report({{"event", "plugin_deadline_failed"}});
-      arm_service(delay < 0 ? 2000 : delay);
+      arm_service(delay < 0 ? 2000u : static_cast<unsigned>(delay));
     });
     if(code == Enqueue::full) arm_service(100);
     else if(code != Enqueue::queued) report({{"event", "plugin_deadline_unavailable"}, {"code", static_cast<int>(code)}});

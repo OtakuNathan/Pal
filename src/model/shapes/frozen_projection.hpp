@@ -131,7 +131,7 @@ inline ShapeResult<std::optional<PackedWireSuffix>> pack_frozen_run(WireStorage&
 }
 
 inline void commit_wire_suffix(CappedWireLane& lane, std::vector<http::UploadChunk>& chunks, std::size_t end, PackedWireSuffix packed) {
-  auto where = chunks.erase(chunks.begin() + packed.first, chunks.begin() + end);
+  auto where = chunks.erase(chunks.begin() + static_cast<std::ptrdiff_t>(packed.first), chunks.begin() + static_cast<std::ptrdiff_t>(end));
   chunks.insert(where, std::make_move_iterator(packed.blocks.begin()), std::make_move_iterator(packed.blocks.end()));
   lane.packed = packed.first + packed.blocks.size();
   lane.tail = std::move(packed.tail);

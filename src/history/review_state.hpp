@@ -397,7 +397,7 @@ inline Reply resume(std::string raw, std::string route_raw) {
 }
 inline bool submit_operation(std::string_view value) noexcept { return value == "submit" || value == "retry"; }
 inline std::size_t count(State const& state, std::string_view decision) {
-  return std::ranges::count_if(state.value.at("drafts"), [&](auto const& item) { return item.at("decision") == decision; });
+  return static_cast<std::size_t>(std::ranges::count_if(state.value.at("drafts"), [decision](auto const& item) { return item.at("decision") == decision; }));
 }
 inline Reply apply(std::string raw, Action action) {
   auto state = decode(std::move(raw));

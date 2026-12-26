@@ -35,7 +35,7 @@ bool append_float(double value, std::string& out) {
   std::array<char, 64> buffer{};
   auto converted = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value, std::chars_format::general);
   if(converted.ec != std::errc{}) return false;
-  std::string_view raw(buffer.data(), converted.ptr - buffer.data());
+  std::string_view raw(buffer.data(), converted.ptr);
   if(raw.starts_with('-')) {
     out += '-';
     raw.remove_prefix(1);

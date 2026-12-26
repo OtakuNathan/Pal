@@ -14,7 +14,8 @@ inline std::optional<Json> ascii_terms(std::string_view text) {
     if(!token.empty() && seen.insert(token).second) terms.push_back(token);
     token.clear();
   };
-  for(unsigned char c : text) {
+  for(char byte : text) {
+    auto c = static_cast<unsigned char>(byte);
     if(c >= 128) return {};
     if(c >= 'A' && c <= 'Z') c += 'a' - 'A';
     if((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) token += char(c);
@@ -67,7 +68,7 @@ inline std::vector<std::pair<std::string, double>> weighted(Json words) {
   };
   add(0, words.size(), 3.0);
   if(words.size() == 1) return queries;
-  for(std::size_t size : {4, 3, 2})
+  for(std::size_t size : {4u, 3u, 2u})
     for(std::size_t i = 0; i + size <= words.size(); ++i) add(i, size, size == 4 ? 2.6 : size == 3 ? 2.2 : 1.8);
   std::string any;
   for(auto const& term : words) {

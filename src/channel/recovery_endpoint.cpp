@@ -113,7 +113,8 @@ public:
     else *found = std::move(recovery);
     std::ranges::sort(expected, {}, &configuration::Endpoint::id);
     if(expected != observed) return failure(Stage::inventory, SQLITE_MISMATCH);
-    value.unmounted = std::ranges::count_if(observed, [&](auto const& row) { return row.id != value.endpoint && row.enabled && !row.detached; });
+    value.unmounted =
+        static_cast<std::size_t>(std::ranges::count_if(observed, [&](auto const& row) { return row.id != value.endpoint && row.enabled && !row.detached; }));
     if(auto code = sqlite3_exec(db_.get(), "COMMIT", nullptr, nullptr, nullptr); code != SQLITE_OK)
       return failure(Stage::commit, sqlite3_extended_errcode(db_.get()));
     return value;

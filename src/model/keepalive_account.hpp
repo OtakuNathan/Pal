@@ -47,11 +47,15 @@ class Book {
     template <Event E> void advance() noexcept {
       if(!phase.dispatch<E>()) std::terminate();
     }
-    double next_cost() const noexcept { return std::max(last_cost, target * terms.read + uncached + 64 + terms.output_limit * terms.output); }
+    double next_cost() const noexcept {
+      return std::max(last_cost,
+                      static_cast<double>(target) * terms.read + static_cast<double>(uncached) + 64 + static_cast<double>(terms.output_limit) * terms.output);
+    }
     Decision decision(double now) const noexcept {
       if(state() != State::Idle || now >= expires) return Decision::stop;
       auto budget = action_budget(terms);
-      if(attempts + 1 >= budget || spent + next_cost() + target * terms.read >= target * terms.write) return renewals ? Decision::compact : Decision::stop;
+      if(attempts + 1 >= budget || spent + next_cost() + static_cast<double>(target) * terms.read >= static_cast<double>(target) * terms.write)
+        return renewals ? Decision::compact : Decision::stop;
       return Decision::heartbeat;
     }
     Receipt receipt(double now, bool accepted = false) const {
@@ -70,7 +74,9 @@ class Book {
       auto previous = spent;
       auto usage = command.usage;
       if(usage.cost_reported && terms.price > 0) spent += usage.cost * 1000000 / terms.price;
-      else if(complete(usage)) spent += usage.cached * terms.read + usage.written * terms.write + usage.uncached + usage.output * terms.output;
+      else if(complete(usage))
+        spent += static_cast<double>(usage.cached) * terms.read + static_cast<double>(usage.written) * terms.write + static_cast<double>(usage.uncached) +
+                 static_cast<double>(usage.output) * terms.output;
       else spent += next_cost();
       last_cost = spent - previous;
       if(!current) {
@@ -78,13 +84,13 @@ class Book {
         return false;
       }
       if(!command.rejection.empty() || !command.accepted || !complete(usage) || usage.written || usage.cached < target || usage.output > terms.output_limit ||
-         (!provider.empty() && command.provider != provider) || command.started + terms.ttl <= command.now) {
+         (!provider.empty() && command.provider != provider) || command.started + static_cast<double>(terms.ttl) <= command.now) {
         stopped = command.rejection.empty() ? "renewal_not_confirmed" : std::move(command.rejection);
         advance<Event::Fail>();
         return false;
       }
       ++renewals;
-      expires = command.started + terms.ttl;
+      expires = command.started + static_cast<double>(terms.ttl);
       advance<Event::Renew>();
       return true;
     }
@@ -138,7 +144,7 @@ public:
                                command.usage.uncached,
                                0,
                                0,
-                               command.started + terms.ttl,
+                               command.started + static_cast<double>(terms.ttl),
                                0,
                                0,
                                {}});

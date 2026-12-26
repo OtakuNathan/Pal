@@ -42,7 +42,9 @@ inline std::optional<Json> model_rows(std::string root, Json selection) noexcept
     if(sqlite3_column_type(stmt.get(), i) != SQLITE_TEXT) return nullptr;
     auto* p = sqlite3_column_text(stmt.get(), i);
     if(!p) return nullptr;
-    std::string value(reinterpret_cast<char const*>(p), sqlite3_column_bytes(stmt.get(), i));
+    auto length = sqlite3_column_bytes(stmt.get(), i);
+    if(length < 0) return nullptr;
+    std::string value(reinterpret_cast<char const*>(p), static_cast<std::size_t>(length));
     return utf8::valid_utf8(value) && value.find('\0') == value.npos ? Json(std::move(value)) : Json(nullptr);
   };
   if(!prepare("SELECT endpoint_id,provider,model_id,display_name,wire_shape,transport,base_url,auth_kind,credential_ref,"

@@ -9,7 +9,7 @@
 
 namespace pal::native_v1::transport_detail {
 inline bool token(std::string_view s) {
-  return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+  return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
   });
 }
@@ -50,7 +50,8 @@ class Utf8Stream {
 
 public:
   bool append(std::string_view bytes) noexcept {
-    for(unsigned char c : bytes) {
+    for(char raw_byte : bytes) {
+      auto c = static_cast<unsigned char>(raw_byte);
       if(!remaining_) {
         if(c < 0x80) continue;
         if(c >= 0xc2 && c <= 0xdf) {

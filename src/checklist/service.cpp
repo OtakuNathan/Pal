@@ -46,7 +46,7 @@ void echo(Json& payload, Snapshot const& snapshot, std::string action, bool chan
   if(!changed) return;
   auto const& items = snapshot.plan;
   auto cursor = std::ranges::find_if(items, [](auto const& i) { return i.status != Status::completed; }) - items.begin();
-  size_t first = cursor > 2 ? cursor - 2 : 0;
+  auto first = cursor > 2 ? static_cast<std::size_t>(cursor - 2) : 0u;
   Json steps = Json::array();
   for(size_t i = first; i < std::min(first + 8, items.size()); ++i) steps.push_back(window(items[i]));
   payload["echo"] = {

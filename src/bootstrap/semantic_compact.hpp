@@ -35,7 +35,8 @@ class SemanticCompactProjection {
         preparation_(std::move(input)), accepts_candidates_(accepts_candidates), personal_(std::move(personal)), personal_source_(std::move(personal_source)) {}
   static std::uint64_t visible_estimate(std::string_view text) noexcept {
     std::uint64_t ascii = 0, other = 0;
-    for(unsigned char c : text) {
+    for(char raw_byte : text) {
+      auto c = static_cast<unsigned char>(raw_byte);
       if(c < 0x80) ++ascii;
       else if((c & 0xc0) != 0x80) ++other;
     }

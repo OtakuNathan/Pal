@@ -1420,7 +1420,10 @@ class TurnTable final {
     auto alias = trim_alias(call.name);
     if(alias != "call_tool") {
       if(alias.empty()) return alias;
-      auto may_be_unicode_space = [](unsigned char ch) noexcept { return ch >= 0x80 || (ch >= 0x1c && ch <= 0x1f); };
+      auto may_be_unicode_space = [](char byte) noexcept {
+        auto ch = static_cast<unsigned char>(byte);
+        return ch >= 0x80 || (ch >= 0x1c && ch <= 0x1f);
+      };
       if(!may_be_unicode_space(alias.front()) && !may_be_unicode_space(alias.back())) return alias;
       auto [start, count] = utf8::trim_extent(alias);
       if(alias.substr(start, count) != "call_tool") return alias;
@@ -4763,7 +4766,7 @@ private:
       auto frozen = static_cast<std::size_t>(std::min<std::uint64_t>(action.keep_prefix, batch->size()));
       bool rewrite = (!batch->empty() && batch->back().role == ir::Role::tool) ||
                      (complete_extent(record) < batch->size() &&
-                      std::any_of(batch->begin() + frozen, batch->end(), [](ir::Message const& message) { return message.state != ir::State::complete; }));
+                      std::any_of(batch->from(frozen), batch->end(), [](ir::Message const& message) { return message.state != ir::State::complete; }));
       if(rewrite) {
         MessageSeries::Builder builder;
         builder.reserve(batch->leaf_count() + 1);

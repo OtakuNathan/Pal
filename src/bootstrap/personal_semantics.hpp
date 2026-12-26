@@ -21,7 +21,8 @@ inline bool text_ok(std::string_view text) noexcept {
   if(text.empty() || text.size() > max_bytes || !ir::valid_utf8(text)) return false;
   std::size_t size = 0;
   bool content = false;
-  for(unsigned char byte : text) {
+  for(char raw_byte : text) {
+    auto byte = static_cast<unsigned char>(raw_byte);
     if(byte < 0x20 && byte != '\n' && byte != '\t') return false;
     if((byte & 0xc0) != 0x80) ++size;
     content |= byte > 0x20;

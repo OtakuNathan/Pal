@@ -251,7 +251,7 @@ struct GeminiConverter {
         auto skip = point->coordinate.items - state.steps.frozen_items;
         auto& tail = root.at("input");
         if(skip > tail.size()) return invalid_shape_request("interaction active parent coordinate missing");
-        tail.erase(tail.begin(), tail.begin() + skip);
+        tail.erase(tail.begin(), tail.begin() + static_cast<std::ptrdiff_t>(skip));
         suffix.clear();
       }
       root["previous_interaction_id"] = parent->provider_id;

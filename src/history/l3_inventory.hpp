@@ -86,7 +86,7 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true)
   std::array<std::uint64_t, 8> counts{};
   for(int i = 0; i < 8; ++i) {
     if(sqlite3_column_type(raw, i) != SQLITE_INTEGER || sqlite3_column_int64(raw, i) < 0) return Fault{Stage::inventory};
-    counts[i] = static_cast<std::uint64_t>(sqlite3_column_int64(raw, i));
+    counts[static_cast<std::size_t>(i)] = static_cast<std::uint64_t>(sqlite3_column_int64(raw, i));
   }
   if(sqlite3_step(raw) != SQLITE_DONE) return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
   stmt.reset();
@@ -104,7 +104,7 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true)
     for(int i = 0; i < 7; ++i) {
       auto value = sqlite::column_text(raw, i);
       if(!value.valid || (!value.value && i != 5) || (value.value && !ir::valid_utf8(*value.value))) return Fault{Stage::inventory};
-      fields[i] = std::move(value.value);
+      if(value.value) fields[static_cast<std::size_t>(i)].emplace(*std::move(value.value));
     }
     out.recent.push_back({std::move(*fields[0]), std::move(*fields[1]), std::move(*fields[2]), std::move(*fields[3]), std::move(*fields[4]),
                           std::move(fields[5]), std::move(*fields[6])});

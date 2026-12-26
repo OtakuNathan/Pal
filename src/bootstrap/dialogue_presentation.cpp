@@ -247,7 +247,7 @@ std::string status_decimal(double number, int digits) {
 std::string status_percent(double value) { return status_decimal(value * 100, 1) + "%"; }
 std::string status_literal(std::string_view input) {
   std::string result;
-  for(unsigned char ch : input) {
+  for(char ch : input) {
     if(std::string_view("\\[]<>&$").find(ch) != std::string_view::npos) result += "&#" + std::to_string(ch) + ";";
     else {
       if(std::string_view("`*_~#+-.!|=").find(ch) != std::string_view::npos) result += '\\';
@@ -321,7 +321,7 @@ std::string status_card(Json event) {
     auto input = active->value("latest_input_tokens", 0ULL), output = active->value("latest_output_tokens", 0ULL);
     auto count = input + output;
     auto size = status_count(count);
-    if(window) size += " / " + status_count(window) + " tokens (" + status_percent(static_cast<double>(count) / window) + ")";
+    if(window) size += " / " + status_count(window) + " tokens (" + status_percent(static_cast<double>(count) / static_cast<double>(window)) + ")";
     else size += " tokens";
     card.row("Last request context", std::move(size));
     card.text += "\n> **Input**: " + status_count(input) + " · **Output**: " + status_count(output);

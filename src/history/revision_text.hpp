@@ -10,7 +10,7 @@ inline std::optional<std::string> lexical(std::string raw) {
   for(auto key : {"title", "summary", "search_text", "rendered"}) {
     auto it = std::ranges::find(doc->keys, key);
     if(it == doc->keys.end()) continue;
-    auto const& node = doc->children[it - doc->keys.begin()];
+    auto const& node = doc->children[static_cast<std::size_t>(it - doc->keys.begin())];
     if(node.kind == display::Kind::constant && node.text == "None") continue;
     if(node.kind != display::Kind::string) return {};
     if(!text.empty()) text += '\n';

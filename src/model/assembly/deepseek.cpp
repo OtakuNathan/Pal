@@ -83,7 +83,7 @@ ir::Result<std::string> recovery_prefix(ir::RequestRef request) {
   std::vector<std::string> fragments;
   for(auto it = active.rbegin(); it != active.rend() && !stop; ++it) {
     for(auto n = it->size(); n > 0; --n) {
-      auto message = (*it)[n - 1];
+      auto message = (*it)[static_cast<std::ptrdiff_t>(n - 1)];
       if(!checked) {
         checked = true;
         if(message.semantic_kind != "output_continuation") return std::string{};

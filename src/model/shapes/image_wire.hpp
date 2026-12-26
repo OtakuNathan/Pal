@@ -25,7 +25,8 @@ inline ir::Json anthropic_image(lease::access::shared_access<ir::Image const> va
     return ir::Json{{"type", "image"}, {"source", {{"type", "url"}, {"url", image.source}}}};
   });
 }
-inline unsigned hex_nibble(unsigned char c) noexcept {
+inline unsigned hex_nibble(char byte) noexcept {
+  auto c = static_cast<unsigned char>(byte);
   if(c >= '0' && c <= '9') return c - '0';
   if(c >= 'a' && c <= 'f') return c - 'a' + 10;
   if(c >= 'A' && c <= 'F') return c - 'A' + 10;

@@ -117,7 +117,7 @@ struct CacheDigest {
   [[nodiscard]] bool initialize() noexcept { return SHA256_Init(&state) == 1; }
   [[nodiscard]] bool append(std::string_view bytes) noexcept {
     std::uint64_t chars = 0;
-    for(unsigned char ch : bytes) chars += (ch & 0xc0) != 0x80;
+    for(char ch : bytes) chars += (static_cast<unsigned char>(ch) & 0xc0) != 0x80;
     if(chars > std::numeric_limits<std::uint64_t>::max() - characters || SHA256_Update(&state, bytes.data(), bytes.size()) != 1) return false;
     characters += chars;
     return true;

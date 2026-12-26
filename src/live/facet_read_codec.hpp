@@ -11,7 +11,7 @@ template <> struct Codec<files::StoreNumber> {
 template <> struct Codec<pal_live::exec::file_commit::Bytes> {
   static optional<pal_live::exec::file_commit::Bytes> from(PyObject* row) noexcept {
     if(!PyBytes_CheckExact(row)) return {};
-    return pal_live::exec::file_commit::Bytes{std::string(PyBytes_AS_STRING(row), PyBytes_GET_SIZE(row))};
+    return pal_live::exec::file_commit::Bytes{std::string(PyBytes_AS_STRING(row), static_cast<std::size_t>(PyBytes_GET_SIZE(row)))};
   }
 };
 template <> struct Codec<read_view::Bounds> : Record<read_view::Bounds, std::string, std::string> {};

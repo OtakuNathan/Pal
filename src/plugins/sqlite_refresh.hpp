@@ -40,7 +40,7 @@ inline bool collect(sqlite3* data, sqlite3* catalog, RefreshBatch& batch) noexce
   sqlite3_stmt* raw = nullptr;
   auto code = sqlite3_prepare_v2(data, sql.c_str(), -1, &raw, nullptr);
   sqlite::Statement statement(raw);
-  if(code != SQLITE_OK || sqlite3_bind_int(raw, 1, batch.request.retry_failed) != SQLITE_OK || sqlite3_bind_int(raw, 2, batch.request.limit) != SQLITE_OK)
+  if(code != SQLITE_OK || sqlite3_bind_int(raw, 1, batch.request.retry_failed) != SQLITE_OK || sqlite3_bind_int64(raw, 2, batch.request.limit) != SQLITE_OK)
     return false;
   while((code = sqlite3_step(raw)) == SQLITE_ROW) {
     auto id = db::text_column(raw, 0), doc = db::text_column(raw, 1), text = db::text_column(raw, 2), status = db::text_column(raw, 3),

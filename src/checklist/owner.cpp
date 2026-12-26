@@ -29,7 +29,7 @@ std::optional<Status> status(std::string value) {
   return {};
 }
 std::size_t completed(std::vector<Item> const& items) noexcept {
-  return std::count_if(items.begin(), items.end(), [](auto const& item) { return item.status == Status::completed; });
+  return static_cast<std::size_t>(std::count_if(items.begin(), items.end(), [](auto const& item) { return item.status == Status::completed; }));
 }
 }
 template <bool OwnerAffine> Outcome<Prepared> BasicOwner<OwnerAffine>::prepare(std::vector<ProposedItem> plan) {

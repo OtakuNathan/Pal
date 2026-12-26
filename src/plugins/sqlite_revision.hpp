@@ -50,7 +50,7 @@ inline std::optional<Json> original(sqlite3* data, std::string ref) noexcept {
       auto* bytes = static_cast<unsigned char const*>(sqlite3_column_blob(raw, 1));
       auto size = sqlite3_column_bytes(raw, 1);
       if(!bytes || size <= 0 || size > std::numeric_limits<int>::max() / 2) return {};
-      std::string buffer(4 * ((size + 2) / 3) + 1, '\0');
+      std::string buffer(4 * ((static_cast<std::size_t>(size) + 2) / 3) + 1, '\0');
       auto count = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(buffer.data()), bytes, size);
       if(count != int(buffer.size() - 1)) return {};
       buffer.pop_back();

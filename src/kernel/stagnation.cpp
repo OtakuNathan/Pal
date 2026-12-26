@@ -37,7 +37,7 @@ std::size_t ascii_stop(std::string_view text, std::size_t cursor) noexcept {
         _mm_cmpgt_epi8(_mm_set1_epi8(0x20), v),
         _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(0x7f)), _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')))));
     auto mask = static_cast<unsigned>(_mm_movemask_epi8(reserved));
-    if(mask) return cursor + std::countr_zero(mask);
+    if(mask) return cursor + static_cast<std::size_t>(std::countr_zero(mask));
     cursor += 16;
   }
 #endif
@@ -200,7 +200,7 @@ public:
       code_ = DigestCode::invalid_canonical;
       return;
     }
-    std::string_view scientific(bytes, rendered.ptr - bytes);
+    std::string_view scientific(bytes, rendered.ptr);
     auto e = scientific.find('e');
     if(e == scientific.npos || e + 2 >= scientific.size()) {
       code_ = DigestCode::invalid_canonical;
@@ -297,12 +297,13 @@ public:
     if(large) key_order.resize(offset + size);
     auto keys = large ? std::span<std::size_t>(key_order).subspan(offset, size) : std::span<std::size_t>(local).first(size);
     for(std::size_t i = 0; i < size; ++i) keys[i] = i;
-    std::sort(keys.begin(), keys.end(), [&](auto a, auto b) { return (object.begin() + a)->first < (object.begin() + b)->first; });
+    auto members = object.data();
+    std::sort(keys.begin(), keys.end(), [members](auto a, auto b) { return members[a].first < members[b].first; });
     for(std::size_t i = 0; i < size && code_ == DigestCode::ok; ++i) {
       if(i) write(",");
       // Descendants may grow key_order and invalidate the sorted span.
       // Reacquire its slot by offset after each synchronous descendant.
-      auto const& entry = *(object.begin() + (large ? key_order[offset + i] : local[i]));
+      auto const& entry = members[large ? key_order[offset + i] : local[i]];
       quoted(entry.first);
       write(":");
       json(entry.second, key_order, depth + 1);

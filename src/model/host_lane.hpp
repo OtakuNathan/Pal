@@ -1014,7 +1014,8 @@ class ModelHostState {
 public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
       : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
-        recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(256), capacity_(capacity), cache_retirements_(capacity) {}
+        recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(std::size_t{256}), capacity_(capacity),
+        cache_retirements_(capacity) {}
   HostTextEndpointReceipt capture_text_endpoint(HostTextEndpointQuery value) const {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.capture_text_endpoint(std::move(value), selection_.active());

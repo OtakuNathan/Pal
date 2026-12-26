@@ -101,7 +101,7 @@ inline ShapeResult<std::vector<http::UploadChunk>> wire_parent_suffix(std::vecto
   auto first = chunks[index].slice(offset + 1, bytes.size() - offset - 1);
   if(!first || first->bytes().empty()) return invalid_shape_request("wire parent suffix pin");
   chunks[index] = std::move(*first);
-  chunks.erase(chunks.begin(), chunks.begin() + index);
+  chunks.erase(chunks.begin(), chunks.begin() + static_cast<std::ptrdiff_t>(index));
   return chunks;
 }
 }

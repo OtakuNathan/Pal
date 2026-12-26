@@ -69,7 +69,9 @@ inline std::optional<json::Node> object(std::string_view value) {
   auto result = json::parse(value);
   if(!result || result->kind != json::Kind::object || result->children.size() != result->keys.size()) return {};
   for(std::size_t i = 0; i < result->keys.size(); ++i)
-    if(std::find(result->keys.begin(), result->keys.begin() + i, result->keys[i]) != result->keys.begin() + i) return {};
+    if(std::find(result->keys.begin(), result->keys.begin() + static_cast<std::ptrdiff_t>(i), result->keys[i]) !=
+       result->keys.begin() + static_cast<std::ptrdiff_t>(i))
+      return {};
   return result;
 }
 inline std::optional<std::string> merge(std::string base, std::string incoming) {
@@ -88,7 +90,7 @@ inline std::optional<std::string> merge(std::string base, std::string incoming) 
     auto const& key = before->keys[i];
     auto found = std::find(patch->keys.begin(), patch->keys.end(), key);
     if(found == patch->keys.end()) add(key, base, before->children[i]);
-    else add(key, incoming, patch->children[found - patch->keys.begin()]);
+    else add(key, incoming, patch->children[static_cast<std::size_t>(found - patch->keys.begin())]);
   }
   for(std::size_t i = 0; i < patch->keys.size(); ++i)
     if(std::find(before->keys.begin(), before->keys.end(), patch->keys[i]) == before->keys.end()) add(patch->keys[i], incoming, patch->children[i]);

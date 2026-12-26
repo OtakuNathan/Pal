@@ -159,7 +159,7 @@ class TextSemanticDigest {
       auto controls = _mm_cmpeq_epi8(_mm_min_epu8(v, _mm_set1_epi8(0x1f)), v);
       auto reserved = _mm_or_si128(controls, _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))));
       auto mask = static_cast<unsigned>(_mm_movemask_epi8(reserved));
-      if(mask) return cursor + std::countr_zero(mask);
+      if(mask) return cursor + static_cast<std::size_t>(std::countr_zero(mask));
       cursor += 16;
     }
 #endif
@@ -178,7 +178,7 @@ class TextSemanticDigest {
       auto stop = escaped_stop(text, cursor);
       write(text.substr(cursor, stop - cursor));
       if(stop == text.size()) break;
-      unsigned char c = text[stop];
+      auto c = static_cast<unsigned char>(text[stop]);
       switch(c) {
       case '\"':
         write("\\\"");

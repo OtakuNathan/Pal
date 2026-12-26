@@ -221,7 +221,7 @@ template <class T> struct Codec<std::vector<T>> {
   static optional<std::vector<T>> from(PyObject* row) noexcept {
     if(!PyTuple_CheckExact(row)) return {};
     std::vector<T> values;
-    values.reserve(PyTuple_GET_SIZE(row));
+    values.reserve(static_cast<std::size_t>(PyTuple_GET_SIZE(row)));
     for(Py_ssize_t i = 0; i < PyTuple_GET_SIZE(row); ++i) {
       auto item = Codec<T>::from(PyTuple_GET_ITEM(row, i));
       if(!item) return {};

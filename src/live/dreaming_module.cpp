@@ -7,6 +7,10 @@
 namespace {
 using namespace pal::native_v1::dreaming;
 constexpr auto tag = "pal.dreaming.v4";
+PyObject* reply_text(std::string_view text) noexcept {
+  if(text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) return PyErr_Format(PyExc_OverflowError, "Dreaming reply too large");
+  return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
+}
 struct Mount {
   void* handle{};
   Contract contract{};
@@ -59,12 +63,12 @@ PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
   auto* text = PyUnicode_AsUTF8AndSize(arg, &size);
   if(!text) return nullptr;
   // Pure receipt reduction. No I/O, callbacks or GIL handoff.
-  auto result = bound->plan->resume(std::string(text, size));
+  auto result = bound->plan->resume(std::string(text, static_cast<std::size_t>(size)));
   if(result.status != Status::ok) {
     PyErr_SetString(result.status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, result.text.c_str());
     return nullptr;
   }
-  return PyUnicode_FromStringAndSize(result.text.data(), result.text.size());
+  return reply_text(result.text);
 }
 PyObject* open_plan(PyObject* owner) noexcept {
   auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(owner, tag));
@@ -157,7 +161,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
     return nullptr;
   }
   if(action == static_cast<int>(Action::plan)) return open_plan(capsule);
-  auto request = std::string(body, length);
+  auto request = std::string(body, static_cast<std::size_t>(length));
   if(action == static_cast<int>(Action::pin_candidate)) return open_pin(capsule, std::move(request));
   auto invoke = mount->contract.invoke;
   ++mount->calls;
@@ -180,7 +184,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
     PyErr_SetString(result.status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, result.text.c_str());
     return nullptr;
   }
-  return PyUnicode_FromStringAndSize(result.text.data(), result.text.size());
+  return reply_text(result.text);
 }
 PyObject* open_image(PyObject*, PyObject*) noexcept {
   Dl_info source{};

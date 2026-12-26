@@ -80,7 +80,7 @@ public:
     Stream stream;
     std::array<char, 65536> buffer;
     for(off_t offset = 0; offset < st.st_size;) {
-      auto n = ::pread(fd_, buffer.data(), std::min<off_t>(buffer.size(), st.st_size - offset), offset);
+      auto n = ::pread(fd_, buffer.data(), static_cast<std::size_t>(std::min<off_t>(buffer.size(), st.st_size - offset)), offset);
       if(n < 0 && errno == EINTR) continue;
       if(n <= 0) return {{}, {}, n < 0 ? errno : EIO};
       if(!stream.data.append(buffer.data(), static_cast<std::size_t>(n))) return {{}, {}, ENOMEM};

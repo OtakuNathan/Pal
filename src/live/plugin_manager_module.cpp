@@ -94,7 +94,7 @@ public:
     if(!owner_.pid()) return UV_ESRCH;
     auto generation = owner_.generation();
     if(owner_.state() != lifecycle::S::Stopping && owner_.stop(generation).action != lifecycle::Action::terminate) return UV_EPROTO;
-    return owner_.terminate(generation, signal);
+    return owner_.terminate(generation, static_cast<int>(signal));
   }
 };
 }

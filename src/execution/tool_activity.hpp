@@ -7,9 +7,10 @@ namespace pal::native_v1::execution {
 // Build a bounded display copy. Never serialize the original argument object.
 inline bool private_activity_key(std::string_view key) {
   std::string normalized;
-  for(unsigned char c : key) {
+  for(char raw_byte : key) {
+    auto c = static_cast<unsigned char>(raw_byte);
     if(c == '_' || c == '-' || c <= 32) continue;
-    normalized.push_back(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    normalized.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : raw_byte);
   }
   for(auto secret : {"password", "passwd", "secret", "token", "apikey", "authorization", "cookie", "otp", "verificationcode", "smscode", "验证码", "material",
                      "credential", "privatekey"})

@@ -8,7 +8,7 @@ namespace {
 std::string tool_lower_ascii(std::string_view input) {
   std::string out;
   out.reserve(input.size());
-  for(unsigned char ch : input) out.push_back(static_cast<char>(std::tolower(ch)));
+  for(char ch : input) out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
   return out;
 }
 // The facet publishes the rank manifest as JSON arrays in the same positional
