@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include <openssl/evp.h>
 #include <array>
 #include <cstdint>
@@ -34,34 +35,27 @@ public:
     constexpr char hex[] = "0123456789abcdef";
     for(std::size_t i = 0; i < value.size(); ++i) {
       auto ch = static_cast<unsigned char>(value[i]);
-      std::string_view escape;
       char unicode[] = {'\\', 'u', '0', '0', hex[ch >> 4], hex[ch & 15]};
-      switch(ch) {
-      case '"':
-        escape = "\\\"";
-        break;
-      case '\\':
-        escape = "\\\\";
-        break;
-      case '\b':
-        escape = "\\b";
-        break;
-      case '\f':
-        escape = "\\f";
-        break;
-      case '\n':
-        escape = "\\n";
-        break;
-      case '\r':
-        escape = "\\r";
-        break;
-      case '\t':
-        escape = "\\t";
-        break;
-      default:
-        if(ch < 0x20) escape = std::string_view(unicode, sizeof(unicode));
-        break;
-      }
+      auto escape = [](unsigned char byte, std::string_view unicode) -> std::string_view {
+        switch(byte) {
+        case '"':
+          return "\\\"";
+        case '\\':
+          return "\\\\";
+        case '\b':
+          return "\\b";
+        case '\f':
+          return "\\f";
+        case '\n':
+          return "\\n";
+        case '\r':
+          return "\\r";
+        case '\t':
+          return "\\t";
+        default:
+          return byte < 0x20 ? unicode : std::string_view{};
+        }
+      }(ch, std::string_view(unicode, sizeof(unicode)));
       if(!escape.empty()) {
         if(!append(value.substr(from, i - from)) || !append(escape)) return false;
         from = i + 1;
@@ -72,7 +66,7 @@ public:
   bool ascii_string(std::u32string_view value) noexcept {
     if(!append("\"")) return false;
     constexpr char hex[] = "0123456789abcdef";
-    auto escape = [&](char32_t code) {
+    auto escape = [this, hex](char32_t code) {
       char escaped[] = {'\\', 'u', hex[(code >> 12) & 15], hex[(code >> 8) & 15], hex[(code >> 4) & 15], hex[code & 15]};
       return append(std::string_view(escaped, sizeof(escaped)));
     };
@@ -126,7 +120,7 @@ public:
       result[2 * i] = hex[digest[i] >> 4];
       result[2 * i + 1] = hex[digest[i] & 15];
     }
-    return {Code::ok, std::move(result)};
+    return {Code::ok, transfer::move(result)};
   }
 };
 }
