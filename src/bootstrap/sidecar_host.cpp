@@ -847,6 +847,9 @@ public:
   void bindings(ToolBindingWork job, BindReply reply) const noexcept {
     std::visit([&](auto work) { change(std::move(work), std::move(reply)); }, std::move(job));
   }
+  void prepare_links(std::string name, Members const* members, Notify done) const noexcept {
+    links_.prepare(transfer::move(name), &installation_.links, members, &sessions_, transfer::move(done));
+  }
   void invoke(ToolFacetInvokeRequest input, ToolReplyOwner reply) const noexcept {
     auto current = generations_.find(input.generation);
     if(current == generations_.end()) return reply->finish(failure("plugin", "stale_generation", "Use the current tool catalogue.", false));
@@ -869,13 +872,12 @@ public:
       if(rc) return reply->finish(failure(id, "plugin_unavailable", "Plugin unavailable. Inspect the installed attachment before retrying.", false));
       auto current = self->generations_.find(input.generation);
       if(current == self->generations_.end()) return reply->finish(failure(id, "stale_generation", "Check the installed plugin generation.", false));
-      self->links_.prepare(id, self->installation_.links, current->second.installed, self->sessions_,
-                           Notify{[self, id, port, input = std::move(input), reply = std::move(reply)](int rc) mutable {
-                             if(rc)
-                               return reply->finish(
-                                   failure(id, "peer_unavailable", "A granted service is unavailable. Inspect its attachment before retrying.", false));
-                             self->submit(std::move(id), port, std::move(input), std::move(reply));
-                           }});
+      self->prepare_links(id, &current->second.installed, Notify{[self, id, port, input = std::move(input), reply = std::move(reply)](int rc) mutable {
+                            if(rc)
+                              return reply->finish(
+                                  failure(id, "peer_unavailable", "A granted service is unavailable. Inspect its attachment before retrying.", false));
+                            self->submit(std::move(id), port, std::move(input), std::move(reply));
+                          }});
     }});
   }
   void deadline(Id generation, std::string wire, DeadlineReplyOwner reply, size_t next = 0, int earliest = 0) const noexcept {
@@ -888,28 +890,27 @@ public:
     if(!endpoint->active()) return reply->finish(-1);
     bool destinations = installation_.grants.at(name).spec.contract.contains("turn_destinations");
     endpoint->begin_sweep();
-    links_.prepare(
-        name, installation_.links, current->second.installed, sessions_,
-        Notify{[self = access_, endpoint, generation, next, earliest, destinations, wire = std::move(wire), done = std::move(reply)](int rc) mutable {
-          if(rc || !endpoint->active()) {
-            endpoint->end_sweep();
-            return done->finish(-1);
-          }
-          auto body = destinations ? wire : std::string("[]");
-          endpoint->request<sidecar::Deadline>(std::move(body), 30000,
-                                               transport::ResponsePort{[self, endpoint, generation, next, earliest, wire = std::move(wire),
-                                                                        done = std::move(done)](transport::Response result) mutable {
-                                                 endpoint->end_sweep();
-                                                 auto* value = std::get_if<sidecar::Receipt>(&result);
-                                                 if(!value || !value->accepted) return done->finish(-1);
-                                                 int delay = -1;
-                                                 auto end = value->body.data() + value->body.size();
-                                                 auto parsed = std::from_chars(value->body.data(), end, delay);
-                                                 if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) return done->finish(-1);
-                                                 if(delay && (!earliest || delay < earliest)) earliest = delay;
-                                                 self->deadline(generation, std::move(wire), std::move(done), next + 1, earliest);
-                                               }});
-        }});
+    prepare_links(name, &current->second.installed,
+                  Notify{[self = access_, endpoint, generation, next, earliest, destinations, wire = std::move(wire), done = std::move(reply)](int rc) mutable {
+                    if(rc || !endpoint->active()) {
+                      endpoint->end_sweep();
+                      return done->finish(-1);
+                    }
+                    auto body = destinations ? wire : std::string("[]");
+                    endpoint->request<sidecar::Deadline>(std::move(body), 30000,
+                                                         transport::ResponsePort{[self, endpoint, generation, next, earliest, wire = std::move(wire),
+                                                                                  done = std::move(done)](transport::Response result) mutable {
+                                                           endpoint->end_sweep();
+                                                           auto* value = std::get_if<sidecar::Receipt>(&result);
+                                                           if(!value || !value->accepted) return done->finish(-1);
+                                                           int delay = -1;
+                                                           auto end = value->body.data() + value->body.size();
+                                                           auto parsed = std::from_chars(value->body.data(), end, delay);
+                                                           if(parsed.ec != std::errc{} || parsed.ptr != end || delay < 0) return done->finish(-1);
+                                                           if(delay && (!earliest || delay < earliest)) earliest = delay;
+                                                           self->deadline(generation, std::move(wire), std::move(done), next + 1, earliest);
+                                                         }});
+                  }});
   }
   void start_deadline(Id generation, channel::TaskDestinations defaults, DeadlineReplyOwner reply) const noexcept {
     deadline(generation, routes(defaults).dump(), std::move(reply));
@@ -1089,7 +1090,7 @@ public:
     using Code = memory::review_coordinator::FacetCode;
     DeviceCall call{{}, sidecar::Review::id, std::move(source)};
     call.deadline = 6500;
-    if(auto receipt = lifecycle_request(post_, std::move(call))) {
+    if(auto receipt = lifecycle_request(&post_, std::move(call))) {
       auto pair = Json::parse(*receipt, nullptr, false);
       if(pair.is_array() && pair.size() == 2 && pair[0].is_number_unsigned() && pair[1].is_string() && pair[1].get_ref<std::string const&>().size() <= 256) {
         if(pair[0] == 0 && pair[1] == "") return {Code::ok, {}};
@@ -1184,7 +1185,7 @@ public:
     // DSO ABI is synchronous on its storage worker. Resident never enters
     // Python. ASCII batches bypass this operation in search_terms.
     return [post = std::move(post), command = *terms_](std::string input) {
-      auto reply = lifecycle_request(post, {"archive_terms", sidecar::Tokenize::id, std::move(input), command});
+      auto reply = lifecycle_request(&post, {"archive_terms", sidecar::Tokenize::id, std::move(input), command});
       if(!reply) std::fputs("memory tokenization receipt missing\n", stderr);
       return reply ? std::move(*reply) : std::string{};
     };

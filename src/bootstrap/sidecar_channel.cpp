@@ -234,8 +234,8 @@ public:
                     {"record", std::move(row->row)},
                     {"bindings", std::move(row->bindings)}};
     attempted_ = true;
-    auto result = lifecycle_request(post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(std::move(launch)), std::move(incoming.child),
-                                            std::move(signals.child), link_});
+    auto result = lifecycle_request(&post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(std::move(launch)), std::move(incoming.child),
+                                             std::move(signals.child), link_});
     if(!result) return false;
     stream_.reset(incoming.host.take());
     echo_.reset(signals.host.take());
@@ -278,7 +278,7 @@ public:
   IngressFence fence(bool pause) noexcept override {
     if(!stream_) return IngressFence::failed;
     if(pause && (!targets_.empty() || !arrivals_.empty() || !receipts_.empty() || used_ || !fragments_.empty())) return IngressFence::busy;
-    auto value = lifecycle_request(post_, {name_, sidecar::Configure::id, Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()});
+    auto value = lifecycle_request(&post_, {name_, sidecar::Configure::id, Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()});
     return !value ? IngressFence::failed : *value == "0" ? IngressFence::ready : *value == "1" ? IngressFence::busy : IngressFence::failed;
   }
   QueuedHumanIngress take_input() noexcept override {
@@ -316,7 +316,7 @@ public:
   LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept override { return send("sleep", Json::array({v.ticket, v.request, v.reply_target})); }
   bool close() noexcept override {
     if(!std::exchange(attempted_, false)) return true;
-    auto value = lifecycle_request(post_, {name_, sidecar::Configure::id, Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
+    auto value = lifecycle_request(&post_, {name_, sidecar::Configure::id, Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
     stream_.reset();
     echo_.reset();
     return value && *value == "0";
@@ -328,15 +328,15 @@ std::unique_ptr<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOpt
   return std::make_unique<Queue>(std::move(post), std::move(runtime), std::move(ticket), std::move(menu), std::move(generation));
 }
 bool channel_menu(DevicePost post, ChannelGeneration generation, channel::CommandMenu menu) noexcept {
-  auto receipt =
-      lifecycle_request(post, {key(generation.first_ticket), sidecar::Menu::id, Json{{"generation", generation.first_ticket}, {"menu", entries(menu)}}.dump()});
+  auto receipt = lifecycle_request(
+      &post, {key(generation.first_ticket), sidecar::Menu::id, Json{{"generation", generation.first_ticket}, {"menu", entries(menu)}}.dump()});
   return receipt && *receipt == "0";
 }
 ChannelRelease channel_release(DevicePost post, ChannelGeneration generation) noexcept {
   auto name = key(generation.first_ticket);
-  auto answer = lifecycle_request(post, {name, sidecar::Configure::id, Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()});
+  auto answer = lifecycle_request(&post, {name, sidecar::Configure::id, Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()});
   if(answer && *answer == "1") return ChannelRelease::busy;
-  auto retired = lifecycle_request(post, {name, 0});
+  auto retired = lifecycle_request(&post, {name, 0});
   return answer && *answer == "0" && retired ? ChannelRelease::released : ChannelRelease::failed;
 }
 }

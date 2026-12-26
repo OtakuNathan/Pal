@@ -94,7 +94,7 @@ public:
   TextPort(DevicePost send, std::string token) : send_(std::move(send)), token_(std::move(token)) {}
   PluginTextRead take() noexcept override {
     using J = ir::Json;
-    auto reply = lifecycle_request(send_, {"text:" + token_, sidecar::Text::id, J::array({token_}).dump()});
+    auto reply = lifecycle_request(&send_, {"text:" + token_, sidecar::Text::id, J::array({token_}).dump()});
     if(!reply) return {};
     auto packet = J::parse(*reply, nullptr, false);
     if(!packet.is_array() || packet.size() != 2 || !packet[0].is_string()) return {};
@@ -119,7 +119,7 @@ public:
     auto receipt = text_result(std::move(result));
     if(!receipt.is_array()) return false;
     auto message = ir::Json::array({token_, std::move(ticket), std::move(receipt)}).dump();
-    auto reply = lifecycle_request(send_, {"text:" + token_, sidecar::Text::id, std::move(message)});
+    auto reply = lifecycle_request(&send_, {"text:" + token_, sidecar::Text::id, std::move(message)});
     return reply && reply->empty();
   }
 };

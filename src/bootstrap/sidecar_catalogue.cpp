@@ -598,7 +598,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
       if(!result.grants.contains(dep)) return "missing dependency grant: " + id;
   if(auto list = config->find("links"); list != config->end()) {
     if(!list->is_array() || list->size() > 128) return "invalid link grants";
-    std::set<Grant> unique;
+    std::set<Grant::Key> unique;
     for(auto const& row : *list) {
       if(!row.is_object() || row.size() != 3 || !text(row, "consumer", 96) || !text(row, "provider", 96) || !text(row, "service", 96))
         return "invalid plugin link";
@@ -609,7 +609,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
         auto const& values = p->second.spec.contract[key];
         return std::ranges::find(values, row["service"]) != values.end();
       };
-      if(link.consumer == link.provider || !declares(link.consumer, "consumes") || !declares(link.provider, "provides") || !unique.insert(link).second)
+      if(link.consumer == link.provider || !declares(link.consumer, "consumes") || !declares(link.provider, "provides") || !unique.insert(link.key()).second)
         return "unauthorized peer binding";
       result.links.push_back(std::move(link));
     }
