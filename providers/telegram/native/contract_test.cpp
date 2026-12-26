@@ -45,6 +45,24 @@ int main() {
   auto target = destination(m.endpoint, "-100", "200", "5", "7").dump();
   Json task =
       Json::array({1u, "fixture:-100:7:200", target, "notice-1", "done"});
+  {
+    // A network-bound notice followed by a buffered preview and a refusal.
+    Mount q(Socket{}, Socket{});
+    q.endpoint = m.endpoint;
+    q.binding = m.binding;
+    q.link = 12;
+    q.routes.emplace("key", Route{45, {{"chat_id", "-100"}}, "-100:7:200", {}, target});
+    CHECK(q.deliver({{"op", "task"}, {"data", task}}));
+    CHECK(q.sends.size() == 1 && q.sends.front().ticket == 1);
+    auto frames = Json::array({Json::array({"text", "hello"})});
+    CHECK(q.deliver({{"op", "present"}, {"data", Json::array({2u, "key", 45u, frames, 6u, "preview"})}}));
+    CHECK(q.deliver({{"op", "present"}, {"data", Json::array({3u, "missing", 45u, frames, 6u, "terminal"})}}));
+    Mount expected(Socket{}, Socket{});
+    expected.link = q.link;
+    CHECK(expected.emit({{"receipt", Json::array({2u, 0, 6u})}}));
+    CHECK(expected.emit({{"receipt", Json::array({3u, 1, 0u})}}));
+    CHECK(q.output.bytes == expected.output.bytes && q.sends.front().ticket == 1);
+  }
   CHECK(m.notice("task", task));
   CHECK(m.sends.back().payload["message_thread_id"] == 7);
   task[1] = "fixture:-100:8:200";
@@ -188,6 +206,29 @@ int main() {
   m.sends.pop_front();
   m.settle(7, "unavailable");
   CHECK(m.sends.empty() && m.approvals.empty() && m.answers.size() == 1);
+
+  m.limit = 4096;
+  const std::string command = "echo '``` <b> * 中文 🎄' && cat";
+  decision["text"] = "🔐 Command:\n````sh\n" + command + "\n````\n\nStandard input (3 UTF-8 bytes, then EOF):\n```\n&<>\n```";
+  CHECK(m.present({api::Decision::id, 1, 8, {}}, decision));
+  CHECK(m.sends.size() == 1 && m.sends.front().method == "sendMessage");
+  auto rendered = m.sends.front().payload;
+  CHECK(rendered.contains("reply_markup") && !rendered.contains("parse_mode"));
+  CHECK(rendered["text"] == "🔐 Command:\n" + command + "\n\nStandard input (3 UTF-8 bytes, then EOF):\n&<>");
+  CHECK(rendered["entities"].size() == 2 && rendered["entities"][0]["language"] == "sh");
+  CHECK(rendered["entities"][0]["offset"] == 12 && rendered["entities"][1]["length"] == 3);
+  CHECK(rendered["entities"][1]["type"] == "pre" && !rendered["entities"][1].contains("language"));
+  m.settle(8, "unavailable");
+  m.limit = 4;
+  decision["text"] = "X\n```sh\n🎄abcdZ\n```\n!";
+  CHECK(m.present({api::Decision::id, 1, 9, {}}, decision));
+  CHECK(m.sends.size() == 3 && m.sends[0].payload["text"] == "X\n🎄" && m.sends[1].payload["text"] == "abcd");
+  CHECK(m.sends[0].payload["entities"][0]["offset"] == 2 && m.sends[0].payload["entities"][0]["length"] == 2);
+  CHECK(m.sends[1].payload["entities"][0]["offset"] == 0 && m.sends[1].payload["entities"][0]["length"] == 4);
+  CHECK(m.sends[2].payload["entities"][0]["length"] == 1 && m.sends[2].payload.contains("reply_markup"));
+  CHECK(!m.sends[0].payload.contains("reply_markup") && !m.sends[1].payload.contains("reply_markup"));
+  m.settle(9, "unavailable");
+  CHECK(approval_text("```sh\nunfinished").body == "```sh\nunfinished");
 
   Cleanup cleanup;
   cleanup.retire("100", 55, "expired");

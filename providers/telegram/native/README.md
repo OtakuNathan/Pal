@@ -13,6 +13,10 @@ and the Bot API. Display traffic has its own HTTP slot. Outbound file
 pinning and SHA-256 verification run synchronously on this owner before
 multipart upload.
 
+FIFO presentation is best effort. Buffered previews and immediate refusals
+return their own tickets without waiting for unrelated Bot API requests.
+Resident matches receipts by ticket within the mounted transport.
+
 ## Isolated checks
 
 Use Bash from the repository root after building the native bundle.
@@ -96,6 +100,8 @@ Never run two pollers with the same credential.
   A Bot API 400 parse refusal retries that segment once as plain text with the
   same ticket and destination. Unknown delivery outcomes never trigger a resend.
   Errors, approvals and tool displays keep their own rendering.
+  Approval cards render complete shell and standard input fences as literal
+  preformatted text. Each segment uses its own UTF-16 entity offsets.
   Known control templates use literal text and Telegram formatting entities
   for both replies and edits. Split documents keep decoded plain text.
   Memory review updates and resolution reuse the keyboard message for the

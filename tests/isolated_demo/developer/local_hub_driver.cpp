@@ -1,3 +1,6 @@
+#include "../../../src/bootstrap/queued_human_transport.hpp"
+#include <fcntl.h>
+#include <deque>
 #include "../../../src/bootstrap/local_socket.hpp"
 #include "../../../src/channel/hub_lifecycle.hpp"
 #include "../../../src/bootstrap/task_event_watch.hpp"
@@ -450,6 +453,111 @@ void stable_resident_directory() {
   assert(next.code == c::HubCode::ok && next.created && next.row);
   assert(next.row->pin.mount == pin.mount + 3);
 }
+enum class AckCase { reorder, duplicate, unknown, extent, held_duplicate };
+class AckPort final : public b::HumanQueuePort {
+  int fd_[2]{-1, -1};
+  bool initial_ = true;
+  AckCase mode_;
+  std::deque<b::QueuedHumanReceipt> replies_;
+  b::QueuedHumanReceipt preview_{};
+
+public:
+  explicit AckPort(AckCase mode) : mode_(mode) {}
+  bool open(std::string, c::ExternalChannelDeclaration) noexcept override { return ::pipe(fd_) == 0 && !::fcntl(fd_[0], F_SETFL, O_NONBLOCK); }
+  int wake_fd() noexcept override { return fd_[0]; }
+  b::QueuedHumanIngress take_input() noexcept override {
+    if(!std::exchange(initial_, false)) return b::QueueRead::empty;
+    return b::QueuedHumanInput{"actor", "human", 1, std::string("hello")};
+  }
+  b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey) noexcept override { return {}; }
+  b::LocalDeliveryCode submit_task_notice(b::QueuedTaskNotice notice) noexcept override {
+    assert(notice.ticket == 1);
+    return b::LocalDeliveryCode::ok;
+  }
+  b::LocalDeliveryCode submit(b::QueuedHumanPresentation p) noexcept override {
+    using Code = b::LocalDeliveryCode;
+    if(p.kind == b::LocalDeliveryKind::preview) {
+      assert(p.ticket == 2);
+      preview_ = {p.ticket, Code::ok, p.extent};
+    } else {
+      assert(p.ticket == 3);
+      replies_.push_back({p.ticket, Code::ok, p.extent});
+      replies_.push_back({1, Code::ok, 1});
+      if(mode_ == AckCase::held_duplicate) replies_.push_back({p.ticket, Code::ok, p.extent});
+      else if(mode_ == AckCase::unknown) replies_.push_back({999, Code::ok, 1});
+      else if(mode_ == AckCase::duplicate) replies_.push_back({1, Code::ok, 1});
+      else if(mode_ == AckCase::extent) replies_.push_back({2, Code::ok, preview_.written + 1});
+      else replies_.push_back(preview_);
+      assert(::write(fd_[1], "x", 1) == 1);
+    }
+    return Code::ok;
+  }
+  b::QueuedHumanDelivery take_receipt() noexcept override {
+    if(replies_.empty()) return b::QueueRead::empty;
+    auto item = replies_.front();
+    replies_.pop_front();
+    return item;
+  }
+  bool close() noexcept override {
+    assert(replies_.empty());
+    return !::close(fd_[0]) && !::close(fd_[1]);
+  }
+};
+class AckFactory final : public b::ExternalChannelFactoryPort {
+  AckCase mode_;
+
+public:
+  explicit AckFactory(AckCase mode) : mode_(mode) {}
+  std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s& loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept override {
+    return b::make_queued_human_transport(loop, std::move(d), prefix, std::make_unique<AckPort>(mode_));
+  }
+};
+void receipt_order(AckCase mode) {
+  Root root;
+  Loop loop;
+  b::LocalHumanSocket owner(&loop.loop);
+  c::ConfiguredChannelPlan plan;
+  plan.sockets.push_back({root.path(), "recovery", root.socket()});
+  plan.external.push_back({"external", "fixture", "provider", "1"});
+  assert(!owner.start_provider_group(root.path(), std::move(plan), {{{"fixture", "provider", "1"}}, std::make_unique<AckFactory>(mode)}));
+  auto request = opening(&loop.loop, owner);
+  auto route = request.envelope.route;
+  auto task = owner.task_notice({"external", "fixture", "{}", "actor"}, "task", "hello");
+  assert(task.accepted());
+  assert(owner.present_delta(route, "partial").accepted());
+  assert(owner.deliver(route, request.request_id, {c::MessageEnd{}}).accepted());
+  uv_run(&loop.loop, UV_RUN_NOWAIT);
+  auto first = owner.take_delivery();
+  assert(first && first->route == task.route && first->code == b::LocalDeliveryCode::ok);
+  auto second = owner.take_delivery();
+  assert(second && second->route == route && second->kind == b::LocalDeliveryKind::preview);
+  assert(second->code == (mode == AckCase::reorder ? b::LocalDeliveryCode::ok : b::LocalDeliveryCode::cleanup));
+  auto last = owner.take_delivery();
+  assert(last && last->route == route && last->kind == b::LocalDeliveryKind::terminal && last->code == b::LocalDeliveryCode::ok);
+  assert(!owner.take_delivery() && !owner.output_pending());
+  assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::pending);
+  assert(!owner.ready());
+  auto fd = send_human(root.socket());
+  auto local = opening(&loop.loop, owner);
+  assert(owner.endpoint(local.envelope.route) == "recovery");
+  assert(owner.deliver(local.envelope.route, local.request_id, {c::MessageEnd{}}).accepted());
+  for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    if(auto r = owner.take_delivery()) assert(r->code == b::LocalDeliveryCode::ok);
+  }
+  assert(!owner.output_pending() && !::close(fd));
+  if(mode != AckCase::reorder) {
+    std::optional<b::ToolPluginReceipt> changed;
+    owner.change_provider("provider", b::ToolPluginAction::reload, [&](auto result) { changed.emplace(std::move(result)); });
+    for(unsigned i = 0; i < 1000 && !owner.poll_provider_change(); ++i) uv_run(&loop.loop, UV_RUN_NOWAIT);
+    assert(changed && changed->ok && changed->attached && changed->changed);
+    auto replacement = opening(&loop.loop, owner);
+    assert(replacement.envelope.route != route && owner.endpoint(replacement.envelope.route) == "external");
+    assert(!owner.endpoint(route));
+  }
+  assert(!owner.close());
+}
+
 void unresolved_delivery() {
   Root root;
   Loop loop;
@@ -460,6 +568,12 @@ void unresolved_delivery() {
     auto fd = send_human(root.socket());
     auto request = opening(&loop.loop, owner);
     auto route = request.envelope.route;
+    // A second peer must wait while the first request owns the route.
+    auto waiting = send_human(root.socket());
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    assert(!owner.ready());
+    assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::pending);
+    assert(::close(waiting) == 0);
     assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).accepted());
     // The accepted batch still owns a physical delivery receipt. Losing it
     // cannot produce a successful retirement, even if handles are joined.
@@ -605,6 +719,7 @@ int main() {
   asynchronous_close_and_reuse();
   refused_bind();
   stable_resident_directory();
+  for(auto mode : {AckCase::reorder, AckCase::duplicate, AckCase::unknown, AckCase::extent, AckCase::held_duplicate}) receipt_order(mode);
   unresolved_delivery();
   multiple_hubs();
   partial_group_setup_unwinds();

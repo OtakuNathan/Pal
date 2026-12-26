@@ -37,7 +37,7 @@ struct LocalImmediateRequest {
   LocalSocketMessage message;
   HumanImmediateControl command;
 };
-enum class LocalSocketError { pending, again, stopped, listener_failed };
+enum class LocalSocketError { pending, again, stopped, listener_failed, receipt_failed };
 enum class LocalDeliveryCode { ok, wrong_route, busy, invalid_frame, frame_limit, setup, io, timeout, cleanup };
 enum class LocalDeliveryKind { terminal, preview };
 using MaintenanceNoticeDone = std::function<void(LocalDeliveryCode)>;

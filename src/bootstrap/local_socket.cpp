@@ -1,3 +1,4 @@
+#include <source_location>
 #include <set>
 #include <deque>
 #include "local_socket.hpp"
@@ -548,7 +549,8 @@ class LocalFramedSocket {
   template <E event> void move() noexcept {
     if(!phase_.dispatch<event>()) std::terminate();
   }
-  void fail() noexcept {
+  void fail(char const* reason = "socket", int code = 0, std::source_location site = std::source_location::current()) noexcept {
+    if(phase_.state() != S::Failed) std::fprintf(stderr, "native socket failure reason=%s code=%d line=%u\n", reason, code, static_cast<unsigned>(site.line()));
     if(phase_.state() == S::Reading && uv_poll_stop(&poll_)) std::terminate();
     if(phase_.state() != S::Failed) move<E::Fail>();
   }
@@ -556,7 +558,7 @@ class LocalFramedSocket {
     if(uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* h, int status, int) {
          auto* self = static_cast<LocalFramedSocket*>(h->data);
          if(status < 0) {
-           self->fail();
+           self->fail("poll", status);
            return;
          }
          if(uv_poll_stop(h)) std::terminate();
@@ -597,7 +599,7 @@ class LocalFramedSocket {
       do { fd = ::accept(fd_, nullptr, nullptr); } while(fd < 0 && errno == EINTR);
       if(fd < 0) {
         if(errno != EAGAIN && errno != EWOULDBLOCK) {
-          fail();
+          fail("accept", errno);
           return;
         }
         move<E::Resume>();
@@ -1367,6 +1369,7 @@ class LocalHumanSocket::Impl {
     };
     std::optional<Binding> declaration;
     std::uint64_t route_slot = 0;
+    bool isolated = false; // physical generation remains attached for explicit reload
     Slot(std::unique_ptr<HumanPhysicalTransport> value, std::string channel_kind) : transport(std::move(value)), kind(std::move(channel_kind)) {}
     [[nodiscard]] channel::HubReceipt lifecycle(Directory const& directory) const noexcept { return hub.lifecycle(directory); }
     [[nodiscard]] bool admitted(Directory const& directory) const noexcept { return hub.admitted(directory); }
@@ -1388,6 +1391,9 @@ class LocalHumanSocket::Impl {
       if(!transport->close_started()) return {true, LocalHubFailure{LocalHubStage::withdraw, C::stale}};
       auto joined = transport->finish_close();
       if(!joined) return {};
+      if(!*joined || !credits.empty())
+        std::fprintf(stderr, "native channel cleanup kind=%s joined=%d credits=%zu output_pending=%d\n", kind.c_str(), int(*joined), credits.size(),
+                     int(transport->output_pending()));
       return hub.finish_close(directory, *joined && credits.empty(), !transport->output_pending() && credits.empty());
     }
   };
@@ -1443,6 +1449,10 @@ class LocalHumanSocket::Impl {
   std::function<void()> close_wake_;
   std::size_t cursor_ = 0, delivery_cursor_ = 0;
   bool transport_fault_ = false;
+  void transport_fault(Slot const& slot, char const* reason) noexcept {
+    if(!transport_fault_) std::fprintf(stderr, "native channel fault kind=%s reason=%s credits=%zu\n", slot.kind.c_str(), reason, slot.credits.size());
+    transport_fault_ = true;
+  }
   bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
   bool belongs(std::size_t index, HumanReplyRoute route) const noexcept {
     return route.request && index < slots_.size() && (route.scope >> human_scope_bits) == slots_[index]->route_slot && (route.scope & human_scope_mask);
@@ -1580,7 +1590,10 @@ public:
     return !admitted() || (!reserved() && std::ranges::any_of(slots_, [](auto const& slot) { return slot->transport && slot->transport->ready(); }));
   }
   [[nodiscard]] LocalSocketInput take() {
-    if(!admitted()) return LocalSocketError::listener_failed;
+    if(!admitted()) {
+      if(!transport_fault_) std::fputs("native channel admission unavailable\n", stderr);
+      return LocalSocketError::listener_failed;
+    }
     // A physically admitted terminal can still be in flight after its
     // business route settles. Another ready provider must wait, not stop
     // the entire resident as though a listener had failed.
@@ -1597,6 +1610,19 @@ public:
           again = true;
           continue;
         }
+        if(*error == LocalSocketError::receipt_failed) {
+          bool recovery = std::ranges::any_of(slots_, [&](auto const& peer) {
+            return peer->socket_reader && peer->transport && peer->admitted(directory_) && (!peer->declaration || peer->declaration->accepts);
+          });
+          if(recovery && slot.transport->fence(true) == IngressFence::ready) {
+            slot.isolated = true;
+            std::fprintf(stderr, "native channel isolated kind=%s reason=receipt_failure; reload provider\n", slot.kind.c_str());
+            continue;
+          }
+          return LocalSocketError::listener_failed;
+        }
+        std::fprintf(stderr, "native channel take failed kind=%s error=%u credits=%zu\n", slot.kind.c_str(), static_cast<unsigned>(*error),
+                     slot.credits.size());
         return *error;
       }
       cursor_ = (index + 1) % slots_.size();
@@ -1613,7 +1639,7 @@ public:
         else if(auto* receipt = std::get_if<LocalDeliveryReceipt>(&value)) exact = slot.settle(*receipt);
       }
       if(!exact) {
-        transport_fault_ = true;
+        transport_fault(slot, "input_route_or_credit");
         return LocalSocketError::listener_failed;
       }
       return value;
@@ -1631,7 +1657,7 @@ public:
         if(!belongs(index, request->message.envelope.route) || request->message.request_id.empty() || !classified || *classified != request->command ||
            (request->command == HumanImmediateControl::side_question && !side_allowed) ||
            (request->command == HumanImmediateControl::interrupt && !interrupt_allowed)) {
-          transport_fault_ = true;
+          transport_fault(*slots_[index], "immediate_route");
           return {};
         }
         cursor_ = (index + 1) % slots_.size();
@@ -1648,14 +1674,14 @@ public:
       if(!slot.transport) continue;
       if(auto receipt = slot.transport->take_delivery()) {
         if(!belongs(index, receipt->route) || !slot.settle(*receipt)) {
-          transport_fault_ = true;
+          transport_fault(slot, "delivery_receipt");
           return {};
         }
         delivery_cursor_ = (index + 1) % slots_.size();
         return receipt;
       }
       if(!slot.credits.empty() && !slot.transport->output_pending()) {
-        transport_fault_ = true;
+        transport_fault(slot, "missing_delivery");
         return {};
       }
     }
@@ -1717,6 +1743,7 @@ public:
       slot.route_slot = prefix;
       if(reader) slot.socket_reader.emplace(std::move(*reader));
       slot.transport = std::move(candidate);
+      slot.isolated = false;
       slot.transport->close_wakeup(close_wake_);
       if(!slot.transport->start(provider_root_, std::move(binding))) {
         (void)slot.hub.setup_failed(directory_, true);
@@ -1890,8 +1917,9 @@ public:
     if(reconnect && next_route_slot_ + members.size() > (std::uint64_t{1} << (64 - human_scope_bits))) return refuse("Channel route namespace exhausted");
     if(active) {
       if(std::ranges::none_of(slots_, [&](auto const& slot) {
-           return slot->transport && (!slot->declaration || (slot->declaration->accepts &&
-                                                             (slot->declaration->provider != id || (single && slot.get() != slots_[members.front()].get()))));
+           return slot->transport && !slot->isolated &&
+                  (!slot->declaration ||
+                   (slot->declaration->accepts && (slot->declaration->provider != id || (single && slot.get() != slots_[members.front()].get()))));
          }))
         return refuse("Cannot withdraw the last human channel");
       for(std::size_t n = 0; n < members.size(); ++n) {
@@ -2051,7 +2079,7 @@ channel::HubObservation LocalHumanSocket::channel_inventory(std::string detail) 
     } else if(attached) {
       auto slot = std::ranges::find_if(impl_->slots_, [&](auto const& candidate) { return candidate->hub.endpoint() == id.endpoint; });
       if(slot == impl_->slots_.end() || !(*slot)->transport) return {C::stale};
-      item.accepts = !(*slot)->declaration || (*slot)->declaration->accepts;
+      item.accepts = !(*slot)->isolated && (!(*slot)->declaration || (*slot)->declaration->accepts);
       item.has_destination = item.accepts && (*slot)->transport->task_default().has_value();
     }
     if(!detail.empty()) {
@@ -2081,7 +2109,7 @@ std::vector<LocalDeliveryAdmission> LocalHumanSocket::interject(HumanReplyRoute 
   auto results = slot->transport->interject(route, std::move(port), 63 - slot->credits.size());
   for(auto& result : results) {
     if(impl_->select(result.route) != slot || result.kind != LocalDeliveryKind::terminal || !slot->record(result)) {
-      impl_->transport_fault_ = true;
+      impl_->transport_fault(*slot, "interject_admission");
       result.code = LocalDeliveryCode::wrong_route;
     }
   }
@@ -2095,7 +2123,7 @@ LocalDeliveryAdmission LocalHumanSocket::deliver_immediate(HumanReplyRoute route
   if(!slot) return {LocalDeliveryCode::wrong_route, route};
   auto admitted = slot->transport->deliver_immediate(route, std::move(id), std::move(frames));
   if(admitted.route != route || admitted.kind != LocalDeliveryKind::terminal || !slot->record(admitted)) {
-    impl_->transport_fault_ = true;
+    impl_->transport_fault(*slot, "immediate_admission");
     return {LocalDeliveryCode::wrong_route, route};
   }
   return admitted;
@@ -2105,7 +2133,7 @@ LocalDeliveryAdmission LocalHumanSocket::present_attachment(HumanReplyRoute rout
   if(!slot || !slot->admitted(impl_->directory_)) return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
   auto admitted = slot->transport->present_attachment(route, std::move(file));
   if(admitted.route != route || admitted.kind != LocalDeliveryKind::preview || !slot->record(admitted)) {
-    impl_->transport_fault_ = true;
+    impl_->transport_fault(*slot, "attachment_admission");
     return {LocalDeliveryCode::cleanup, route, 0, LocalDeliveryKind::preview};
   }
   return admitted;
@@ -2128,7 +2156,7 @@ std::optional<LocalDeliveryAdmission> LocalHumanSocket::post_echo(HumanReplyRout
   auto receipt = slot->transport->post_echo(route, std::move(echo).frame());
   if(!receipt.accepted()) return receipt;
   if(receipt.route != route || receipt.kind != LocalDeliveryKind::preview || (receipt.total && !slot->record(receipt))) {
-    impl_->transport_fault_ = true;
+    impl_->transport_fault(*slot, "echo_admission");
     return LocalDeliveryAdmission{LocalDeliveryCode::cleanup, route};
   }
   return receipt;
@@ -2142,7 +2170,7 @@ LocalDeliveryAdmission LocalHumanSocket::present_preview(HumanReplyRoute route, 
   if(!slot) return {LocalDeliveryCode::wrong_route, route, 0, LocalDeliveryKind::preview};
   auto admitted = slot->transport->present_preview(route, std::move(frames));
   if(admitted.route != route || admitted.kind != LocalDeliveryKind::preview || !slot->record(admitted)) {
-    impl_->transport_fault_ = true;
+    impl_->transport_fault(*slot, "preview_admission");
     return {LocalDeliveryCode::wrong_route, route};
   }
   return admitted;
@@ -2152,7 +2180,7 @@ LocalDeliveryAdmission LocalHumanSocket::deliver(HumanReplyRoute route, std::str
   if(!slot) return {LocalDeliveryCode::wrong_route, route};
   auto admitted = slot->transport->deliver(route, std::move(id), std::move(frames));
   if(admitted.route != route || admitted.kind != LocalDeliveryKind::terminal || !slot->record(admitted)) {
-    impl_->transport_fault_ = true;
+    impl_->transport_fault(*slot, "terminal_admission");
     return {LocalDeliveryCode::wrong_route, route};
   }
   return admitted;
@@ -2203,7 +2231,7 @@ LocalDeliveryAdmission LocalHumanSocket::task_notice(channel::UserRoute route, s
     if(!value.accepted()) return value;
     if(!impl_->belongs(index, value.route) || value.kind != LocalDeliveryKind::terminal || slot.credits.contains({value.route.scope, value.route.request}) ||
        !slot.record(value)) {
-      impl_->transport_fault_ = true;
+      impl_->transport_fault(slot, "task_notice_admission");
       return {LocalDeliveryCode::cleanup, {}};
     }
     return value;

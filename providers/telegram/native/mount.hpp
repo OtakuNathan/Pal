@@ -1,4 +1,5 @@
 #pragma once
+#include "approval.hpp"
 #include "cards.hpp"
 #include "cleanup.hpp"
 #include "display.hpp"
@@ -97,6 +98,15 @@ struct Mount {
     auto body = text(item.payload, "text");
     if(body.empty()) return false;
     item.payload.erase("text");
+    Json spans;
+    size_t offset = 0;
+    if(item.decision) {
+      auto rendered = approval_text(body);
+      if(!rendered.body.empty()) {
+        body = std::move(rendered.body);
+        spans = std::move(rendered.entities);
+      }
+    }
     for(size_t begin = 0; begin < body.size();) {
       size_t end = begin, units = 0;
       while(end < body.size()) {
@@ -108,6 +118,7 @@ struct Mount {
       }
       if(end == begin || out.size() >= 64) return false;
       if(end == body.size()) {
+        if(!spans.empty()) approval_entities(item.payload, spans, offset, units);
         set_body(item, begin ? body.substr(begin) : std::move(body), rich);
         out.push_back(std::move(item));
         return true;
@@ -115,6 +126,8 @@ struct Mount {
       auto payload = item.payload;
       payload.erase("reply_markup");
       out.push_back({item.ticket, item.extent, item.request, std::move(payload), "sendMessage", {}, item.decision});
+      if(!spans.empty()) approval_entities(out.back().payload, spans, offset, units);
+      offset += units;
       set_body(out.back(), body.substr(begin, end - begin), rich);
       begin = end;
     }

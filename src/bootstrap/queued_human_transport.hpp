@@ -53,6 +53,8 @@ struct QueuedCacheNotice {
   std::string request, reply_target;
   CacheNoticeProjection projection;
 };
+// Completion order is independent of submission order. Return each accepted
+// ticket exactly once on its originating transport, with its own byte count.
 struct QueuedHumanReceipt {
   std::uint64_t ticket;
   LocalDeliveryCode code;
