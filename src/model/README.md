@@ -9,6 +9,32 @@
 The four shape images and their offline codec/image regressions can be built
 and tested independently of the resident. See [standalone shape module](shapes/README.md).
 
+### Optional Limited C++ check for Compact admission
+
+Use an independent Linux build with Clang and LLVM 19.1.7, CMake 3.27+
+and a local Limited C++ v0.3 checkout. The example uses Jacquard from
+an existing native build and the matching Clang headers extracted by
+Limited C++'s verification script. Omit `CLANG_HEADERS` when those headers
+are already installed in LLVM's include directory.
+
+```bash
+jacquard=$(sed -n 's/^PAL_NATIVE_JACQUARD_INCLUDE_DIR:PATH=//p' build/native-release/CMakeCache.txt)
+cmake -S src -B build/limited-compact/mini -G Ninja \
+  -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_BUILD_TYPE=Release \
+  -DPAL_NATIVE_BUILD_APP=OFF -DPAL_NATIVE_BUILD_TESTS=ON \
+  -DPAL_NATIVE_JACQUARD_INCLUDE_DIR="$jacquard" \
+  -DPAL_NATIVE_LIMITED_CPP_DIR="$PWD/../limited_cpp" \
+  -DCLANG_HEADERS="$PWD/../limited_cpp/build/sdk/usr/lib/llvm-19/include"
+cmake --build build/limited-compact/mini --target native_checked_compact -j 2
+ctest --test-dir build/limited-compact/mini -R '^native_checked_compact$' --output-on-failure
+```
+
+In a Clang build that also enables IR and HTTP, the model host links
+this same checked object. Only the Compact admission translation unit
+and its included Pal headers are checked. The plugin runs during compilation.
+Leaving `PAL_NATIVE_LIMITED_CPP_DIR` empty keeps the normal toolchain.
+The existing Jacquard relation and TLC checks still apply.
+
 ### Passive inspection in an installed dialogue
 
 Model Host SOVERSION 169 adds ordered public endpoint summaries to the

@@ -34,13 +34,13 @@ struct ColdEndpointTransition {
 };
 using ColdEndpointTransitionOutcome = std::variant<ColdEndpointTransition, ColdEndpointPolicyFault>;
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("default")))
+[[gnu::visibility("default")]]
 #endif
 [[nodiscard]] ColdEndpointTransitionOutcome
 inspect_cold_endpoint_transition(endpoints::Row source, endpoints::Row target, HostEndpointPolicyQuery deployment) noexcept;
 using ColdEndpointPolicyOutcome = std::variant<ColdEndpointAdmission, ColdEndpointPolicyFault>;
 #if defined(__GNUC__) || defined(__clang__)
-__attribute__((visibility("default")))
+[[gnu::visibility("default")]]
 #endif
 [[nodiscard]] ColdEndpointPolicyOutcome
 inspect_cold_endpoint(endpoints::Row row, HostEndpointPolicyQuery deployment) noexcept;

@@ -5,10 +5,8 @@
 
 namespace pal::native_v1::model::compact {
 struct Machine final : jacquard::CompactAdmissionPhase::Machine<Machine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  // All decisions are explicit in Admission. The machine only validates edges.
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Machine::validate_rulebook());
 
