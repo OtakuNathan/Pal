@@ -147,7 +147,7 @@ struct HumanUsageEvidence {
 }
 class HostStreams {
   struct AssistantStream {
-    ir::AssistantPreviewRef preview{};
+    std::optional<ir::AssistantPreviewRef> preview;
     std::map<std::string, ir::AssistantDeltaRef, std::less<>> calls;
     std::map<std::string, ItemKind, std::less<>> items;
   };
@@ -158,7 +158,7 @@ class HostStreams {
     bool poll = false;
     std::string cache_turn, capture_endpoint, recovery_endpoint;
     std::optional<Generate> recovery_origin;
-    RecoveryBindingRef recovery_binding;
+    std::optional<RecoveryBindingRef> recovery_binding;
     std::optional<RecoveryPermit> recovery_attempt;
     std::optional<budget::RecoverySeed> recovery_seed;
     std::optional<LeftAccess> recovery_left, capture_left;
@@ -406,7 +406,7 @@ public:
     }
     auto* entry = &std::get<AssistantStream>(found->second.payload);
     std::optional<ir::AssistantDelta> delta;
-    ir::AssistantDeltaRef linked_call;
+    std::optional<ir::AssistantDeltaRef> linked_call;
     if(auto* text = std::get_if<TextDelta>(&value)) delta.emplace(ir::Text{text->text});
     else if(auto* reasoning = std::get_if<ReasoningDelta>(&value)) delta.emplace(ir::Reasoning{reasoning->text, reasoning->redacted});
     else if(auto* tool = std::get_if<ToolDelta>(&value)) {
@@ -426,7 +426,7 @@ public:
       }
       if(item->tool_call_id) {
         auto call = entry->calls.find(*item->tool_call_id);
-        if(call != entry->calls.end()) std::exchange(linked_call, call->second);
+        if(call != entry->calls.end()) linked_call.emplace(call->second);
       }
       if(item->kind == ItemKind::tool_call && !linked_call) return invalid("native tool item missing typed call");
       static_assert(static_cast<int>(ItemKind::message) == static_cast<int>(ir::AssistantItemKind::message) &&
@@ -436,35 +436,37 @@ public:
       delta.emplace(ir::AssistantItemCommit{item->item_id, static_cast<ir::AssistantItemKind>(item->kind), item->tool_call_id});
     }
     if(!delta) {
-      HostObservation result(transfer::move(value));
-      if(auto* complete = std::get_if<Completed>(&result.value);
+
+      if(auto* complete = std::get_if<Completed>(&value);
          found->second.anchor_attempt && complete && complete->response && complete->response->finish_reason != ir::Finish::error)
         found->second.anchor_read.emplace(anchor::read_fact(&complete->response->usage));
       if(auto* attempt = found->second.recovery_attempt ? &*found->second.recovery_attempt : nullptr; attempt) {
-        if(auto* completed = std::get_if<Completed>(&result.value); completed && !attempt->binding->accept(attempt->ticket, completed->response))
+        if(auto* completed = std::get_if<Completed>(&value); completed && !attempt->binding->accept(attempt->ticket, completed->response))
           host_invariant("native recovery response ticket changed");
       }
-      if(auto* completed = std::get_if<Completed>(&result.value);
+      if(auto* completed = std::get_if<Completed>(&value);
          completed && completed->response && found->second.recovery_origin &&
          (completed->response->finish_reason == ir::Finish::length ||
           (found->second.recovery_seed && found->second.recovery_seed->facts && found->second.recovery_seed->facts->context))) {
-        std::exchange(result.recovery,
-                      RecoveryBindingRef::make(recovery_owner_, found->second.service, std::exchange(found->second.recovery_endpoint, {}),
-                                               *std::exchange(found->second.recovery_origin, std::nullopt), completed->response,
-                                               std::exchange(found->second.recovery_seed, {}), std::exchange(found->second.recovery_left, {})));
-        std::exchange(found->second.recovery_binding, result.recovery);
+        auto recovery = RecoveryBindingRef::make(recovery_owner_, found->second.service, std::exchange(found->second.recovery_endpoint, {}),
+                                                 *std::exchange(found->second.recovery_origin, std::nullopt), completed->response,
+                                                 std::exchange(found->second.recovery_seed, {}), std::exchange(found->second.recovery_left, {}));
+        if(recovery) found->second.recovery_binding.emplace(recovery);
+        else found->second.recovery_binding.reset();
+        return HostObservation(transfer::move(value), {}, {}, 0, {}, found->second.recovery_binding.value_or(RecoveryBindingRef{}));
       }
-      return result;
+      return HostObservation(transfer::move(value));
     }
     auto sealed = ir::NativeValues::seal_assistant_delta(*transfer::move(delta));
     if(std::holds_alternative<ir::Error>(sealed)) return invalid(std::get<ir::Error>(sealed).diagnostic);
     auto pin = std::get<ir::AssistantDeltaRef>(transfer::move(sealed));
-    auto appended = ir::NativeValues::append_assistant_preview(entry->preview, pin);
+    auto appended = ir::NativeValues::append_assistant_preview(entry->preview.value_or(ir::AssistantPreviewRef{}), pin);
     if(std::holds_alternative<ir::Error>(appended)) return invalid(std::get<ir::Error>(appended).diagnostic);
     if(auto* tool = std::get_if<ToolDelta>(&value)) entry->calls.emplace(tool->call.call_id, pin);
     else if(auto* item = std::get_if<ItemCommitted>(&value)) entry->items.emplace(item->item_id, item->kind);
-    std::exchange(entry->preview, std::get<ir::AssistantPreviewRef>(transfer::move(appended)));
-    return HostObservation(transfer::move(value), transfer::move(pin), entry->preview, entry->items.size(), transfer::move(linked_call));
+    entry->preview.emplace(std::get<ir::AssistantPreviewRef>(transfer::move(appended)));
+    return HostObservation(transfer::move(value), transfer::move(pin), *entry->preview, entry->items.size(),
+                           transfer::move(linked_call).value_or(ir::AssistantDeltaRef{}));
   }
   bool pulling(HostNumber number) const noexcept {
     auto found = entries_.find(number.value);
@@ -497,7 +499,7 @@ public:
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Join>()) host_invariant("native model stream join invariant");
     if(accepted && found->second.anchor_attempt && found->second.anchor_read)
       anchors.observe(*std::exchange(found->second.anchor_attempt, std::nullopt), *found->second.anchor_read, anchor::now());
-    if(found->second.recovery_binding) found->second.recovery_binding->joined();
+    if(found->second.recovery_binding) (*found->second.recovery_binding)->joined();
     if(auto* attempt = found->second.recovery_attempt ? &*found->second.recovery_attempt : nullptr; attempt && !attempt->binding->finish(attempt->ticket))
       host_invariant("native recovery physical join ticket changed");
     if(auto* count = found->second.recovery_count ? &*found->second.recovery_count : nullptr; count && !count->binding->budget_joined(count->ticket))
@@ -601,21 +603,32 @@ class ModelHostState {
     HostSelectionPrepare request;
     control::SelectionCommit ledger;
     HostSelectionReceipt receipt;
+    HostSelectionReceipt finish(HostSelectionCode code, settings::SelectionReceipt storage, std::optional<Failure> error = {}) const {
+      return {code,
+              0,
+              receipt.access_settled,
+              receipt.access_rearmed,
+              receipt.keepalive_cleared,
+              receipt.transport_retired,
+              receipt.settings_committed,
+              receipt.published,
+              transfer::move(storage),
+              transfer::move(error)};
+    }
     explicit PendingSelection(HostSelectionPrepare value)
         : request(transfer::move(value)),
           ledger({request.expected_active.value_or(""), request.access.input.endpoint, request.level, request.digest, request.generation}) {}
   };
+  void project_effort(settings::SelectionView* view) const {
+    if(auto rules = endpoint_configuration_.effort_route(view->active)) view->route.emplace(*transfer::move(rules));
+    else view->route.reset();
+  }
   std::optional<PendingSelection> pending_selection_;
   std::uint64_t next_selection_ticket_ = 1;
   HostSelectionReceipt fail_selection(HostSelectionCode code, std::optional<Failure> failure = {}, settings::SelectionReceipt setting = {}) {
-    auto result = std::exchange(pending_selection_->receipt, {});
     (void)pending_selection_->ledger.settle(control::SelectionEffect::fail);
+    auto result = pending_selection_->finish(code, transfer::move(setting), transfer::move(failure));
     pending_selection_.reset();
-    result.code = code;
-    result.ticket = 0;
-    if(failure) result.failure.emplace(*transfer::move(failure));
-    else result.failure.reset();
-    std::exchange(result.setting, transfer::move(setting));
     return result;
   }
   usage::Ledger usage_ledger_;
@@ -708,7 +721,11 @@ class ModelHostState {
     std::optional<unsigned> head;
     std::string provider, rejection;
     bool completed = false, stop = false;
-    PaidHeartbeatReceipt receipt;
+    struct Physical {
+      Extent extent = Extent::not_submitted;
+      std::optional<Failure> failure, physical_cleanup;
+    } receipt;
+    std::optional<PaidHeartbeatReceipt> settled;
   };
   std::optional<PaidWork> paid_work_;
   std::optional<Task> paid_drain_;
@@ -716,8 +733,13 @@ class ModelHostState {
 
   flux_foundry::lite_ptr<HostWireStorage> storage_ = flux_foundry::make_lite_ptr<HostWireStorage>();
   flux_foundry::lite_ptr<HostSocketPool> socket_pool_;
-  flux_foundry::lite_ptr<security::HostSecretPort> secrets_;
-  std::optional<security::SecretStoreSetup> secret_setup_;
+  struct SecretBinding {
+    security::SecretStoreSetup setup;
+    flux_foundry::lite_ptr<security::HostSecretPort> port;
+  };
+  std::optional<SecretBinding> secrets_;
+  IoPort<security::SecretIo> secret_port() const noexcept { return secrets_ ? IoPort<security::SecretIo>(secrets_->port) : IoPort<security::SecretIo>{}; }
+
   PoolDirectory pool_directory_;
   lease::access::exclusive_access<PoolDirectory> pools_ = lease::access::make_rw(pool_directory_);
   struct MountDirectory {
@@ -953,7 +975,7 @@ class ModelHostState {
     for(auto it = detached.begin(); it != detached.end(); ++it) it->second.value->shutdown();
   }
   struct Drain {
-    std::vector<HostNumber> ids;
+    std::optional<std::vector<HostNumber>> ids;
     std::size_t index = 0;
     virtual void finish(RegistryJoin) noexcept = 0;
     virtual ~Drain() = default;
@@ -967,8 +989,8 @@ class ModelHostState {
   // the existing lower joins complete; FF callbacks need no lifetime pin.
   std::unique_ptr<Drain> drain_;
   void advance() {
-    if(!drain_) host_invariant("native model drain missing");
-    if(drain_->index == drain_->ids.size()) {
+    if(!drain_ || !drain_->ids) host_invariant("native model drain missing");
+    if(drain_->index == drain_->ids->size()) {
       auto result = registry_.shutdown();
       // Even a successful registry join leaves the host's last pool
       // pins alive. Waiting for state destruction would wait on uv_run
@@ -978,7 +1000,7 @@ class ModelHostState {
       finished->finish(result);
       return;
     }
-    auto id = drain_->ids[drain_->index];
+    auto id = (*drain_->ids)[drain_->index];
     if(streams_.borrow_ro()->pulling(id)) {
       // Wait for the exact existing Portal completion, not a duplicate pull.
       if(drain_waiter_) host_invariant("native model drain waiter reused");
@@ -1170,7 +1192,7 @@ public:
     auto query = endpoint_configuration_.settings_capture(value.inventory, std::exchange(value.timestamp, {}));
     if(!query) return {HostCatalogCode::invalid};
     auto receipt = selection_.apply(&settings_, *transfer::move(query));
-    if(receipt.view) std::exchange(receipt.view->route, endpoint_configuration_.effort_route(receipt.view->active));
+    if(receipt.view) project_effort(&*receipt.view);
     auto allowed = receipt.rejected_declaration ? endpoint_configuration_.selection_allowed(*receipt.rejected_declaration) : std::vector<std::string>{};
     return {HostCatalogCode::ok, transfer::move(receipt), transfer::move(allowed), transfer::move(cache)};
   }
@@ -1544,7 +1566,7 @@ public:
   }
   CloseResult configure_secrets(security::SecretStoreSetup input) {
     if(secrets_)
-      return secret_setup_ && *secret_setup_ == input
+      return secrets_->setup == input
                  ? CloseResult(Joined{})
                  : CloseResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native secret store already configured"));
     if(registry_.bind("").status().code != RegistryCode::missing || !mounts_.borrow_ro()->index.empty())
@@ -1553,10 +1575,23 @@ public:
     if(auto* error = std::get_if<security::StoreFailure>(&keys))
       return host_failure(error->code == security::StoreCode::invalid ? FailureKind::invalid_request : FailureKind::unavailable, Extent::not_submitted,
                           "native secret store initialization refused");
-    std::exchange(secrets_,
-                  flux_foundry::make_lite_ptr<security::HostSecretPort>(loop_, input.root, std::get<security::SecretKeys>(transfer::move(keys)), capacity_));
-    secret_setup_.emplace(transfer::move(input));
+    auto port = flux_foundry::make_lite_ptr<security::HostSecretPort>(loop_, input.root, std::get<security::SecretKeys>(transfer::move(keys)), capacity_);
+    if(!port) return host_failure(FailureKind::unavailable, Extent::not_submitted, "native secret store allocation refused");
+    secrets_.emplace(SecretBinding{transfer::move(input), transfer::move(port)});
     return Joined{};
+  }
+  std::variant<PoolDirectory::Pin, MountReply> pool_for(MountInput const* input) {
+    auto found = pools_.borrow_ro()->find(input->scope, input->direct, input->ca);
+    if(found.conflict) return MountReply{{RegistryCode::bind_refused}};
+    if(found.value) return transfer::move(found).value;
+    if(pools_.borrow_ro()->size() >= capacity_) return MountReply{{RegistryCode::capacity}};
+    auto initialized = http::Pool::create(loop_, capacity_, input->ca.empty() ? std::nullopt : std::optional<std::string>(input->ca),
+                                          input->direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment, model_entry_socket());
+    if(!initialized) return MountReply{{RegistryCode::bind_refused}, initialized.status};
+    auto transport = flux_foundry::make_lite_ptr<HostHttp>(transfer::move(initialized).pool);
+    if(!transport) return MountReply{{RegistryCode::capacity}};
+    pools_->record(input->scope, PoolBinding{input->direct, input->ca, transport});
+    return transport;
   }
   MountReply mount(MountRequest request, std::optional<replay::CatalogBinding> catalog = {}) {
     if(!request.valid()) return {{RegistryCode::invalid_identity}};
@@ -1586,17 +1621,9 @@ public:
          !bind_catalogue_replay(&options, policy))
         return {{RegistryCode::bind_refused}};
     }
-    auto found = pools_.borrow_ro()->find(input->scope, input->direct, input->ca);
-    if(found.conflict) return {{RegistryCode::bind_refused}};
-    auto transport = transfer::move(found).value;
-    if(!transport) {
-      if(pools_.borrow_ro()->size() >= capacity_) return {{RegistryCode::capacity}};
-      auto initialized = http::Pool::create(loop_, capacity_, input->ca.empty() ? std::nullopt : std::optional<std::string>(input->ca),
-                                            input->direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment, model_entry_socket());
-      if(!initialized) return {{RegistryCode::bind_refused}, initialized.status};
-      std::exchange(transport, flux_foundry::make_lite_ptr<HostHttp>(transfer::move(initialized).pool));
-      pools_->record(input->scope, PoolBinding{input->direct, input->ca, transport});
-    }
+    auto acquired = pool_for(input);
+    if(std::holds_alternative<MountReply>(acquired)) return std::get<MountReply>(transfer::move(acquired));
+    auto transport = std::get<0>(transfer::move(acquired));
     // The immutable configuration pin is also the exact idempotency stamp.
     // Only a changed binding copies provider configuration into a generation.
     MountIndex prepared;
@@ -1604,10 +1631,9 @@ public:
     EndpointConfig config{input->endpoint_id, input->model_id, input->base_url, {input->shape}, input->headers, transfer::move(options)};
     auto socket = flux_foundry::make_lite_ptr<HostWebSocket>(socket_pool_, input->direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
                                                              input->ca.empty() ? std::nullopt : std::optional<std::string>(input->ca));
-    auto status = registry_.publish_composed(std::filesystem::path(input->assembly_image), std::filesystem::path(input->image),
-                                             std::filesystem::path(input->strategy_image), transfer::move(config),
-                                             {IoPort<HttpIo>(transfer::move(transport)), IoPort<WebSocketIo>(transfer::move(socket)),
-                                              IoPort<WireStorage>(storage_), IoPort<security::SecretIo>(secrets_)});
+    auto status = registry_.publish_composed(
+        std::filesystem::path(input->assembly_image), std::filesystem::path(input->image), std::filesystem::path(input->strategy_image), transfer::move(config),
+        {IoPort<HttpIo>(transfer::move(transport)), IoPort<WebSocketIo>(transfer::move(socket)), IoPort<WireStorage>(storage_), secret_port()});
     if(status) {
       invalidate_keepalive_endpoint(input->endpoint_id);
       streams_->erase_anchor_endpoint(input->endpoint_id);
@@ -1644,7 +1670,7 @@ public:
       return {{RegistryCode::bound_with_work}, false};
     abandon_keepalive();
     auto status = registry_.shutdown();
-    if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
+    if(status.joined && secrets_ && !secrets_->port->quiescent()) return {{RegistryCode::bound_with_work}, false};
     if(status.status) {
       if(status.joined) shutdown_pools();
       else socket_pool_->shutdown();
@@ -1784,8 +1810,7 @@ public:
         auto kind = failed->code == LeftCode::stale ? FailureKind::unavailable : FailureKind::invalid_request;
         return host_failure(kind, Extent::not_submitted, std::string(failed->diagnostic));
       }
-      auto split = *request.get();
-      std::exchange(split.left, std::get<ir::FrozenLeftRef>(transfer::move(left)));
+      auto split = request->projected(request->messages, std::get<ir::FrozenLeftRef>(transfer::move(left)), request->frozen_input, request->active_input);
       auto sealed = ir::NativeValues::seal_request(transfer::move(split));
       if(std::holds_alternative<ir::Error>(sealed)) return request_failure(std::get<ir::Error>(transfer::move(sealed)));
       return std::get<ir::RequestRef>(transfer::move(sealed));
@@ -3463,7 +3488,7 @@ public:
                                       token});
     if(receipt.code != keepalive::Code::ok) std::fputs("native paid cache capture refused\n", stderr);
     if(receipt.accepted && !receipt.release_carrier && paid_carrier_ && paid_carrier_->account == receipt.id && paid_carrier_->token == token) {
-      std::exchange(paid_carrier_->source, transfer::move(source));
+      paid_carrier_->source.emplace(*transfer::move(source));
       return true;
     }
     if(receipt.accepted && keepalive_account({keepalive::Action::clear}).code != keepalive::Code::ok)
@@ -3474,29 +3499,33 @@ public:
     if(auto* joined = std::get_if<Joined>(&receipt.physical)) {
       const bool reported = evidence->facts && reminder::input_reported(&*evidence->facts);
       const auto input = reported ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, evidence->facts->input)) : 0;
-      std::exchange(receipt.accounting, evidence->invalid
-                                            ? usage::Reply{usage::Code::invalid}
-                                            : usage_ledger_.finish_human(std::exchange(evidence->identity, {}), std::exchange(evidence->facts, {}),
-                                                                         evidence->extent == Extent::submitted, evidence->success));
+      auto accounting = evidence->invalid ? usage::Reply{usage::Code::invalid}
+                                          : usage_ledger_.finish_human(std::exchange(evidence->identity, {}), std::exchange(evidence->facts, {}),
+                                                                       evidence->extent == Extent::submitted, evidence->success);
       bool retained = false;
       const bool retired = !receipt.cache_retirement || std::holds_alternative<CacheTurnRetired>(*receipt.cache_retirement);
-      if(receipt.accounting.code == usage::Code::ok && receipt.accounting.accepted && evidence->success && evidence->extent == Extent::submitted &&
-         evidence->reminder)
+      if(accounting.code == usage::Code::ok && accounting.accepted && evidence->success && evidence->extent == Extent::submitted && evidence->reminder)
         retained = record_human_reminder(transfer::move(service), *std::exchange(evidence->reminder, std::nullopt), reported, input,
                                          retired ? joined->keepalive_token : 0, std::exchange(evidence->paid_usage, {}),
                                          std::exchange(evidence->actual_provider, {}), std::exchange(evidence->cache_turn, {}));
-      if(joined->keepalive_token && !retained) {
-        auto token = HostNumber{joined->keepalive_token};
+      const auto token = HostNumber{retained ? 0 : joined->keepalive_token};
+      if(token.value) {
         joined->keepalive_token = 0;
         joined->carrier.reset();
         if(joined->anthropic) joined->anthropic->keepalive_available = false;
-        drop_keepalive({token},
-                       [receipt = std::make_unique<HumanCloseReceipt>(transfer::move(receipt)), done = transfer::move(done)](CloseResult released) mutable {
-                         if(std::holds_alternative<Failure>(released)) std::fputs("native rejected paid cache carrier release refused\n", stderr);
-                         done(std::exchange(*receipt, {}));
-                       });
+      }
+      HumanCloseReceipt settled{std::exchange(receipt.physical, {}), transfer::move(accounting), receipt.debug_failure,
+                                std::exchange(receipt.cache_retirement, {})};
+      if(!token.value) {
+        done(transfer::move(settled));
         return;
       }
+      drop_keepalive({token},
+                     [receipt = std::make_unique<HumanCloseReceipt>(transfer::move(settled)), done = transfer::move(done)](CloseResult released) mutable {
+                       if(std::holds_alternative<Failure>(released)) std::fputs("native rejected paid cache carrier release refused\n", stderr);
+                       done(std::exchange(*receipt, {}));
+                     });
+      return;
     }
     done(transfer::move(receipt));
   }
@@ -3583,8 +3612,8 @@ public:
   }
   void complete_paid() {
     auto work = std::exchange(paid_work_, {});
-    if(!work) host_invariant("native paid action completion lost owner");
-    work->done(std::exchange(work->receipt, {}));
+    if(!work || !work->settled) host_invariant("native paid action completion lost owner");
+    work->done(*std::exchange(work->settled, std::nullopt));
     if(paid_drain_) {
       auto resumed = *std::exchange(paid_drain_, std::nullopt);
       paid_drain_.reset();
@@ -3606,24 +3635,29 @@ public:
   }
   void finish_paid() {
     auto* work = &*paid_work_;
-    auto* receipt = &work->receipt;
+    auto* physical = &work->receipt;
     const bool accepted =
-        work->completed && work->head && *work->head >= 200 && *work->head < 300 && !work->stop && !receipt->failure && !receipt->physical_cleanup;
+        work->completed && work->head && *work->head >= 200 && *work->head < 300 && !work->stop && !physical->failure && !physical->physical_cleanup;
     auto evidence = work->usage ? reminder::settlement_usage(&*work->usage) : keepalive::Usage{};
     if(work->stop && work->rejection.empty()) work->rejection.assign("cancelled");
     auto* key = &work->key;
-    std::exchange(receipt->account, keepalive_account({keepalive::Action::settle,
-                                                       key->account,
-                                                       key->anchor.epoch,
-                                                       key->anchor.binding,
-                                                       reminder::clock_now(),
-                                                       work->started,
-                                                       {},
-                                                       evidence,
-                                                       accepted,
-                                                       std::exchange(work->provider, {}),
-                                                       std::exchange(work->rejection, {}),
-                                                       key->carrier}));
+    auto account = keepalive_account({keepalive::Action::settle,
+                                      key->account,
+                                      key->anchor.epoch,
+                                      key->anchor.binding,
+                                      reminder::clock_now(),
+                                      work->started,
+                                      {},
+                                      evidence,
+                                      accepted,
+                                      std::exchange(work->provider, {}),
+                                      std::exchange(work->rejection, {}),
+                                      key->carrier});
+    work->settled.emplace(PaidHeartbeatReceipt{.extent = physical->extent,
+                                               .account = transfer::move(account),
+                                               .failure = std::exchange(physical->failure, {}),
+                                               .physical_cleanup = std::exchange(physical->physical_cleanup, {})});
+    auto* receipt = &*work->settled;
     auto raw_usage = work->usage ? human_usage_facts(&*work->usage) : usage::Facts{};
     const auto estimated = receipt->account.last_cost * receipt->account.terms.price / 1000000.;
     auto accounting =
@@ -3642,8 +3676,8 @@ public:
     if(!clean || receipt->account.release_carrier) {
       drop_keepalive({{key->carrier}}, [this](CloseResult released) {
         if(std::holds_alternative<Failure>(released)) {
-          paid_work_->receipt.carrier_cleanup.emplace(std::get<Failure>(transfer::move(released)));
-          paid_work_->receipt.code = PaidHeartbeatCode::failed;
+          paid_work_->settled->carrier_cleanup.emplace(std::get<Failure>(transfer::move(released)));
+          paid_work_->settled->code = PaidHeartbeatCode::failed;
         }
         complete_paid();
       });
@@ -3748,10 +3782,8 @@ public:
     auto* key = &command.key;
     auto admitted = keepalive_account_.apply({keepalive::Action::begin, key->account, key->anchor.epoch, key->anchor.binding, now});
     if(!admitted.accepted) {
-      PaidHeartbeatReceipt receipt;
-      receipt.refusal.emplace(admitted.code == keepalive::Code::ok ? keepalive::DeadlineRefusal::no_action : keepalive::DeadlineRefusal::unavailable);
-      std::exchange(receipt.account, transfer::move(admitted));
-      done(transfer::move(receipt));
+      auto refusal = admitted.code == keepalive::Code::ok ? keepalive::DeadlineRefusal::no_action : keepalive::DeadlineRefusal::unavailable;
+      done(PaidHeartbeatReceipt{.refusal = refusal, .account = transfer::move(admitted)});
       return;
     }
     paid_work_.emplace(PaidWork{transfer::move(command).key, *transfer::move(identity), now, admitted.attempts, transfer::move(done)});
@@ -3769,7 +3801,7 @@ public:
     });
   }
   PaidHeartbeatCancelReceipt cancel_paid_heartbeat(PaidHeartbeatCancel command) {
-    if(!paid_work_ || paid_work_->key != command.key || paid_work_->receipt.account.id) return {};
+    if(!paid_work_ || paid_work_->key != command.key || (paid_work_->settled && paid_work_->settled->account.id)) return {};
     paid_work_->stop = true;
     return {true};
   }
@@ -3890,7 +3922,7 @@ public:
       done(transfer::move(out));
       return;
     }
-    std::exchange(selected->route, endpoint_configuration_.effort_route(selected->active));
+    project_effort(&*selected);
     auto old_rules = [this, expected]() -> std::optional<settings::EffortQuery> {
       return expected ? endpoint_configuration_.effort_query(*expected, false, {}) : std::nullopt;
     };
@@ -3962,7 +3994,7 @@ public:
       out.ready = bool(guard) && (out.published || effect_safe);
       out.code = out.published ? (out.ready ? Code::ok : Code::post_commit) : (guard ? Code::catalogue : Code::settings);
       if(out.ready) {
-        std::exchange(selected.route, endpoint_configuration_.effort_route(selected.active));
+        project_effort(&selected);
         out.selection.emplace(transfer::move(selected));
       }
       done(transfer::move(out));
@@ -3992,9 +4024,7 @@ public:
     }
     auto configured = settings_.read({{settings::Kind::active, {}}});
     if(!configured) {
-      HostSelectionReceipt result{HostSelectionCode::storage};
-      std::exchange(result.setting.storage, transfer::move(configured));
-      done(transfer::move(result));
+      done(HostSelectionReceipt{.code = HostSelectionCode::storage, .setting = {.storage = transfer::move(configured)}});
       return;
     }
     if(!selection_.matches_observed(input.expected_active) || settings::detail::normalized_active(transfer::move(configured).value) != input.expected_active) {
@@ -4101,9 +4131,8 @@ public:
         &settings_, settings::Commit{request->expected_active, request->access.input.endpoint, request->level, transfer::move(input).timestamp});
     if(!storage.storage || storage.storage.extent != settings::Extent::committed)
       return fail_selection(HostSelectionCode::storage, {}, transfer::move(storage));
-    auto result = std::exchange(pending_selection_->receipt, {});
-    if(storage.view) std::exchange(storage.view->route, endpoint_configuration_.effort_route(storage.view->active));
-    std::exchange(result.setting, transfer::move(storage));
+    if(storage.view) project_effort(&*storage.view);
+    auto result = pending_selection_->finish(HostSelectionCode::ok, transfer::move(storage));
     result.settings_committed = true;
     result.published = true; // durable selection operation has published the view
     if(pending_selection_->ledger.settle(control::SelectionEffect::settings_committed).code != control::SelectionCode::ok ||
@@ -4114,8 +4143,7 @@ public:
     return result;
   }
   template <class Done> void user_selected(HostAccessSelection input, Done done) {
-    auto selected =
-        registry_.on_user_selected(std::exchange(input.image, {}), std::exchange(input.input, {}), {{}, {}, {}, IoPort<security::SecretIo>(secrets_)});
+    auto selected = registry_.on_user_selected(std::exchange(input.image, {}), std::exchange(input.input, {}), {{}, {}, {}, secret_port()});
     if(std::holds_alternative<AccessSelectionResult>(selected)) {
       done(std::get<AccessSelectionResult>(transfer::move(selected)));
       return;
@@ -4210,8 +4238,7 @@ public:
     abandon_keepalive();
     (void)registry_.shutdown();
     delays_.drain([this]() {
-      auto ids = streams_.borrow_ro()->open_ids();
-      std::exchange(drain_->ids, transfer::move(ids));
+      drain_->ids.emplace(streams_.borrow_ro()->open_ids());
       advance();
     });
   }
@@ -4708,6 +4735,12 @@ private:
         },
         transfer::move(input));
   }
+  struct CompactProjection {
+    ir::FrozenInput semantic, opaque;
+    std::optional<HostPortableHandoff> handoff;
+    ir::FrozenInput successor;
+    std::optional<budget::PaidHotCompact> hot;
+  };
   template <class Done> static void prepare_catalogue_on_lane(StateAccess state, HostCataloguePreparation input, Done done) {
     auto* request = &input.budget.request;
     auto* empty_guard = std::get_if<std::string>(&request->replay_policy);
@@ -4803,31 +4836,15 @@ private:
     } else request->resolved_policy.emplace(resolved);
     auto semantic_prefix = input.semantic_checkpoint ? request->frozen_input : ir::FrozenInput{};
     auto opaque_prefix = input.opaque_checkpoint ? request->frozen_input : ir::FrozenInput{};
+    const auto hot_checked = input.hot_compact ? std::optional(budget::PaidHotCompactCheck::ok) : std::nullopt;
+    CompactProjection projection{semantic_prefix, opaque_prefix, semantic_prefix ? std::exchange(input.portable_handoff, {}) : std::nullopt,
+                                 opaque_prefix ? std::exchange(input.opaque_successor, {}) : ir::FrozenInput{},
+                                 semantic_prefix ? std::exchange(input.hot_compact, {}) : std::nullopt};
     measure_planned(
         state, std::exchange(input.budget, {}), input.retain_usage, input.retain_input,
         [state, call = input.generation_call, pending_admission = ff_static::pending(transfer::move(admission)), compact = std::exchange(input.compact, {}),
-         pending_semantic_prefix = ff_static::pending(transfer::move(semantic_prefix)),
-         pending_opaque_prefix = ff_static::pending(transfer::move(opaque_prefix)),
-         pending_opaque_successor = ff_static::pending(std::exchange(input.opaque_successor, {})),
-         pending_handoff = ff_static::pending(std::exchange(input.portable_handoff, {})),
-         pending_hot = ff_static::pending(std::exchange(input.hot_compact, {})), done = transfer::move(done)](budget::PreparedGeneration prepared) mutable {
+         hot_checked, done = transfer::move(done)](budget::PreparedGeneration prepared) mutable {
           auto admission = pending_admission.steal();
-          auto semantic_prefix = pending_semantic_prefix.steal();
-          auto opaque_prefix = pending_opaque_prefix.steal();
-          auto opaque_successor = pending_opaque_successor.steal();
-          auto handoff = pending_handoff.steal();
-          auto hot = pending_hot.steal();
-          const auto hot_checked = hot ? std::optional(budget::PaidHotCompactCheck::ok) : std::nullopt;
-          if(opaque_prefix && prepared.input) {
-            std::exchange(prepared.input->opaque_prefix, transfer::move(opaque_prefix));
-            std::exchange(prepared.input->opaque_successor, transfer::move(opaque_successor));
-          }
-          if(semantic_prefix && prepared.input) {
-            std::exchange(prepared.input->semantic_prefix, transfer::move(semantic_prefix));
-            if(handoff) prepared.input->semantic_handoff.emplace(*transfer::move(handoff));
-            if(hot) prepared.input->hot_compact.emplace(*transfer::move(hot));
-            prepared.input->recovery.reset();
-          }
           if(call.value && !state->host->seal_generation_budget(call, &prepared)) {
             done(HostCataloguePrepared{transfer::move(admission),
                                        {},
@@ -4845,7 +4862,8 @@ private:
             return;
           }
           done(HostCataloguePrepared{transfer::move(admission), transfer::move(prepared), {0}, {}, hot_checked});
-        });
+        },
+        transfer::move(projection));
   }
 
 public:
@@ -4939,7 +4957,9 @@ private:
                                                 plan.policy.target, 0, advice.basis.reserved_output}},
                                               transfer::move(measured).right, std::get<ir::RequestRef>(transfer::move(fixed)));
   }
-  template <class Done> static void measure_planned(StateAccess state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done) {
+  template <class Done>
+  static void measure_planned(StateAccess state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done,
+                              CompactProjection projection = {}) {
     auto measured = state->host->measure_request(std::exchange(input.request, {}), retain_usage, {}, retain_input);
     auto bound =
         measured.reply ? state->host->bind_budget_limits(input.limits, measured.catalog, measured.right) : ModelHostState::BoundBudgetLimits(input.limits);
@@ -4951,14 +4971,19 @@ private:
     auto plan = budget::local_plan(measured.reply, limits);
     std::optional<budget::GenerateSeed> generation;
     if(retain_input && plan.measured)
-      generation.emplace(
-          budget::GenerateSeed{measured.endpoint,
-                               measured.right,
-                               {limits.standard},
-                               {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
-                               measured.active_input,
-                               measured.recovery ? std::optional<budget::RecoverySeed>(budget::RecoverySeed{measured.recovery, limits}) : std::nullopt,
-                               measured.catalog});
+      generation.emplace(budget::GenerateSeed{
+          measured.endpoint,
+          measured.right,
+          {limits.standard},
+          {limits.window, limits.max_input, limits.standard, plan.measured.estimate, plan.policy.target},
+          measured.active_input,
+          measured.recovery && !projection.semantic ? std::optional<budget::RecoverySeed>(budget::RecoverySeed{measured.recovery, limits}) : std::nullopt,
+          measured.catalog,
+          std::exchange(projection.semantic, {}),
+          std::exchange(projection.opaque, {}),
+          std::exchange(projection.handoff, {}),
+          std::exchange(projection.successor, {}),
+          transfer::move(projection).hot});
     std::optional<budget::CountSeed> seed;
     if(plan.policy.terms)
       seed.emplace(budget::CountSeed{std::exchange(measured.endpoint, {}), std::exchange(measured.right, {}), *plan.policy.terms, measured.active_input,

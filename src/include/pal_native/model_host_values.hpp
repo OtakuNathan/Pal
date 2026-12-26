@@ -1,4 +1,5 @@
 #pragma once
+#include "transfer.hpp"
 #include "host_pin.hpp"
 #include "pal_native/model_types.hpp"
 #include "pal_native/keepalive_account_values.hpp"
@@ -515,8 +516,9 @@ struct HostObservation {
   ir::AssistantDeltaRef linked_call{};
   RecoveryBindingRef recovery{};
   explicit HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
-                           ir::AssistantDeltaRef call = {}) noexcept
-      : value(transfer::move(v)), delta(transfer::move(d)), preview(transfer::move(p)), committed_count(commits), linked_call(transfer::move(call)) {}
+                           ir::AssistantDeltaRef call = {}, RecoveryBindingRef binding = {}) noexcept
+      : value(transfer::move(v)), delta(transfer::move(d)), preview(transfer::move(p)), committed_count(commits), linked_call(transfer::move(call)),
+        recovery(transfer::move(binding)) {}
 };
 struct PollTaken {
   PollStatus status{};
