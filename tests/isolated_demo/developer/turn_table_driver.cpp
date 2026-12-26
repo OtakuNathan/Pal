@@ -1177,7 +1177,8 @@ void effort_opening_publication() {
   EffortPolicy policy{{"model", "shape", "origin", {"endpoint", "old"}}, "root", 4, "low", {"low", "high"}, {"low", "high"}, true};
   OpeningInput input{"{}", IngressText{"request", "user", "{}", ""}, {}, policy};
   auto detached = table.prepare_opening("later", input, false);
-  check(bool(detached.outcome) && !table.has_effort_update(&policy.route, true).seen);
+  auto route = lease::access::make_ro(std::as_const(policy.route));
+  check(bool(detached.outcome) && !table.has_effort_update(route, true).seen);
   auto first_input = input;
   std::get<EffortPolicy>(first_input.effort).desired = "high";
   auto first = table.prepare_opening("first", std::move(first_input), false);
@@ -1187,7 +1188,7 @@ void effort_opening_publication() {
   check(bool(retry.outcome) && bool(table.publish(retry.ticket)));
   auto value = std::get<ir::Json>(ir::parse_json(table.read("later", retry.token).payload));
   check(value["metadata"]["pal_effort_pin"]["base"] == "high" && value["metadata"]["pal_effort_pin"]["effective"] == "low");
-  check(value["messages"][0]["metadata"]["pal_effort_update"]["effort"] == "low" && table.has_effort_update(&policy.route, false).seen);
+  check(value["messages"][0]["metadata"]["pal_effort_update"]["effort"] == "low" && table.has_effort_update(route, false).seen);
   std::get<EffortPolicy>(input.effort).supports_updates = false;
   check(table.prepare_opening("bad", std::move(input), false).outcome.code == TableCode::schema && table.lookup("bad").outcome.code == TableCode::missing);
 }

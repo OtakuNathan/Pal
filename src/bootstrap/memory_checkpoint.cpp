@@ -19,7 +19,7 @@ namespace {
 MemoryCheckpointAdmission storage_failure(Failure failure) noexcept { return {MemoryCheckpointCode::storage, failure}; }
 }
 namespace {
-MemoryCheckpointAdmission reference_retirement(ColdMemory const* memory, std::optional<std::uint64_t> cut, std::optional<LogicalRetirementProof> const* proof,
+MemoryCheckpointAdmission reference_retirement(ColdMemory const* memory, std::optional<std::uint64_t> cut, LogicalRetirementProof const* proof,
                                                bool snapshot_custody) noexcept {
   if(!memory->records) return {MemoryCheckpointCode::unavailable};
   auto snapshots = memory->records->initial_snapshot_references();
@@ -31,10 +31,10 @@ MemoryCheckpointAdmission reference_retirement(ColdMemory const* memory, std::op
   if(snapshot_custody &&
      read_range::any(snapshots.rows.begin(), snapshots.rows.end(), [](auto const* row) { return std::holds_alternative<std::string>(*row); }))
     return {MemoryCheckpointCode::reference_owner};
-  if((proof && *proof) || !results.ids.empty()) {
+  if(proof || !results.ids.empty()) {
     auto plan = memory->records->logical_result_cut(cut);
-    if(auto* failure = std::get_if<TableOutcome>(&plan)) return {MemoryCheckpointCode::history, {}, std::get<TableOutcome>(transfer::move(plan))};
-    if(!proof || !*proof || !(*proof)->matches(&(std::get<LogicalResultCut>(plan)))) return {MemoryCheckpointCode::reference_owner};
+    if(std::holds_alternative<TableOutcome>(plan)) return {MemoryCheckpointCode::history, {}, std::get<TableOutcome>(transfer::move(plan))};
+    if(!proof || !proof->matches(&(std::get<LogicalResultCut>(plan)))) return {MemoryCheckpointCode::reference_owner};
   }
   return {};
 }
@@ -90,16 +90,15 @@ std::variant<SnapshotCompactCut, TableOutcome> snapshot_compact_cut(ColdMemory c
   if(auto valid = memory->records->check_snapshot_epoch(refs.epoch); !valid) return valid;
   return result;
 }
-MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const* memory, std::optional<std::uint64_t> cut,
-                                                         std::optional<LogicalRetirementProof> const* proof,
-                                                         std::optional<SnapshotCompactProof> const* snapshots) noexcept {
-  if(snapshots && *snapshots) {
-    if(!cut || !proof || !*proof) return {MemoryCheckpointCode::reference_owner};
+MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const* memory, std::optional<std::uint64_t> cut, LogicalRetirementProof const* proof,
+                                                         SnapshotCompactProof const* snapshots) noexcept {
+  if(snapshots) {
+    if(!cut || !proof) return {MemoryCheckpointCode::reference_owner};
     auto actual = snapshot_compact_cut(memory, *cut);
     if(std::holds_alternative<TableOutcome>(actual)) return {MemoryCheckpointCode::history, {}, std::get<TableOutcome>(transfer::move(actual))};
-    if(!(*snapshots)->matches(&(std::get<SnapshotCompactCut>(actual)))) return {MemoryCheckpointCode::reference_owner};
+    if(!snapshots->matches(&(std::get<SnapshotCompactCut>(actual)))) return {MemoryCheckpointCode::reference_owner};
   }
-  return reference_retirement(memory, cut, proof, snapshots && snapshots->has_value());
+  return reference_retirement(memory, cut, proof, snapshots != nullptr);
 }
 namespace {
 manifest::Receipt checkpoint_manifest(manifest::Query const* query) {
@@ -246,7 +245,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory* memory, std::
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   auto prepared = prepare_modules(transfer::move(contributions), false);
-  if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&prepared)) return std::get<MemoryCheckpointAdmission>(transfer::move(prepared));
+  if(std::holds_alternative<MemoryCheckpointAdmission>(prepared)) return std::get<MemoryCheckpointAdmission>(transfer::move(prepared));
   return begin_save_prepared(memory, transfer::move(stage), std::get<PreparedModules>(transfer::move(prepared)), rebase, transfer::move(proof));
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(ColdMemory* memory, std::string stage, PreparedModules prepared, bool rebase,
@@ -369,14 +368,14 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
     // require explicit authenticated observation before another write.
     invalidate();
   }
-  return {value.transport, true, std::exchange(value.reply, {})};
+  return {value.transport, true, transfer::move(value).reply};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_round_save_queued(ColdMemory* memory, std::string stage, std::vector<ModuleContribution> contributions,
                                                                     bool rebase, std::optional<SnapshotCustodyProof> proof) noexcept {
   auto admitted = save_admission();
   if(admitted.code != MemoryCheckpointCode::ok) return admitted;
   auto prepared = prepare_modules(transfer::move(contributions), false);
-  if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&prepared)) return std::get<MemoryCheckpointAdmission>(transfer::move(prepared));
+  if(std::holds_alternative<MemoryCheckpointAdmission>(prepared)) return std::get<MemoryCheckpointAdmission>(transfer::move(prepared));
   return begin_save_prepared(memory, transfer::move(stage), std::get<PreparedModules>(transfer::move(prepared)), rebase, transfer::move(proof), true);
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_round_flush() noexcept {
@@ -411,7 +410,7 @@ MemorySaveJoin MemoryCheckpoint::take_round_flush(std::uint64_t ticket) noexcept
   queued_cut_.reset();
   if(!ok) {
     invalidate();
-    return {value.transport, true, std::exchange(value.reply, {})};
+    return {value.transport, true, transfer::move(value).reply};
   }
   sequence_.emplace(value.reply.sequence);
   if(cursor) {
@@ -420,17 +419,17 @@ MemorySaveJoin MemoryCheckpoint::take_round_flush(std::uint64_t ticket) noexcept
   }
   if(cut) durable_cut_.emplace(*transfer::move(cut));
   restored_archive_cursor_.reset();
-  return {value.transport, true, std::exchange(value.reply, {})};
+  return {value.transport, true, transfer::move(value).reply};
 }
 namespace {
 struct RetirementEvidence {
   std::optional<LogicalRetirementProof> logical;
   std::optional<SnapshotCompactProof> physical{};
   MemoryCheckpointAdmission admit_reset(ColdMemory const* source, bool protected_files) const {
-    return reference_retirement(source, {}, &logical, protected_files);
+    return reference_retirement(source, {}, logical ? &*logical : nullptr, protected_files);
   }
   MemoryCheckpointAdmission admit_compact(ColdMemory const* source, std::uint64_t turns) const {
-    return reference_retirement_admission(source, turns, &logical, &physical);
+    return reference_retirement_admission(source, turns, logical ? &*logical : nullptr, physical ? &*physical : nullptr);
   }
 };
 struct ResetSnapshot {
@@ -508,7 +507,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory* source, std:
   }
 
   auto modules = prepare_modules(transfer::move(fresh), true);
-  if(auto* refused = std::get_if<MemoryCheckpointAdmission>(&modules)) return std::get<MemoryCheckpointAdmission>(transfer::move(modules));
+  if(std::holds_alternative<MemoryCheckpointAdmission>(modules)) return std::get<MemoryCheckpointAdmission>(transfer::move(modules));
   auto empty = empty_memory();
   if(std::holds_alternative<ColdRestoreCode>(empty)) return {MemoryCheckpointCode::cut, {}, {}, Status::invalid};
   ResetSuccessor successor{std::get<std::unique_ptr<ColdMemory>>(transfer::move(empty))};
@@ -683,7 +682,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory* memory,
   if(proof && !proof->matches_contributions(&contributions)) return {{MemoryCheckpointCode::reference_owner}};
   if(snapshots && (!proof || !snapshots->matches_contributions(&contributions))) return {{MemoryCheckpointCode::reference_owner}};
   auto modules = prepare_modules(transfer::move(contributions), true);
-  if(auto* failure = std::get_if<MemoryCheckpointAdmission>(&modules)) return {std::get<MemoryCheckpointAdmission>(transfer::move(modules))};
+  if(std::holds_alternative<MemoryCheckpointAdmission>(modules)) return {std::get<MemoryCheckpointAdmission>(transfer::move(modules))};
   auto facts = memory->cut->checkpoint_facts();
   if(facts.status != Status::ok || !facts.stamp || *facts.stamp != source.stamp || !facts.abandoned || facts.abandoned->run_id != run ||
      facts.abandoned->phase != RunPhase::ready)
@@ -714,9 +713,9 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory* memory,
   auto summary_id = "compact-summary:" + run;
   ir::Message message{ir::Role::assistant, {}, summary_id};
   message.semantic_kind.assign("runtime_context_summary");
-  if(auto* text = std::get_if<std::string>(&document)) {
+  if(std::holds_alternative<std::string>(document)) {
     auto validated = prepare_compact_text(std::get<std::string>(transfer::move(document)));
-    if(auto* error = std::get_if<CompactCandidateFailure>(&validated))
+    if(std::holds_alternative<CompactCandidateFailure>(validated))
       return {{MemoryCheckpointCode::history, {}, {TableCode::schema, "compact candidate refused"}},
               false,
               std::get<CompactCandidateFailure>(transfer::move(validated))};

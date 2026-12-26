@@ -59,8 +59,8 @@ struct MemoryCheckpointAdmission {
 // check used before a Compact request and again before install.
 [[nodiscard]] std::variant<SnapshotCompactCut, history::TableOutcome> snapshot_compact_cut(ColdMemory const*, std::uint64_t whole);
 [[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const*, std::optional<std::uint64_t> cut = {},
-                                                                       std::optional<LogicalRetirementProof> const* proof = nullptr,
-                                                                       std::optional<SnapshotCompactProof> const* snapshots = nullptr) noexcept;
+                                                                       LogicalRetirementProof const* proof = nullptr,
+                                                                       SnapshotCompactProof const* snapshots = nullptr) noexcept;
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
   bool ready = false;

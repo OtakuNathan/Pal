@@ -1830,14 +1830,14 @@ private:
     return {};
   }
 
-  [[nodiscard]] EffortRead find_effort_pin(EffortRoute const* route) const {
+  [[nodiscard]] EffortRead find_effort_pin(EffortRouteRead route) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     for(auto record = current_->records.rbegin(); record != current_->records.rend(); ++record) {
       auto const* pin = prompt_context::field(&record->turn.metadata, "pal_effort_pin");
       if(route->matches(pin)) return {{}, *pin};
       if(record->turn.state != TurnState::active && !record->has_effort_window) continue;
       for(auto n = visible_extent(&*record); n > 0; --n) {
-        auto result = read_window_effort<EffortRead>(visible_at(&*record, n - 1), route, [](ir::Json const* pin) -> EffortRead {
+        auto result = route->read_window_effort<EffortRead>(visible_at(&*record, n - 1), [](ir::Json const* pin) -> EffortRead {
           auto seed = *pin;
           wire_json::put(&seed, "epoch", ir::Json::array());
           return {{}, transfer::move(seed)};
@@ -1849,26 +1849,27 @@ private:
   }
 
 public:
-  [[nodiscard]] TableBoundaryRead generation_effort(std::string_view id, TableNumber token, GenerationEffort const* policy) const {
+  [[nodiscard]] TableBoundaryRead generation_effort(std::string_view id, TableNumber token, GenerationEffort policy) const {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     if(key.token.value != token.value) return {{TableCode::stale, "generation effort record changed"}};
     auto const* record = &current_->index.find(id)->second->turn;
     if(record->state != TurnState::active) return {{TableCode::unsupported, "generation effort requires an active turn"}};
     auto const* local = prompt_context::field(&record->metadata, "pal_effort_pin");
-    bool live = policy->route.matches(local);
-    auto prior = live ? EffortRead{} : find_effort_pin(&policy->route);
+    auto route = lease::access::make_ro(std::as_const(policy.route));
+    bool live = route->matches(local);
+    auto prior = live ? EffortRead{} : find_effort_pin(route);
     if(!live && (!prior.outcome || !prior.pin)) return {prior.outcome};
     auto const* pin = &(prior.pin ? *prior.pin : *local);
     auto base = pin->find("base");
     if(base == pin->end()) return {{TableCode::schema, "missing prior root effort"}};
-    if(!EffortPolicy::contains(&policy->levels, &*base)) return {};
+    if(!EffortPolicy::contains(&policy.levels, &*base)) return {};
     auto epoch = pin->find("epoch");
     if(epoch != pin->end() && !epoch->is_array() && !epoch->is_object() && !epoch->is_string()) return {{TableCode::schema, "invalid prior effort epoch"}};
-    ir::Json expected_generation = policy->generation;
-    if(policy->supports_updates && (epoch == pin->end() || !epoch->is_array() || epoch->size() != 2 || (*epoch)[0] != policy->incarnation ||
-                                    !submission_detail::json_equal(&((*epoch)[1]), &expected_generation))) {
-      auto retained = has_effort_update(&policy->route, true);
+    ir::Json expected_generation = policy.generation;
+    if(policy.supports_updates && (epoch == pin->end() || !epoch->is_array() || epoch->size() != 2 || (*epoch)[0] != policy.incarnation ||
+                                   !submission_detail::json_equal(&((*epoch)[1]), &expected_generation))) {
+      auto retained = has_effort_update(route, true);
       if(!retained.outcome) return {retained.outcome};
       if(!retained.seen) {
         auto effective = pin->find("effective");
@@ -1884,11 +1885,11 @@ public:
                                                 return {{}, {record->token}, materialize || !record->legacy_canonical ? stable->dump() : std::string{}};
                                               });
   }
-  [[nodiscard]] TableRead latest_effort_pin(EffortRoute const* route) const {
-    auto result = find_effort_pin(route);
+  [[nodiscard]] TableRead latest_effort_pin(EffortRouteRead route) const {
+    auto result = find_effort_pin(transfer::move(route));
     return {result.outcome, result.pin ? result.pin->dump() : std::string{}};
   }
-  [[nodiscard]] TableSuccess has_effort_update(EffortRoute const* route, bool include_window) const noexcept {
+  [[nodiscard]] TableSuccess has_effort_update(EffortRouteRead route, bool include_window) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     for(auto record = current_->records.cbegin(); record != current_->records.cend(); ++record) {
       if(record->turn.state != TurnState::active && !record->has_effort_update && !(include_window && record->has_effort_window)) continue;
@@ -1899,7 +1900,7 @@ public:
            old && old->historical_binding && route->matches(&*old->historical_binding))
           return {{}, true};
         if(!include_window) continue;
-        auto result = read_window_effort<TableSuccess>(message, route, [](ir::Json const* pin) -> TableSuccess {
+        auto result = route->read_window_effort<TableSuccess>(message, [](ir::Json const* pin) -> TableSuccess {
           auto base = pin->find("base"), effective = pin->find("effective");
           if(base == pin->end() || effective == pin->end()) return {{TableCode::schema, "incomplete replay effort pin"}};
           return {{}, !submission_detail::json_equal(&*base, &*effective)};
@@ -4327,8 +4328,9 @@ public:
             message->owner.conversation.timestamp.emplace<std::string>(std::exchange(*input.timestamp, {}));
           }
           if(policy) {
-            auto retained = [owner, policy](bool include_window) { return owner->has_effort_update(&policy->route, include_window); };
-            if(auto result = plan_opening_effort(&*policy, owner->find_effort_pin(&policy->route), retained, &metadata, message); !result) return {result};
+            auto route = lease::access::make_ro(std::as_const(policy->route));
+            auto retained = [owner, route](bool include_window) { return owner->has_effort_update(route, include_window); };
+            if(auto result = plan_opening_effort(&*policy, owner->find_effort_pin(route), retained, &metadata, message); !result) return {result};
           } else if(!update_payload->empty()) {
             auto update = ir::parse_json(*update_payload);
             if(std::holds_alternative<ir::Error>(update)) return {table_error(std::get<ir::Error>(transfer::move(update)))};

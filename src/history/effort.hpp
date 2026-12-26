@@ -5,6 +5,7 @@
 #include "pal_native/json_values.hpp"
 #include "prompt_context.hpp"
 #include <algorithm>
+#include <lease/lease.hpp>
 
 namespace pal::native_v1::history {
 // The endpoint owner resolves aliases and replay compatibility. L1 only compares
@@ -29,7 +30,17 @@ struct EffortRoute {
     }
     return std::find(endpoints.begin(), endpoints.end(), *e) != endpoints.end();
   }
+  template <class Result, class Read> inline Result read_window_effort(ir::Message const* message, Read read) const {
+    if(!message->replay) return {};
+    auto const* payload = &message->replay->payload;
+    auto window = payload->find("_pal_compaction");
+    if(window == payload->end()) return {};
+    if(!window->is_object()) return {{TableCode::schema, "invalid effort replay window"}};
+    auto const* pin = prompt_context::field(&*window, "pal_effort_pin");
+    return matches(pin) ? read(pin) : Result{};
+  }
 };
+using EffortRouteRead = lease::access::shared_access<EffortRoute const>;
 struct GenerationEffort {
   EffortRoute route;
   std::string incarnation;
@@ -55,16 +66,6 @@ struct EffortPolicy {
     return text && std::find(levels->begin(), levels->end(), *text) != levels->end();
   }
 };
-template <class Result, class Read> inline Result read_window_effort(ir::Message const* message, EffortRoute const* route, Read read) {
-  if(!message->replay) return {};
-  auto const* payload = &message->replay->payload;
-  auto window = payload->find("_pal_compaction");
-  if(window == payload->end()) return {};
-  if(!window->is_object()) return {{TableCode::schema, "invalid effort replay window"}};
-  auto const* pin = prompt_context::field(&*window, "pal_effort_pin");
-  return route->matches(pin) ? read(pin) : Result{};
-}
-
 struct EffortRead {
   TableOutcome outcome{};
   std::optional<ir::Json> pin{};

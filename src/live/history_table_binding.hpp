@@ -176,10 +176,11 @@ public:
     return read_owner([&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
   }
   auto latest_effort_pin(::pal::native_v1::history::EffortRoute route) const {
-    return read_owner([&route](Table const& table) { return table.latest_effort_pin(&route); });
+    return read_owner([&route](Table const& table) { return table.latest_effort_pin(lease::access::make_ro(std::as_const(route))); });
   }
   auto has_effort_update(::pal::native_v1::history::EffortRoute route, bool include_window) const {
-    return read_owner([&route, include_window](Table const& table) { return table.has_effort_update(&route, include_window); });
+    return read_owner(
+        [&route, include_window](Table const& table) { return table.has_effort_update(lease::access::make_ro(std::as_const(route)), include_window); });
   }
   auto has_successful_tool(std::string const& alias) const {
     return read_owner([&alias](Table const& table) { return table.has_successful_tool(alias); });
@@ -253,7 +254,7 @@ public:
     return write_owner([&](Table& table) { return table.active_record(id, token, true); });
   }
   auto generation_effort(std::string const& id, TableNumber token, ::pal::native_v1::history::GenerationEffort policy) const {
-    return read_owner([&](Table const& table) { return table.generation_effort(id, token, &policy); });
+    return read_owner([&id, token, policy = std::move(policy)](Table const& table) mutable { return table.generation_effort(id, token, std::move(policy)); });
   }
   auto active_record(std::string const& id, TableNumber token) {
     return write_owner([&id, token](Table& table) { return table.active_record(id, token); });
