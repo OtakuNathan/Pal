@@ -2362,7 +2362,9 @@ public:
       if(!registry_.bind(endpoint).same_generation(service)) anchor_candidate->context.transient = true;
     }
     std::optional<GenerationCacheScope> scope;
-    if(input.cache_scope && (!input.cache_scope->anchor_context || input.cache_scope->anchor_context->provider_scope))
+    // A local anchor alone does not authorize provider cache state. Its
+    // context has already transferred to the pending candidate above.
+    if(input.cache_scope && (!anchor_candidate || anchor_candidate->context.provider_scope))
       scope.emplace(GenerationCacheScope{std::exchange(input.cache_scope->turn, {}), std::exchange(input.cache_scope->frontier_turn, {}),
                                          input.cache_scope->keepalive_requested});
     Generate command{transfer::move(request), std::exchange(input.response_id, {}), input.stream, input.input.timeout_ms, transfer::move(expected),
