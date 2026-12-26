@@ -1,8 +1,9 @@
 #pragma once
+#include "transfer.hpp"
 #include "pal_native/lane_pin.hpp"
 #include "pal_native/receiver_pin.hpp"
 #include <portal/async.h>
-#include <optional>
+#include <memory>
 #include <type_traits>
 
 namespace pal::native_v1::lane {
@@ -20,7 +21,7 @@ template <class R> class Invocation {
   };
   struct State {
     Receiver receiver;
-    std::optional<std::unique_ptr<Operation>> pending;
+    std::unique_ptr<Operation> pending;
     explicit State(Receiver sink) noexcept : receiver(transfer::move(sink)) {}
   };
   using Credit = flux_foundry::lite_ptr<State>;
@@ -35,8 +36,11 @@ template <class R> class Invocation {
       // callback freeing its own token. Stale tokens carry no delivery right.
       auto keep = credit_;
       auto reply = keep->receiver.take();
-      auto retiring = std::exchange(keep->pending, std::nullopt);
-      if(reply) transfer::move(reply).resume(transfer::move(result));
+      if(!reply) return;
+      // A reentrant completion finds no receiver. Keep the operation alive
+      // through resume, then release it even if a stale token survives.
+      transfer::move(reply).resume(transfer::move(result));
+      keep->pending.reset();
     }
   };
   template <class Owner, class Fn> struct Binding final : Operation {
@@ -76,7 +80,7 @@ public:
     if(!submitted.accepted) {
       if(!state->receiver) std::terminate(); // cannot both complete and refuse
       Completion(state).finish(Reply(portal::async_error_tag, transfer::move(submitted).error));
-    } else if(state->receiver) state->pending.emplace(transfer::move(operation));
+    } else if(state->receiver) state->pending.reset(operation.release());
   }
 };
 }

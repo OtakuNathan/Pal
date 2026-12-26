@@ -1,6 +1,8 @@
 #if defined(PAL_NATIVE_REQUIRE_HTTP_NOEXCEPT) && defined(__cpp_exceptions)
 #error "HTTP bridge must compile with exceptions disabled"
 #endif
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "http_bridge.hpp"
 #define SM_DEF "http_bridge_exchange.inc"
 #include "jacquard/machine.hpp"
@@ -266,10 +268,11 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
   }
   static void wake_closed(uv_handle_t* h) noexcept {
     auto* s = static_cast<State*>(h->data);
-    s->phase.advance<Event::Closed>();
-    s->loop = nullptr;
-    s->publish_phase();
-    auto keep = std::exchange(s->wake_anchor, {});
+    auto owner = std::exchange(s->wake_anchor, std::nullopt);
+    if(!owner) std::terminate(); // each attached wake handle pins the bridge once
+    (*owner)->phase.advance<Event::Closed>();
+    (*owner)->loop = nullptr;
+    (*owner)->publish_phase();
   }
   std::optional<PoolId> open_pool(ProxyPolicy proxy, std::optional<std::string> ca) noexcept {
     if(phase.state() != Phase::Open || pools.size() >= max_pools || !next_pool) return {};

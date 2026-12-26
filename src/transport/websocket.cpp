@@ -1,6 +1,8 @@
 #if defined(PAL_NATIVE_REQUIRE_WEBSOCKET_NOEXCEPT) && defined(__cpp_exceptions)
 #error "WebSocket transport must compile with exceptions disabled"
 #endif
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/websocket.hpp"
 #include "curl_common.hpp"
 #include "websocket_phase.hpp"
@@ -111,8 +113,8 @@ struct Connection::State {
   }
   static void poll_closed(uv_handle_t* h) noexcept {
     auto* p = static_cast<Poll*>(h->data);
-    auto* s = p->owner;
     auto closing_poll = std::exchange(p->closing, nullptr);
+    auto* s = closing_poll->owner;
     auto keep = s->release_handle();
   }
   void remove_poll(curl_socket_t fd) noexcept {

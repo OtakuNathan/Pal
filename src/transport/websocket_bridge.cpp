@@ -1,6 +1,8 @@
 #if defined(PAL_NATIVE_REQUIRE_WEBSOCKET_NOEXCEPT) && defined(__cpp_exceptions)
 #error "WebSocket transport must compile with exceptions disabled"
 #endif
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "websocket_bridge.hpp"
 #define SM_DEF "websocket_bridge_operation.inc"
 #include "jacquard/machine.hpp"
@@ -185,10 +187,11 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
   }
   static void wake_closed(uv_handle_t* h) noexcept {
     auto* s = static_cast<State*>(h->data);
-    s->phase.advance<Event::Closed>();
-    s->loop = nullptr;
-    s->publish_phase();
-    auto keep = std::exchange(s->wake_anchor, {});
+    auto owner = std::exchange(s->wake_anchor, std::nullopt);
+    if(!owner) std::terminate(); // each attached wake handle pins the bridge once
+    (*owner)->phase.advance<Event::Closed>();
+    (*owner)->loop = nullptr;
+    (*owner)->publish_phase();
   }
   std::optional<ConnectionId> stage(Connect config) noexcept {
     if(phase.state() != Phase::Open || entries.size() >= capacity || !next_id) return {};

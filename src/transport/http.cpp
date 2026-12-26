@@ -107,10 +107,12 @@ struct Pool::State {
   }
   void handle_joined() noexcept {
     if(!handles) phase_invariant();
-    if(--handles == 0) {
-      if(!phase.dispatch<PoolMachine::Event::Joined>()) phase_invariant();
-      auto keep = std::exchange(retired_owner, nullptr);
-    }
+    if(--handles == 0) finish_close();
+  }
+  void finish_close() noexcept {
+    if(!phase.dispatch<PoolMachine::Event::Joined>()) phase_invariant();
+    // The last libuv handle may own the state. No access to this past reset.
+    retired_owner.reset();
   }
   void retire() noexcept {
     if(phase.state() == PoolMachine::State::Open && !phase.dispatch<PoolMachine::Event::Retire>()) phase_invariant();
@@ -122,8 +124,8 @@ struct Pool::State {
   }
   static void poll_closed(uv_handle_t* h) noexcept {
     auto* p = static_cast<Poll*>(h->data);
-    auto* s = p->owner;
     auto closing_poll = std::exchange(p->closing, nullptr);
+    auto* s = closing_poll->owner;
     s->handle_joined();
   }
   void remove_poll(curl_socket_t fd) noexcept {
@@ -521,10 +523,7 @@ struct Pool::State {
       uv_close(interop::uv_handle(&idle_timer), handle_closed);
     }
     if(wake_ready) uv_close(interop::uv_handle(&wake), handle_closed);
-    if(!handles) {
-      if(!phase.dispatch<PoolMachine::Event::Joined>()) phase_invariant();
-      auto keep = std::exchange(retired_owner, nullptr);
-    }
+    if(!handles) finish_close();
   }
   void cancel_transfer(Transfer* t) noexcept {
     // A physical terminal already observed by libcurl wins. Early close
