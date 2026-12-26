@@ -1666,7 +1666,7 @@ public:
       }
       auto ready = std::get<InstalledLanguageReady>(std::move(plan));
       owners.emplace(std::move(ready.owners));
-      plugins_.discover(owners->declarations);
+      plugins_.discover(&owners->declarations);
       if(ready.language) {
         language_.emplace(std::move(*ready.language));
         external_factory_.kinds = std::move(language_->kinds);
@@ -1935,7 +1935,7 @@ public:
             });
           }
         }
-        auto mount = plugins_.prepare(tool_options);
+        auto mount = plugins_.prepare(&tool_options);
         if(!mount.owned_provider.empty()) {
           struct EventSink final : TaskEventSink {
             lease::access::shared_access<ServicePort const> app;
@@ -2242,7 +2242,7 @@ public:
     if(review_provider_ && !review_bound()) return Enqueue::closed;
     auto provider = review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(review_provider_ && !provider) return Enqueue::full;
-    auto source = provider && language_ ? plugins_.review_source(*language_->ports, root_) : nullptr;
+    auto source = provider && language_ ? plugins_.review_source(language_->ports.get(), root_) : nullptr;
     review_active_ = true;
     auto accepted = run_authorized_commit(*configuration_loop_, root_, std::move(batch), std::move(provider), std::move(source),
                                           [this, done = std::move(done)](CommitReply reply) {
@@ -2262,7 +2262,7 @@ public:
     auto provider = !request.stage && review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
     auto source = provider && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry")
-                      ? plugins_.review_source(*language_->ports, root_)
+                      ? plugins_.review_source(language_->ports.get(), root_)
                       : nullptr;
     review_active_ = true;
     auto accepted = run_memory_review(*configuration_loop_, root_, std::move(request), std::move(route), std::move(provider), std::move(source),
