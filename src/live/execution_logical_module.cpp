@@ -189,7 +189,7 @@ public:
 };
 }
 #define PORTAL_EXPORT_DEF "execution_logical_export.def"
-#include "portal/portal.h"
+#include "portal_value_export.hpp"
 #include "portal_image.hpp"
 namespace portal::image {
 namespace files = ::portal::pal_live::logical;
@@ -296,9 +296,9 @@ template <class T> struct Codec<files::Receipt<T>> {
 #include "facet_read_codec.hpp"
 #include "facet_mutation_codec.hpp"
 namespace {
-PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_execution_logical", nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
+portal::image::Module definition{"_pal_execution_logical", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_logical() {
   return portal::image::create<portal::exports::FileAuthority>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 4) == 0; });
+      definition.create(), [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_LOGICAL_VERSION", 4) == 0; });
 }

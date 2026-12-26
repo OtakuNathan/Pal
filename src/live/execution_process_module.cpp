@@ -13,7 +13,7 @@ using ProcessInput = process::Input;
 using ProcessPoll = process::Poll;
 }
 #define PORTAL_EXPORT_DEF "execution_process_export.def"
-#include "portal/portal.h"
+#include "portal_value_export.hpp"
 #include "portal_image.hpp"
 
 namespace portal::image {
@@ -69,9 +69,9 @@ template <> struct Codec<process::Poll> {
 };
 }
 namespace {
-PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_execution_process", nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
+portal::image::Module definition{"_pal_execution_process", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_process() {
   return portal::image::create<portal::exports::LocalProcess>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_PROCESS_VERSION", 1) == 0; });
+      definition.create(), [](PyObject* module) { return PyModule_AddIntConstant(module, "EXECUTION_PROCESS_VERSION", 1) == 0; });
 }

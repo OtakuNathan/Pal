@@ -16,8 +16,8 @@ class Module final {
   PyModuleDef definition_;
 
 public:
-  constexpr Module(char const* name, PyMethodDef* methods) noexcept
-      : definition_{PyModuleDef_HEAD_INIT, name, nullptr, -1, methods, nullptr, nullptr, nullptr, nullptr} {}
+  constexpr Module(char const* name, PyMethodDef* methods, Py_ssize_t size = -1) noexcept
+      : definition_{PyModuleDef_HEAD_INIT, name, nullptr, size, methods, nullptr, nullptr, nullptr, nullptr} {}
   Module(Module const&) = delete;
   Module& operator=(Module const&) = delete;
   Object create() noexcept { return Object(PyModule_Create(&definition_)); }

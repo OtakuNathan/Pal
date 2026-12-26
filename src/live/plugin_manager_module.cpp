@@ -99,7 +99,7 @@ public:
 };
 }
 #define PORTAL_EXPORT_DEF "plugin_manager_export.def"
-#include "portal/portal.h"
+#include "portal_value_export.hpp"
 #include "portal_image.hpp"
 namespace portal::image {
 template <> struct Codec<pal_live::ManagerLaunch> {
@@ -136,9 +136,9 @@ template <> struct Codec<pal_live::ManagerStatus> {
 };
 }
 namespace {
-PyModuleDef definition = {PyModuleDef_HEAD_INIT, "_pal_plugin_manager", nullptr, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
+portal::image::Module definition{"_pal_plugin_manager", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_plugin_manager() {
   return portal::image::create<portal::exports::PluginManager>(
-      &definition, [](PyObject* module) { return PyModule_AddIntConstant(module, "PLUGIN_MANAGER_VERSION", 1) == 0; });
+      definition.create(), [](PyObject* module) { return PyModule_AddIntConstant(module, "PLUGIN_MANAGER_VERSION", 1) == 0; });
 }
