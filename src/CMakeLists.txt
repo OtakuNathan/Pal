@@ -2312,6 +2312,12 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     endif()
     add_test(NAME native_recovery_claim_test COMMAND native_recovery_claim_driver)
     add_executable(native_model_host_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/model_host_driver.cpp)
+    # These images are loaded with dlopen. Link dependencies alone cannot
+    # keep their invocation ABI in sync with a focused driver rebuild.
+    if(TARGET pal_model_fixture_opaque_assembly)
+        add_dependencies(native_model_host_driver pal_model_fixture_opaque_assembly pal_model_fixture_paid_assembly
+            pal_model_fixture_cache_assembly pal_model_fixture_strategy)
+    endif()
     target_include_directories(native_model_host_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/model)
     target_link_libraries(native_model_host_driver PRIVATE pal_native_model_host ${PAL_NATIVE_LIBUV_LIBRARY})
     if(PAL_NATIVE_MODEL_NOEXCEPT)
