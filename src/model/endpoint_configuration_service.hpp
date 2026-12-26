@@ -1,4 +1,9 @@
 #pragma once
+#if __has_include(<flux_foundry/memory/inplace_t.h>)
+#include <flux_foundry/memory/inplace_t.h>
+#else
+#include <memory/inplace_t.h>
+#endif
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -65,9 +70,12 @@ inline bool same_access_source(HostAccessSelection const* a, HostAccessSelection
 }
 class EndpointConfigurationService {
   std::uint64_t owner_, generation_ = 0;
-  std::map<std::string, HostEndpointFacts, std::less<>> entries_;
-  std::vector<std::string> order_;
-  std::optional<std::string> cache_snapshot_{"{}"};
+  struct Inventory {
+    std::map<std::string, HostEndpointFacts, std::less<>> entries;
+    std::vector<std::string> order;
+    std::optional<std::string> cache_snapshot{"{}"};
+  };
+  flux_foundry::inplace_t<Inventory> inventory_{Inventory{}};
   static std::optional<std::uint64_t> output_limit(HostEndpointFacts const* row) noexcept {
     if(row->generation_rules && row->generation_rules->output_limit) return row->generation_rules->output_limit;
     if(row->budget_rules && row->budget_rules->watermark) return row->budget_rules->watermark;
@@ -253,8 +261,8 @@ class EndpointConfigurationService {
 public:
   [[nodiscard]] std::optional<settings::EffortRouteRules> effort_route(std::optional<std::string> endpoint) const {
     if(!endpoint) return {};
-    auto it = entries_.find(*endpoint);
-    if(it == entries_.end()) return {};
+    auto it = inventory_.get().entries.find(*endpoint);
+    if(it == inventory_.get().entries.end()) return {};
     auto const* row = &it->second;
     if(!row->replay_policy || row->declared_levels.empty()) return {};
     auto const* replay = &*row->replay_policy;
@@ -284,31 +292,31 @@ public:
   [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
   [[nodiscard]] std::optional<std::string> model_identity(std::optional<std::string> endpoint) const {
     if(!endpoint) return {};
-    auto it = entries_.find(*endpoint);
-    if(it == entries_.end() || !it->second.replay_policy) return {};
+    auto it = inventory_.get().entries.find(*endpoint);
+    if(it == inventory_.get().entries.end() || !it->second.replay_policy) return {};
     return it->second.replay_policy->target.model;
   }
   [[nodiscard]] std::optional<usage::Identity> usage_identity(replay::CatalogBinding binding) const {
     if(binding.owner != owner_ || !matches(binding.endpoint, binding.digest, binding.generation)) return {};
-    auto it = entries_.find(binding.endpoint);
-    if(it == entries_.end() || !it->second.replay_policy) return {};
+    auto it = inventory_.get().entries.find(binding.endpoint);
+    if(it == inventory_.get().entries.end() || !it->second.replay_policy) return {};
     auto const* row = &it->second;
     return usage::Identity{transfer::move(binding).endpoint, row->replay_policy->target.model,
                            row->cache_declaration ? row->cache_declaration->provider : std::string{}};
   }
   [[nodiscard]] bool matches(std::string endpoint, std::string digest, std::uint64_t generation) const noexcept {
-    auto it = entries_.find(endpoint);
-    return generation_ == generation && it != entries_.end() && it->second.digest == digest;
+    auto it = inventory_.get().entries.find(endpoint);
+    return generation_ == generation && it != inventory_.get().entries.end() && it->second.digest == digest;
   }
   [[nodiscard]] std::optional<settings::EffortQuery> effort_query(std::string endpoint, bool persist, std::string timestamp) const {
-    auto found = entries_.find(endpoint);
-    if(found == entries_.end() || !found->second.generation_rules) return {};
+    auto found = inventory_.get().entries.find(endpoint);
+    if(found == inventory_.get().entries.end() || !found->second.generation_rules) return {};
     auto const* rules = &*found->second.generation_rules;
     return settings::EffortQuery{transfer::move(endpoint), rules->declared, rules->allowed, rules->default_level, persist, transfer::move(timestamp)};
   }
   [[nodiscard]] std::optional<HostCatalogueEffortEntry> effort_entry(std::string endpoint, std::optional<std::string> effective) const {
-    auto found = entries_.find(endpoint);
-    if(found == entries_.end() || !found->second.replay_policy || !found->second.generation_rules) return {};
+    auto found = inventory_.get().entries.find(endpoint);
+    if(found == inventory_.get().entries.end() || !found->second.replay_policy || !found->second.generation_rules) return {};
     auto const* row = &found->second;
     return HostCatalogueEffortEntry{transfer::move(endpoint), row->replay_policy->target.model, row->generation_rules->declared, transfer::move(effective),
                                     row->supports_effort_updates};
@@ -316,9 +324,9 @@ public:
   [[nodiscard]] std::optional<settings::SelectionCapture> settings_capture(bool inventory, std::string timestamp) const {
     if(timestamp.empty()) return {};
     settings::SelectionCapture result{inventory, {}};
-    result.entries.reserve(order_.size());
-    for(auto endpoint = order_.cbegin(); endpoint != order_.cend(); ++endpoint) {
-      auto const* row = &entries_.find(*endpoint)->second;
+    result.entries.reserve(inventory_.get().order.size());
+    for(auto endpoint = inventory_.get().order.cbegin(); endpoint != inventory_.get().order.cend(); ++endpoint) {
+      auto const* row = &inventory_.get().entries.find(*endpoint)->second;
       if(!row->generation_rules) return {};
       auto const* rules = &*row->generation_rules;
       result.entries.push_back({*endpoint, rules->declared, rules->allowed, rules->default_level, true, timestamp});
@@ -326,19 +334,19 @@ public:
     return result;
   }
   [[nodiscard]] std::vector<std::string> selection_allowed(std::string endpoint) const {
-    auto found = entries_.find(endpoint);
-    if(found == entries_.end() || !found->second.generation_rules || !found->second.generation_rules->allowed) return {};
+    auto found = inventory_.get().entries.find(endpoint);
+    if(found == inventory_.get().entries.end() || !found->second.generation_rules || !found->second.generation_rules->allowed) return {};
     return *found->second.generation_rules->allowed;
   }
   [[nodiscard]] std::vector<std::string> selection_levels(std::string endpoint) const {
-    auto found = entries_.find(endpoint);
-    if(found == entries_.end()) return {};
+    auto found = inventory_.get().entries.find(endpoint);
+    if(found == inventory_.get().entries.end()) return {};
     auto const* row = &found->second;
     return row->generation_rules ? row->generation_rules->declared : row->declared_levels;
   }
   [[nodiscard]] bool selection_level(std::string endpoint, std::string level) const noexcept {
-    auto found = entries_.find(endpoint);
-    if(found == entries_.end()) return false;
+    auto found = inventory_.get().entries.find(endpoint);
+    if(found == inventory_.get().entries.end()) return false;
     auto const* row = &found->second;
     if(std::ranges::find(row->declared_levels, level) == row->declared_levels.end()) return false;
     if(row->stub) return true;
@@ -351,15 +359,15 @@ public:
   }
   [[nodiscard]] std::optional<HostCompactRoute> compact_route(replay::CatalogBinding binding) const noexcept {
     if(!matches(binding)) return {};
-    return entries_.find(binding.endpoint)->second.compact_route;
+    return inventory_.get().entries.find(binding.endpoint)->second.compact_route;
   }
   [[nodiscard]] std::optional<MountPin> bound_mount(replay::CatalogBinding binding) const noexcept {
     if(!matches(binding)) return {};
-    return entries_.find(binding.endpoint)->second.mount;
+    return inventory_.get().entries.find(binding.endpoint)->second.mount;
   }
   [[nodiscard]] std::optional<HostAccessSelection> bound_access(std::string endpoint, std::string digest, std::uint64_t generation) const {
     if(!matches(endpoint, transfer::move(digest), generation)) return {};
-    return entries_.find(endpoint)->second.access;
+    return inventory_.get().entries.find(endpoint)->second.access;
   }
   [[nodiscard]] std::optional<HostAccessSelection> bound_access(replay::CatalogBinding binding) const {
     if(binding.owner != owner_) return {};
@@ -369,8 +377,8 @@ public:
     if(generation_ != query.generation) return {HostCatalogCode::stale};
     auto selected = query.preferred ? std::exchange(query.preferred, {}) : transfer::move(active);
     if(!selected || selected->empty()) return {};
-    auto it = entries_.find(*selected);
-    if(it == entries_.end()) return {};
+    auto it = inventory_.get().entries.find(*selected);
+    if(it == inventory_.get().entries.end()) return {};
     if(query.requires_vision) {
       if(!it->second.supports_vision) return {HostCatalogCode::invalid};
       if(!*it->second.supports_vision) return {};
@@ -380,7 +388,7 @@ public:
   [[nodiscard]] HostCatalogueBindingReceipt catalogue_binding(HostCatalogueRouteQuery query, std::optional<std::string> active) const {
     auto route = select_route(transfer::move(query), transfer::move(active));
     if(route.code != HostCatalogCode::ok || !route.endpoint) return {route.code};
-    auto const* row = &entries_.find(*route.endpoint)->second;
+    auto const* row = &inventory_.get().entries.find(*route.endpoint)->second;
     if(!row->mount || !row->access) return {HostCatalogCode::invalid};
     return {HostCatalogCode::ok, replay::CatalogBinding{owner_, generation_, row->endpoint, row->digest}, row->compact_route, row->supports_streaming};
   }
@@ -388,7 +396,7 @@ public:
     auto route = select_route({generation_, transfer::move(query).preferred, false}, transfer::move(active));
     if(route.code != HostCatalogCode::ok) return {route.code};
     if(!route.endpoint) return {HostCatalogCode::invalid};
-    auto const* row = &entries_.find(*route.endpoint)->second;
+    auto const* row = &inventory_.get().entries.find(*route.endpoint)->second;
     if(row->stub || !row->mount || !row->access || !row->generation_rules || !row->budget_rules || !row->public_metadata || !row->public_summary)
       return {HostCatalogCode::invalid};
     return {HostCatalogCode::ok, HostTextEndpoint{{owner_, generation_, row->endpoint, row->digest}, *row->public_metadata}};
@@ -398,13 +406,13 @@ public:
     auto route = select_route(transfer::move(query), active);
     if(route.code != HostCatalogCode::ok) return {route.code};
     if(!route.endpoint) return {HostCatalogCode::ok, generation_, transfer::move(active), {}};
-    auto const* row = &entries_.find(*route.endpoint)->second;
+    auto const* row = &inventory_.get().entries.find(*route.endpoint)->second;
     if(!row->public_metadata) return {HostCatalogCode::invalid};
     return {HostCatalogCode::ok, generation_, transfer::move(active), row->public_metadata};
   }
   [[nodiscard]] std::optional<reminder::CaptureSource> reminder_source(replay::CatalogBinding binding) const {
     if(!matches(binding)) return {};
-    auto const* row = &entries_.find(binding.endpoint)->second;
+    auto const* row = &inventory_.get().entries.find(binding.endpoint)->second;
     if(!row->cache_declaration || !row->cache_declaration->reminder || row->cache_declaration->reminder->mode == "disabled" || !row->mount || !row->access ||
        !row->replay_policy)
       return {};
@@ -430,7 +438,7 @@ public:
     auto route = select_route({query.generation, {}, false}, transfer::move(active));
     if(route.code != HostCatalogCode::ok) return HostCatalogueReminderReceipt{route.code, generation_};
     if(!route.endpoint) return HostCatalogueReminderReceipt{HostCatalogCode::ok, generation_, Reason::no_active_endpoint};
-    auto const* row = &entries_.find(*route.endpoint)->second;
+    auto const* row = &inventory_.get().entries.find(*route.endpoint)->second;
     if(!row->cache_declaration || !row->cache_declaration->reminder) return HostCatalogueReminderReceipt{HostCatalogCode::invalid, generation_};
     auto const* value = &*row->cache_declaration->reminder;
     if(value->mode == "disabled") return HostCatalogueReminderReceipt{HostCatalogCode::ok, generation_, Reason::cache_disabled};
@@ -438,17 +446,17 @@ public:
   }
   [[nodiscard]] HostCatalogueCacheReceipt cache_snapshot(HostCatalogueViewQuery query) const {
     if(query.generation != generation_) return {HostCatalogCode::stale};
-    if(!cache_snapshot_) return {HostCatalogCode::invalid};
-    return {HostCatalogCode::ok, generation_, *cache_snapshot_};
+    if(!inventory_.get().cache_snapshot) return {HostCatalogCode::invalid};
+    return {HostCatalogCode::ok, generation_, *inventory_.get().cache_snapshot};
   }
   [[nodiscard]] HostCatalogueViewReceipt catalogue_view(HostCatalogueViewQuery query, std::optional<std::string> active) const {
     if(query.generation != generation_) return {HostCatalogCode::stale};
     HostCatalogueViewReceipt result{HostCatalogCode::ok, generation_, transfer::move(active)};
-    if(result.selected && entries_.contains(*result.selected)) result.effective.emplace(*result.selected);
-    result.entries.reserve(order_.size());
-    for(auto endpoint = order_.cbegin(); endpoint != order_.cend(); ++endpoint) {
-      auto found = entries_.find(*endpoint);
-      if(found == entries_.end() || !found->second.replay_policy) return {HostCatalogCode::invalid};
+    if(result.selected && inventory_.get().entries.contains(*result.selected)) result.effective.emplace(*result.selected);
+    result.entries.reserve(inventory_.get().order.size());
+    for(auto endpoint = inventory_.get().order.cbegin(); endpoint != inventory_.get().order.cend(); ++endpoint) {
+      auto found = inventory_.get().entries.find(*endpoint);
+      if(found == inventory_.get().entries.end() || !found->second.replay_policy) return {HostCatalogCode::invalid};
       auto const* target = &found->second.replay_policy->target;
       result.entries.push_back({*endpoint, target->model, target->shape, found->second.public_summary});
     }
@@ -459,7 +467,7 @@ public:
     if(route.code != HostCatalogCode::ok) return {route.code};
     std::optional<std::uint64_t> limit;
     if(route.endpoint) {
-      auto const* row = &entries_.find(*route.endpoint)->second;
+      auto const* row = &inventory_.get().entries.find(*route.endpoint)->second;
       if(!row->generation_rules || !row->budget_rules) return {HostCatalogCode::invalid};
       if(auto bound = output_limit(row)) limit.emplace(*bound);
     }
@@ -469,7 +477,7 @@ public:
   }
   [[nodiscard]] HostCatalogReplayReceipt replay_policy(HostCatalogReplayQuery query) const {
     if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
-    auto it = entries_.find(query.endpoint);
+    auto it = inventory_.get().entries.find(query.endpoint);
     if(!it->second.replay_policy || (query.effort_updates && *query.effort_updates != it->second.replay_policy->updates)) return {HostCatalogCode::invalid};
     auto policy = *it->second.replay_policy;
     policy.catalog.emplace(replay::CatalogBinding{owner_, generation_, std::exchange(query.endpoint, {}), std::exchange(query.digest, {})});
@@ -477,15 +485,15 @@ public:
   }
   [[nodiscard]] std::optional<HostBudgetRules> budget_rules(replay::CatalogBinding binding) const noexcept {
     if(!matches(binding)) return {};
-    return entries_.find(binding.endpoint)->second.budget_rules;
+    return inventory_.get().entries.find(binding.endpoint)->second.budget_rules;
   }
   [[nodiscard]] std::optional<HostRecoveryRules> recovery_rules(replay::CatalogBinding binding) const noexcept {
     if(!matches(binding)) return {};
-    return entries_.find(binding.endpoint)->second.recovery_rules;
+    return inventory_.get().entries.find(binding.endpoint)->second.recovery_rules;
   }
   template <class Resolve> [[nodiscard]] HostGenerationPolicyReceipt compile_policy(HostGenerationPolicyQuery query, Resolve resolve) const {
     if(!matches(query.endpoint, query.digest, query.generation)) return {HostCatalogCode::stale};
-    auto const* row = &entries_.find(query.endpoint)->second;
+    auto const* row = &inventory_.get().entries.find(query.endpoint)->second;
     if(!row->generation_rules || !row->replay_policy) return {HostCatalogCode::invalid};
     // One owner turn checks the exact catalogue identity for both values.
     auto guard = replay_policy({query.endpoint, query.digest, query.generation, query.effort_updates});
@@ -535,7 +543,7 @@ public:
     return {HostCatalogCode::ok, transfer::move(setting).storage, transfer::move(result), transfer::move(guard).pin};
   }
   [[nodiscard]] Plan prepare(HostCatalogUpdate input) const {
-    Plan candidate{{HostCatalogCode::ok, generation_, entries_.size(), entries_.size()}};
+    Plan candidate{{HostCatalogCode::ok, generation_, inventory_.get().entries.size(), inventory_.get().entries.size()}};
     auto* receipt = &candidate.receipt;
     if(input.expected_generation != generation_) {
       receipt->code = HostCatalogCode::stale;
@@ -558,13 +566,13 @@ public:
         receipt->refused.assign(std::exchange(row->endpoint, {}));
         return candidate;
       }
-      auto before = entries_.find(row->endpoint);
-      if(before != entries_.end() && !compatible(&before->second, &*row)) {
+      auto before = inventory_.get().entries.find(row->endpoint);
+      if(before != inventory_.get().entries.end() && !compatible(&before->second, &*row)) {
         receipt->code = HostCatalogCode::replay_conflict;
         receipt->refused.assign(std::exchange(row->endpoint, {}));
         return candidate;
       }
-      if(before == entries_.end()) receipt->added.push_back(row->endpoint);
+      if(before == inventory_.get().entries.end()) receipt->added.push_back(row->endpoint);
       auto key = row->endpoint;
       if(!row->public_summary) candidate.summaries.reset();
       else if(candidate.summaries) candidate.summaries->push_back(*row->public_summary);
@@ -595,7 +603,7 @@ public:
                       {"policy", transfer::move(options)}});
     }
     if(complete) candidate.cache_snapshot.emplace(cache.dump());
-    for(auto entry = entries_.cbegin(); entry != entries_.cend(); ++entry)
+    for(auto entry = inventory_.get().entries.cbegin(); entry != inventory_.get().entries.cend(); ++entry)
       if(!candidate.entries.contains(entry->first)) receipt->removed.push_back(entry->first);
     std::sort(receipt->added.begin(), receipt->added.end());
     return candidate;
@@ -605,11 +613,10 @@ public:
       plan.receipt.code = HostCatalogCode::stale;
       return transfer::move(plan).receipt;
     }
-    std::exchange(entries_, std::exchange(plan.entries, {}));
-    std::exchange(order_, std::exchange(plan.order, {}));
-    std::exchange(cache_snapshot_, std::exchange(plan.cache_snapshot, {}));
+    // Readers observe one generation of routes, presentation order and cache policy.
+    inventory_.emplace(Inventory{std::exchange(plan.entries, {}), std::exchange(plan.order, {}), std::exchange(plan.cache_snapshot, {})});
     plan.receipt.generation = ++generation_;
-    plan.receipt.count = entries_.size();
+    plan.receipt.count = inventory_.get().entries.size();
     if(plan.summaries) plan.receipt.public_summaries.emplace(*std::exchange(plan.summaries, {}));
     else plan.receipt.public_summaries.reset();
     return transfer::move(plan).receipt;

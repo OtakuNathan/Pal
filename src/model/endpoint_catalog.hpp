@@ -108,7 +108,14 @@ class RevisionCatalog {
     std::uint64_t token{};
     Row row;
   };
-  std::map<std::string, Cached, std::less<>> cached_;
+  using Cache = std::map<std::string, Cached, std::less<>>;
+  std::optional<Cache> cached_;
+  std::optional<std::uint64_t> revision_of(Row const* row) const {
+    if(!cached_) return {};
+    auto found = cached_->find(row->endpoint_id);
+    if(found == cached_->end() || !found->second.row.matches(row)) return {};
+    return found->second.token;
+  }
   std::uint64_t next_token_ = 1;
   static constexpr std::size_t cache_budget = 4ull * 1024 * 1024;
   static std::optional<std::size_t> row_cost(Row const* row, std::size_t available) {
@@ -147,21 +154,21 @@ public:
     if(!read) return {read.code, read.sqlite_code, std::exchange(read.diagnostic, {})};
     RevisionInventory result;
     result.rows.reserve(read.rows.size());
-    std::map<std::string, Cached, std::less<>> next;
+    Cache next;
     auto token = next_token_;
     auto remaining = cache_budget;
     for(auto row : transfer::Drain{transfer::move(read).rows}) {
       auto identity = row.endpoint_id;
-      auto old = cached_.find(identity);
+      auto old = revision_of(&row);
       auto prior = known.find(identity);
-      bool same = old != cached_.end() && old->second.row.matches(&row);
+
       std::uint64_t revision{};
-      if(same) revision = old->second.token;
+      if(old) revision = *old;
       else {
         if(!token || token == std::numeric_limits<std::uint64_t>::max()) return {settings::Code::invalid, 0, "native endpoint catalogue revision exhausted"};
         revision = token++;
       }
-      bool reuse = same && prior != known.end() && prior->second == revision;
+      bool reuse = old && prior != known.end() && prior->second == revision;
       // The complete detached inventory is returned in SQLite order. Raw
       // JSON columns cross Portal only for an unacknowledged exact revision.
       auto cost = row_cost(&row, remaining);
@@ -174,7 +181,7 @@ public:
         result.rows.push_back({{transfer::move(identity), revision}, reuse ? std::nullopt : std::optional<Row>(transfer::move(row))});
       }
     }
-    std::exchange(cached_, transfer::move(next));
+    cached_.emplace(transfer::move(next));
     next_token_ = token;
     return result;
   }

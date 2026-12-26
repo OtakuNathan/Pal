@@ -12,16 +12,19 @@ struct RecoveryPlan {
   Planned plan;
 };
 
-inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::MessageBatch suffix, Limits limits) {
+inline ir::Result<RecoveryFactsRef> recovery_facts(RecoveryFactsRef basis, ir::MessageBatch suffix) {
   if(!basis) return schema("missing native recovery measurement");
-  auto facts = basis;
-  if(suffix && !suffix->empty()) {
-    auto segment = segment_facts(ir::MessageRange(suffix));
-    if(std::holds_alternative<ir::Error>(segment)) return std::get<ir::Error>(transfer::move(segment));
-    auto next = *basis.get();
-    if(auto error = next.sequence.append(std::get<Segment>(transfer::move(segment)))) return *error;
-    std::exchange(facts, RecoveryFactsRef::make(transfer::move(next)));
-  }
+  if(!suffix || suffix->empty()) return basis;
+  auto segment = segment_facts(ir::MessageRange(suffix));
+  if(std::holds_alternative<ir::Error>(segment)) return std::get<ir::Error>(transfer::move(segment));
+  auto next = *basis.get();
+  if(auto error = next.sequence.append(std::get<Segment>(transfer::move(segment)))) return *error;
+  return RecoveryFactsRef::make(transfer::move(next));
+}
+inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::MessageBatch suffix, Limits limits) {
+  auto measured_facts = recovery_facts(transfer::move(basis), transfer::move(suffix));
+  if(std::holds_alternative<ir::Error>(measured_facts)) return std::get<ir::Error>(transfer::move(measured_facts));
+  auto facts = std::get<RecoveryFactsRef>(transfer::move(measured_facts));
   auto tail = measure_tail(&facts->sequence, facts->start);
   if(std::holds_alternative<ir::Error>(tail)) return std::get<ir::Error>(transfer::move(tail));
   auto size = std::get<Size>(tail);

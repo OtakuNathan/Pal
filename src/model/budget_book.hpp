@@ -388,15 +388,25 @@ class Book {
     Segment facts;
   };
   using StablePieces = std::vector<std::pair<ir::MessageSlice::Identity, Segment>>;
+  using PiecePin = flux_foundry::lite_ptr<StablePieces const>;
+  struct Series {
+    ir::StableBatchList::Identity identity;
+    Segment aggregate;
+  };
+  struct FrozenFacts {
+    PiecePin pieces;
+    std::optional<Series> series;
+  };
+  struct ActiveFacts {
+    ir::FrozenInput::Identity identity;
+    PiecePin pieces;
+  };
   struct Recipe {
     std::string preamble_bytes;
     Segment preamble;
-    flux_foundry::lite_ptr<const StablePieces> stable;
-    std::optional<ir::StableBatchList::Identity> stable_identity;
-    Segment stable_aggregate;
+    std::optional<FrozenFacts> stable;
     std::optional<Stable> active;
-    std::optional<ir::FrozenInput::Identity> active_identity;
-    flux_foundry::lite_ptr<StablePieces const> active_slices;
+    std::optional<ActiveFacts> slices;
     std::uint64_t ordinal = 0;
   };
   struct BoundaryKey {
@@ -427,18 +437,16 @@ class Book {
     StablePieces pieces;
     ir::Status append(ir::MessageSlice::View slice, Prepared* value, Recipe const* prior, bool aggregate) {
       auto i = pieces.size();
-      Segment facts;
-      if(prior && prior->stable && i < prior->stable->size() && (*prior->stable)[i].first.matches(slice)) std::exchange(facts, (*prior->stable)[i].second);
-      else {
+      if(prior && prior->stable && i < prior->stable->pieces->size() && (*prior->stable->pieces)[i].first.matches(slice)) {
+        pieces.push_back((*prior->stable->pieces)[i]);
+      } else {
         auto built = segment_facts(slice.messages());
         if(std::holds_alternative<ir::Error>(built)) return std::get<ir::Error>(transfer::move(built));
-        std::exchange(facts, std::get<0>(transfer::move(built)));
         if(slice.messages().size() > std::numeric_limits<std::size_t>::max() - value->stable_prepared) return limit();
         value->stable_prepared += slice.messages().size();
+        pieces.emplace_back(slice.identity(), std::get<0>(transfer::move(built)));
       }
-      if(!aggregate)
-        if(auto error = value->sequence.append(facts)) return error;
-      pieces.emplace_back(slice.identity(), transfer::move(facts));
+      if(!aggregate) return value->sequence.append(pieces.back().second);
       return {};
     }
     ir::Result<Segment> combine() const {
@@ -450,9 +458,12 @@ class Book {
   };
   std::map<LeftKey, Recipe> recipes_;
   std::map<BoundaryKey, Boundary> boundaries_;
-  ir::ToolBatch sized_tools_{};
-  ir::MessageBatch empty_suffix_{}; // Reused immutable empty authored suffix on this owner.
-  Size tool_size_{};
+  struct ToolSize {
+    ir::ToolBatch tools;
+    Size size;
+  };
+  std::optional<ToolSize> sized_tools_;
+  std::optional<ir::MessageBatch> empty_suffix_; // The owner seals a single empty authored suffix on demand.
   std::size_t capacity_;
   std::uint64_t ordinal_ = 1;
   static bool valid(Input const* input) noexcept {
@@ -465,83 +476,88 @@ class Book {
     auto old = std::ranges::min_element(entries, {}, &Map::mapped_type::ordinal);
     values->erase(old.base());
   }
-  ir::Result<ir::RequestRef> assemble_surface(Surface surface, ir::ToolBatch tools, std::vector<replay::MessageSlot> slots) {
-    ir::MessageBatch messages;
-    if(surface.suffix.empty()) {
+  ir::Result<ir::MessageBatch> authored_suffix(std::string_view bytes, std::vector<replay::MessageSlot> slots) {
+    if(bytes.empty()) {
       if(!slots.empty()) return schema("message slots without authored suffix");
       if(!empty_suffix_) {
         auto empty = ir::NativeValues::seal_messages({});
         if(std::holds_alternative<ir::Error>(empty)) return std::get<ir::Error>(transfer::move(empty));
-        std::exchange(empty_suffix_, std::get<0>(transfer::move(empty)));
+        empty_suffix_.emplace(std::get<0>(transfer::move(empty)));
       }
-      std::exchange(messages, empty_suffix_);
-    } else {
-      auto parsed = ir::parse_json(surface.suffix);
-      if(std::holds_alternative<ir::Error>(parsed)) return std::get<ir::Error>(transfer::move(parsed));
-      auto suffix = std::get<0>(transfer::move(parsed));
-      auto decoded = replay::decode_message_slots(transfer::move(suffix), transfer::move(slots));
-      if(std::holds_alternative<ir::Error>(decoded)) return std::get<ir::Error>(transfer::move(decoded));
-      std::exchange(messages, std::get<0>(transfer::move(decoded)));
+      return *empty_suffix_;
     }
-    return ir::NativeValues::seal_request({transfer::move(messages), transfer::move(tools), std::exchange(surface.policy, {}),
+    auto parsed = ir::parse_json(bytes);
+    if(std::holds_alternative<ir::Error>(parsed)) return std::get<ir::Error>(transfer::move(parsed));
+    return replay::decode_message_slots(std::get<0>(transfer::move(parsed)), transfer::move(slots));
+  }
+  ir::Result<ir::RequestRef> assemble_surface(Surface surface, ir::ToolBatch tools, std::vector<replay::MessageSlot> slots) {
+    auto messages = authored_suffix(surface.suffix, transfer::move(slots));
+    if(std::holds_alternative<ir::Error>(messages)) return std::get<ir::Error>(transfer::move(messages));
+    return ir::NativeValues::seal_request({std::get<0>(transfer::move(messages)), transfer::move(tools), std::exchange(surface.policy, {}),
                                            std::exchange(surface.model_hint, {}), std::exchange(surface.logical_scope_id, {}),
                                            transfer::move(surface).request_instructions});
   }
+  static ir::Result<Segment> decode_preamble(std::string_view text) {
+    auto parsed = ir::parse_json(text);
+    if(std::holds_alternative<ir::Error>(parsed)) return std::get<ir::Error>(transfer::move(parsed));
+    auto decoded = ir::decode_messages(std::get<0>(transfer::move(parsed)));
+    if(std::holds_alternative<ir::Error>(decoded)) return std::get<ir::Error>(transfer::move(decoded));
+    auto source = std::get<0>(transfer::move(decoded));
+    return segment_facts(ir::MessageRange(source));
+  }
   ir::Result<Prepared> prepare(Input input, ir::RequestRef retained = {}) {
     if(!valid(&input)) return schema("invalid native budget identity");
-    Prepared value;
+    bool frozen = retained || input.frozen_tools;
     if(retained) {
       if(retained->left || !input.right.empty() || input.surface || input.right_batch || !input.stable.empty() ||
          retained->frozen_input != input.frozen_input || retained->active_input != input.active_input)
         return schema("invalid native prepared budget input");
-      std::exchange(value.request, transfer::move(retained));
-      value.frozen_tools = true;
-    } else if(input.surface) {
-      if(!input.right.empty() || input.resolved_policy) return schema("conflicting typed and legacy request surface");
-      value.frozen_tools = bool(input.frozen_tools);
-      auto assembled =
-          assemble_surface(*std::exchange(input.surface, std::nullopt), std::exchange(input.frozen_tools, {}), std::exchange(input.message_slots, {}));
-      if(std::holds_alternative<ir::Error>(assembled)) return std::get<ir::Error>(transfer::move(assembled));
-      std::exchange(value.request, std::get<0>(transfer::move(assembled)));
-    } else {
-      value.frozen_tools = bool(input.frozen_tools);
-      auto right = replay::decode_request_envelope(input.right, std::exchange(input.message_slots, {}), {}, std::exchange(input.frozen_tools, {}), {},
-                                                   input.resolved_policy);
-      if(std::holds_alternative<ir::Error>(right)) return std::get<ir::Error>(transfer::move(right));
-      std::exchange(value.request, std::get<0>(transfer::move(right)));
-    }
-    auto identity = resolve_boundary(std::exchange(input.boundary, {}), partition(&value.request->policy));
+    } else if(input.surface && (!input.right.empty() || input.resolved_policy)) return schema("conflicting typed and legacy request surface");
+    auto assembled = retained        ? ir::Result<ir::RequestRef>{transfer::move(retained)}
+                     : input.surface ? assemble_surface(*std::exchange(input.surface, std::nullopt), std::exchange(input.frozen_tools, {}),
+                                                        std::exchange(input.message_slots, {}))
+                                     : replay::decode_request_envelope(input.right, std::exchange(input.message_slots, {}), {},
+                                                                       std::exchange(input.frozen_tools, {}), {}, input.resolved_policy);
+    if(std::holds_alternative<ir::Error>(assembled)) return std::get<ir::Error>(transfer::move(assembled));
+    auto request = std::get<0>(transfer::move(assembled));
+    auto identity = resolve_boundary(std::exchange(input.boundary, {}), partition(&request->policy));
     if(std::holds_alternative<ir::Error>(identity)) return std::get<ir::Error>(transfer::move(identity));
-    transfer::install(&value.boundary, std::get<0>(transfer::move(identity)));
-    return RecipeBuilder{transfer::move(value)}.prepare(transfer::move(input), &recipes_);
+    auto previous = recipes_.find(input.key);
+    auto const* prior = previous == recipes_.end() ? nullptr : &previous->second;
+    bool same = prior && prior->preamble_bytes == input.preamble;
+    auto preamble = same ? ir::Result<Segment>{prior->preamble} : decode_preamble(input.preamble);
+    if(std::holds_alternative<ir::Error>(preamble)) return std::get<ir::Error>(transfer::move(preamble));
+    Recipe recipe{std::exchange(input.preamble, {}), std::get<0>(transfer::move(preamble)), {}, {}, {}};
+    const auto prepared = same ? std::size_t{0} : recipe.preamble->count();
+    Prepared value{transfer::move(recipe), {}, transfer::move(request), frozen, std::get<0>(transfer::move(identity)), prepared};
+    return RecipeBuilder{transfer::move(value)}.prepare(transfer::move(input), prior);
   }
   struct RecipeBuilder {
     Prepared value;
-    ir::Result<Prepared> prepare(Input input, std::map<LeftKey, Recipe> const* recipes) {
-      auto previous = recipes->find(input.key);
-      auto* recipe = &value.recipe;
-      recipe->preamble_bytes.assign(std::exchange(input.preamble, {}));
-      if(previous != recipes->end() && previous->second.preamble_bytes == recipe->preamble_bytes) std::exchange(recipe->preamble, previous->second.preamble);
-      else {
-        auto p = ir::parse_json(recipe->preamble_bytes);
-        if(std::holds_alternative<ir::Error>(p)) return std::get<ir::Error>(transfer::move(p));
-        auto batch = ir::decode_messages(std::get<0>(transfer::move(p)));
-        if(std::holds_alternative<ir::Error>(batch)) return std::get<ir::Error>(transfer::move(batch));
-        auto source = std::get<0>(transfer::move(batch));
-        auto facts = segment_facts(ir::MessageRange(source));
-        if(std::holds_alternative<ir::Error>(facts)) return std::get<ir::Error>(transfer::move(facts));
-        std::exchange(recipe->preamble, std::get<0>(transfer::move(facts)));
-        value.stable_prepared = source->size();
+    static ir::Result<Segment> active_batch(ir::MessageBatch source, Recipe const* prior) {
+      if(prior && prior->active && prior->active->source.matches(source)) return prior->active->facts;
+      for(auto message = source->begin(); message != source->end(); ++message)
+        for(auto part = message->parts.cbegin(); part != message->parts.cend(); ++part)
+          if(std::holds_alternative<ir::ArtifactRef>(*part)) return schema("unresolved artifact at request boundary");
+      return segment_facts(ir::MessageRange(source));
+    }
+    static ir::Result<Segment> active_slice(ir::MessageSlice::View slice, std::size_t index, Recipe const* prior) {
+      if(prior && prior->slices) {
+        auto const* pieces = prior->slices->pieces.get();
+        if(index < pieces->size() && (*pieces)[index].first.matches(slice)) return (*pieces)[index].second;
+        for(auto item = pieces->cbegin(); item != pieces->cend(); ++item)
+          if(item->first.matches(slice)) return item->second;
       }
+      return segment_facts(slice.messages());
+    }
+    ir::Result<Prepared> prepare(Input input, Recipe const* prior) {
+      auto* recipe = &value.recipe;
       if(auto error = value.sequence.append(recipe->preamble)) return *error;
       if(input.frozen_input && (input.right_batch || !input.stable.empty())) return schema("conflicting detached budget prefix");
       if(input.active_input && input.right_batch) return schema("conflicting native active budget inputs");
-      auto* prior = previous == recipes->end() ? nullptr : &previous->second;
-      if(prior && prior->stable_identity && prior->stable_identity->matches(&input.stable) && !input.frozen_input) {
-        std::exchange(recipe->stable_identity, prior->stable_identity);
-        std::exchange(recipe->stable, prior->stable);
-        std::exchange(recipe->stable_aggregate, prior->stable_aggregate);
-        if(auto error = value.sequence.append(recipe->stable_aggregate)) return *error;
+      if(prior && prior->stable && prior->stable->series && prior->stable->series->identity.matches(&input.stable) && !input.frozen_input) {
+        recipe->stable.emplace(*prior->stable);
+        if(auto error = value.sequence.append(recipe->stable->series->aggregate)) return *error;
       } else {
         StableDraft draft;
         draft.pieces.reserve(input.stable.size() + (input.frozen_input ? input.frozen_input->slices().size() : 0));
@@ -556,70 +572,46 @@ class Book {
         if(input.frozen_input)
           for(auto slice : input.frozen_input->slices())
             if(auto error = draft.append(slice, &value, prior, aggregate)) return *error;
+        std::optional<Series> series;
         if(aggregate) {
           auto combined = draft.combine();
           if(std::holds_alternative<ir::Error>(combined)) return std::get<ir::Error>(transfer::move(combined));
-          std::exchange(recipe->stable_aggregate, std::get<0>(transfer::move(combined)));
-          std::exchange(recipe->stable_identity, input.stable.identity());
-          if(auto error = value.sequence.append(recipe->stable_aggregate)) return *error;
+          auto identity = input.stable.identity();
+          if(!identity) return schema("native budget series identity missing");
+          series.emplace(*transfer::move(identity), std::get<0>(transfer::move(combined)));
+          if(auto error = value.sequence.append(series->aggregate)) return *error;
         }
-        auto frozen = flux_foundry::make_lite_ptr<const StablePieces>(transfer::move(draft).pieces);
-        if(!frozen) return schema("native budget pieces allocation failed");
-        recipe->stable.swap(frozen);
+        auto pieces = flux_foundry::make_lite_ptr<const StablePieces>(transfer::move(draft).pieces);
+        if(!pieces) return schema("native budget pieces allocation failed");
+        recipe->stable.emplace(FrozenFacts{transfer::move(pieces), transfer::move(series)});
       }
       // The owner-issued active value is already a sealed native segment.
       // Keep its facts by exact pin identity; never merge it into the authored
       // suffix or re-fingerprint it for the same request/usage boundary.
       if(input.right_batch) {
         auto source = std::exchange(input.right_batch, {});
-        Segment facts;
-        if(previous != recipes->end() && previous->second.active && previous->second.active->source.matches(source))
-          std::exchange(facts, previous->second.active->facts);
-        else {
-          for(auto message = source->begin(); message != source->end(); ++message)
-            for(auto part = message->parts.cbegin(); part != message->parts.cend(); ++part)
-              if(std::holds_alternative<ir::ArtifactRef>(*part)) return schema("unresolved artifact at request boundary");
-          auto built = segment_facts(ir::MessageRange(source));
-          if(std::holds_alternative<ir::Error>(built)) return std::get<ir::Error>(transfer::move(built));
-          std::exchange(facts, std::get<0>(transfer::move(built)));
-        }
-        if(auto error = value.sequence.append(facts)) return *error;
-        recipe->active.emplace(Stable{source.identity(), transfer::move(facts)});
+        auto facts = active_batch(source, prior);
+        if(std::holds_alternative<ir::Error>(facts)) return std::get<ir::Error>(transfer::move(facts));
+        recipe->active.emplace(Stable{source.identity(), std::get<0>(transfer::move(facts))});
+        if(auto error = value.sequence.append(recipe->active->facts)) return *error;
       }
       if(input.active_input) {
         auto pin = input.active_input.pin();
-        if(prior && prior->active_identity && prior->active_identity->matches(pin) && prior->active_slices) {
-          std::exchange(recipe->active_identity, prior->active_identity);
-          std::exchange(recipe->active_slices, prior->active_slices);
-        } else {
+        if(prior && prior->slices && prior->slices->identity.matches(pin)) recipe->slices.emplace(*prior->slices);
+        else {
           StablePieces pieces;
           pieces.reserve(input.active_input->slices().size());
           for(auto slice : input.active_input->slices()) {
-            Segment facts;
-            if(prior && prior->active_slices) {
-              auto const* prior_pieces = &*prior->active_slices;
-
-              if(pieces.size() < prior_pieces->size() && (*prior_pieces)[pieces.size()].first.matches(slice))
-                std::exchange(facts, (*prior_pieces)[pieces.size()].second);
-              else {
-                auto found = prior_pieces->begin();
-                while(found != prior_pieces->end() && !found->first.matches(slice)) ++found;
-                if(found != prior_pieces->end()) std::exchange(facts, found->second);
-              }
-            }
-            if(!facts) {
-              auto built = segment_facts(slice.messages());
-              if(std::holds_alternative<ir::Error>(built)) return std::get<ir::Error>(transfer::move(built));
-              std::exchange(facts, std::get<0>(transfer::move(built)));
-            }
-            pieces.emplace_back(slice.identity(), transfer::move(facts));
+            auto facts = active_slice(slice, pieces.size(), prior);
+            if(std::holds_alternative<ir::Error>(facts)) return std::get<ir::Error>(transfer::move(facts));
+            pieces.emplace_back(slice.identity(), std::get<0>(transfer::move(facts)));
           }
-          recipe->active_identity.emplace(pin.identity());
           auto frozen = flux_foundry::make_lite_ptr<StablePieces const>(transfer::move(pieces));
           if(!frozen) return schema("native budget pieces allocation failed");
-          recipe->active_slices.swap(frozen);
+          recipe->slices.emplace(ActiveFacts{pin.identity(), transfer::move(frozen)});
         }
-        for(auto part = (*recipe->active_slices).cbegin(); part != (*recipe->active_slices).cend(); ++part)
+        auto const* slices = recipe->slices->pieces.get();
+        for(auto part = slices->cbegin(); part != slices->cend(); ++part)
           if(auto error = value.sequence.append(part->second)) return *error;
       }
       if(!value.request->messages->empty()) {
@@ -636,13 +628,12 @@ class Book {
     if(!frozen) return measure_tools(tools, instructions);
     auto result = measure_tools({}, instructions);
     if(std::holds_alternative<ir::Error>(result)) return std::get<ir::Error>(transfer::move(result));
-    if(sized_tools_ != request->tools) {
+    if(!sized_tools_ || sized_tools_->tools != request->tools) {
       auto measured = measure_tools(tools, {});
       if(std::holds_alternative<ir::Error>(measured)) return std::get<ir::Error>(transfer::move(measured));
-      std::exchange(tool_size_, std::get<Size>(measured));
-      std::exchange(sized_tools_, request->tools);
+      sized_tools_.emplace(request->tools, std::get<Size>(measured));
     }
-    if(sum(&(std::get<Size>(result)), tool_size_)) return limit();
+    if(sum(&(std::get<Size>(result)), sized_tools_->size)) return limit();
     return result;
   }
   void commit_recipe(LeftKey key, Recipe recipe) {
@@ -686,7 +677,7 @@ public:
       policy = guard->pin.policy();
       check_route = guard->check_route;
       check_payload = guard->check_payload;
-      std::exchange(history, guard->history);
+      if(guard->history) history.emplace(*guard->history);
     }
     if(policy && policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
     std::optional<RetainedBudgetContext> context;
@@ -728,20 +719,18 @@ public:
     auto estimate = growth;
     if(!add(&estimate, baseline)) return MeasuredRequest(reply_error(limit()));
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(&value.sequence), value.stable_prepared};
-    UsagePrefix prefix;
-    if(retain_usage && !boundary_empty(&bk.identity)) {
-      std::exchange(prefix, UsagePrefix::make(UsageFacts{key, retain_recovery ? value.sequence : std::exchange(value.sequence, {}), value.request->tools,
-                                                         value.request->policy.reasoning_context, value.request->request_instructions,
-                                                         partition(&value.request->policy), policy ? policy->catalog : std::nullopt}));
-    }
-    RecoveryFactsRef recovery;
-    if(retain_recovery) {
-      const bool catalogue = context.has_value();
-      std::exchange(recovery,
-                    RecoveryFactsRef::make(RecoveryFacts{std::exchange(value.sequence, {}), std::get<Size>(extra), start, baseline, matched,
-                                                         (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty(), rules,
-                                                         transfer::move(context), catalogue ? std::exchange(prefix, {}) : UsagePrefix{}, generation_call}));
-    }
+    auto prefix = retain_usage && !boundary_empty(&bk.identity)
+                      ? UsagePrefix::make(UsageFacts{key, retain_recovery ? value.sequence : std::exchange(value.sequence, {}), value.request->tools,
+                                                     value.request->policy.reasoning_context, value.request->request_instructions,
+                                                     partition(&value.request->policy), policy ? policy->catalog : std::nullopt})
+                      : UsagePrefix{};
+    const bool catalogue = context.has_value();
+    auto recovery =
+        retain_recovery
+            ? RecoveryFactsRef::make(RecoveryFacts{std::exchange(value.sequence, {}), std::get<Size>(extra), start, baseline, matched,
+                                                   (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty(), rules,
+                                                   transfer::move(context), catalogue ? std::exchange(prefix, {}) : UsagePrefix{}, generation_call})
+            : RecoveryFactsRef{};
     commit_recipe(transfer::move(key), std::exchange(value.recipe, {}));
     return MeasuredRequest{
         result, transfer::move(value).request, transfer::move(bk).key.endpoint, transfer::move(prefix), transfer::move(active), transfer::move(recovery)};
@@ -817,7 +806,7 @@ public:
       else ++i;
   }
   void clear() {
-    std::exchange(sized_tools_, {});
+    sized_tools_.reset();
     recipes_.clear();
     boundaries_.clear();
   }

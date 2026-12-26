@@ -26,10 +26,16 @@ class Attempts {
     std::optional<MarkerRoute> route;
     std::optional<std::string> base;
     std::optional<CompactionEvidence> evidence;
-    replay::CompactMarkerPin marker;
-    replay::CompactOutputPin output;
+    struct SuccessorSeed {
+      replay::CompactMarkerPin marker;
+      ir::RequestRef base;
+    };
+    std::optional<SuccessorSeed> successor;
+    std::optional<replay::CompactOutputPin> output;
+    bool has_marker() const noexcept { return successor && successor->marker.value; }
+    bool has_output() const noexcept { return output && output->value; }
     std::optional<ir::Json> usage;
-    ir::RequestRef successor_base;
+
     std::optional<Tokens> successor_count;
     std::optional<std::pair<budget::RetainedBudgetContext, budget::Limits>> successor_context;
     void retain_context(budget::GenerateSeed const* seed) {
@@ -179,8 +185,7 @@ public:
                  : seal_evidence(*std::exchange(entry->evidence, std::nullopt), std::exchange(*evidence, {}), *entry->route, entry->endpoint, entry->base);
       entry->evidence.reset();
       if(std::holds_alternative<replay::CompactMarkerPin>(marker)) {
-        std::exchange(entry->marker, std::get<replay::CompactMarkerPin>(transfer::move(marker)));
-        std::exchange(entry->successor_base, entry->has_pending ? transfer::move(projection) : seed->right);
+        entry->successor.emplace(std::get<replay::CompactMarkerPin>(transfer::move(marker)), entry->has_pending ? transfer::move(projection) : seed->right);
       } else return {{Action::refused, 0, "invalid native compact replay evidence"}, true};
     }
     return {entry->admission.described(), bool(entry->route)};
@@ -193,7 +198,7 @@ public:
        !same_catalogue(&entry->catalogue, &seed->catalog) || !entry->source.matches(seed->right) ||
        (entry->opaque_prefix != seed->opaque_prefix || entry->opaque_successor != seed->opaque_successor))
       return {Action::refused, 0, "Compact admission received an out-of-order receipt"};
-    if(entry->route && !entry->marker.value) return {Action::refused, 0, "native compact marker unavailable"};
+    if(entry->route && !entry->has_marker()) return {Action::refused, 0, "native compact marker unavailable"};
     auto step = entry->admission.submission_target();
     if(step.action == Action::submit) entry->submitting = true;
     return step;
@@ -209,22 +214,23 @@ public:
     auto* entry = &found->second;
     entry->submitting = false;
     if(entry->route) {
-      if(!entry->marker.value || !replay::window_output(&proposal->output, entry->marker.value->shape)) {
-        std::fprintf(stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n", entry->marker.value ? "window" : "marker");
+      if(!entry->has_marker() || !replay::window_output(&proposal->output, entry->successor->marker.value->shape)) {
+        std::fprintf(stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n", entry->has_marker() ? "window" : "marker");
         return {{Action::refused, 0, "invalid native compact proposal"}};
       }
-      std::exchange(entry->output, replay::CompactOutputPin{flux_foundry::make_lite_ptr<const ir::Json>(std::exchange(proposal->output, {}))});
+      entry->output.emplace(replay::CompactOutputPin{flux_foundry::make_lite_ptr<const ir::Json>(std::exchange(proposal->output, {}))});
       if(entry->catalogue) entry->usage.emplace(proposal->usage);
     }
     auto step = entry->admission.submitted();
-    if(step.action != Action::verify_successor) return {step};
-    return {step, entry->marker, entry->output};
+    if(step.action != Action::verify_successor || !entry->route) return {step};
+    return {step, entry->successor->marker, *entry->output};
   }
   bool verifies_successor(AttemptId id, ir::RequestRef const* request) const {
     auto found = entries_.find(id.value);
     if(found == entries_.end()) return false;
     auto const* entry = &found->second;
-    return !entry->route || (entry->admission.awaits(CountStage::successor) && matches_successor(request, &entry->marker, &entry->output));
+    return !entry->route || (entry->admission.awaits(CountStage::successor) && entry->has_marker() && entry->has_output() &&
+                             matches_successor(request, &entry->successor->marker, &*entry->output));
   }
   class SuccessorCandidate {
     friend class Attempts;
@@ -242,12 +248,12 @@ public:
     if(found == entries_.end()) return stale();
     auto const* entry = &found->second;
     if(!entry->route || entry->endpoint != endpoint || entry->route->model != model || entry->active || entry->submitting || entry->physical ||
-       !entry->admission.awaits(CountStage::successor) || !entry->successor_base)
+       !entry->admission.awaits(CountStage::successor) || !entry->has_marker() || !entry->has_output() || !entry->successor->base)
       return stale();
     auto identity = compact_seed_identity();
     if(std::holds_alternative<Failure>(identity)) return std::get<Failure>(transfer::move(identity));
-    auto built = build_successor(entry->successor_base, entry->has_pending, entry->marker, entry->output, std::get<std::string>(transfer::move(identity)),
-                                 entry->opaque_successor);
+    auto built = build_successor(entry->successor->base, entry->has_pending, entry->successor->marker, *entry->output,
+                                 std::get<std::string>(transfer::move(identity)), entry->opaque_successor);
     if(auto* error = std::get_if<ir::Error>(&built)) {
       auto failure = host_failure(FailureKind::invalid_request, Extent::not_submitted, std::string(error->diagnostic));
       failure.ir_error.emplace(error->kind);
@@ -259,7 +265,8 @@ public:
     auto found = entries_.find(candidate.attempt_.value);
     if(found == entries_.end()) return stale();
     auto* entry = &found->second;
-    if(!entry->route || entry->active || entry->submitting || entry->physical || !entry->admission.awaits(CountStage::successor) || !entry->successor_base)
+    if(!entry->route || entry->active || entry->submitting || entry->physical || !entry->admission.awaits(CountStage::successor) || !entry->has_marker() ||
+       !entry->has_output() || !entry->successor->base)
       return stale();
     if(!candidate.request_) return stale();
     CountTerms terms{candidate.attempt_, CountStage::successor, target};
@@ -284,14 +291,14 @@ public:
     if(found == entries_.end() || found->second.active || found->second.submitting || found->second.physical)
       return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto* entry = &found->second;
-    if(!entry->catalogue || !entry->route || !entry->marker.value || !entry->output.value || !entry->successor_count || !entry->usage)
+    if(!entry->catalogue || !entry->route || !entry->has_marker() || !entry->has_output() || !entry->successor_count || !entry->usage)
       return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
     if(!current) return entry->admission.binding(false);
-    auto bound = bind_marker(entry->marker, *entry->successor_count);
+    auto bound = bind_marker(entry->successor->marker, *entry->successor_count);
     if(std::holds_alternative<Failure>(bound)) return std::get<Failure>(transfer::move(bound));
     auto step = entry->admission.binding(true);
     if(step.action != Action::complete) return step;
-    CatalogueResult result{std::exchange(entry->output, {}),
+    CatalogueResult result{*std::exchange(entry->output, std::nullopt),
                            std::get<replay::CompactMarkerPin>(transfer::move(bound)),
                            *entry->successor_count,
                            std::exchange(entry->endpoint, {}),
@@ -305,10 +312,10 @@ public:
     if(found == entries_.end() || found->second.active || found->second.submitting || found->second.physical)
       return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
     auto* entry = &found->second;
-    if(!entry->route || !entry->marker.value || !entry->output.value || !entry->successor_count)
+    if(!entry->route || !entry->has_marker() || !entry->has_output() || !entry->successor_count)
       return Step{Action::refused, 0, "Compact admission received an out-of-order receipt"};
     if(!input.same_adapter.value_or(false)) return entry->admission.binding(false);
-    auto bound = bind_marker(entry->marker, *entry->successor_count);
+    auto bound = bind_marker(entry->successor->marker, *entry->successor_count);
     if(std::holds_alternative<Failure>(bound)) return std::get<Failure>(transfer::move(bound));
     auto step = entry->admission.binding(true);
     if(step.action != Action::complete) return step;

@@ -114,7 +114,7 @@ class DelayBook {
   Entries entries_;
   std::uint64_t next_ = 1;
   bool draining_ = false;
-  std::function<void()> drained_;
+  std::optional<std::function<void()>> drained_;
   struct Receiver {
     using value_type = flux_foundry::result_t<DelayOutcome, FlowError>;
     DelayBook* owner;
@@ -128,7 +128,7 @@ class DelayBook {
     for(auto item = entries_.begin(); item != entries_.end(); ++item)
       if(!item->second->phase.dispatch<Event::Consume>()) std::terminate();
     entries_.clear();
-    auto callback = std::exchange(drained_, {});
+    auto callback = *std::exchange(drained_, std::nullopt);
     callback();
   }
   void joined(std::uint64_t id, flux_foundry::result_t<DelayOutcome, FlowError> value) noexcept {
@@ -199,7 +199,7 @@ public:
   void drain(std::function<void()> done) {
     if(draining_) std::terminate();
     draining_ = true;
-    std::exchange(drained_, transfer::move(done));
+    if(done) drained_.emplace(transfer::move(done));
     for(auto item = entries_.begin(); item != entries_.end(); ++item)
       if(item->second->phase.state() == State::Scheduled) Awaitable::cancel(item->second.get());
     finish_drain();

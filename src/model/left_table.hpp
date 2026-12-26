@@ -21,18 +21,40 @@ class LeftTable {
     ir::MessageBatch preamble_batch;
     ir::StableBatchList batches;
   };
+  struct Publication {
+    std::uint64_t token, generation, revision;
+    ir::FrozenLeftRef value;
+    std::size_t count;
+  };
   struct Entry {
     LeftMachine phase;
-    std::uint64_t identity = 0, token = 0, generation = 0, revision = 0;
-    ir::FrozenLeftRef value;
-    std::size_t count = 0;
+    std::uint64_t identity = 0;
     Ids ids;
-    std::optional<Recipe> recipe{};
+    std::optional<Recipe> recipe;
+    std::optional<Publication> published;
+    void publish(Publication next, Ids added, std::optional<Recipe> source, bool append) {
+      if(append) {
+        if(!phase.dispatch<LeftMachine::Event::Append>()) broken();
+      } else {
+        if(!phase.dispatch<LeftMachine::Event::Replace>()) broken();
+        ids.clear();
+      }
+      ids.merge(added);
+      if(!added.empty()) broken();
+      if(source) recipe.emplace(*transfer::move(source));
+      else recipe.reset();
+      published.emplace(transfer::move(next));
+    }
   };
   using Values = std::map<LeftKey, Entry, std::less<>>;
   Values values_;
   std::uint64_t next_ = 1;
   std::size_t limit_;
+  static ir::Result<ir::MessageBatch> decode_preamble(std::string_view text) {
+    auto parsed = ir::parse_json(text);
+    if(std::holds_alternative<ir::Error>(parsed)) return std::get<ir::Error>(transfer::move(parsed));
+    return ir::decode_messages(std::get<ir::Json>(transfer::move(parsed)));
+  }
   static bool valid(LeftKey const* key) noexcept {
     return !key->endpoint.empty() && !key->scope.empty() && key->endpoint.size() <= 512 && key->scope.size() <= 512;
   }
@@ -53,44 +75,16 @@ class LeftTable {
     const auto token = next_;
     // All payload validation and allocation for semantic values happened
     // before changing the owner index. The exact base was checked above.
+    Publication next{token, generation, revision, transfer::move(value), count};
     if(found == values_.end()) {
       Values detached;
       auto [where, inserted] = detached.try_emplace(transfer::move(key));
-      if(!inserted || !where->second.phase.dispatch<LeftMachine::Event::Replace>()) broken();
-      auto* entry = &where->second;
-      entry->identity = identity;
-      entry->token = token;
-      entry->generation = generation;
-      entry->revision = revision;
-      std::exchange(entry->value, transfer::move(value));
-      entry->count = count;
-      entry->ids.clear();
-      entry->ids.merge(added);
-      if(!added.empty()) broken();
-      if(recipe) entry->recipe.emplace(*transfer::move(recipe));
-      else entry->recipe.reset();
+      if(!inserted) broken();
+      where->second.identity = identity;
+      where->second.publish(transfer::move(next), transfer::move(added), transfer::move(recipe), false);
       values_.merge(detached);
       if(!detached.empty()) broken();
-    } else {
-      auto* entry = &found->second;
-      if(append) {
-        if(!entry->phase.dispatch<LeftMachine::Event::Append>()) broken();
-        entry->ids.merge(added);
-        if(!added.empty()) broken();
-      } else {
-        if(!entry->phase.dispatch<LeftMachine::Event::Replace>()) broken();
-        entry->ids.clear();
-        entry->ids.merge(added);
-        if(!added.empty()) broken();
-      }
-      entry->token = token;
-      entry->generation = generation;
-      entry->revision = revision;
-      entry->count = count;
-      std::exchange(entry->value, transfer::move(value));
-      if(recipe) entry->recipe.emplace(*transfer::move(recipe));
-      else entry->recipe.reset();
-    }
+    } else found->second.publish(transfer::move(next), transfer::move(added), transfer::move(recipe), append);
     ++next_;
     return {LeftCode::ok, {}, token, count};
   }
@@ -101,7 +95,8 @@ public:
     if(!valid(&base.key) || !segment || segment->empty()) return {LeftCode::invalid, "invalid native left update"};
     auto found = values_.find(base.key);
     const bool present = found != values_.end();
-    if((present ? found->second.token : 0) != base.token || (!present && change == LeftChange::append)) return {LeftCode::stale, "native left base changed"};
+    if((present ? found->second.published->token : 0) != base.token || (!present && change == LeftChange::append))
+      return {LeftCode::stale, "native left base changed"};
     if(!present && values_.size() >= limit_) return {LeftCode::capacity, "native left scope capacity"};
     if(!next_) return {LeftCode::exhausted, "native left token exhausted"};
     const bool append = change == LeftChange::append;
@@ -112,15 +107,15 @@ public:
       if(!added.emplace(message.message_id).second || (append && found->second.ids.contains(message.message_id)))
         return {LeftCode::schema, "duplicate frozen left message identity"};
     }
-    const auto generation = present ? found->second.generation : 0;
+    const auto generation = present ? found->second.published->generation : 0;
     if(!append && generation == std::numeric_limits<std::uint64_t>::max()) return {LeftCode::exhausted, "native left generation exhausted"};
     const auto next_generation = append ? generation : generation + 1;
     const auto identity = present ? found->second.identity : next_;
     const auto token = next_;
-    if(append && found->second.revision == std::numeric_limits<std::uint64_t>::max()) return {LeftCode::exhausted, "native left revision exhausted"};
-    const auto revision = append ? found->second.revision + 1 : 1;
+    if(append && found->second.published->revision == std::numeric_limits<std::uint64_t>::max()) return {LeftCode::exhausted, "native left revision exhausted"};
+    const auto revision = append ? found->second.published->revision + 1 : 1;
     ir::LeftStamp stamp{"model-left-" + std::to_string(identity), "cut-" + std::to_string(token), revision, next_generation};
-    auto sealed = ir::NativeValues::seal_left(transfer::move(stamp), transfer::move(segment), append ? found->second.value : ir::FrozenLeftRef{});
+    auto sealed = ir::NativeValues::seal_left(transfer::move(stamp), transfer::move(segment), append ? found->second.published->value : ir::FrozenLeftRef{});
     if(std::holds_alternative<ir::Error>(sealed)) return error(std::get<ir::Error>(transfer::move(sealed)));
     auto value = std::get<ir::FrozenLeftRef>(transfer::move(sealed));
     auto count = value->message_count();
@@ -131,22 +126,16 @@ public:
     if(!valid(&base.key)) return {LeftCode::invalid, "invalid native left scope"};
     auto found = values_.find(base.key);
     const bool present = found != values_.end();
-    if((present ? found->second.token : 0) != base.token) return {LeftCode::stale, "native left base changed"};
+    if((present ? found->second.published->token : 0) != base.token) return {LeftCode::stale, "native left base changed"};
     if(!present && values_.size() >= limit_) return {LeftCode::capacity, "native left scope capacity"};
     if(!input.batches.valid()) return {LeftCode::invalid, "missing native history batch"};
     auto* old = present && found->second.recipe ? &*found->second.recipe : nullptr;
     const bool same_preamble = old && old->preamble == input.preamble;
     const bool prefix = same_preamble && old->batches.prefix_of(&input.batches);
-    if(prefix && input.batches.size() == old->batches.size()) return {LeftCode::ok, {}, found->second.token, found->second.count};
-    ir::MessageBatch preamble;
-    if(same_preamble) std::exchange(preamble, old->preamble_batch);
-    else {
-      auto parsed = ir::parse_json(input.preamble);
-      if(std::holds_alternative<ir::Error>(parsed)) return error(std::get<ir::Error>(transfer::move(parsed)));
-      auto decoded = ir::decode_messages(std::get<ir::Json>(transfer::move(parsed)));
-      if(std::holds_alternative<ir::Error>(decoded)) return error(std::get<ir::Error>(transfer::move(decoded)));
-      std::exchange(preamble, std::get<ir::MessageBatch>(transfer::move(decoded)));
-    }
+    if(prefix && input.batches.size() == old->batches.size()) return {LeftCode::ok, {}, found->second.published->token, found->second.published->count};
+    auto prepared = same_preamble ? ir::Result<ir::MessageBatch>{old->preamble_batch} : decode_preamble(input.preamble);
+    if(std::holds_alternative<ir::Error>(prepared)) return error(std::get<ir::Error>(transfer::move(prepared)));
+    auto preamble = std::get<ir::MessageBatch>(transfer::move(prepared));
     const bool append = prefix;
     Recipe recipe{std::exchange(input.preamble, {}), preamble, std::exchange(input.batches, {})};
     std::vector<ir::MessageBatch> segments;
@@ -158,17 +147,18 @@ public:
       if(!append) return {LeftCode::invalid, "empty native left recipe"};
       // Adding an invisible/empty source changes the recipe, not L.
       found->second.recipe.emplace(transfer::move(recipe));
-      return {LeftCode::ok, {}, found->second.token, found->second.count};
+      return {LeftCode::ok, {}, found->second.published->token, found->second.published->count};
     }
     if(!next_) return {LeftCode::exhausted, "native left token exhausted"};
-    const auto generation = present ? found->second.generation : 0;
+    const auto generation = present ? found->second.published->generation : 0;
     if(!append && generation == std::numeric_limits<std::uint64_t>::max()) return {LeftCode::exhausted, "native left generation exhausted"};
     const auto next_generation = append ? generation : generation + 1;
     const auto identity = present ? found->second.identity : next_;
-    auto revision = append ? found->second.revision : 0;
+    auto revision = append ? found->second.published->revision : 0;
     if(segments.size() > std::numeric_limits<std::uint64_t>::max() - revision) return {LeftCode::exhausted, "native left revision exhausted"};
     Ids added;
-    auto value = append ? found->second.value : ir::FrozenLeftRef{};
+    std::optional<ir::FrozenLeftRef> parent;
+    if(append) parent.emplace(found->second.published->value);
     // Stable source objects are owning immutable native batches. Only
     // previously unseen fragments are validated and sealed into the chain.
     for(auto segment : transfer::Drain{transfer::move(segments)}) {
@@ -180,21 +170,24 @@ public:
       }
       ++revision;
       ir::LeftStamp stamp{"model-left-" + std::to_string(identity), "cut-" + std::to_string(next_) + "-" + std::to_string(revision), revision, next_generation};
-      auto sealed = ir::NativeValues::seal_left(transfer::move(stamp), transfer::move(segment), std::exchange(value, {}));
+      auto sealed =
+          ir::NativeValues::seal_left(transfer::move(stamp), transfer::move(segment), std::exchange(parent, std::nullopt).value_or(ir::FrozenLeftRef{}));
       if(std::holds_alternative<ir::Error>(sealed)) return error(std::get<ir::Error>(transfer::move(sealed)));
-      std::exchange(value, std::get<ir::FrozenLeftRef>(transfer::move(sealed)));
+      parent.emplace(std::get<ir::FrozenLeftRef>(transfer::move(sealed)));
     }
+    auto value = *transfer::move(parent);
     auto count = value->message_count();
     return publish(found, transfer::move(base).key, append, identity, next_generation, revision, transfer::move(value), count, transfer::move(added),
                    transfer::move(recipe));
   }
   bool current(LeftAccess access) const noexcept {
     auto found = values_.find(access.key);
-    return found != values_.end() && access.token && found->second.token == access.token;
+    return found != values_.end() && access.token && found->second.published->token == access.token;
   }
   std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right, ir::ActiveInput active = {}) const {
     auto found = values_.find(access.key);
-    if(found == values_.end() || found->second.token != access.token || !access.token) return LeftReceipt{LeftCode::stale, "native left token stale"};
+    if(found == values_.end() || found->second.published->token != access.token || !access.token)
+      return LeftReceipt{LeftCode::stale, "native left token stale"};
     if(!right) return LeftReceipt{LeftCode::schema, "missing right batch"};
     if(active)
       for(auto slice : active->slices())
@@ -202,12 +195,12 @@ public:
           if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "active right overlaps frozen left identity"};
     for(auto message : ir::MessageRange(right))
       if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "right overlaps frozen left identity"};
-    return found->second.value;
+    return found->second.published->value;
   }
   LeftReceipt forget(LeftAccess access) noexcept {
     auto found = values_.find(access.key);
     if(!valid(&access.key)) return {LeftCode::invalid, "invalid native left scope"};
-    if(found == values_.end() || found->second.token != access.token) return {LeftCode::stale, "native left base changed"};
+    if(found == values_.end() || found->second.published->token != access.token) return {LeftCode::stale, "native left base changed"};
     forget(&found->second);
     values_.erase(found);
     return {};

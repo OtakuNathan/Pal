@@ -1618,7 +1618,7 @@ if(PAL_NATIVE_BUILD_IR)
         target_include_directories(native_model_left_noexcept_driver PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model ${CMAKE_CURRENT_SOURCE_DIR}/execution ${CMAKE_CURRENT_SOURCE_DIR}/history
             ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_model_left_noexcept_driver PRIVATE pal_native_archive_redaction nlohmann_json::nlohmann_json pthread)
+        target_link_libraries(native_model_left_noexcept_driver PRIVATE pal_native_archive_redaction nlohmann_json::nlohmann_json ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         target_compile_options(native_model_left_noexcept_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_model_left_noexcept_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
         if(PAL_NATIVE_LEASE_CHECKING)

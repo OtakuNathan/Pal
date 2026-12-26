@@ -104,7 +104,8 @@ inline ReplacementOutcome replace_persisted(std::string path, ReplacementAdmissi
   if(sqlite3_total_changes(raw) - changes != 1) return write.reject(ReplacementStage::verify, {settings::Code::stale});
   auto after = read_inventory(raw, true);
   if(auto* error = std::get_if<InventoryFault>(&after)) return write.reject(ReplacementStage::verify, {error->code, error->sqlite_code});
-  std::exchange(*row, transfer::move(pending).row);
+  expected.rows.erase(row);
+  expected.rows.push_back(transfer::move(pending).row);
   expected.sort();
   auto observed = std::get<PersistedInventory>(transfer::move(after));
   if(!expected.matches(&observed)) return write.reject(ReplacementStage::verify, {settings::Code::stale});

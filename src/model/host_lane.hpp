@@ -654,18 +654,18 @@ class ModelHostState {
     join_generation_carrier(receipt.root, number);
     if(!receipt.count.value) return;
     auto found = generation_calls_.find(receipt.count.value);
-    if(found == generation_calls_.end() || !found->second.budget.busy() || found->second.budget.carrier.value != number.value)
+    if(found == generation_calls_.end() || !found->second.budget.get().busy() || found->second.budget.get().carrier.value != number.value)
       host_invariant("native generation count join changed identity");
-    auto* gate = &found->second.budget;
+    auto* gate = &found->second.budget.get();
     gate->carrier.value = 0;
     if(!gate->verdict(receipt.admission)) host_invariant("native generation count join omitted verdict");
   }
   void settle_generation_count_opening(HostNumber call, HostBudgetOpening const* result) noexcept {
     if(!call.value) return;
     auto found = generation_calls_.find(call.value);
-    if(found == generation_calls_.end() || !found->second.budget.busy() || found->second.budget.carrier.value)
+    if(found == generation_calls_.end() || !found->second.budget.get().busy() || found->second.budget.get().carrier.value)
       host_invariant("native generation count opening credit changed");
-    auto* gate = &found->second.budget;
+    auto* gate = &found->second.budget.get();
     if(auto* opened = std::get_if<HostOpened>(result)) {
       if(!opened->id.value) host_invariant("native count omitted carrier");
       gate->carrier.value = opened->id.value;
@@ -1393,7 +1393,7 @@ public:
     return found != generation_calls_.end() && found->second.preparing() && found->second.endpoint == endpoint && found->second.generation == generation;
   }
   bool can_prepare_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation) const noexcept {
-    return admit_generation_call(id, endpoint, generation) && generation_calls_.find(id.value)->second.budget.unprepared();
+    return admit_generation_call(id, endpoint, generation) && generation_calls_.find(id.value)->second.budget.get().unprepared();
   }
   bool seal_generation_budget(HostNumber id, budget::PreparedGeneration const* prepared) noexcept {
     if(!id.value || !prepared->budget.count.plan.measured) return true;
@@ -1403,12 +1403,12 @@ public:
     auto const* seed = &*prepared->input;
     if(!seed->catalog || !can_prepare_generation_call(id, seed->endpoint, seed->catalog->generation) || seed->recovery->facts->generation_call != id.value)
       return false;
-    return found->second.budget.prepare(seed->right, seed->recovery->facts, bool(policy->terms), policy->admission);
+    return found->second.budget.get().prepare(seed->right, seed->recovery->facts, bool(policy->terms), policy->admission);
   }
   bool claim_generation_call(HostNumber id, std::string_view endpoint, std::uint64_t generation, budget::RecoveryFactsRef exact) noexcept {
     if(!admit_generation_call(id, endpoint, generation)) return false;
     auto* call = &generation_calls_.find(id.value)->second;
-    if(!call->budget.ready(transfer::move(exact))) return false;
+    if(!call->budget.get().ready(transfer::move(exact))) return false;
     if(!call->phase.dispatch<generation_call::Machine::Event::Start>()) return false;
     call->root_effect.emplace<generation_call::OpeningCredit>();
     return true;
@@ -1452,7 +1452,7 @@ public:
                 if(route.code != HostCatalogCode::ok || !route.endpoint || *route.endpoint != call->endpoint) return {Code::stale};
                 if(!call->phase.template dispatch<Event::Reopen>()) return {Code::invalid};
                 call->generation = value.generation;
-                std::exchange(call->budget, generation_call::BudgetGate{});
+                call->budget.emplace(generation_call::BudgetGate{});
                 return {Code::ok, Action::admitted, value.id, call->endpoint};
               } else {
                 if(call->busy()) return {Code::busy};
@@ -2975,7 +2975,7 @@ public:
   template <class Done> void prepare_retained_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, ir::RequestRef original, Done done) {
     auto call = input.generation_count_call;
     if(call.value && (!input.catalog || !admit_generation_call(call, input.input.endpoint, input.catalog->generation) ||
-                      !generation_calls_.find(call.value)->second.budget.claim_count(transfer::move(original)))) {
+                      !generation_calls_.find(call.value)->second.budget.get().claim_count(transfer::move(original)))) {
       done(HostBudgetOpening(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native generation count admission changed")));
       return;
     }
