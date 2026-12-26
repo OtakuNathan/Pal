@@ -138,7 +138,7 @@ inline Outcome<std::optional<Head>> read_head(int dir, Key const& key) {
   if(!S_ISREG(info.st_mode) || info.st_size != head_size) return {{Code::invalid}};
   Bytes bytes(head_size);
   if(!read_all(input.get(), bytes)) return {io_failure()};
-  auto result = decode_head(key, std::move(bytes));
+  auto result = key.decode_head(std::move(bytes));
   if(!result.failure.ok()) return {result.failure};
   return {{}, result.value};
 }
@@ -193,7 +193,7 @@ inline Outcome<Loaded> replay(int dir, Key const& key, Head head) {
   Hash prior{};
   std::uint64_t sequence = 0;
   while(!bytes.empty()) {
-    auto decoded = open_record(key, head.generation, bytes);
+    auto decoded = key.open_record(head.generation, bytes);
     if(!decoded.failure.ok()) return {decoded.failure};
     auto record = std::move(decoded.value.record);
     if(!record.sequence || !equal_hash(record.prior, prior) || record.sequence > head.sequence) return {{Code::invalid}};
@@ -220,7 +220,7 @@ struct HeadSync {
   static int sync(int directory) noexcept { return ::fsync(directory); }
 };
 template <class Sync = HeadSync> inline Failure publish_head(int dir, Key const& key, Head head) {
-  auto encoded = encode_head(key, head);
+  auto encoded = key.encode_head(head);
   if(!encoded.failure.ok()) return encoded.failure;
   auto nonce = random_hash();
   if(!nonce.failure.ok()) return nonce.failure;
@@ -255,7 +255,7 @@ template <class Sync = HeadSync> inline Outcome<Published> publish(int dir, Key 
     if(!old) return {{Code::invalid}};
     generation = old->generation;
   }
-  auto packed = seal(key, generation, std::move(record));
+  auto packed = key.seal(generation, std::move(record));
   if(!packed.failure.ok()) return {packed.failure};
   auto offset = rebase ? 0 : old->extent;
   if(offset > max_extent || packed.value.bytes.size() > max_extent - offset) return {{Code::overflow}};

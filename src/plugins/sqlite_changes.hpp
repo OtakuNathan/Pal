@@ -12,7 +12,7 @@ using mutation::Reply;
 using mutation::Evidence;
 using Tokenizer = bootstrap::ArchiveTokenizer;
 inline std::optional<std::string> hash(std::string_view value) noexcept {
-  auto result = persistence::sha256({reinterpret_cast<unsigned char const*>(value.data()), value.size()});
+  auto result = persistence::sha256_text(value);
   if(!result.failure.ok()) return {};
   return persistence::hex(result.value);
 }

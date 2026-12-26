@@ -46,7 +46,7 @@ inline std::optional<s::OwnerIdentity> owner_identity(Json value) {
 inline std::optional<std::string> hash(std::string raw) {
   auto canonical = persistence::legacy_display::canonical_json(raw);
   if(!canonical) return {};
-  auto digest = persistence::sha256({reinterpret_cast<unsigned char const*>(canonical->data()), canonical->size()});
+  auto digest = persistence::sha256_text(*canonical);
   if(!digest.failure.ok()) return {};
   return persistence::hex(digest.value);
 }

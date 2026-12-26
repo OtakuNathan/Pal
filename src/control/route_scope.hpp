@@ -113,7 +113,7 @@ inline ScopeResult derive_scope(ScopeInput input) {
     canonical += '}';
     if(first) identity = "default";
     else {
-      auto digest = persistence::sha256({reinterpret_cast<unsigned char const*>(canonical.data()), canonical.size()});
+      auto digest = persistence::sha256_text(canonical);
       if(!digest.failure.ok()) return {ScopeCode::digest, {}};
       identity = "target=" + persistence::hex(digest.value).substr(0, 16);
     }

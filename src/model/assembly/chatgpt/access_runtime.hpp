@@ -129,7 +129,7 @@ inline void scrub_record(ir::Json& value) noexcept {
 }
 inline AccessReply authorization(std::string token) {
   security::fernet::Cleansed value(std::move(token));
-  auto key = persistence::sha256({reinterpret_cast<unsigned char const*>(value.value.data()), value.value.size()});
+  auto key = persistence::sha256_text(value.value);
   if(!key.failure.ok()) return access_failure("credential_binding_unavailable", FailureKind::unavailable);
   return AccessAuthorization{{{"Authorization", "Bearer " + value.value}}, persistence::hex(key.value)};
 }

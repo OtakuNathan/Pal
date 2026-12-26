@@ -26,7 +26,7 @@ inline BatchReply request_batch(std::string raw, std::string source_task) {
   if(rows.code != Code::ok) return {rows.code, std::move(rows.diagnostic), {}, {}};
   auto canonical = persistence::legacy_display::canonical_json(rows.state);
   if(!canonical) return {Code::malformed, "invalid review request digest input", {}, {}};
-  auto digest = persistence::sha256({reinterpret_cast<unsigned char const*>(canonical->data()), canonical->size()});
+  auto digest = persistence::sha256_text(*canonical);
   if(!digest.failure.ok()) return {Code::malformed, "review request digest calculation failed", {}, {}};
   return {Code::ok, {}, std::move(rows.state), persistence::hex(digest.value), requires_validation, std::move(refs)};
 }

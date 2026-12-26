@@ -32,7 +32,7 @@ std::optional<std::string> fingerprint(std::string host, std::vector<SchemaPair>
   // Maintain the disk identity of the legacy Python json.dumps call:
   // UTF-8, sorted object keys, compact separators, sorted module pairs.
   auto canonical = Json{{"identity", Json{{"host", std::move(host)}}}, {"modules", std::move(rows)}}.dump();
-  auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(canonical.data()), canonical.size()));
+  auto hashed = sha256_text(canonical);
   if(!hashed.failure.ok()) return {};
   constexpr char hex[] = "0123456789abcdef";
   std::string digest;

@@ -33,7 +33,7 @@ constexpr int dir_flags = O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW;
 constexpr int file_flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW;
 Failure cancelled() { return {"Package preparation cancelled", ECANCELED}; }
 Bytes digest(std::string_view data) {
-  auto sum = persistence::sha256({reinterpret_cast<unsigned char const*>(data.data()), data.size()});
+  auto sum = persistence::sha256_text(data);
   if(!sum.failure.ok()) return Failure{"Package digest unavailable", EIO};
   return persistence::hex(sum.value);
 }

@@ -95,7 +95,7 @@ Receipt validate_partition(Partition& value, bool author = false) noexcept {
     return refused(Code::invalid);
   auto start = value.base.stamp ? value.base.stamp->size : 0;
   if(start > offset_limit || value.content.size() > offset_limit - start) return refused(Code::invalid);
-  auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(value.content.data()), value.content.size()));
+  auto hashed = sha256_text(value.content);
   if(!hashed.failure.ok()) return refused(Code::digest_unavailable);
   auto digest = hex(hashed.value);
   if(author) value.digest = std::move(digest);

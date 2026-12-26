@@ -250,7 +250,7 @@ Receipt Owner::write(Write value) const noexcept {
   fern::Cleansed plaintext(std::move(value.plaintext));
   if(status_.code != Code::ok) return status_;
   if(plaintext.value.empty()) return {Code::invalid};
-  auto digest = sha256(std::span(reinterpret_cast<unsigned char const*>(value.operation.data()), value.operation.size()));
+  auto digest = sha256_text(value.operation);
   if(!digest.failure.ok()) return failure(digest.failure);
   auto sealed = key_->value.seal(std::move(plaintext.value), value.timestamp, fern::max_wire_plaintext);
   if(auto* error = std::get_if<fern::Failure>(&sealed)) return crypto_failure(*error);
@@ -403,7 +403,7 @@ std::optional<std::string> text_field(std::string_view raw, std::optional<Span> 
   return std::move(value.get_ref<std::string&>());
 }
 std::optional<std::string> digest_record(std::string_view raw) noexcept {
-  auto hashed = sha256(std::span(reinterpret_cast<unsigned char const*>(raw.data()), raw.size()));
+  auto hashed = sha256_text(raw);
   if(!hashed.failure.ok()) return {};
   return hex(hashed.value);
 }
@@ -751,7 +751,7 @@ template <class T> FlowResult<T> task_error(TaskStage stage, Receipt receipt) no
 std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
   auto refuse = [](TaskStage stage, Receipt receipt) { return TaskReceipt{stage, receipt, {}}; };
   fern::Cleansed expected(std::move(value.task.expected));
-  auto digest = sha256(std::span(reinterpret_cast<unsigned char const*>(value.task.operation.data()), value.task.operation.size()));
+  auto digest = sha256_text(value.task.operation);
   if(!digest.failure.ok()) return refuse(TaskStage::admission, failure(digest.failure));
   auto name = hex(digest.value) + ".json";
   auto dirs = directory(value.root, true, false);
