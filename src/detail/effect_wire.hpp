@@ -23,7 +23,7 @@ public:
 
 inline std::string quote(std::string_view text) {
   std::string out;
-  append_quoted(out, text);
+  append_quoted(&out, text);
   return out;
 }
 

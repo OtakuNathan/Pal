@@ -34,7 +34,7 @@ void append_count(std::string& out, std::uint64_t value) { out += std::to_string
 
 void append_optional_quoted(std::string& out, std::optional<std::string> const& value) {
   if(value.has_value()) {
-    append_quoted(out, *value);
+    append_quoted(&out, *value);
   } else {
     out += "null";
   }
@@ -79,19 +79,19 @@ std::string identity_text(TraceIdentity const& identity) {
         if constexpr(std::is_same_v<Value, std::monostate>) {
           return "null";
         } else if constexpr(std::is_same_v<Value, Lease>) {
-          append_quoted(out, value.turn_id);
+          append_quoted(&out, value.turn_id);
           out.push_back(',');
-          append_quoted(out, turn_kind_name(value.kind));
+          append_quoted(&out, turn_kind_name(value.kind));
           out.push_back(',');
           append_count(out, value.generation);
         } else {
-          append_quoted(out, value.ticket.owner.turn_id);
+          append_quoted(&out, value.ticket.owner.turn_id);
           out.push_back(',');
-          append_quoted(out, turn_kind_name(value.ticket.owner.kind));
+          append_quoted(&out, turn_kind_name(value.ticket.owner.kind));
           out.push_back(',');
           append_count(out, value.ticket.owner.generation);
           out.push_back(',');
-          append_quoted(out, operation_name(value.op));
+          append_quoted(&out, operation_name(value.op));
           out.push_back(',');
           append_count(out, value.ticket.sequence);
         }
@@ -105,25 +105,25 @@ std::string identity_text(TraceIdentity const& identity) {
 // The presented subject is the event's identity, not the blocker's.
 std::string reduction_text(TraceIdentity const& subject, RejectedReduction const& reduction) {
   std::string out = "[";
-  append_quoted(out, reduction_name(reduction.attempted));
+  append_quoted(&out, reduction_name(reduction.attempted));
   out.push_back(',');
   out += identity_text(subject);
   out.push_back(',');
   out += identity_text(reduction.expected);
   out.push_back(',');
-  append_quoted(out, phase_name(reduction.phase));
+  append_quoted(&out, phase_name(reduction.phase));
   out.push_back(']');
   return out;
 }
 
 std::string close_code_text(CloseCode const& code) {
   std::string out = "[";
-  append_quoted(out, memory_name(code.memory));
+  append_quoted(&out, memory_name(code.memory));
   out.push_back(',');
-  append_quoted(out, close_point_name(code.checkpoint));
+  append_quoted(&out, close_point_name(code.checkpoint));
   out.push_back(',');
   if(code.diagnostic.has_value()) {
-    append_quoted(out, fault_kind_name(*code.diagnostic));
+    append_quoted(&out, fault_kind_name(*code.diagnostic));
   } else {
     out += "null";
   }
@@ -140,19 +140,19 @@ std::string completion_text(CompletionCode const& completion) {
           return "\"ok\"";
         } else if constexpr(std::is_same_v<Value, FailureCode>) {
           std::string out = "[\"fault\",";
-          append_quoted(out, fault_kind_name(value.kind));
+          append_quoted(&out, fault_kind_name(value.kind));
           out.push_back(',');
-          append_quoted(out, extent_name(value.extent));
+          append_quoted(&out, extent_name(value.extent));
           out.push_back(']');
           return out;
         } else {
           std::string out = "[\"close\",";
-          append_quoted(out, memory_name(value.memory));
+          append_quoted(&out, memory_name(value.memory));
           out.push_back(',');
-          append_quoted(out, close_point_name(value.checkpoint));
+          append_quoted(&out, close_point_name(value.checkpoint));
           out.push_back(',');
           if(value.diagnostic.has_value()) {
-            append_quoted(out, fault_kind_name(*value.diagnostic));
+            append_quoted(&out, fault_kind_name(*value.diagnostic));
           } else {
             out += "null";
           }

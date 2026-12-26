@@ -217,7 +217,8 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
       return appended.token;
     });
     check(memory.write([&](b::ColdMemory& state) { return projected.current(*state.records, *state.cut); }).code == h::TableCode::stale);
-    auto not_opened = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), config, 3000, stream); });
+    auto not_opened = memory.write(
+        [&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), m::MountRequest(config), 3000, stream); });
     check(std::get<h::TableOutcome>(not_opened).code == h::TableCode::stale);
     auto revised = capture(memory, id, token, gen);
     const auto revised_prior = projected.layout();
@@ -229,17 +230,18 @@ void turn(WakeConsumer& consumer, m::ModelHostPort& host, e::OwnerCell<b::ColdMe
   }
   auto stale_catalogue = prepared;
   stale_catalogue.admission.code = m::HostCatalogCode::stale;
-  auto model_refusal =
-      memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(stale_catalogue), config, 3000, stream); });
+  auto model_refusal = memory.write(
+      [&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(stale_catalogue), m::MountRequest(config), 3000, stream); });
   check(std::get<m::HostCataloguePrepared>(model_refusal).admission.code == m::HostCatalogCode::stale);
   // The model receipt's exact active pin cannot be replaced by another
   // measurement, even if its catalogue and output policy are equal.
   auto unrelated = prepared;
   unrelated.prepared->input->active_input = {};
-  auto refused = memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(unrelated), config, 3000, stream); });
+  auto refused = memory.write(
+      [&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(unrelated), m::MountRequest(config), 3000, stream); });
   check(std::get<m::Failure>(refused).extent == m::Extent::not_submitted);
-  auto binding =
-      memory.write([&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), std::move(config), 3000, stream); });
+  auto binding = memory.write(
+      [&](b::ColdMemory& state) { return projected.bind(*state.records, *state.cut, std::move(prepared), m::MountRequest(std::move(config)), 3000, stream); });
   auto result = consumer.call<m::HostGenerateResult>(host, m::RetainedGenerate{take<m::GenerateOpening>(std::move(binding)), id + "-assistant", stream});
   if(auto* failure = std::get_if<m::Failure>(&result)) std::cerr << failure->diagnostic << '\n';
   auto opened = take<m::HostOpened>(std::move(result));

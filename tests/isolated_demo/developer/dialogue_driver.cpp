@@ -1128,7 +1128,7 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
     auto wrong_route = take<b::DialogueTurn>(consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b', "wrong-route", "wrong route"))));
     rejected(std::move(wrong_route), 2, false, m::Extent::not_submitted);
     auto candidate = control_catalog(config, generation);
-    auto wrong_mount = candidate.endpoints.back().mount->spec();
+    auto wrong_mount = *candidate.endpoints.back().mount->spec();
     wrong_mount.options = R"({"replay_bindings":[]})";
     candidate.endpoints.back().mount.emplace(std::move(wrong_mount));
     auto wrong_options = take<m::HostCatalogReceipt>(owner.configure(std::move(candidate)));
