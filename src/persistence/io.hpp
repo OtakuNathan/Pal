@@ -102,7 +102,7 @@ inline Outcome<bool> generation_exists(int dir) {
   return error ? Outcome<bool>{io_failure(error)} : Outcome<bool>{{}, found};
 }
 inline std::string log_name(Hash generation) { return "resident_state.v2." + hex(generation) + ".log"; }
-inline bool write_all(int fd, std::span<unsigned char const> bytes, std::uint64_t offset) noexcept {
+inline bool write_bytes(int fd, std::span<std::byte const> bytes, std::uint64_t offset) noexcept {
   std::size_t done = 0;
   while(done < bytes.size()) {
     auto count = ::pwrite(fd, bytes.data() + done, bytes.size() - done, static_cast<off_t>(offset + done));
@@ -115,6 +115,8 @@ inline bool write_all(int fd, std::span<unsigned char const> bytes, std::uint64_
   }
   return true;
 }
+inline bool write_all(int fd, std::span<unsigned char const> bytes, std::uint64_t offset) noexcept { return write_bytes(fd, std::as_bytes(bytes), offset); }
+inline bool write_text(int fd, std::string_view text, std::uint64_t offset) noexcept { return write_bytes(fd, std::as_bytes(std::span(text)), offset); }
 inline bool read_all(int fd, std::span<unsigned char> bytes) noexcept {
   std::size_t done = 0;
   while(done < bytes.size()) {
