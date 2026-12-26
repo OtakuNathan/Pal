@@ -36,9 +36,10 @@ public:
     auto* link = &pending_;
     while(*link && (*link)->ticket != ticket) link = &(*link)->next;
     if(!*link) std::terminate(); // internal FF ticket must be live exactly once
-    auto removed = std::exchange(*link, {});
-    link->reset(removed->next.release());
-    return std::exchange(removed->callback, {});
+    auto callback = std::exchange((*link)->callback, {});
+    auto successor = std::exchange((*link)->next, {});
+    link->reset(successor.release());
+    return callback;
   }
 };
 }
