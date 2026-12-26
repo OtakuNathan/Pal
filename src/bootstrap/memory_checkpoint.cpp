@@ -787,7 +787,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory* memory,
     invalidate();
     return {.admission = {MemoryCheckpointCode::cut, {}, {}, published.status}, .history_published = true};
   }
-  auto prior_metadata = std::exchange(memory->metadata, transfer::move(replacement));
+  memory->metadata.reset(replacement.release());
   std::erase_if(memory->conversation_turns, [retired = &prepared.retired](std::string_view id) { return std::ranges::find(*retired, id) != retired->end(); });
   staged_.reset();
   TableNumber active_successor{};
@@ -811,7 +811,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory* memory,
   // exact retained History references; no physical effect is authorized
   // until this checkpoint has joined successfully.
   auto retained = proofs.physical ? proofs.physical->retained() : std::nullopt;
-  if(proofs.physical) { auto retired_references = std::exchange(memory->references.references, proofs.physical->retained_references()); }
+  if(proofs.physical) proofs.physical->copy_retained_references(&memory->references.references);
   auto admission = begin_save_prepared(memory, "resident_checkpoint", std::get<PreparedModules>(transfer::move(modules)), false, transfer::move(retained));
   if(source.active_tail) active_compact_debt_.emplace(ActiveCompactDebt{expected_sequence, next, *std::exchange(source.active_tail, std::nullopt)});
   return {.admission = transfer::move(admission),

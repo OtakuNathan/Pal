@@ -144,11 +144,10 @@ public:
     if(cut_.after.references.empty()) return {};
     return SnapshotCustodyProof(cut_.after, digest_);
   }
-  [[nodiscard]] std::vector<ir::SnapshotRef> retained_references() const {
-    std::vector<ir::SnapshotRef> values;
-    values.reserve(cut_.after.references.size());
-    for(auto row = cut_.after.references.cbegin(); row != cut_.after.references.cend(); ++row) values.push_back(row->second);
-    return values;
+  void copy_retained_references(std::vector<ir::SnapshotRef>* values) const {
+    values->reserve(cut_.after.references.size());
+    values->clear();
+    for(auto row = cut_.after.references.cbegin(); row != cut_.after.references.cend(); ++row) values->push_back(row->second);
   }
 };
 }

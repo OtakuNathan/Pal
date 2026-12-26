@@ -158,9 +158,8 @@ manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt* recei
      read_range::any(target->order.cbegin(), target->order.cend(), [modules](auto const* id) { return !modules->contains(*id); }))
     return manifest::RecoveryCode::invalid_manifest;
   wire_json::put(&shell, "runtime_spec_hash", target->digest);
-  auto packed = encode_snapshot(&shell);
-  if(!packed.failure.ok()) return manifest::RecoveryCode::encode_failure;
-  auto previous = std::exchange(receipt->snapshot, transfer::move(packed).value);
+  // The receipt already surrendered the old wire to decode_value.
+  if(pack_snapshot(&shell, &receipt->snapshot) != persistence::Code::ok) return manifest::RecoveryCode::encode_failure;
   receipt->upgraded = true;
   return manifest::RecoveryCode::ok;
 }
