@@ -1,6 +1,7 @@
 """Compile every Pal bundle unit even when an upstream library fails to build."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shlex
@@ -45,9 +46,34 @@ void callback(void (**fn)()) { std::exchange(*fn, nullptr)(); }
             raise RuntimeError(f"Unexpected diagnostics for {sample}\n{result.stdout}")
 
 
+def bundle_commands(build: Path) -> list[list[str]]:
+    commands = subprocess.check_output(
+        ["ninja", "-t", "commands", "pal-native-bundle"], cwd=build, text=True
+    )
+    return [args for args in map(shlex.split, commands.splitlines()) if "-c" in args and "-o" in args]
+
+
+def contract(build: Path, commands: list[list[str]]) -> Counter[tuple[str, str, tuple[str, ...]]]:
+    """Compare a native bundle across separate Ninja builds and checkout roots."""
+    cache = (build / "CMakeCache.txt").read_text().splitlines()
+    (home,) = (line.split("=", 1)[1] for line in cache if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="))
+    root = Path(home).resolve()
+    guards = ("-DPAL_NATIVE_REQUIRE_", "-DJSON_NOEXCEPTION", "-DPORTAL_NO_EXCEPTION_STRICT", "-DLSE_",
+              "-fno-exceptions", "-fexceptions", "-UNDEBUG", "-DNDEBUG")
+    inventory = Counter()
+    for argv in commands:
+        source = (build / argv[argv.index("-c") + 1]).resolve()
+        if source.is_relative_to(root):
+            output = Path(argv[argv.index("-o") + 1])
+            target = next(part for part in output.parts if part.endswith(".dir"))
+            inventory[(target, str(source.relative_to(root)), tuple(arg for arg in argv if arg.startswith(guards)))] += 1
+    return inventory
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, help="Strict Clang build directory (Ninja)")
+    parser.add_argument("--reference-build", type=Path, help="Compare sources, owners and compile guards with a normal Ninja bundle")
     parser.add_argument("-j", type=int, default=4)
     args = parser.parse_args()
     if args.j < 1:
@@ -55,16 +81,18 @@ def main() -> int:
     build = args.build.resolve()
     root = Path(__file__).resolve().parents[2] / "src"
     audit = build / "limited-audit"
-    commands = subprocess.check_output(
-        ["ninja", "-t", "commands", "pal-native-bundle"], cwd=build, text=True
-    )
+    commands = bundle_commands(build)
+    if args.reference_build:
+        reference = args.reference_build.resolve()
+        expected = contract(reference, bundle_commands(reference))
+        actual = contract(build, commands)
+        if not expected or expected != actual:
+            parser.error(f"Bundle contract differs. Missing {expected - actual}, added {actual - expected}")
+        print(f"Matched {actual.total()} Pal compile commands with {reference}", flush=True)
     jobs = []
     stamps = set()
     policies = set()
-    for line in commands.splitlines():
-        argv = shlex.split(line)
-        if "-c" not in argv or "-o" not in argv:
-            continue
+    for argv in commands:
         source = (build / argv[argv.index("-c") + 1]).resolve()
         if not source.is_relative_to(root):
             continue

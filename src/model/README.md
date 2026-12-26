@@ -29,9 +29,10 @@ cmake --build build/limited-compact/mini --target native_checked_compact -j 2
 ctest --test-dir build/limited-compact/mini -R '^native_checked_compact$' --output-on-failure
 ```
 
-In a Clang build that also enables IR and HTTP, the model host links
-this same checked object. The [resident build](../README.md#limited-c-migration) also checks archive
-redaction and the identity projection fixture when those targets are enabled.
+With IR and HTTP enabled, the targeted check links the checked object
+into the model host. In the [full strict build](../README.md#limited-c-migration)
+the model host compiles admission directly with all its normal build guards.
+The standalone driver still exercises the small independent target.
 Leaving `PAL_NATIVE_LIMITED_CPP_DIR` empty keeps the normal toolchain.
 The existing Jacquard relation and TLC checks still apply.
 

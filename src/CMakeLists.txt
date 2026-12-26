@@ -1866,7 +1866,9 @@ endif()
 if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP)
     find_package(SQLite3 3.24 REQUIRED)
     add_library(pal_native_model_host SHARED model/model_host_port.cpp model/request_policy.cpp model/cold_endpoint_policy.cpp)
-    if(TARGET pal_checked_compact)
+    # Only the targeted SDK experiment needs a separate checked object.
+    # In a full build, retain the production owner's guards and dependencies.
+    if(TARGET pal_checked_compact AND NOT PAL_NATIVE_LIMITED_CPP_ALL)
         target_link_libraries(pal_native_model_host PRIVATE pal_checked_compact)
     else()
         target_sources(pal_native_model_host PRIVATE model/compact_admission.cpp)

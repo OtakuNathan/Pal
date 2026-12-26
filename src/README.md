@@ -49,6 +49,13 @@ python3 scripts/native/check_limited_cpp.py build/strict -j 4
 cmake --build build/strict --target pal-native-bundle -j 4
 ```
 
+For migration comparisons, add `--reference-build build/ordinary` to the
+audit command. Point it at a normal Ninja bundle configured with the same
+options, even in another checkout. The audit compares translation units,
+target ownership, exception flags, Lease checks and assertion settings.
+It checks multiplicity so compiling a different source twice cannot replace
+a missing unit.
+
 With the all-target option Pal loads an additional Clang check. It rejects
 discarded results of `std::exchange` (PAL001). Use extraction to take a
 pending value or call a detached callback. A replacement without an old-value
