@@ -1211,13 +1211,13 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   m::budget::Limits limits{0, 0, 0, 16, 0, 0, false, false, true, true};
   auto wrong_mode = binding;
   wrong_mode.compact_route->mode = m::HostCompactMode::opaque_window;
-  check(std::holds_alternative<h::TableOutcome>(b::SemanticCompactProjection::prepare(source, wrong_mode, policy, limits, run)));
+  check(std::holds_alternative<h::TableOutcome>(b::SemanticCompactProjection::prepare(&source, wrong_mode, policy, limits, run)));
   m::budget::PaidHotCompact hot{{{binding.binding->generation, "pal:resident", "binding", "epoch", binding.binding->endpoint}, 1, 1, "turn"}, 1e12};
-  auto hot_projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, wrong_mode, policy, limits, run, {}, false, hot));
+  auto hot_projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, wrong_mode, policy, limits, run, {}, false, hot));
   auto hot_request = hot_projection.preparation();
   check(hot_request.hot_compact == hot && hot_request.semantic_checkpoint && hot_request.budget.request.key.scope == "pal:resident" &&
         hot_request.budget.request.surface->logical_scope_id == "pal:resident");
-  auto projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, binding, policy, limits, run));
+  auto projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run));
   auto call = [&](m::ModelAsyncInput input) -> m::ModelAsyncResult {
     auto opened = host.begin_native_async(std::move(input));
     check(bool(opened.status) && opened.fd >= 0);
@@ -1239,15 +1239,21 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   check(refused.admission.code == m::HostCatalogCode::invalid && !refused.prepared);
   auto frozen_tools = take<ir::ToolBatch>(ir::NativeValues::seal_tools({{"lookup_note", "Read a note", {{"type", "object"}}}}));
   check(std::holds_alternative<h::TableOutcome>(
-      b::SemanticCompactProjection::prepare(source, binding, policy, limits, run, {}, false, {}, frozen_tools, "required")));
+      b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run, {}, false, {}, frozen_tools, "required")));
   auto with_tools =
-      take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(source, binding, policy, limits, run, {}, false, {}, frozen_tools, "auto"));
+      take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run, {}, false, {}, frozen_tools, "auto"));
   auto bad_tools = with_tools.preparation();
   bad_tools.budget.request.surface->policy.tool_choice = "required";
   auto refused_tools = take<m::HostCataloguePrepared>(call(std::move(bad_tools)));
   check(refused_tools.admission.code == m::HostCatalogCode::invalid && !refused_tools.prepared);
   auto prepared_tools = take<m::HostCataloguePrepared>(call(with_tools.preparation()));
   check(prepared_tools.admission.code == m::HostCatalogCode::ok && prepared_tools.prepared && prepared_tools.prepared->input);
+  // Reject an incomplete count receipt before accessing its tool surface.
+  auto missing_right = take<m::HostCataloguePrepared>(call(with_tools.preparation()));
+  check(missing_right.prepared && missing_right.prepared->input);
+  missing_right.prepared->input->right = {};
+  auto refusal = take<m::Failure>(with_tools.bind(std::move(missing_right), 3000));
+  check(refusal.kind == m::FailureKind::invalid_request && refusal.extent == m::Extent::not_submitted);
   auto opening_tools = take<m::BoundGenerateOpening>(with_tools.bind(std::move(prepared_tools), 3000));
   check(opening_tools.seed.right && opening_tools.seed.right->tools == frozen_tools && opening_tools.seed.right->policy.tool_choice == "auto");
   ir::Response tool_reply;

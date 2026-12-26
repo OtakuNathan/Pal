@@ -1,6 +1,7 @@
 #pragma once
 #include "../include/pal_native/drain.hpp"
 #include "left_segments.hpp"
+#include "compact_result.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -111,13 +112,8 @@ inline std::variant<std::string, Failure> compact_seed_identity() {
 inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pending, replay::CompactMarkerPin marker, replay::CompactOutputPin output,
                                                   std::string identity, ir::FrozenInput fixed = {}) {
   if(!base || !base->messages || !marker.value || !output.value) return ir::Error{ir::ErrorKind::schema, "missing native compact successor base"};
-  struct Seed {
-    ir::Json payload{{"_pal_compaction", ir::Json::object()}};
-    ir::Status attach(replay::CompactMarkerPin pin, replay::CompactOutputPin body) {
-      return replay::attach_compact_payload(&payload, body.value.get(), {}, pin, pin.value->endpoint, pin.value->model);
-    }
-  } seed_payload;
-  if(auto error = seed_payload.attach(marker, output)) return *error;
+  CompactEnvelope seed_payload;
+  if(auto error = seed_payload.attach(marker, output, marker.value->endpoint, marker.value->model)) return *error;
   ir::Message message;
   message.role = ir::Role::assistant;
   message.message_id.assign(transfer::move(identity));

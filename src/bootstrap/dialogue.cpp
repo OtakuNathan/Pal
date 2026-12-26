@@ -1358,7 +1358,7 @@ class DialogueOwner::Impl {
     auto rebuild = [&](personal_semantics::Snapshot const& snapshot) -> std::optional<h::FixedPreambleCommit> {
       if(snapshot.text.empty()) return current.source.next_preamble;
       auto authors = *current.input.next_authors;
-      personal_semantics::add_author(authors, snapshot);
+      personal_semantics::add_author(&authors, &snapshot);
       auto prepared = pr::prepare_fixed_successor(current.source.stamp, std::move(authors));
       if(auto* commit = std::get_if<h::FixedPreambleCommit>(&prepared)) return std::move(*commit);
       return {};
@@ -1367,7 +1367,7 @@ class DialogueOwner::Impl {
        semantic && semantic->personal && semantic->personal->base == personal_->revision && personal_->revision < std::numeric_limits<std::int64_t>::max() &&
        reconcile_pending_personal()) {
       personal_semantics::Snapshot snapshot{personal_->revision + 1, semantic->personal->text};
-      if(auto proposed = rebuild(snapshot); proposed && personal_store_->stage(*semantic->personal, proposed->epoch)) {
+      if(auto proposed = rebuild(snapshot); proposed && personal_store_->stage(&*semantic->personal, proposed->epoch)) {
         current.personal_epoch = proposed->epoch;
         current.source.next_preamble = std::move(*proposed);
         return;
@@ -1478,14 +1478,14 @@ class DialogueOwner::Impl {
     if(handoff_ && selected.binding->endpoint != handoff_->proposal.expected_active.value_or("")) return finish_compact(true, fault(DialogueCode::stale));
     (void)reconcile_pending_personal();
     if(!input.hot_compact && !handoff_ && selected.compact_route && selected.compact_route->mode == m::HostCompactMode::opaque_window) {
-      auto projection = OpaqueCompactProjection::prepare(current.source, std::move(selected), std::move(policy), input.limits, input.run, input.frozen_tools);
+      auto projection = OpaqueCompactProjection::prepare(&current.source, std::move(selected), std::move(policy), input.limits, input.run, input.frozen_tools);
       if(auto* error = std::get_if<h::TableOutcome>(&projection)) return finish_compact(true, history_fault(*error));
       auto& owned = current.model_projection.emplace<OpaqueCompactProjection>(std::get<OpaqueCompactProjection>(std::move(projection)));
       preparation = owned.preparation();
     } else {
       load_personal_if_ready();
       auto projection = SemanticCompactProjection::prepare(
-          current.source, std::move(selected), std::move(policy), input.limits, input.run,
+          &current.source, std::move(selected), std::move(policy), input.limits, input.run,
           handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target, handoff_->history_budget}} : std::nullopt,
           current.input.memory_proposals, input.hot_compact, input.frozen_tools, input.tool_choice,
           current.source.next_preamble && current.input.next_authors ? personal_ : std::nullopt);
@@ -2643,7 +2643,7 @@ public:
     input.policy.request.selection = ir::ThinkingSelection::configured;
     input.policy.request.configured = {m::policy::Configured::unresolved, {}};
     load_personal_if_ready();
-    if(input.epoch.cold() && personal_) personal_semantics::add_author(input.contributions, *personal_);
+    if(input.epoch.cold() && personal_) personal_semantics::add_author(&input.contributions, &*personal_);
     auto captured = memory_->write([&](ColdMemory& state) {
       return pr::TransientProjection::capture(state.records.get(), state.cut.get(), std::move(input.epoch), std::move(input.contributions),
                                               std::move(input.message), std::move(input.text), std::move(input.policy), std::move(input.surface), input.limits,
@@ -2813,13 +2813,13 @@ public:
     turn.finalization_only |= finalization;
     if(!re_measure && turn.round == 0) {
       if(!passive_modules_) return fail_before_stream(fault(DialogueCode::invariant));
-      auto observed = PassivePrompt::observe(*passive_modules_);
+      auto observed = PassivePrompt::observe(&*passive_modules_);
       if(auto* failed = std::get_if<PassiveModuleFault>(&observed)) return fail_before_stream(fault(DialogueCode::module_state, std::move(*failed)));
       auto prepared = memory_->write([&](ColdMemory& state) -> pr::EpochResult {
         load_personal_if_ready();
-        if(turn.input.epoch.cold() && personal_) personal_semantics::add_author(turn.input.contributions, *personal_);
+        if(turn.input.epoch.cold() && personal_) personal_semantics::add_author(&turn.input.contributions, &*personal_);
         pr::EpochInput input{turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders};
-        if(auto error = std::get<PassivePrompt>(std::move(observed)).contribute(*state.records, input)) return *error;
+        if(auto error = std::get<PassivePrompt>(std::move(observed)).contribute(&*state.records, &input)) return *error;
         auto value = pr::prepare_epoch(state.records.get(), state.cut.get(), std::move(input), false);
         if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
           if(auto error = pr::validate_epoch(state.records.get(), state.cut.get(), accepted->observed, accepted->turn, accepted->active)) {

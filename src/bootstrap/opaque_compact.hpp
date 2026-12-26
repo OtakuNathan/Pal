@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "compact_opaque_candidate.hpp"
 #include "../prompt/compact_projection.hpp"
 #include "../model/compact_result.hpp"
@@ -13,38 +14,47 @@ class OpaqueCompactProjection {
   model::HostCataloguePreparation preparation_;
 
   OpaqueCompactProjection(model::replay::CatalogBinding binding, ir::FrozenInput prefix, model::HostCataloguePreparation value)
-      : binding_(std::move(binding)), prefix_(std::move(prefix)), preparation_(std::move(value)) {}
+      : binding_(transfer::move(binding)), prefix_(transfer::move(prefix)), preparation_(transfer::move(value)) {}
 
 public:
   using Prepared = std::variant<OpaqueCompactProjection, history::TableOutcome>;
-  [[nodiscard]] static Prepared prepare(prompt::CompactProjection const& source, model::HostCatalogueBindingReceipt selected,
+  [[nodiscard]] static Prepared prepare(prompt::CompactProjection const* source, model::HostCatalogueBindingReceipt selected,
                                         model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run, ir::ToolBatch tools = {}) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        selected.compact_route->mode != model::HostCompactMode::opaque_window)
       return h::TableOutcome{h::TableCode::unsupported, "selected assembly requires a different compact strategy"};
-    auto binding = std::move(*selected.binding);
-    auto const& successor = source.successor.value;
-    auto layout = successor ? model::replay::ordinary_successor_layout(successor->wire) : std::nullopt;
+    auto binding = std::exchange(selected.binding, std::nullopt).value();
+    auto const* successor = &source->successor.value;
+    auto layout = *successor ? model::replay::ordinary_successor_layout((*successor)->wire) : std::nullopt;
     if(binding.endpoint != policy.endpoint || binding.digest != policy.digest || binding.generation != policy.generation || policy.persist ||
-       !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source.source.wire ||
-       !source.source.raw || source.source.wire->count != source.source.ids.size() || !source.successor.value || !source.successor.value->wire ||
-       source.successor.value->wire->count != source.successor.value->ids.size() || !layout || *layout != successor->leading ||
-       (!source.active_tail && *layout < successor->ids.size()))
+       !limits.catalogue_owned || limits.verify || run.empty() || !ir::valid_utf8(run) || run.find('\0') != run.npos || !source->source.wire ||
+       !source->source.raw || source->source.wire->count != source->source.ids.size() || !source->successor.value || !source->successor.value->wire ||
+       source->successor.value->wire->count != source->successor.value->ids.size() || !layout || *layout != (*successor)->leading ||
+       (!source->active_tail && *layout < (*successor)->ids.size()))
       return h::TableOutcome{h::TableCode::invalid, "opaque compact requires exact frozen L and admitted successor R"};
     auto scope = "compact:" + run;
     ir::Policy surface;
-    surface.tool_choice = "none";
-    model::budget::Input budget{{binding.endpoint, scope}, model::budget::BoundaryProfile{binding.generation, binding.digest}, "[]", {}, ""};
-    budget.frozen_input = source.source.wire;
-    if(selected.compact_route->retain_tools) budget.frozen_tools = std::move(tools);
-    budget.surface = model::budget::Surface{std::move(surface), {}, scope, "", ""};
+    surface.tool_choice.assign("none");
+    model::budget::Input budget{.key = {binding.endpoint, scope},
+                                .boundary = model::budget::BoundaryProfile{binding.generation, binding.digest},
+                                .preamble = "[]",
+                                .stable = {},
+                                .right = "",
+                                .frozen_tools = selected.compact_route->retain_tools ? transfer::move(tools) : ir::ToolBatch{},
+                                .frozen_input = source->source.wire,
+                                .surface = model::budget::Surface{transfer::move(surface), {}, scope, "", ""}};
     limits.compact = true;
-    model::HostCataloguePreparation input{std::move(policy), {std::move(budget), limits}, false, true, true, true};
-    input.require_active_route = true;
-    input.opaque_checkpoint = true;
-    input.opaque_successor = source.successor.value->wire;
-    return OpaqueCompactProjection(std::move(binding), source.source.wire, std::move(input));
+    model::HostCataloguePreparation input{.policy = transfer::move(policy),
+                                          .budget = {transfer::move(budget), limits},
+                                          .retain_usage = false,
+                                          .retain_input = true,
+                                          .check_route = true,
+                                          .check_history = true,
+                                          .require_active_route = true,
+                                          .opaque_checkpoint = true,
+                                          .opaque_successor = source->successor.value->wire};
+    return OpaqueCompactProjection(transfer::move(binding), source->source.wire, transfer::move(input));
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
   using Binding = std::variant<model::BoundOpaqueAdvance, model::HostCataloguePrepared, model::Failure>;
@@ -53,7 +63,7 @@ public:
     if(receipt.admission.code != m::HostCatalogCode::ok || !receipt.admission.storage || receipt.admission.result.decision.code != m::policy::Code::ok ||
        receipt.failure || !receipt.prepared || !receipt.prepared->input || !receipt.attempt.value || !receipt.prepared->budget.count.plan.measured)
       return receipt;
-    auto seed = std::move(*receipt.prepared->input);
+    auto seed = std::exchange(receipt.prepared->input, std::nullopt).value();
     if(!timeout || !seed.catalog || seed.catalog->owner != binding_.owner || seed.catalog->generation != binding_.generation ||
        seed.catalog->endpoint != binding_.endpoint || seed.catalog->digest != binding_.digest || seed.endpoint != binding_.endpoint ||
        seed.opaque_prefix != prefix_ || seed.opaque_successor != preparation_.opaque_successor || seed.semantic_prefix || seed.active_input || !seed.right ||
@@ -61,9 +71,8 @@ public:
                                                  : !ir::tool_definitions(&seed.right->tools).empty()) ||
        seed.right->policy.tool_choice != "none")
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "opaque compact measured binding changed");
-    m::CountProjection layout{0, "", {}};
-    layout.detached = prefix_;
-    return m::BoundOpaqueAdvance{receipt.attempt, m::BoundGenerateOpening{std::move(seed), std::move(layout), timeout, false}, false,
+    m::CountProjection layout{.detached = prefix_};
+    return m::BoundOpaqueAdvance{receipt.attempt, m::BoundGenerateOpening{transfer::move(seed), transfer::move(layout), timeout, false}, false,
                                  m::GenerationAccounting::human};
   }
   using Candidate = std::variant<CompactOpaqueCandidate, CompactCandidateFailure, model::Failure>;
@@ -76,11 +85,11 @@ public:
       return m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "opaque compact result binding changed");
     // This materialization uses the model replay contract, not a
     // reconstructed provider request. Memory consumes the detached value.
-    auto replay = m::compact::materialize_result(std::move(result));
+    auto replay = m::compact::materialize_result(transfer::move(result));
     if(auto* error = std::get_if<ir::Error>(&replay)) return CompactCandidateFailure{history::checkpoint::Code::validation, std::string(error->diagnostic)};
-    auto validated = prepare_compact_opaque(std::get<ir::Replay>(std::move(replay)));
-    if(auto* error = std::get_if<CompactCandidateFailure>(&validated)) return std::move(*error);
-    return std::get<CompactOpaqueCandidate>(std::move(validated));
+    auto validated = prepare_compact_opaque(std::get<ir::Replay>(transfer::move(replay)));
+    if(std::holds_alternative<CompactCandidateFailure>(validated)) return std::get<CompactCandidateFailure>(transfer::move(validated));
+    return std::get<CompactOpaqueCandidate>(transfer::move(validated));
   }
 };
 }
