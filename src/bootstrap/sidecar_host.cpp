@@ -1,5 +1,6 @@
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_host.hpp"
+#include "sidecar_catalogue.hpp"
 #include "mounted_review.hpp"
 #include "sidecar_approval.hpp"
 #include "sidecar_events.hpp"
@@ -101,6 +102,9 @@ class Directory final {
     links_.revoke(id);
     if(!id.empty() && installation_.observations == id) origins_.values.clear();
   }
+  TaskResponse event_response(Json item, bool selection, std::string_view id, bool background) const {
+    return read_event(transfer::move(item), selection, id == installation_.observations ? &origins_ : nullptr, background);
+  }
   std::unique_ptr<TaskEventSource> source(std::string id) const noexcept {
     auto it = sessions_.find(id);
     if(it == sessions_.end() || it->second->notification() < 0) return {};
@@ -119,9 +123,9 @@ class Directory final {
         auto reply = [self, port, id, attachment, selection = bool(job.selection), background = job.background, done = std::move(done)](Json item) {
           port->release();
           if(!port->active() || port->attachment() != attachment) return done({});
-          done(read_event(std::move(item), selection, id == self->installation_.observations ? &self->origins_ : nullptr, background));
+          done(self->event_response(transfer::move(item), selection, id, background));
         };
-        EventTransfer{port, attachment, bool(job.selection), {}, Once<Json>{transfer::move(reply)}}.pull(event_query(std::move(job)));
+        EventTransfer{port, attachment, {}, Once<Json>{transfer::move(reply)}}.pull(event_query(std::move(job)));
       });
     };
     return std::make_unique<EventSource>(transport::Socket(fd), std::move(request));
@@ -374,7 +378,8 @@ class Directory final {
     if(turn == turns_.end() || !turn->second.display || prompt.size() > 65536 || prompt.find('\0') != prompt.npos) return done(Consent::unavailable);
     auto display = *turn->second.display;
     auto owner = sessions_.find(display.session);
-    if(owner == sessions_.end() || pin(turn->second.origin) != display || owner->second->attachment() != display.attachment) return done(Consent::cancelled);
+    if(owner == sessions_.end() || !display.matches(pin(turn->second.origin)) || owner->second->attachment() != display.attachment)
+      return done(Consent::cancelled);
     auto target = route(turn->second.origin);
     operation = Json::array({display.ticket, display.attachment, std::move(operation), target}).dump();
     auto permit = std::make_unique<execution::Approval>(operation);
@@ -396,7 +401,7 @@ class Directory final {
           auto call = self->calls_.find(key);
           if(call != self->calls_.end()) call->second.card.reset();
           auto turn = self->turns_.find(key.first);
-          auto result = self->live(key) && turn != self->turns_.end() && self->pin(turn->second.origin) == display
+          auto result = self->live(key) && turn != self->turns_.end() && display.matches(self->pin(turn->second.origin))
                             ? decision_body(permit->identity(), std::move(response))
                             : Consent::cancelled;
           done(permit->settle(permit->identity(), std::move(operation), std::move(prompt), result));
@@ -433,7 +438,7 @@ class Directory final {
     if(id == installation_.observations) {
       if(auto* receipt = std::get_if<sidecar::Receipt>(&result); receipt && receipt->accepted) {
         auto value = Json::parse(receipt->body, nullptr, false);
-        if(value.is_object() && value.contains("detail")) origins_.release(value["detail"]);
+        if(value.is_object() && value.contains("detail")) origins_.release(&value["detail"]);
       }
     }
     calls_.erase(key);

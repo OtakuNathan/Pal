@@ -1,4 +1,8 @@
 #include "sidecar_session.hpp"
+#include "sidecar_result.hpp"
+#include "sidecar_events.hpp"
+#include "sidecar_device.hpp"
+#include <thread>
 namespace launch = pal::native_v1::bootstrap::sidecar_launch;
 #include "plugin_transport.hpp"
 #include <algorithm>
@@ -162,6 +166,21 @@ struct Fixture {
       while(opened < 8) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       auto first = session.attachment();
       assert(session.active() && first == 1);
+      // A malformed payload may retract its own token, never a prior claim.
+      auto bad_receipt = [&]() { return host::decode("fixture", session.port(), api::Receipt{first, 1, true, R"({"delivery_token":"broken","ok":true})"}); };
+      auto rejected = bad_receipt();
+      assert(std::get<host::RejectedDelivery>(rejected).token == "broken");
+      assert(session.reserved("broken"));
+      auto duplicate = bad_receipt();
+      auto denied = std::get<pal::native_v1::bootstrap::ToolFacetInvokeReply>(std::move(duplicate));
+      assert(!denied.ok && !denied.delivery_token && session.reserved("broken"));
+      session.settle("broken");
+      auto good = host::decode("fixture", session.port(),
+                               api::Receipt{first, 2, true, R"({"delivery_token":"ready","ok":true,"effect":"none","retry":null,"content":"accepted"})"});
+      auto accepted = std::get<pal::native_v1::bootstrap::ToolFacetInvokeReply>(std::move(good));
+      assert(accepted.ok && accepted.content == "accepted" && accepted.delivery_token == "fixture:1:ready");
+      assert(session.reserved("ready"));
+      session.settle("ready");
       bool notified = false;
       session.request<api::Invoke>(invoke("quick"), std::nullopt, transport::ResponsePort{[&](Response response) {
                                      assert(std::get<api::Receipt>(response).accepted);
@@ -295,7 +314,59 @@ void pressure() {
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(!uv_loop_close(&loop));
 }
+void event_ownership() {
+  namespace b = pal::native_v1::bootstrap;
+  namespace host = b::sidecar_host;
+  using J = host::Json;
+  auto packet = J::array({"claim", "id", J::array({"observation", "ready"}), "", "", "", ""});
+  auto result = host::read_event(packet, false, nullptr, true);
+  auto notice = std::get<b::TaskNotice>(std::move(result.read));
+  assert(std::get<b::TaskObservation>(notice.content).text == "ready");
+  assert(notice.claim == "claim" && notice.id == "id" && notice.route.endpoint.empty());
+  auto failed = [](b::TaskResponse response) { return std::get<b::TaskPoll>(response.read) == b::TaskPoll::failed; };
+  assert(failed(host::read_event(packet, false, nullptr, false)));
+  packet[3] = "endpoint";
+  assert(failed(host::read_event(packet, false, nullptr, true)));
+  packet[4] = "chat";
+  packet[5] = "target";
+  packet[6] = "scope";
+  auto routed = host::read_event(packet, false, nullptr, true);
+  auto to = std::get<b::TaskNotice>(std::move(routed.read));
+  assert(to.route.endpoint == "endpoint" && to.route.reply_target == "target" && to.route.scope == "scope");
+  host::Origins origins;
+  origins.values.emplace(32, to.route);
+  auto data = J::array({"claim", "id", "body", "32", "untrusted", "untrusted", "untrusted"});
+  auto reply = host::read_event(data, false, &origins);
+  auto old = std::get<b::TaskNotice>(std::move(reply.read));
+  assert(old.route == to.route && std::get<std::string>(std::get<b::TaskContent>(old.content)) == "body");
+  J release = {{"released_origins", J::array({32u})}};
+  origins.release(&release);
+  assert(failed(host::read_event(data, false, &origins)));
+}
+void device_completion() {
+  namespace host = pal::native_v1::bootstrap::sidecar_host;
+  host::DevicePost rejected = [](host::DeviceCall, host::DeviceDone) { return false; };
+  assert(!host::lifecycle_request(&rejected, {"test", 1}));
+  host::DevicePost immediate = [](host::DeviceCall, host::DeviceDone reply) {
+    reply(std::string("first"));
+    reply(std::string("ignored"));
+    return true;
+  };
+  assert(host::lifecycle_request(&immediate, {"test", 1}) == "first");
+  for(unsigned i = 0; i < 16; ++i) {
+    std::optional<std::thread> worker;
+    host::DevicePost async = [&](host::DeviceCall, host::DeviceDone reply) {
+      worker.emplace([done = std::move(reply)]() mutable { done(std::string("delivered")); });
+      return true;
+    };
+    auto result = host::lifecycle_request(&async, {"test", 1});
+    worker->join();
+    assert(result == "delivered");
+  }
+}
 int main(int argc, char** argv) {
+  event_ownership();
+  device_completion();
   assert(argc == 4 || argc == 5);
   assert(std::get<launch::Failure>(launch::configure({{"residency", "on_demand"}}, true)) == launch::Failure::continuous_service);
   assert(std::get<launch::Failure>(launch::configure({{"idle_timeout_seconds", -1}}, false)) == launch::Failure::invalid_policy);
