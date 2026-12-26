@@ -1576,7 +1576,7 @@ public:
     }
   };
   void start_refresh(RefreshSourceReadRequest value) {
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<RefreshReadJob, RefreshFlowError>() | ff_static::await_inline<RefreshSourceAwaitable>() | flux_foundry::end();
     RefreshReceiver receiver{this};
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
@@ -1597,7 +1597,7 @@ public:
     }
   };
   void start_reply_debug(DialogueTicket ticket, std::string turn, std::string body, Reply::Result accepted) {
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<ReplyDebugJob, RefreshFlowError>() | ff_static::await_inline<ReplyDebugAwaitable>() | flux_foundry::end();
     auto acceptance =
         std::holds_alternative<OutboxAccepted>(accepted) ? model::human_debug::ReplyAcceptance::outbox : model::human_debug::ReplyAcceptance::stream;

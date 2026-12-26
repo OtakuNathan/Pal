@@ -7,8 +7,7 @@
 #include <ranges>
 #include <type_traits>
 #include <utility>
-#define SM_DEF "publication_slot.inc"
-#include <jacquard/atomic_machine.hpp>
+#include "publication_slot.hpp"
 
 namespace pal::native_v1::detail {
 // One serial writer owns an append-only chain. A link is published once and

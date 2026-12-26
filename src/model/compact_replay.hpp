@@ -16,7 +16,7 @@ inline bool decimal(DecimalRanges const& ranges, std::uint32_t code) noexcept {
   auto found = std::upper_bound(ranges.begin(), ranges.end(), code, [](auto value, auto const& range) { return value < range.first; });
   return found != ranges.begin() && code <= std::prev(found)->second;
 }
-inline MarkerResult seal_marker(std::shared_ptr<const ir::Json> prefix, MarkerFacts facts) {
+inline MarkerResult seal_marker(flux_foundry::lite_ptr<const ir::Json> prefix, MarkerFacts facts) {
   if(!prefix || !prefix->is_array() || facts.endpoint.empty() || facts.model.empty() || facts.origin.empty() || facts.adapter.empty())
     return host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid compact marker facts");
   using Json = ir::Json;
@@ -24,7 +24,7 @@ inline MarkerResult seal_marker(std::shared_ptr<const ir::Json> prefix, MarkerFa
   if(facts.base && facts.effective)
     fields["pal_effort_pin"] = Json{{"endpoint_id", facts.endpoint}, {"model_id", facts.model},        {"route_origin", std::move(facts.origin)},
                                     {"wire_shape", facts.shape},     {"base", std::move(*facts.base)}, {"effective", std::move(*facts.effective)}};
-  return replay::CompactMarkerPin{std::make_shared<const replay::CompactMarkerData>(
+  return replay::CompactMarkerPin{flux_foundry::make_lite_ptr<const replay::CompactMarkerData>(
       replay::CompactMarkerData{std::move(facts.endpoint), std::move(facts.model), std::move(fields), std::move(prefix), std::move(facts.shape)})};
 }
 inline MarkerResult bind_marker(replay::CompactMarkerPin marker, Tokens count) {
@@ -32,7 +32,7 @@ inline MarkerResult bind_marker(replay::CompactMarkerPin marker, Tokens count) {
     return host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact marker already bound or missing");
   auto data = *marker.value;
   data.fields["input_token_upper_bound"] = count;
-  return replay::CompactMarkerPin{std::make_shared<const replay::CompactMarkerData>(std::move(data))};
+  return replay::CompactMarkerPin{flux_foundry::make_lite_ptr<const replay::CompactMarkerData>(std::move(data))};
 }
 inline MarkerResult seal_evidence(CompactionEvidence source, std::optional<CompactionEvidence> successor, MarkerRoute route, std::string endpoint,
                                   std::optional<std::string> base) {
@@ -41,7 +41,7 @@ inline MarkerResult seal_evidence(CompactionEvidence source, std::optional<Compa
   if(successor && history::compact_preamble::covers_successor(source.covered_prefix, successor->covered_prefix,
                                                               [&](std::uint32_t cp) { return decimal(*route.decimals, cp); }))
     source.covered_prefix = std::move(successor->covered_prefix);
-  return seal_marker(std::make_shared<const ir::Json>(std::move(source.covered_prefix)),
+  return seal_marker(flux_foundry::make_lite_ptr<const ir::Json>(std::move(source.covered_prefix)),
                      {std::move(endpoint), std::move(route.model), std::move(route.origin), std::move(route.adapter), std::move(base),
                       std::move(source.effective_effort), std::move(route.shape)});
 }
@@ -49,14 +49,14 @@ inline bool matches_replay(ir::MessageView message, replay::CompactMarkerPin con
   if(!marker.value || !marker.value->prefix || !output.value || message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" ||
      !message.parts.empty() || !message.replay)
     return false;
-  return message.read_replay([&](ir::Replay const& replay) {
-    if(replay.source_payload) return false;
+  return message.read_replay([&](ir::Replay const* replay) {
+    if(replay->source_payload) return false;
     auto const& expected = *marker.value;
-    if(replay.shape.value != expected.shape || replay.endpoint_id != expected.endpoint || replay.model_id != expected.model || !replay.payload.is_object() ||
-       replay.payload.size() != 2)
+    if(replay->shape.value != expected.shape || replay->endpoint_id != expected.endpoint || replay->model_id != expected.model ||
+       !replay->payload.is_object() || replay->payload.size() != 2)
       return false;
-    auto fields = replay.payload.find("_pal_compaction"), body = replay.payload.find("output");
-    if(fields == replay.payload.end() || !fields->is_object() || fields->size() != expected.fields.size() || body == replay.payload.end() ||
+    auto fields = replay->payload.find("_pal_compaction"), body = replay->payload.find("output");
+    if(fields == replay->payload.end() || !fields->is_object() || fields->size() != expected.fields.size() || body == replay->payload.end() ||
        *body != *output.value)
       return false;
     for(auto it = expected.fields.begin(); it != expected.fields.end(); ++it) {
@@ -102,7 +102,7 @@ inline ir::Result<ir::RequestRef> build_successor(ir::RequestRef base, bool pend
                                                   std::string identity, ir::FrozenInput fixed = {}) {
   if(!base || !base->messages || !marker.value || !output.value) return ir::Error{ir::ErrorKind::schema, "missing native compact successor base"};
   ir::Json payload{{"_pal_compaction", ir::Json::object()}};
-  if(auto error = replay::attach_compact_payload(payload, *output.value, {}, marker, marker.value->endpoint, marker.value->model)) return *error;
+  if(auto error = replay::attach_compact_payload(&payload, output.value.get(), {}, marker, marker.value->endpoint, marker.value->model)) return *error;
   ir::Message message;
   message.role = ir::Role::assistant;
   message.message_id = std::move(identity);

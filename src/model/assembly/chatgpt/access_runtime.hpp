@@ -144,23 +144,40 @@ inline AccessReply decision_result(AccessDecision value) {
 }
 using RefreshResult = std::variant<ir::Json, Failure>;
 inline RefreshResult decode_refresh(ir::Json value) noexcept { return value; }
-class AccessRun final : public std::enable_shared_from_this<AccessRun> {
+class AccessRun final {
+  using Pin = LanePin<AccessRun>;
   using State = AccessMachine::State;
   using Event = AccessMachine::Event;
   using Done = std::function<void(AccessReply)>;
-  using Invocation = portal::invocation<Secret>;
+  using Invocation = lane::Invocation<Secret>;
   AccessMachine phase_;
-  std::shared_ptr<SecretIo> store_;
-  std::shared_ptr<HttpIo> http_;
+  IoPort<SecretIo> store_;
+  IoPort<HttpIo> http_;
   std::unique_ptr<shapes::JsonExchangeBase> refresh_;
+  // The parked exchange cannot hold a pin on its own owner. A drive lends it
+  // the current receiver's pin only while executing start/resume. On a queued
+  // pull, the next HTTP receiver is the only continuation retaining the run.
+  struct Active {
+    Pin owner;
+  };
+  using Route = flux_foundry::lite_ptr<Active>;
+  Route route_;
+  struct Drive {
+    Route route;
+    Drive(Route r, Pin self) : route(transfer::move(r)) {
+      if(route->owner) shapes::json_exchange_invariant();
+      route->owner = transfer::move(self);
+    }
+    ~Drive() { route->owner = Pin{}; }
+  };
   std::string account_;
   AccessIntent intent_;
   Done done_;
   SecretNumber id_{};
   ir::Json record_;
   std::optional<AccessReply> pending_;
-  static constexpr auto secret_flow = flux_foundry::make_blueprint<Invocation, portal::async_error>() |
-                                      ff_static::await_inline<portal::ff::invocation_awaitable<Invocation>>() | flux_foundry::end();
+  inline static const auto secret_flow = flux_foundry::make_blueprint<Invocation, portal::async_error>() |
+                                         ff_static::await_inline<portal::ff::invocation_awaitable<Invocation>>() | flux_foundry::end();
   template <Event E> void advance() noexcept {
     if(!phase_.template dispatch<E>()) {
       std::fputs("native subscription access invariant\n", stderr);
@@ -169,11 +186,11 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
   }
   struct SecretReceiver {
     using value_type = flux_foundry::result_t<Secret, portal::async_error>;
-    std::shared_ptr<AccessRun> owner;
-    void emplace(value_type&& result) noexcept { owner->secret_joined(std::move(result)); }
+    Pin owner;
+    void emplace(value_type&& result) noexcept { owner->secret_joined(owner, std::move(result)); }
   };
-  void issue(security::SecretCommand command) {
-    auto runner = flux_foundry::make_fast_runner_view(secret_flow, SecretReceiver{shared_from_this()});
+  void issue(Pin self, security::SecretCommand command) {
+    auto runner = flux_foundry::make_fast_runner_view(secret_flow, SecretReceiver{self});
     runner(store_->exchange(std::move(command)));
   }
   void complete(AccessReply result) noexcept {
@@ -182,73 +199,75 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
     auto callback = std::move(done_);
     callback(std::move(result));
   }
-  void release(AccessReply outcome) {
+  void release(Pin self, AccessReply outcome) {
     pending_.emplace(std::move(outcome));
     scrub_record(record_);
     record_ = nullptr;
     advance<Event::Release>();
-    issue(security::ReleaseSecret{id_});
+    issue(self, security::ReleaseSecret{id_});
   }
-  void commit(AccessReply outcome, ir::Json record) {
+  void commit(Pin self, AccessReply outcome, ir::Json record) {
     pending_.emplace(std::move(outcome));
     auto encoded = record.dump();
     scrub_record(record);
     record_ = nullptr;
     advance<Event::Commit>();
-    issue(security::CommitSecret{id_, std::move(encoded)});
+    issue(self, security::CommitSecret{id_, std::move(encoded)});
   }
-  void resume_refresh(http::Observation value) noexcept {
+  void resume_refresh(Pin self, http::Observation value) noexcept {
     if(!refresh_) shapes::json_exchange_invariant();
     auto exchange = std::move(refresh_);
+    Drive active(route_, self);
     exchange->resume(std::move(value));
     if(!exchange->settled()) refresh_ = std::move(exchange);
   }
-  void refresh() {
+  void refresh(Pin self) {
     auto form = refresh_body(lease::access::make_ro(static_cast<ir::Json const&>(record_)));
     if(auto* error = std::get_if<AccessError>(&form)) {
-      release(access_failure(std::move(error->code)));
+      release(self, access_failure(std::move(error->code)));
       return;
     }
     advance<Event::Refresh>();
     http::Request request{
         "POST", std::string(refresh_url), {{"content-type", "application/x-www-form-urlencoded"}}, std::move(std::get<std::string>(form)), http::Framing::bytes,
         20'000, 4 * 1024 * 1024};
-    auto weak = weak_from_this();
-    auto callback = [weak](RefreshResult value, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
-      auto self = weak.lock();
+    route_ = flux_foundry::make_lite_ptr<Active>();
+    auto callback = [route = route_](RefreshResult value, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
+      auto self = route->owner;
       if(!self) shapes::json_exchange_invariant();
-      self->refreshed(std::move(value), joined, std::move(head));
+      self->refreshed(self, std::move(value), joined, std::move(head));
     };
-    auto receiver = [weak]() noexcept {
-      auto self = weak.lock();
+    auto receiver = [route = route_]() noexcept {
+      auto self = route->owner;
       if(!self) return http::ReceiverPin{};
-      return http::owned_receiver([self = std::move(self)](http::Observation&& value) noexcept { self->resume_refresh(std::move(value)); });
+      return http::owned_receiver([self = std::move(self)](http::Observation&& value) noexcept { self->resume_refresh(self, std::move(value)); });
     };
     using Exchange = shapes::JsonExchange<RefreshResult, decode_refresh, decltype(callback), decltype(receiver), true>;
     auto exchange = std::unique_ptr<Exchange>(new(std::nothrow) Exchange(http_, std::move(callback), std::move(receiver)));
     if(!exchange) {
       if(request.body && !request.body->empty()) OPENSSL_cleanse(request.body->data(), request.body->size());
-      refreshed(shapes::failure(FailureKind::unavailable), shapes::JoinState::joined, {});
+      refreshed(self, shapes::failure(FailureKind::unavailable), shapes::JoinState::joined, {});
       return;
     }
     auto admission = http_->submit(std::move(request));
     if(auto* error = std::get_if<http::Failure>(&admission)) {
-      refreshed(shapes::lower_failure(*error), shapes::JoinState::joined, {});
+      refreshed(self, shapes::lower_failure(*error), shapes::JoinState::joined, {});
       return;
     }
+    Drive active(route_, self);
     exchange->start(std::get<http::RequestId>(admission));
     if(!exchange->settled()) refresh_ = std::move(exchange);
   }
-  void refreshed(RefreshResult result, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
+  void refreshed(Pin self, RefreshResult result, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
     advance<Event::RefreshJoined>();
     if(auto* failed = std::get_if<Failure>(&result)) {
       auto error = refresh_failure(std::move(*failed), std::move(head), joined);
-      if(error.invalidate) commit(std::move(error.failure), clear_tokens(std::move(record_)));
-      else release(std::move(error.failure));
+      if(error.invalidate) commit(self, std::move(error.failure), clear_tokens(std::move(record_)));
+      else release(self, std::move(error.failure));
       return;
     }
     if(joined != shapes::JoinState::joined) {
-      release(access_failure("network_error", FailureKind::transport, "native subscription refresh outcome unresolved"));
+      release(self, access_failure("network_error", FailureKind::transport, "native subscription refresh outcome unresolved"));
       return;
     }
     auto tokens = std::move(std::get<ir::Json>(result));
@@ -259,55 +278,55 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
         failed.access->status = head.status;
         failed.access->request_id = safe_field(std::move(head.request_id));
       }
-      release(std::move(failed));
+      release(self, std::move(failed));
       return;
     }
     auto updated = std::move(std::get<ir::Json>(applied));
     auto result_value = decision_result(assess(lease::access::make_ro(static_cast<ir::Json const&>(updated)), account_, access_now(), false, false));
-    commit(std::move(result_value), std::move(updated));
+    commit(self, std::move(result_value), std::move(updated));
   }
-  void acquired(security::SecretAcquired receipt) {
+  void acquired(Pin self, security::SecretAcquired receipt) {
     id_ = receipt.id;
     advance<Event::Acquired>();
     security::fernet::Cleansed encoded(std::move(receipt.value));
     auto parsed = ir::parse_json(encoded.value);
     auto* record = std::get_if<ir::Json>(&parsed);
     if(!record || !record->is_object()) {
-      release(access_failure("reauthorization_required"));
+      release(self, access_failure("reauthorization_required"));
       return;
     }
     record_ = std::move(*record);
     if(intent_ != AccessIntent::authorize) {
       if(record_.empty()) {
-        release(AccessChanged{});
+        release(self, AccessChanged{});
         return;
       }
       if(!equals(record_, "auth_provider", profile) || !equals(record_, "issuer", issuer) || !equals(record_, "client_id", account_)) {
-        release(access_failure("reauthorization_required"));
+        release(self, access_failure("reauthorization_required"));
         return;
       }
       if(!valid_flag(record_, "usage_paused")) {
-        release(access_failure("reauthorization_required"));
+        release(self, access_failure("reauthorization_required"));
         return;
       }
       if(intent_ == AccessIntent::resume && !flag(record_, "usage_paused")) {
-        release(AccessChanged{});
+        release(self, AccessChanged{});
         return;
       }
-      commit(AccessChanged{true}, change_pause(std::move(record_), intent_ == AccessIntent::pause));
+      commit(self, AccessChanged{true}, change_pause(std::move(record_), intent_ == AccessIntent::pause));
       return;
     }
     auto decision = assess(lease::access::make_ro(static_cast<ir::Json const&>(record_)), account_, access_now());
-    if(std::holds_alternative<RefreshNeeded>(decision)) refresh();
-    else release(decision_result(std::move(decision)));
+    if(std::holds_alternative<RefreshNeeded>(decision)) refresh(self);
+    else release(self, decision_result(std::move(decision)));
   }
-  void secret_joined(flux_foundry::result_t<Secret, portal::async_error> result) noexcept {
+  void secret_joined(Pin self, flux_foundry::result_t<Secret, portal::async_error> result) noexcept {
     auto phase = phase_.state();
     if(phase == State::Acquiring) {
       if(result.has_value()) {
         auto value = std::move(result.value());
         if(auto* opened = std::get_if<security::SecretAcquired>(&value)) {
-          acquired(std::move(*opened));
+          acquired(self, std::move(*opened));
           return;
         }
         advance<Event::AcquireFailed>();
@@ -347,43 +366,46 @@ class AccessRun final : public std::enable_shared_from_this<AccessRun> {
   }
 
 public:
-  AccessRun(std::shared_ptr<SecretIo> store, std::shared_ptr<HttpIo> http, std::string account, AccessIntent intent, Done done)
+  AccessRun(IoPort<SecretIo> store, IoPort<HttpIo> http, std::string account, AccessIntent intent, Done done)
       : store_(std::move(store)), http_(std::move(http)), account_(std::move(account)), intent_(intent), done_(std::move(done)) {}
   ~AccessRun() { scrub_record(record_); }
-  void start() { issue(security::AcquireSecret{{"pal.chatgpt", account_}, 20'000}); }
+  void start(Pin self) { issue(self, security::AcquireSecret{{"pal.chatgpt", account_}, 20'000}); }
 };
-class SubscriptionAccess final : public std::enable_shared_from_this<SubscriptionAccess> {
-  std::shared_ptr<SecretIo> store_;
-  std::shared_ptr<HttpIo> http_;
-  std::string account_;
+class SubscriptionAccess final {
+  struct Profile {
+    IoPort<SecretIo> store_;
+    IoPort<HttpIo> http_;
+    std::string account_;
+  };
+  using Pin = flux_foundry::lite_ptr<Profile const>;
+  Pin profile_;
 
 public:
-  SubscriptionAccess(std::shared_ptr<SecretIo> store, std::shared_ptr<HttpIo> http, std::string account)
-      : store_(std::move(store)), http_(std::move(http)), account_(std::move(account)) {}
-  portal::invocation<AccessSelectionResult> user_selected() {
-    return portal::erase_invocation(
-        portal::make_invocation<AccessSelectionResult>(shared_from_this(), [](SubscriptionAccess& owner, auto token) mutable noexcept {
-          auto run = std::make_shared<AccessRun>(owner.store_, owner.http_, owner.account_, AccessIntent::resume,
-                                                 [token = std::move(token)](AccessReply result) mutable noexcept {
-                                                   AccessSelectionResult selection = access_failure("invalid_access_receipt", FailureKind::protocol);
-                                                   if(auto* failure = std::get_if<Failure>(&result)) selection = std::move(*failure);
-                                                   else if(auto* changed = std::get_if<AccessChanged>(&result))
-                                                     selection = changed->changed ? AccessSelectionDisposition::rearmed : AccessSelectionDisposition::no_change;
-                                                   token.finish(portal::async_result<AccessSelectionResult>(std::move(selection)));
-                                                 });
-          run->start();
-          return portal::async_submission::accept();
-        }));
+  SubscriptionAccess(IoPort<SecretIo> store, IoPort<HttpIo> http, std::string account)
+      : profile_(flux_foundry::in_place, Profile{transfer::move(store), transfer::move(http), transfer::move(account)}) {}
+  lane::Invocation<AccessSelectionResult> user_selected() {
+    return lane::Invocation<AccessSelectionResult>::bind(profile_, [](Pin owner, auto token) mutable noexcept {
+      auto run = LanePin<AccessRun>::make(owner->store_, owner->http_, owner->account_, AccessIntent::resume,
+                                          [token = std::move(token)](AccessReply result) mutable noexcept {
+                                            AccessSelectionResult selection = access_failure("invalid_access_receipt", FailureKind::protocol);
+                                            if(auto* failure = std::get_if<Failure>(&result)) selection = std::move(*failure);
+                                            else if(auto* changed = std::get_if<AccessChanged>(&result))
+                                              selection = changed->changed ? AccessSelectionDisposition::rearmed : AccessSelectionDisposition::no_change;
+                                            token.finish(portal::async_result<AccessSelectionResult>(std::move(selection)));
+                                          });
+      run->start(run);
+      return portal::async_submission::accept();
+    });
   }
-  portal::invocation<AccessReply> exchange(AccessIntent intent) {
-    return portal::erase_invocation(portal::make_invocation<AccessReply>(shared_from_this(), [intent](SubscriptionAccess& owner, auto token) mutable noexcept {
+  lane::Invocation<AccessReply> exchange(AccessIntent intent) {
+    return lane::Invocation<AccessReply>::bind(profile_, [intent](Pin owner, auto token) mutable noexcept {
       auto run =
-          std::make_shared<AccessRun>(owner.store_, owner.http_, owner.account_, intent, [token = std::move(token)](AccessReply result) mutable noexcept {
+          LanePin<AccessRun>::make(owner->store_, owner->http_, owner->account_, intent, [token = std::move(token)](AccessReply result) mutable noexcept {
             token.finish(portal::async_result<AccessReply>(std::move(result)));
           });
-      run->start();
+      run->start(run);
       return portal::async_submission::accept();
-    }));
+    });
   }
 };
 }

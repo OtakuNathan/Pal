@@ -2927,7 +2927,7 @@ int main(int argc, char** argv) {
       }
       void shutdown() noexcept override { closure = port.detach(); }
     } service(effects, results, directory, mount(argv[1], argv[2]));
-    auto created = n::Resident::create({8, 16, 2}, {effects.bind_effects(),trace.bind_observer(),{},service.bind_service()});
+    auto created = n::Resident::create({8, 16, 2}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()});
     auto resident = take<std::unique_ptr<n::Resident>>(std::move(created));
     const std::array<std::string, 7> messages{"first", "second", "third", "fourth", "invalid", "invalid-body", "artifact-body"};
     const std::string image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";

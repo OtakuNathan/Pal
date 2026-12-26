@@ -254,8 +254,7 @@ still separate migration work. A successful native port fixture is
 not evidence of the full independent resident graph.
 
 The one schema is `include/pal_native/model_service.def`; `model_import.inc`
-is a projection adapter for Portal's import generator, not a second set of
-method declarations. Every shape uses the same typed Generate, Next, Cancel,
+projects its methods onto Portal's asynchronous contracts. Every shape uses the same typed Generate, Next, Cancel,
 Close, Compact and Count methods. A new shape supplies a Portal backend and
 its IR converter, plus bound endpoint/model configuration. The resident
 never dispatches a model name or shape through a central switch.
@@ -343,26 +342,29 @@ grant tool authority. Certified terminal pins bypass Python replay repair.
 Model ABI 16 carries an immutable tool-surface pin in the prompt request.
 The execution-owned surface, budget boundary and prepared provider request
 can share one ordered set of definitions. Inline IR seals its definitions
-at decode. The registry checks the model ABI before binding a shape. Rebuild
-external shape images with the ABI 16 headers and pair the model host with
-the versioned prompt IR library.
+at decode. The registry checks the model ABI before binding a shape. Pair every shape image with the matching host and prompt IR library.
 
-`ServiceAdapter<Backend>` is the thin native module ABI projection. It uses
-Portal's generated `bind_erased_async` view and `invocation<R>`; the host's
-`BoundInvocation<R>` adds only the admission/lifetime guard, and FF consumes
-it through Portal's existing concrete invocation adapter. The model host
-borrows one compile-time FF blueprint per result type: there is no
-per-pull blueprint construction or owning blueprint control block.
-Nothrow-copyable completion handlers are stored directly in the FF receiver;
-only a move-only or potentially throwing-copy handler needs Portal's
-exactly-once slot adapter. Each call still carries its own owning invocation
-and generation pin. There is one Portal erasure, not a second erased
-invocation with another operation state. The request and result
-remain typed C++ values. There is no Portal RPC wire-frame encode/decode in
-this same-process calls path. The external JSON converter is instantiated
-only in its shape image; native IO is borrowed through the generic owner
-ports with actual shared lifetime across generation, pool and stream (ABI 8). The current modules use `HttpIo`, not an independent executor or a
-provider SDK. WebSocket is another generic owner interface in the contract.
+`ServiceAdapter<Backend>` projects the schema inside the image. Portal
+captures the typed input, checks the callable signature and delivers the
+typed result to FF's invocation awaitable. `lane::Invocation<R>` supplies
+the erased operation for this one FF lane. Its only completion capability
+is a physical result. Cancellation uses the contract's cancel method. All
+submission and delivery must run on the owner lane, even for an operation
+that starts IO elsewhere.
+
+Submission owns the request through inline completion. On return it hands
+an outstanding request to the delivery slot. The slot takes its receiver
+before calling user code, so a reentrant completion or a retained duplicate
+cannot repeat delivery or keep the finished request alive. A rejected
+submission delivers the original Portal error. A backend that both finishes
+and refuses has violated the submission contract.
+
+`BoundInvocation<R>` adds generation admission and lifetime. FF reuses one
+blueprint per result type and its built-in inline executor. The converter
+lives in the shape image. Native IO uses `IoPort<HttpIo>`, `IoPort<WebSocketIo>`
+and the corresponding storage and secret interfaces. The registry checks
+module ABI 108 before calling any factory. Rebuild the shapes, assemblies,
+common strategies and host (SONAME 176) together.
 
 `Registry` loads an explicitly supplied, trusted prebuilt image with its
 versioned C factory/destroy descriptor. The host and image require matching
@@ -493,7 +495,10 @@ auxiliary policies continue to own those production behaviors.
 ### Live owner and stream paths
 
 A dedicated FF/libuv owner lane contains the registry, stable Lease cells for
-mount stamps, weak pool index and exact stream handles. The runtime
+mount stamps, an HTTP pool directory and exact stream handles. Each generation
+pins its pools. The lane reaps unused pools between commands. A final
+drain explicitly closes even idle pools before joining libuv, including
+when the caller has abandoned its last stream. The runtime
 compatibility admission fence checks endpoint identity before passing a value
 into the lane. Mount plus generation selection is one command; subsequent
 endpoint replacements cannot change a prepared stream's credentials,
@@ -1812,7 +1817,7 @@ The subscription assembly chooses the typed generation transport while
 the Responses shape reuses its existing projection and selective stream
 decoder. The socket backend implements the same erased Portal service
 method table; it prepares an exact `response.create` chunk manifest
-from pinned L and active R. A constexpr FF socket awaitable drives
+from pinned L and active R. A reusable FF socket awaitable drives
 open, send and each receive on the resident's model lane. The Jacquard
 `ModelSocketStreamPhase` relation tracks one lower action credit,
 cancellation settlement and semantic terminal drain. The new socket

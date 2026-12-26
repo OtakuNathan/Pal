@@ -198,8 +198,8 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     // Owner annotations are not converter admission criteria.
     if(m.recovery_replay() != ir::RecoveryReplay::none) {
       if(!config.response_hooks || m.recovery_replay() != ir::RecoveryReplay::preserve || m.role != ir::Role::assistant || !m.replay ||
-         !m.read_replay([&](ir::Replay const& replay) {
-           return replay.endpoint_id == config.endpoint_id && replay.model_id == config.model_id && replay.shape.value == config.shape.value;
+         !m.read_replay([&](ir::Replay const* replay) {
+           return replay->endpoint_id == config.endpoint_id && replay->model_id == config.model_id && replay->shape.value == config.shape.value;
          }) ||
          m.prompt_region == ir::Region::stable_system || m.prompt_region == ir::Region::settled_history)
         return invalid_shape_request("invalid private recovery replay: " + message_site(message_index, m) +
@@ -208,7 +208,7 @@ inline std::optional<Failure> validate_messages(EndpointConfig const& config, ir
     if(m.has_effort_update() && (!features.effort_updates || m.role != ir::Role::user || m.malformed_effort_update()))
       return failure(FailureKind::unsupported, Extent::not_submitted,
                      "native converter effort update not supported: " + message_site(message_index, m) + " " + message_shape(m));
-    if(m.replay && (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const& replay) { return replay_identity(replay, config); })))
+    if(m.replay && (m.role != ir::Role::assistant || !m.read_replay([&](ir::Replay const* replay) { return replay_identity(*replay, config); })))
       return failure(FailureKind::unsupported, Extent::not_submitted,
                      "native converter replay lineage not supported: " + message_site(message_index, m) + " " + message_shape(m));
     std::set<std::string_view> calls;

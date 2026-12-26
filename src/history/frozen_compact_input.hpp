@@ -20,7 +20,7 @@ template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> comp
   value.prompt_region = ir::Region::settled_history;
   value.owner.conversation.continuity_id = seed.message_id;
   if(seed.replay && seed.replay->payload.contains("_pal_compaction")) {
-    if(!check_window(*seed.replay)) return TableOutcome{TableCode::unsupported, "legacy compact window requires validation"};
+    if(!check_window(&*seed.replay)) return TableOutcome{TableCode::unsupported, "legacy compact window requires validation"};
     value.role = ir::Role::assistant;
     value.replay = seed.replay;
   } else {
@@ -236,7 +236,7 @@ inline std::optional<ir::Json> copy_compact_prefix(CompactPrefixRef prefix) {
 inline TableOutcome attach_compact_output(ir::Replay& replay, CompactJsonRead output, CompactPrefixRef prefix, model::replay::CompactMarkerPin marker) {
   auto owned_prefix = copy_compact_prefix(std::move(prefix));
   auto error = output.read([&replay, prefix = std::move(owned_prefix), marker = std::move(marker)](ir::Json const& value) mutable {
-    return model::replay::attach_compact_payload(replay.payload, value, std::move(prefix), std::move(marker), replay.endpoint_id, replay.model_id);
+    return model::replay::attach_compact_payload(&replay.payload, &value, std::move(prefix), std::move(marker), replay.endpoint_id, replay.model_id);
   });
   if(error) return table_error(*error);
   return {};
@@ -254,14 +254,14 @@ inline TurnResult decode_pinned_compact_turn(std::string_view payload, CompactJs
   if(!replay.contains("payload")) return TableOutcome{TableCode::schema, "missing compact install replay"};
   auto owned_prefix = copy_compact_prefix(std::move(prefix));
   auto error = output.read([&replay, prefix = std::move(owned_prefix), marker = std::move(marker)](ir::Json const& value) mutable {
-    return model::replay::attach_compact_envelope(replay, value, std::move(prefix), std::move(marker));
+    return model::replay::attach_compact_envelope(&replay, &value, std::move(prefix), std::move(marker));
   });
   if(error) return table_error(*error);
   auto decoded = decode_turn_fields(std::move(turn));
   if(auto* seed = std::get_if<DecodedTurn>(&decoded)) {
     auto const& msg = seed->value.messages->front();
     if(seed->value.state != TurnState::settled || msg.role != ir::Role::assistant || msg.semantic_kind != "runtime_context_summary" ||
-       msg.instruction_scope != ir::Scope::persistent || !msg.parts.empty() || !msg.replay || msg.replay->source_payload || !check_window(*msg.replay))
+       msg.instruction_scope != ir::Scope::persistent || !msg.parts.empty() || !msg.replay || msg.replay->source_payload || !check_window(&*msg.replay))
       return TableOutcome{TableCode::schema, "invalid native compact install window"};
   }
   return decoded;
@@ -281,7 +281,7 @@ inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::stri
     if(auto status = attach_compact_output(*message.replay, std::move(*output), std::move(prefix), std::move(marker)); !status) return {status};
   }
   if(message.role != ir::Role::assistant || message.semantic_kind != "conversation_continuity" || !message.replay ||
-     message.instruction_scope != ir::Scope::persistent || !message.parts.empty() || !check_window(*message.replay))
+     message.instruction_scope != ir::Scope::persistent || !message.parts.empty() || !check_window(&*message.replay))
     return {{TableCode::schema, "invalid compact successor seed"}};
   auto const& prior = *pin.value;
   FrozenCompactInput next;
@@ -320,7 +320,7 @@ struct PinnedHistoryMessage {
   std::string wire, raw;
   ir::ResponseRef parts{}, replay{};
   model::replay::CompactOutputPin compact{};
-  std::shared_ptr<const ir::Json> prefix{};
+  flux_foundry::lite_ptr<const ir::Json> prefix{};
   model::replay::CompactMarkerPin marker{};
 };
 struct HistoryRanges {
@@ -341,8 +341,8 @@ inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
      a.instruction_scope != b.instruction_scope || !a.same_model_controls(b))
     return false;
   if(a.replay != b.replay) return false;
-  if(a.replay && !a.same_replay_storage(b) && !a.read_replay([&](ir::Replay const& left) {
-       return b.read_replay([&](ir::Replay const& right) { return replay_equal_with(left, right, frozen_json_equal); });
+  if(a.replay && !a.same_replay_storage(b) && !a.read_replay([&](ir::Replay const* left) {
+       return b.read_replay([&](ir::Replay const* right) { return replay_equal_with(*left, *right, frozen_json_equal); });
      }))
     return false;
   if(a.parts.size() != b.parts.size()) return false;
@@ -461,9 +461,9 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
       out.facts.effort_update |= message.has_effort_update();
       out.facts.scoped_instruction |= message.instruction_scope == ir::Scope::next_user_message;
       if(message.replay)
-        message.read_replay([&](ir::Replay const& replay) {
-          out.facts.replay_bindings.insert({replay.shape.value, replay.endpoint_id, replay.model_id});
-          out.facts.native_window |= replay.payload.contains("_pal_compaction");
+        message.read_replay([&](ir::Replay const* replay) {
+          out.facts.replay_bindings.insert({replay->shape.value, replay->endpoint_id, replay->model_id});
+          out.facts.native_window |= replay->payload.contains("_pal_compaction");
         });
       for(auto const& part : message.parts) {
         out.facts.image |= std::holds_alternative<ir::Image>(part);

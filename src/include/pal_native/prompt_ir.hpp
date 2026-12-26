@@ -515,7 +515,7 @@ private:
   template <class F, class... A> auto query_fields(F fn, A... args) const { return fn(&metadata, transfer::move(args)...); }
   template <class F> auto query_replay(F fn) const { return fn(&replay); }
   template <class F, class R> R query_effort(F fn, R fallback) const {
-    if(auto* update = std::get_if<EffortUpdate>(&controls.effort)) return fn(*update);
+    if(auto* update = std::get_if<EffortUpdate>(&controls.effort)) return fn(update);
     return fallback;
   }
   template <class Check> bool check_effort(Check check) const { return !owner.legacy_effort_record || check(&controls.effort, &*owner.legacy_effort_record); }
@@ -982,7 +982,7 @@ struct MessageView {
   template <class F> auto read_replay(F fn) const {
     return read_optional_replay([fn = transfer::move(fn)](std::optional<Replay> const* value) mutable {
       if(!*value) std::terminate(); // callers must first test replay presence
-      return fn(**value);
+      return fn(&**value);
     });
   }
   [[nodiscard]] bool valid_model_controls() const noexcept {

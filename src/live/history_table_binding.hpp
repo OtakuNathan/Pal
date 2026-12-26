@@ -75,7 +75,7 @@ inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin p
 // Both the legacy prefix and the sealed marker retain their immutable owner pins.
 struct CompactSeedPins {
   ::pal::native_v1::model::replay::CompactOutputPin output;
-  std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
+  flux_foundry::lite_ptr<const ::pal::native_v1::ir::Json> prefix;
   ::pal::native_v1::model::replay::CompactMarkerPin marker{};
   ::pal::native_v1::history::CompactPrefixRef prefix_view() const noexcept {
     if(prefix) return lease::access::make_ro(*prefix);

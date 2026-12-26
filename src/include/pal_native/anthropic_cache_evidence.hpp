@@ -10,7 +10,7 @@ struct Path {
   Root root;
   std::uint64_t item;
   std::optional<std::uint64_t> block; // system block is addressed by item alone
-  friend auto operator<=>(Path const&, Path const&) = default;
+  friend auto operator<=>(Path, Path) = default;
 };
 enum class Parent : std::uint8_t { unknown, text, user, assistant, system };
 struct SpanFact {
@@ -44,7 +44,7 @@ struct Economics {
 };
 struct Epoch {
   std::string turn, fingerprint;
-  friend bool operator==(Epoch const&, Epoch const&) = default;
+  friend bool operator==(Epoch, Epoch) = default;
 };
 struct TrackPlan {
   Track track;
@@ -73,18 +73,18 @@ public:
   auto end() const noexcept { return values_.begin() + static_cast<std::ptrdiff_t>(count_); }
   bool push(Breakpoint point) {
     if(count_ == values_.size()) return false;
-    values_[count_++] = std::move(point);
+    std::exchange(values_[count_++], transfer::move(point));
     return true;
   }
 };
 struct ScopeKey {
   std::string logical_scope, turn;
-  friend auto operator<=>(ScopeKey const&, ScopeKey const&) = default;
+  friend auto operator<=>(ScopeKey, ScopeKey) = default;
 };
 struct Ticket {
   ScopeKey scope;
   std::uint64_t incarnation = 0, sequence = 0;
-  friend bool operator==(Ticket const&, Ticket const&) = default;
+  friend bool operator==(Ticket, Ticket) = default;
 };
 struct Plan {
   Ticket ticket;

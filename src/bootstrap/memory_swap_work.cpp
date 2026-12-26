@@ -312,7 +312,7 @@ struct Receiver {
 }
 Enqueue submit(uv_loop_s& loop, Command command, Done done) noexcept {
   if(!done) return Enqueue::invalid;
-  static constexpr auto blueprint = flux_foundry::make_blueprint<Job, WorkError>() | ff_static::await_inline<Awaitable>() | flux_foundry::end();
+  static const auto blueprint = flux_foundry::make_blueprint<Job, WorkError>() | ff_static::await_inline<Awaitable>() | flux_foundry::end();
   auto completion = std::unique_ptr<Done>(new(std::nothrow) Done(std::move(done)));
   if(!completion) return Enqueue::full;
   auto runner = flux_foundry::make_runner_view(blueprint, Receiver{completion.get()});

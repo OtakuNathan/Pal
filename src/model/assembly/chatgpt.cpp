@@ -63,7 +63,7 @@ public:
     if(account.find_first_of(" \t\r\n") != std::string::npos || account.find('\0') != std::string::npos)
       return AccessSelectionResult(subscription::access_failure("invalid_access_selection", FailureKind::invalid_request));
     // Resume only mutates the local pause bit; no HTTP authority is needed.
-    auto access = std::make_shared<subscription::SubscriptionAccess>(std::move(io.secrets), nullptr, std::move(account));
+    auto access = flux_foundry::make_lite_ptr<subscription::SubscriptionAccess>(std::move(io.secrets), IoPort<HttpIo>{}, std::move(account));
     return access->user_selected();
   }
   ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
@@ -93,12 +93,12 @@ public:
       static const auto parents_root = lease::access::make_ro(static_cast<ContinuationFactory const&>(parents));
       config.continuation.emplace(parents_root);
     }
-    std::shared_ptr<subscription::SubscriptionAccess> access;
+    flux_foundry::lite_ptr<subscription::SubscriptionAccess> access;
     if(auto account = config.model_options.find("access_account"); account != config.model_options.end()) {
       if(!account->is_string() || account->get_ref<std::string const&>().empty() || !io.secrets || !io.http ||
          config.generation_transport != GenerationTransport::websocket || config.base_url != subscription::api_url || !config.headers.empty())
         return {{RegistryCode::bind_refused}};
-      access = std::make_shared<subscription::SubscriptionAccess>(io.secrets, io.http, account->get<std::string>());
+      access = flux_foundry::make_lite_ptr<subscription::SubscriptionAccess>(io.secrets, io.http, account->get<std::string>());
       config.model_options.erase(account);
     }
     static const SubscriptionWire policy;

@@ -3223,7 +3223,7 @@ public:
        !receipt.admission.replay_pin || !receipt.assessment || receipt.assessment->code != m::budget::Code::ok || !receipt.assessment->advice.fixed_fits ||
        receipt.assessment->advice.compact_required || !level || receipt.admission.result.decision.level != level)
       return finish_handoff(true, fault(DialogueCode::advice_required));
-    auto const& target = receipt.admission.replay_pin->policy().catalog;
+    auto const& target = receipt.admission.replay_pin->policy()->catalog;
     auto const& wanted = handoff.proposal.target;
     if(!target || target->owner != wanted.owner || target->generation != wanted.generation || target->endpoint != wanted.endpoint ||
        target->digest != wanted.digest)
@@ -3307,7 +3307,7 @@ public:
       if(assessed->admission.code == m::HostCatalogCode::ok && assessed->admission.storage && assessed->admission.result.decision.code == m::policy::Code::ok &&
          assessed->admission.replay_pin && assessed->assessment && assessed->assessment->code == m::budget::Code::ok) {
         auto const& proposal = *pending_proposal_;
-        auto const& policy = assessed->admission.replay_pin->policy();
+        auto const& policy = *assessed->admission.replay_pin->policy();
         auto const& target = policy.target;
         auto level = m::policy::level_index(proposal.request.level);
         if(target.endpoint != proposal.request.endpoint || !policy.catalog || policy.catalog->endpoint != proposal.request.endpoint ||

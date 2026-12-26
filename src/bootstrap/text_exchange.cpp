@@ -126,7 +126,7 @@ struct Exchange {
     }
   };
   void transfer(std::optional<Settle> settlement = {}) const noexcept {
-    static constexpr auto bp = flux_foundry::make_blueprint<Job, TextWorkFailure>() | ff_static::await_inline<Transfer>() | flux_foundry::end();
+    static const auto bp = flux_foundry::make_blueprint<Job, TextWorkFailure>() | ff_static::await_inline<Transfer>() | flux_foundry::end();
     auto runner = flux_foundry::make_runner_view(bp, Receiver{continuation});
     if(!runner(Job{watch.loop, std::move(port), std::move(settlement)})) finish(TextExchangeCode::worker, UV_ENOMEM);
   }

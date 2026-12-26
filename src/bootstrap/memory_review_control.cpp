@@ -405,7 +405,7 @@ struct ReviewReceiver {
   }
 };
 Enqueue enqueue(OpenJob job, Completion done) noexcept {
-  static constexpr auto blueprint = flux_foundry::make_blueprint<OpenJob, ReviewOpenError>() | ff_static::await_inline<ReviewAwaitable>() | flux_foundry::end();
+  static const auto blueprint = flux_foundry::make_blueprint<OpenJob, ReviewOpenError>() | ff_static::await_inline<ReviewAwaitable>() | flux_foundry::end();
   auto completion = std::unique_ptr<Completion>(new(std::nothrow) Completion(std::move(done)));
   if(!completion) return Enqueue::full;
   ReviewReceiver receiver{completion.get()};

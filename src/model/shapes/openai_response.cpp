@@ -130,7 +130,7 @@ struct ResponsesConverter {
     // These are immutable semantic comparison pins shared by the cached
     // L and its request-local derived projection. The corresponding sealed
     // wire chunks are independently droppable from the *local* manifest.
-    std::vector<std::shared_ptr<ir::Json const>> frozen_preamble;
+    std::vector<flux_foundry::lite_ptr<ir::Json const>> frozen_preamble;
     std::optional<MarkerProjection> markers;
     bool transferable = true;
     bool placeholder = false;
@@ -409,8 +409,8 @@ struct ResponsesConverter {
       }
       std::optional<MarkerPath> last;
       if(message.replay) {
-        if(auto error = message.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
-             auto const& payload = wire_replay.payload;
+        if(auto error = message.read_replay([&](ir::Replay const* wire_replay) -> ShapeStatus {
+             auto const& payload = wire_replay->payload;
              if(payload.is_object() && payload.contains("_pal_compaction")) {
                state.transferable = false;
                if(state.lineage) return unsupported_request("socket continuation requires semantic checkpoint history");
@@ -449,7 +449,7 @@ struct ResponsesConverter {
              auto matched = replay.matches_result(message.parts);
              if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
              if(!std::get<0>(matched)) return unsupported_request("responses replay semantics");
-             if(state.lineage && !wire_replay.source_payload && first < state.lineage->items)
+             if(state.lineage && !wire_replay->source_payload && first < state.lineage->items)
                if(auto error = state.lineage->mark(std::string(message.message_id))) return error;
              observe_marker(state, message, first);
              return {};
@@ -503,9 +503,9 @@ struct ResponsesConverter {
           } else if(auto* image = std::get_if<ir::Image>(&part)) content.push_back(response_image(lease::access::make_ro(*image)));
           else return unsupported_request("responses user content part");
         }
-        if(auto error = message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) {
+        if(auto error = message.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const* marker) {
              state.transferable = false;
-             return append_user_effort(config, state, marker, !content.empty());
+             return append_user_effort(config, state, *marker, !content.empty());
            }))
           return error;
         if(!content.empty()) {
@@ -570,7 +570,7 @@ struct ResponsesConverter {
         wire.frozen.push_back(std::move(std::get<0>(chunk)));
         ++wire.frozen_items;
       }
-      state.frozen_preamble.push_back(std::make_shared<ir::Json const>(std::move(wire.tail[i])));
+      state.frozen_preamble.push_back(flux_foundry::make_lite_ptr<ir::Json const>(std::move(wire.tail[i])));
     }
     wire.tail = ir::Json::array();
 #if PAL_NATIVE_RESPONSES_CONTIGUOUS_PREFIX
@@ -820,7 +820,7 @@ struct ResponsesConverter {
   }
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request, std::optional<GenerationCacheScope> scope,
                                                      GenerationContext context, bool streaming, ProjectionCache<ResponsesConverter>& projection,
-                                                     std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
+                                                     IoPort<WireStorage> storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     std::optional<responses_keepalive::Carrier> claim;
     attempt.diagnostics_enabled = attempt.diagnostics_enabled && context.purpose == GenerationPurpose::conversation &&
@@ -864,7 +864,7 @@ struct ResponsesConverter {
       if(offer) {
         if(!storage) return unsupported_request("Responses keepalive requires sealed wire storage");
         auto splices = projection_splices(std::move(state));
-        auto pair = responses_keepalive::assemble(body, splices, *storage);
+        auto pair = responses_keepalive::assemble(body, splices, *storage.get());
         if(auto* error = std::get_if<Failure>(&pair)) return std::move(*error);
         auto manifests = std::move(std::get<0>(pair));
         auto heartbeat = prepare_http(config, body, false);
@@ -874,7 +874,7 @@ struct ResponsesConverter {
       } else if(request.has_prefix()) {
         if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
         auto splices = projection_splices(std::move(state));
-        auto manifest = assemble_wire(body, splices, *storage);
+        auto manifest = assemble_wire(body, splices, *storage.get());
         if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
         lower.chunk_body = std::move(std::get<0>(manifest));
       } else {
@@ -887,7 +887,7 @@ struct ResponsesConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
       return projection.template project<http::Request>(
-          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          config, request, *storage.get(), [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
           ProjectionUse::encode, finish, ProjectionPurpose::ordinary, context.purpose == GenerationPurpose::conversation);
     }
     auto state = projection_state(request, false, ProjectionPurpose::ordinary);
@@ -1258,10 +1258,11 @@ extern "C" __attribute__((visibility("default"))) pal::native_v1::model::ModuleV
   using namespace pal::native_v1::model;
   using namespace pal::native_v1::model::shapes;
   static const ModuleV1 descriptor{module_abi, sizeof(ModuleV1), ResponsesConverter::shape,
-                                   [](EndpointConfig const& config, IoPorts io) noexcept -> Service* {
+                                   [](EndpointConfig config, IoPorts io) noexcept -> Service* {
                                      if(config.generation_transport == GenerationTransport::websocket)
-                                       return create_socket_service<ResponsesConverter>(config, std::move(io));
-                                     return create_service<ResponsesConverter>(config, std::move(io));
+                                       return create_socket_service<ResponsesConverter>(pal::native_v1::transfer::move(config),
+                                                                                        pal::native_v1::transfer::move(io));
+                                     return create_service<ResponsesConverter>(pal::native_v1::transfer::move(config), pal::native_v1::transfer::move(io));
                                    },
                                    destroy_service};
   return &descriptor;

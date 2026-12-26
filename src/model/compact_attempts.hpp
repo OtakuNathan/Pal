@@ -203,11 +203,11 @@ public:
     auto& entry = found->second;
     entry.submitting = false;
     if(entry.route) {
-      if(!entry.marker.value || !replay::window_output(proposal.output, entry.marker.value->shape)) {
+      if(!entry.marker.value || !replay::window_output(&proposal.output, entry.marker.value->shape)) {
         std::fprintf(stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n", entry.marker.value ? "window" : "marker");
         return {{Action::refused, 0, "invalid native compact proposal"}};
       }
-      entry.output = replay::CompactOutputPin{std::make_shared<const ir::Json>(std::move(proposal.output))};
+      entry.output = replay::CompactOutputPin{flux_foundry::make_lite_ptr<const ir::Json>(std::move(proposal.output))};
       if(entry.catalogue) entry.usage = proposal.usage;
     }
     auto step = entry.admission.submitted();

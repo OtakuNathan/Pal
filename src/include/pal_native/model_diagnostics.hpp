@@ -1,4 +1,5 @@
 #pragma once
+#include "host_pin.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -21,13 +22,13 @@ struct DiagnosticFrames {
   std::uint64_t total = 0, dropped = 0, truncated = 0;
   std::deque<DiagnosticFrame> frames;
 };
-using DiagnosticFramesPin = std::shared_ptr<DiagnosticFrames const>;
+using DiagnosticFramesPin = flux_foundry::lite_ptr<DiagnosticFrames const>;
 
 class BoundedDiagnosticFrames {
   static constexpr std::size_t frame_limit = 8192;
   static constexpr std::size_t capacity_limit = 2 * 1024 * 1024;
   static constexpr std::size_t tail_limit = capacity_limit / 8;
-  static constexpr std::size_t cost(DiagnosticFrame const& value) noexcept { return sizeof(DiagnosticFrame) + value.data.capacity(); }
+  static constexpr std::size_t cost(DiagnosticFrame const* value) noexcept { return sizeof(DiagnosticFrame) + value->data.capacity(); }
   DiagnosticFrames value_;
   std::size_t retained_ = 0;
 
@@ -44,20 +45,20 @@ public:
       // An oversized lower buffer with a small logical frame must not
       // defeat the retained-capacity bound.
       frame.data.assign(data.data(), data.size());
-    } else frame.data = std::move(data);
-    auto extent = cost(frame);
+    } else frame.data.assign(transfer::move(data));
+    auto extent = cost(&frame);
     if(extent > capacity_limit) {
       ++value_.dropped;
       return;
     }
     while(!value_.frames.empty() && (retained_ > capacity_limit - extent || value_.frames.size() >= frame_limit)) {
-      retained_ -= cost(value_.frames.front());
+      retained_ -= cost(&value_.frames.front());
       value_.frames.pop_front();
       ++value_.dropped;
     }
     retained_ += extent;
-    value_.frames.push_back(std::move(frame));
+    value_.frames.push_back(transfer::move(frame));
   }
-  [[nodiscard]] DiagnosticFramesPin detach() && { return std::make_shared<DiagnosticFrames const>(std::move(value_)); }
+  [[nodiscard]] DiagnosticFramesPin detach() && { return flux_foundry::make_lite_ptr<DiagnosticFrames const>(std::exchange(value_, {})); }
 };
 }

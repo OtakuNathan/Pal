@@ -1,6 +1,7 @@
 #pragma once
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/model_diagnostics.hpp"
+#include "pal_native/io_port.hpp"
 #include "pal_native/model_strategy.hpp"
 #include "pal_native/model_continuation.hpp"
 #include "pal_native/anthropic_cache_evidence.hpp"
@@ -286,15 +287,12 @@ public:
   ReplayReviewSlot() = default;
   ReplayReviewSlot(ReplayReviewSlot const& other) : value_(other.value_ ? other.value_->clone() : nullptr) {}
   ReplayReviewSlot(ReplayReviewSlot&&) noexcept = default;
-  ReplayReviewSlot& operator=(ReplayReviewSlot const& other) {
-    if(this != &other) value_ = other.value_ ? other.value_->clone() : nullptr;
-    return *this;
-  }
-  ReplayReviewSlot& operator=(ReplayReviewSlot&&) noexcept = default;
-  ir::Status consume(ReplayReviewInput input) noexcept { return value_ ? value_->consume(std::move(input)) : ir::Status{}; }
+  ReplayReviewSlot& operator=(ReplayReviewSlot const&) = delete;
+  ReplayReviewSlot& operator=(ReplayReviewSlot&&) = delete;
+  ir::Status consume(ReplayReviewInput input) noexcept { return value_ ? value_->consume(transfer::move(input)) : ir::Status{}; }
   ir::Status finish() const noexcept { return value_ ? value_->finish() : ir::Status{}; }
   bool bound() const noexcept { return bool(value_); }
-  void bind(std::unique_ptr<ReplayReview> value) noexcept { value_ = std::move(value); }
+  void bind(std::unique_ptr<ReplayReview> value) noexcept { value_.reset(value.release()); }
 };
 // The shape decodes both effective and diagnostic source payloads into
 // typed parts. The model may prove a transformed replay, but neither the
@@ -394,9 +392,9 @@ struct WireStorage {
   virtual ~WireStorage() = default;
 };
 struct IoPorts {
-  std::shared_ptr<HttpIo> http{};
-  std::shared_ptr<WebSocketIo> websocket{};
-  std::shared_ptr<WireStorage> wire_storage{};
-  std::shared_ptr<security::SecretIo> secrets{};
+  IoPort<HttpIo> http{};
+  IoPort<WebSocketIo> websocket{};
+  IoPort<WireStorage> wire_storage{};
+  IoPort<security::SecretIo> secrets{};
 };
 }

@@ -43,7 +43,7 @@ struct Fact {
   Size size;
   bool scoped = false, user = false;
 };
-inline bool python_equal(ir::Json const& a, ir::Json const& b) noexcept;
+inline bool python_equal(ir::Json const* a, ir::Json const* b) noexcept;
 struct SegmentFacts;
 // Genuine immutable shared lifetime: a boundary may retain these small
 // facts after the current recipe has been replaced. It never retains a
@@ -104,7 +104,7 @@ inline ir::Result<Segment> aggregate_stable(std::vector<Segment> parts) {
     if(auto error = sum(candidate.all, part->all)) return *error;
     if(auto error = sum(candidate.persistent, part->persistent)) return *error;
     if(part->last_user) candidate.last_user = pos + *part->last_user;
-    candidate.replay.history.merge(part->replay.history);
+    candidate.replay.history.merge(&part->replay.history);
     candidate.replay.efforts.insert(part->replay.efforts.begin(), part->replay.efforts.end());
     for(auto const& route : part->replay.routes)
       if(std::find(candidate.replay.routes.begin(), candidate.replay.routes.end(), route) == candidate.replay.routes.end())
@@ -232,12 +232,12 @@ inline Reply guard_replay(Sequence const& sequence, replay::Policy const& policy
                           std::optional<replay::HistoryAdmission> history = {}) {
   if(history)
     for(auto const& segment : sequence.segments)
-      if(auto issue = segment->replay.history.issue(policy, *history); !issue.empty()) return {Code::history_feature, issue};
+      if(auto issue = segment->replay.history.issue(&policy, *history); !issue.empty()) return {Code::history_feature, issue};
   if(check_route) {
     for(auto const& segment : sequence.segments)
-      if(segment->replay.effort_issue(policy) != replay::Issue::none) return {Code::effort_binding, "retained effort update route or level"};
+      if(segment->replay.effort_issue(&policy) != replay::Issue::none) return {Code::effort_binding, "retained effort update route or level"};
     for(auto const& segment : sequence.segments) {
-      switch(segment->replay.route_issue(policy)) {
+      switch(segment->replay.route_issue(&policy)) {
       case replay::Issue::window_schema:
         return {Code::window_schema, "invalid native compaction window"};
       case replay::Issue::window_origin:
@@ -266,39 +266,39 @@ inline bool negative_integer(ir::Json const& v) noexcept {
 inline std::uint64_t unsigned_value(ir::Json const& v) noexcept {
   return v.is_boolean() ? std::uint64_t(v.get<bool>()) : v.is_number_unsigned() ? v.get<std::uint64_t>() : static_cast<std::uint64_t>(v.get<std::int64_t>());
 }
-inline bool floating_integer_equal(double number, ir::Json const& integer) noexcept {
+inline bool floating_integer_equal(double number, ir::Json const* integer) noexcept {
   if(!std::isfinite(number) || std::trunc(number) != number) return false;
-  if(negative_integer(integer)) return number >= -0x1p63 && number < 0 && static_cast<std::int64_t>(number) == integer.get<std::int64_t>();
-  return number >= 0 && number < 0x1p64 && static_cast<std::uint64_t>(number) == unsigned_value(integer);
+  if(negative_integer(*integer)) return number >= -0x1p63 && number < 0 && static_cast<std::int64_t>(number) == integer->get<std::int64_t>();
+  return number >= 0 && number < 0x1p64 && static_cast<std::uint64_t>(number) == unsigned_value(*integer);
 }
-inline bool python_equal(ir::Json const& a, ir::Json const& b) noexcept {
-  if(a.is_object() && b.is_object()) {
-    if(a.size() != b.size()) return false;
-    for(auto it = a.begin(); it != a.end(); ++it) {
-      auto other = b.find(it.key());
-      if(other == b.end() || !python_equal(*it, *other)) return false;
+inline bool python_equal(ir::Json const* a, ir::Json const* b) noexcept {
+  if(a->is_object() && b->is_object()) {
+    if(a->size() != b->size()) return false;
+    for(auto it = a->begin(); it != a->end(); ++it) {
+      auto other = b->find(it.key());
+      if(other == b->end() || !python_equal(&*it, &*other)) return false;
     }
     return true;
   }
-  if(a.is_array() && b.is_array()) {
-    if(a.size() != b.size()) return false;
-    for(std::size_t i = 0; i < a.size(); ++i)
-      if(!python_equal(a[i], b[i])) return false;
+  if(a->is_array() && b->is_array()) {
+    if(a->size() != b->size()) return false;
+    for(std::size_t i = 0; i < a->size(); ++i)
+      if(!python_equal(&(*a)[i], &(*b)[i])) return false;
     return true;
   }
-  if(number_like(a) && number_like(b)) {
-    if(a.is_number_float() && b.is_number_float()) return a.get<double>() == b.get<double>();
-    if(a.is_number_float()) return floating_integer_equal(a.get<double>(), b);
-    if(b.is_number_float()) return floating_integer_equal(b.get<double>(), a);
-    if(negative_integer(a) || negative_integer(b)) return negative_integer(a) && negative_integer(b) && a.get<std::int64_t>() == b.get<std::int64_t>();
-    return unsigned_value(a) == unsigned_value(b);
+  if(number_like(*a) && number_like(*b)) {
+    if(a->is_number_float() && b->is_number_float()) return a->get<double>() == b->get<double>();
+    if(a->is_number_float()) return floating_integer_equal(a->get<double>(), b);
+    if(b->is_number_float()) return floating_integer_equal(b->get<double>(), a);
+    if(negative_integer(*a) || negative_integer(*b)) return negative_integer(*a) && negative_integer(*b) && a->get<std::int64_t>() == b->get<std::int64_t>();
+    return unsigned_value(*a) == unsigned_value(*b);
   }
-  return a.type() == b.type() && a == b;
+  return a->type() == b->type() && *a == *b;
 }
 inline bool tools_equal(std::span<ir::ToolDefinition const> a, std::span<ir::ToolDefinition const> b) noexcept {
   if(a.size() != b.size()) return false;
   for(std::size_t i = 0; i < a.size(); ++i)
-    if(a[i].name != b[i].name || a[i].description != b[i].description || !python_equal(a[i].input_schema, b[i].input_schema)) return false;
+    if(a[i].name != b[i].name || a[i].description != b[i].description || !python_equal(&a[i].input_schema, &b[i].input_schema)) return false;
   return true;
 }
 
@@ -604,7 +604,7 @@ public:
     if(auto* encoded = std::get_if<std::string>(&guard_request)) {
       if(!encoded->empty()) {
         auto decoded = replay::decode_policy(*encoded);
-        if(auto* error = std::get_if<ir::Error>(&decoded)) return reply_error(*error);
+        if(auto* error = std::get_if<ir::Error>(&decoded)) return MeasuredRequest(reply_error(*error));
         decoded_policy = std::move(std::get<0>(decoded));
         policy = &decoded_policy->policy;
         check_route = decoded_policy->check_route;
@@ -613,7 +613,7 @@ public:
     } else {
       auto const& guard = std::get<replay::GuardUse>(guard_request);
       if(!guard.pin.valid()) return {Code::invalid, "invalid native replay policy pin"};
-      policy = &guard.pin.policy();
+      policy = guard.pin.policy();
       check_route = guard.check_route;
       check_payload = guard.check_payload;
       history = guard.history;
@@ -621,19 +621,19 @@ public:
     if(policy && policy->target.endpoint != key.endpoint) return {Code::invalid, "native replay policy endpoint mismatch"};
     std::optional<RetainedBudgetContext> context;
     if(retain_recovery) {
-      if(auto* guard = std::get_if<replay::GuardUse>(&guard_request); guard && guard->pin.policy().catalog)
+      if(auto* guard = std::get_if<replay::GuardUse>(&guard_request); guard && guard->pin.policy()->catalog)
         context.emplace(RetainedBudgetContext{key.scope, input.boundary, *guard});
     }
     auto prepared = prepare(std::move(input), std::move(retained));
-    if(auto* error = std::get_if<ir::Error>(&prepared)) return reply_error(*error);
+    if(auto* error = std::get_if<ir::Error>(&prepared)) return MeasuredRequest(reply_error(*error));
     auto value = std::move(std::get<0>(prepared));
     if(history) {
       auto guard = guard_semantic_request(value.request, *history);
-      if(!guard) return guard;
+      if(!guard) return MeasuredRequest(guard);
     }
     if(policy) {
       auto guard = guard_replay(value.sequence, *policy, check_route, check_payload, history);
-      if(!guard) return guard;
+      if(!guard) return MeasuredRequest(guard);
     }
     BoundaryKey bk{key, std::move(value.boundary)};
     auto found = boundaries_.find(bk);
@@ -643,37 +643,36 @@ public:
         prefix_matches(value.sequence, found->second.prefix);
     auto start = matched ? found->second.prefix.count : 0;
     auto measured = measure_tail(value.sequence, start);
-    if(auto* error = std::get_if<ir::Error>(&measured)) return reply_error(*error);
+    if(auto* error = std::get_if<ir::Error>(&measured)) return MeasuredRequest(reply_error(*error));
     auto size = std::get<0>(measured);
     auto instructions = matched && found->second.instructions == value.request->request_instructions ? std::string_view{}
                                                                                                      : std::string_view(value.request->request_instructions);
     auto extra = measure_surface(value, matched, instructions);
-    if(auto* error = std::get_if<ir::Error>(&extra)) return reply_error(*error);
-    if(auto error = sum(size, std::get<0>(extra))) return reply_error(*error);
+    if(auto* error = std::get_if<ir::Error>(&extra)) return MeasuredRequest(reply_error(*error));
+    if(auto error = sum(size, std::get<0>(extra))) return MeasuredRequest(reply_error(*error));
     auto tokens =
         token_count(size, start < value.sequence.count || (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty());
-    if(auto* error = std::get_if<ir::Error>(&tokens)) return reply_error(*error);
+    if(auto* error = std::get_if<ir::Error>(&tokens)) return MeasuredRequest(reply_error(*error));
     auto growth = std::get<0>(tokens);
     auto baseline = matched ? found->second.tokens : 0;
     auto estimate = growth;
-    if(!add(estimate, baseline)) return reply_error(limit());
+    if(!add(estimate, baseline)) return MeasuredRequest(reply_error(limit()));
     auto result = Reply{Code::ok, {}, estimate, growth, baseline, matched, size.image, native_window(value.sequence), value.stable_prepared};
     UsagePrefix prefix;
     if(retain_usage && !boundary_empty(bk.identity)) {
-      prefix = std::make_shared<const UsageFacts>(UsageFacts{key, retain_recovery ? value.sequence : std::move(value.sequence), value.request->tools,
-                                                             value.request->policy.reasoning_context, value.request->request_instructions,
-                                                             partition(value.request->policy), policy ? policy->catalog : std::nullopt});
+      prefix = UsagePrefix::make(UsageFacts{key, retain_recovery ? value.sequence : std::move(value.sequence), value.request->tools,
+                                            value.request->policy.reasoning_context, value.request->request_instructions, partition(value.request->policy),
+                                            policy ? policy->catalog : std::nullopt});
     }
     RecoveryFactsRef recovery;
     if(retain_recovery) {
       const bool catalogue = context.has_value();
-      recovery =
-          std::make_shared<RecoveryFacts const>(RecoveryFacts{std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
-                                                              (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty(),
-                                                              rules, std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}, generation_call});
+      recovery = RecoveryFactsRef::make(RecoveryFacts{std::move(value.sequence), std::get<Size>(extra), start, baseline, matched,
+                                                      (!matched && !ir::tool_definitions(&value.request->tools).empty()) || !instructions.empty(), rules,
+                                                      std::move(context), catalogue ? std::move(prefix) : UsagePrefix{}, generation_call});
     }
     commit_recipe(std::move(key), std::move(value.recipe));
-    return {result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active), std::move(recovery)};
+    return MeasuredRequest{result, std::move(value.request), std::move(bk.key.endpoint), std::move(prefix), std::move(active), std::move(recovery)};
   }
   Reply remember(Remember input) {
     if(boundary_empty(input.input.boundary) || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
@@ -695,7 +694,7 @@ public:
   Reply remember_usage(RememberUsage input) {
     if(!input.prefix || boundary_empty(input.boundary) || !valid_boundary(input.boundary)) return {Code::invalid, "invalid measured usage boundary"};
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
-    auto const& p = *input.prefix;
+    auto const& p = *input.prefix.get();
     auto identity = resolve_boundary(std::move(input.boundary), p.policy);
     if(auto* error = std::get_if<ir::Error>(&identity)) return reply_error(*error);
     return finish_usage({p.key, std::move(std::get<0>(identity))}, {p.prefix, p.tools, p.reasoning, p.instructions, input.tokens, 0}, std::move(input.response),

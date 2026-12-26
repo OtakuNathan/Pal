@@ -110,7 +110,7 @@ template <class Work> struct Receiver {
 template <class Work>
 Enqueue run(Job<Work> job, Port<typename Work::Result> port, std::function<void(std::variant<typename Work::Result, int>)> done) noexcept {
   if(!port->reserve(transfer::move(done))) return Enqueue::full;
-  static constexpr auto blueprint = flux_foundry::make_blueprint<Job<Work>, WorkError>() | ff_static::await_inline<Awaitable<Work>>() | flux_foundry::end();
+  static const auto blueprint = flux_foundry::make_blueprint<Job<Work>, WorkError>() | ff_static::await_inline<Awaitable<Work>>() | flux_foundry::end();
   auto runner = flux_foundry::make_runner_view(blueprint, Receiver<Work>{port});
   if(runner(transfer::move(job))) return Enqueue::queued;
   port->refuse();

@@ -2,6 +2,7 @@
 #include "pal_native/keepalive_account_values.hpp"
 #include <optional>
 #include <vector>
+#include <string_view>
 #include <algorithm>
 
 namespace pal::native_v1::model {
@@ -20,9 +21,9 @@ struct CacheLifetime {
 };
 inline CacheLifetime reminder_lifetime(CacheLifetimeQuery query, std::optional<std::uint64_t> provider = {}, std::optional<std::uint64_t> model = {}) noexcept {
   std::optional<std::uint64_t> requested;
-  for(auto& ttl : query.requested_ttls) {
+  for(std::string_view ttl : query.requested_ttls) {
     auto seconds = ttl == "5m" ? 300u : ttl == "30m" ? 1800u : ttl == "1h" ? 3600u : 0u;
-    if(seconds && (!requested || seconds < *requested)) requested = seconds;
+    if(seconds && (!requested || seconds < *requested)) requested.emplace(seconds);
   }
   if(requested && (!query.reminder_ttl || *query.reminder_ttl >= *requested)) return {*requested, CacheLifetimeSource::request, {}};
   if(query.reminder_ttl) return {*query.reminder_ttl, CacheLifetimeSource::endpoint, {}};

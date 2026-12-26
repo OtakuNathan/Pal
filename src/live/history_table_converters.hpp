@@ -2,7 +2,7 @@
 namespace portal {
 template <> struct py_backend::converter<pal_live::CompactSeedPins> {
   static optional<pal_live::CompactSeedPins> from(context_t& ctx, PyObject* value) {
-    std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
+    flux_foundry::lite_ptr<const ::pal::native_v1::ir::Json> prefix;
     ::pal::native_v1::model::replay::CompactMarkerPin marker;
 #ifdef PAL_NATIVE_MODEL_SERVICE
     if(PyTuple_CheckExact(value)) {

@@ -36,25 +36,25 @@ void add_part(lease::access::exclusive_access<std::vector<ir::Part>> parts, ir::
 std::string replay_text(ir::MessageView message) {
   if(!message.replay) return {};
   // Provider-private recovery data is read only from its own replay.
-  return message.read_replay([](ir::Replay const& replay) -> std::string {
-    if(!replay.payload.is_object()) return {};
+  return message.read_replay([](ir::Replay const* replay) -> std::string {
+    if(!replay->payload.is_object()) return {};
     auto field_text = [](ir::Json const& node, char const* field) {
       if(!node.is_object()) return std::string{};
       auto value = node.find(field);
       return value != node.end() && value->is_string() ? value->get<std::string>() : std::string{};
     };
     std::string text;
-    if(replay.shape.value == "anthropic_messages") {
-      auto content = replay.payload.find("content");
-      if(content != replay.payload.end() && content->is_array())
+    if(replay->shape.value == "anthropic_messages") {
+      auto content = replay->payload.find("content");
+      if(content != replay->payload.end() && content->is_array())
         for(auto const& block : *content)
           if(field_text(block, "type") == "text") text += field_text(block, "text");
-    } else if(replay.shape.value == "openai_completion") {
-      auto raw = replay.payload.find("message");
-      if(raw != replay.payload.end()) text = field_text(*raw, "content");
-    } else if(replay.shape.value == "openai_response") {
-      auto output = replay.payload.find("output");
-      if(output != replay.payload.end() && output->is_array())
+    } else if(replay->shape.value == "openai_completion") {
+      auto raw = replay->payload.find("message");
+      if(raw != replay->payload.end()) text = field_text(*raw, "content");
+    } else if(replay->shape.value == "openai_response") {
+      auto output = replay->payload.find("output");
+      if(output != replay->payload.end() && output->is_array())
         for(auto const& item : *output)
           if(field_text(item, "type") == "message") {
             auto content = item.find("content");

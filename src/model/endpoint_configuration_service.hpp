@@ -224,7 +224,7 @@ class EndpointConfigurationService {
       return false;
     if(row.mount) {
       if(!row.mount->valid() || !row.replay_policy) return false;
-      auto const& spec = row.mount->spec();
+      auto const& spec = *row.mount->spec();
       auto const& target = row.replay_policy->target;
       if(spec.endpoint_id != row.endpoint || spec.shape != target.shape || spec.model_id != target.model || spec.scope.empty() || spec.base_url.empty() ||
          spec.image.empty() || spec.assembly_image.empty() || spec.strategy_image.empty())
@@ -235,7 +235,7 @@ class EndpointConfigurationService {
     }
     if(row.access) {
       if(!row.mount || !row.mount->valid()) return false;
-      auto const& mount = row.mount->spec();
+      auto const& mount = *row.mount->spec();
       auto const& access = *row.access;
       auto const& input = access.input;
       if(access.image != mount.assembly_image || input.endpoint != mount.endpoint_id || input.model != mount.model_id || input.url != mount.base_url ||
@@ -402,7 +402,7 @@ public:
     auto const& value = *row.cache_declaration;
     auto const& target = row.replay_policy->target;
     CacheLifetimeQuery query{value.provider, target.model, target.shape, value.base_url, row.access->input.auth, row.access->input.transport};
-    auto terms = declared_paid_terms(value.options);
+    auto terms = declared_paid_terms(&value.options);
     if(!terms) return {};
     query.paid_terms = std::move(*terms);
     if(auto ttl = value.options.find("reminder_ttl_seconds"); ttl != value.options.end() && !ttl->is_null()) {

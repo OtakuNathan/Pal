@@ -94,7 +94,7 @@ struct Consumer final : Receiver {
         owner->resume(std::move(result).value());
       }
     };
-    static constexpr auto blueprint = make_blueprint<Pull, NextFailure>() | pal::native_v1::ff_static::await_inline<NextAwaitable>() | end();
+    static const auto blueprint = make_blueprint<Pull, NextFailure>() | pal::native_v1::ff_static::await_inline<NextAwaitable>() | end();
     make_runner_view(blueprint, PullCompletion{this})(Pull{&pool, id});
   }
   void resume(Observation o) noexcept override {

@@ -36,7 +36,7 @@ ws::Result run(uv_loop_t* loop, m::SocketIo* socket, ws::Action action) {
       receipt->resume(std::move(value).value());
     }
   };
-  static constexpr auto blueprint = make_blueprint<m::SocketCommand, ws::WaitFailure>() | pal::native_v1::ff_static::await_inline<m::SocketAwaitable>() | end();
+  static const auto blueprint = make_blueprint<m::SocketCommand, ws::WaitFailure>() | pal::native_v1::ff_static::await_inline<m::SocketAwaitable>() | end();
   auto receipt = std::make_shared<Receipt>();
   make_runner_view(blueprint, Completion{receipt})(m::SocketCommand{lease::access::make_rw(*socket), std::move(action)});
   return join(loop, std::move(receipt));
@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
   bool no_network = argc == 2;
   uv_loop_t loop;
   check(uv_loop_init(&loop) == 0);
-  auto pool = std::make_shared<m::HostSocketPool>(&loop, 1);
+  auto pool = flux_foundry::make_lite_ptr<m::HostSocketPool>(&loop, 1);
   m::HostWebSocket factory(pool, http::ProxyPolicy::direct, {});
   ws::Connect cfg;
   cfg.url = no_network ? "ws://127.0.0.1:9/unused" : argv[2];
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
   refused = factory.stage(cfg);
   check(std::get<ws::InitFailure>(refused).code == ws::InitCode::closed);
   socket.reset();
-  pool.reset();
+  pool = {};
   uv_run(&loop, UV_RUN_DEFAULT);
   check(uv_loop_close(&loop) == 0);
   std::cout << "passed\n";

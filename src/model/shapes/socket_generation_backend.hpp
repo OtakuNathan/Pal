@@ -119,8 +119,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
   struct context {
     using backend_t = SocketGenerationBackend;
     EndpointConfig config;
-    std::shared_ptr<WebSocketIo> io;
-    std::shared_ptr<WireStorage> storage;
+    IoPort<WebSocketIo> io;
+    IoPort<WireStorage> storage;
     ProjectionCache<Converter> projection;
     std::map<std::uint64_t, Stream> streams;
     std::uint64_t next_id = 1;
@@ -159,11 +159,11 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       idle.reset();
       return true;
     }
-    context(EndpointConfig c, std::shared_ptr<WebSocketIo> p, std::shared_ptr<WireStorage> s, std::unique_ptr<ContinuationPolicy> continuation)
+    context(EndpointConfig c, IoPort<WebSocketIo> p, IoPort<WireStorage> s, std::unique_ptr<ContinuationPolicy> continuation)
         : config(std::move(c)), io(std::move(p)), storage(std::move(s)), reuse((*config.wire_policy)->socket_reuse()), parents(std::move(continuation)) {}
     bool quiescent() const noexcept { return streams.empty(); }
 
-    static constexpr auto socket_flow =
+    inline static const auto socket_flow =
         flux_foundry::make_blueprint<SocketCommand, ws::WaitFailure>() | ff_static::await_inline<SocketAwaitable>() | flux_foundry::end();
 
     template <class Done> struct Pull {
@@ -345,7 +345,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       if(!next_id || streams.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       std::optional<lease::access::shared_access<ContinuationPolicy const>> policy;
       if(parents) policy.emplace(lease::access::make_ro(static_cast<ContinuationPolicy const&>(*parents)));
-      auto prepared = Converter::prepare_socket(config, *cmd.request.get(), cmd.timeout_ms, projection, *storage, std::move(policy), std::move(cmd.context));
+      auto prepared =
+          Converter::prepare_socket(config, *cmd.request.get(), cmd.timeout_ms, projection, *storage.get(), std::move(policy), std::move(cmd.context));
       if(auto* failed = std::get_if<Failure>(&prepared)) return complete<GenerateResult>(done, std::move(*failed));
       auto value = std::move(std::get<0>(prepared));
       if(cmd.authorization) {
@@ -481,19 +482,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     }
     template <class Done> portal::async_submission execute(RetireCacheTurn, Done done) { return complete<CacheRetireResult>(done, CacheTurnRetired{}); }
   };
-  template <class C, class D> struct object_t {};
-  template <class Signature> struct ResultOf;
-  template <class R, class A> struct ResultOf<portal::free_callable<R(A)>> {
-    using type = R;
-  };
-  template <class Symbol, class Contract, class Receiver, class Tuple> static auto prepare_async(std::shared_ptr<Receiver> receiver, Tuple args) {
-    using Result = typename ResultOf<Contract>::type;
-    return portal::make_invocation<Result>(std::move(receiver), [args = std::move(args)](Receiver& receiver, auto done) mutable noexcept {
-      return receiver.context().execute(std::move(std::get<0>(args)), std::move(done));
-    });
-  }
 };
-template <class Converter> Service* create_socket_service(EndpointConfig const& config, IoPorts io) noexcept {
+template <class Converter> Service* create_socket_service(EndpointConfig config, IoPorts io) noexcept {
   using Backend = SocketGenerationBackend<Converter>;
   if(!io.websocket || !io.wire_storage || !config.wire_policy || config.response_hooks || config.shape.value != Converter::shape ||
      config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty())
@@ -506,8 +496,8 @@ template <class Converter> Service* create_socket_service(EndpointConfig const& 
   if(!allowed || allowed->count || allowed->compact) return nullptr;
   auto parents = config.continuation ? (*config.continuation)->create() : nullptr;
   if(config.continuation && !parents) return nullptr;
-  auto owner = std::make_shared<typename Backend::context>(config, std::move(io.websocket), std::move(io.wire_storage), std::move(parents));
-  using Delegate = portal::pal_model_service<typename Backend::context>;
-  return new(std::nothrow) ServiceAdapter<Backend>(std::move(owner), typename Delegate::object_t{});
+  auto owner =
+      flux_foundry::make_lite_ptr<typename Backend::context>(transfer::move(config), std::move(io.websocket), std::move(io.wire_storage), std::move(parents));
+  return new(std::nothrow) ServiceAdapter<Backend>(std::move(owner));
 }
 }

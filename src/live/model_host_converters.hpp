@@ -145,7 +145,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostCacheLifet
     if(!wire) return {};
     auto cache = ::pal::native_v1::ir::Json::parse(*wire, nullptr, false);
     if(!cache.is_object()) return {};
-    auto terms = ::pal::native_v1::model::declared_paid_terms(cache);
+    auto terms = ::pal::native_v1::model::declared_paid_terms(&cache);
     if(!terms) return {};
     return Input{std::move(strings[0]),
                  {std::move(strings[1]), std::move(strings[2]), std::move(strings[3]), std::move(strings[4]), std::move(strings[5]), std::move(strings[6]),
@@ -587,9 +587,9 @@ inline m::Failure encode_failure(ir::Error error) {
 inline PyObject* compact_proposal(py_backend::context_t& ctx, m::CompactionProposal proposal, int accepted, int refused,
                                   m::replay::CompactMarkerPin marker = {}, m::replay::CompactOutputPin pin = {}) {
   if(!pin.value) {
-    if(marker.value || !m::replay::window_output(proposal.output))
+    if(marker.value || !m::replay::window_output(&proposal.output))
       return tagged(refused, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid compact output")));
-    pin = m::replay::CompactOutputPin{std::make_shared<const ir::Json>(std::move(proposal.output))};
+    pin = m::replay::CompactOutputPin{flux_foundry::make_lite_ptr<const ir::Json>(std::move(proposal.output))};
   }
   py_backend::object_ref handle(history_py_detail::checked(py_backend::converter<m::replay::CompactOutputPin>::to(ctx, std::move(pin))),
                                 py_backend::ref_policy::owned);
@@ -691,7 +691,7 @@ template <> struct py_backend::converter<pal_live::CompactPrefixView> {
   static optional<pal_live::CompactPrefixView> from(context_t&, PyObject* value) {
     using namespace model_host_py_detail;
     if(!PyCapsule_IsValid(value, compact_prefix_name)) return {};
-    auto* owned = static_cast<std::shared_ptr<const ir::Json>*>(PyCapsule_GetPointer(value, compact_prefix_name));
+    auto* owned = static_cast<flux_foundry::lite_ptr<const ir::Json>*>(PyCapsule_GetPointer(value, compact_prefix_name));
     if(!owned || !*owned) return {};
     return pal_live::CompactPrefixView{*owned};
   }
@@ -973,12 +973,12 @@ template <> struct py_backend::converter<::pal::native_v1::model::replay::GuardR
       if(tuple(value, 4)) {
         auto* fields = PyTuple_GET_ITEM(value, 3);
         if(PyBool_Check(fields)) {
-          if(!pin->policy().catalog || (fields == Py_True && !pin->policy().history)) return {};
-          if(fields == Py_True) history = pin->policy().history;
+          if(!pin->policy()->catalog || (fields == Py_True && !pin->policy()->history)) return {};
+          if(fields == Py_True) history = pin->policy()->history;
         } else {
           // Detached standalone fixtures may supply explicit facts.
           // Catalogue-issued pins never accept caller-substituted facts.
-          if(pin->policy().catalog && pin->policy().history) return {};
+          if(pin->policy()->catalog && pin->policy()->history) return {};
           history = read_history_admission(fields);
           if(!history) return {};
         }
@@ -1351,7 +1351,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::budget::Prepar
   }
 };
 namespace model_host_py_detail {
-inline std::shared_ptr<const m::compact::DecimalRanges> compact_decimals() {
+inline flux_foundry::lite_ptr<const m::compact::DecimalRanges> compact_decimals() {
   static const auto ranges = [] {
     m::compact::DecimalRanges out;
     for(std::uint32_t cp = 0; cp < 0x110000; ++cp) {
@@ -1359,7 +1359,7 @@ inline std::shared_ptr<const m::compact::DecimalRanges> compact_decimals() {
       if(!out.empty() && out.back().second + 1 == cp) out.back().second = cp;
       else out.emplace_back(cp, cp);
     }
-    return std::make_shared<const m::compact::DecimalRanges>(std::move(out));
+    return flux_foundry::make_lite_ptr<const m::compact::DecimalRanges>(std::move(out));
   }();
   return ranges;
 }
@@ -1581,7 +1581,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::RecoveryOption
     if(!command || !command->value) return {};
     auto permit = std::move(command->value);
     command->value.reset();
-    auto binding = permit->binding.lock();
+    auto binding = permit->claim ? permit->claim->lock() : m::RecoveryBindingRef{};
     if(!binding) return {};
     return m::RecoveryOptions{false, m::RecoveryPermit{std::move(binding), permit->ticket, permit->attempt, permit->upper, std::move(permit->previous)}};
   }
@@ -1595,7 +1595,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryTr
       auto result = std::move(command->value);
       command->value.reset();
       if(command->bound) {
-        result->binding = command->binding.lock();
+        result->binding = command->claim ? command->claim->lock() : m::RecoveryBindingRef{};
         if(!result->binding) return {};
       }
       return std::move(*result);
@@ -1657,7 +1657,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryBu
     if(!cmd || !cmd->value) return {};
     auto payload = std::move(cmd->value);
     cmd->value.reset();
-    auto binding = payload->binding.lock();
+    auto binding = payload->claim ? payload->claim->lock() : m::RecoveryBindingRef{};
     if(!binding) return {};
     return m::HostRecoveryBudgetProbe{std::move(binding),
                                       payload->ticket,
@@ -1677,7 +1677,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryBu
     auto* cmd = recovery_budget_finish(raw);
     if(!cmd || !cmd->ticket) return {};
     auto ticket = std::exchange(cmd->ticket, 0);
-    auto binding = cmd->binding.lock();
+    auto binding = cmd->claim ? cmd->claim->lock() : m::RecoveryBindingRef{};
     if(!binding) return {};
     return m::HostRecoveryBudgetFinish{std::move(binding), ticket, PyTuple_GET_ITEM(value, 1) == Py_True};
   }
@@ -2185,8 +2185,8 @@ template <> struct py_backend::converter<pal_live::CompactEvidenceOpening> {
     using namespace model_host_py_detail;
     auto* evidence = std::get_if<m::CompactionEvidence>(&value.result);
     if(!evidence) return converter<m::HostAuxResult>::to(ctx, value.result);
-    using PrefixPin = std::shared_ptr<const ir::Json>;
-    auto owned = std::unique_ptr<PrefixPin>(new(std::nothrow) PrefixPin(std::make_shared<const ir::Json>(std::move(evidence->covered_prefix))));
+    using PrefixPin = flux_foundry::lite_ptr<const ir::Json>;
+    auto owned = std::unique_ptr<PrefixPin>(new(std::nothrow) PrefixPin(flux_foundry::make_lite_ptr<const ir::Json>(std::move(evidence->covered_prefix))));
     if(!owned) return PyErr_NoMemory();
     auto* capsule =
         PyCapsule_New(owned.get(), compact_prefix_name, [](PyObject* pin) { delete static_cast<PrefixPin*>(PyCapsule_GetPointer(pin, compact_prefix_name)); });
@@ -2648,7 +2648,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostRecoveryPr
     if(auto* proposed = std::get_if<m::HostRecoveryProposed>(&value)) {
       auto& permit = proposed->permit;
       auto command = pal_live::RecoveryGenerationCommand{
-          pal_live::RecoveryGenerationCommand::Payload{permit.binding, permit.ticket, permit.attempt, permit.upper, std::move(permit.previous)}};
+          pal_live::RecoveryGenerationCommand::Payload{permit.claim, permit.ticket, permit.attempt, permit.upper, std::move(permit.previous)}};
       return tagged(3, history_py_detail::checked(Py_BuildValue(
                            "(NNNNN)", number(permit.attempt), number(permit.upper), text(ctx, std::move(proposed->instruction)),
                            converter<pal_live::RecoveryGenerationCommand>::to(ctx, std::move(command)), response(std::move(proposed->previous)))));

@@ -73,22 +73,22 @@ public:
   }
 };
 class HostSocket final : public SocketIo {
-  std::shared_ptr<HostSocketPool> owner_;
+  flux_foundry::lite_ptr<HostSocketPool> owner_;
   std::uint64_t id_;
 
 public:
-  HostSocket(std::shared_ptr<HostSocketPool> owner, std::uint64_t id) noexcept : owner_(std::move(owner)), id_(id) {}
+  HostSocket(flux_foundry::lite_ptr<HostSocketPool> owner, std::uint64_t id) noexcept : owner_(std::move(owner)), id_(id) {}
   ~HostSocket() override { shutdown(); }
   ws::Admission submit(ws::Action action, ws::ReceiverPin receiver) noexcept override { return owner_->submit(id_, std::move(action), std::move(receiver)); }
   void shutdown() noexcept override { owner_->drop(id_); }
 };
 class HostWebSocket final : public WebSocketIo {
-  std::shared_ptr<HostSocketPool> owner_;
+  flux_foundry::lite_ptr<HostSocketPool> owner_;
   http::ProxyPolicy proxy_;
   std::optional<std::string> ca_;
 
 public:
-  HostWebSocket(std::shared_ptr<HostSocketPool> owner, http::ProxyPolicy proxy, std::optional<std::string> ca) noexcept
+  HostWebSocket(flux_foundry::lite_ptr<HostSocketPool> owner, http::ProxyPolicy proxy, std::optional<std::string> ca) noexcept
       : owner_(std::move(owner)), proxy_(proxy), ca_(std::move(ca)) {}
   SocketCreation stage(ws::Connect config) noexcept override {
     // Connection policy is selected by the resident's transport scope,

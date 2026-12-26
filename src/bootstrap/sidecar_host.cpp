@@ -415,7 +415,7 @@ class Directory final {
   };
   void snapshot_work(snapshot_io::Operation operation, Once<snapshot_io::Completion> done) const noexcept {
     using namespace snapshot_io;
-    static constexpr auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
+    static const auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
     auto ticket = clock_->issue();
     if(!ticket) return done({WorkExtent::not_submitted, UV_EOVERFLOW});
     disk_.emplace(ticket, std::move(done));

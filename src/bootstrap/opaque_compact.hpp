@@ -70,7 +70,7 @@ public:
   [[nodiscard]] Candidate candidate(model::compact::CatalogueResult result) const {
     namespace m = model;
     if(!result.output.value || !result.marker.value || result.endpoint != binding_.endpoint || result.marker.value->endpoint != result.endpoint ||
-       result.marker.value->model != result.model || m::replay::text(result.marker.value->fields, "adapter") != "native-assembly.v1:" + binding_.digest ||
+       result.marker.value->model != result.model || m::replay::text(&result.marker.value->fields, "adapter") != "native-assembly.v1:" + binding_.digest ||
        !result.tokens || !result.marker.value->fields.contains("input_token_upper_bound") ||
        result.marker.value->fields["input_token_upper_bound"] != result.tokens)
       return m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "opaque compact result binding changed");

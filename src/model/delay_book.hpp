@@ -105,7 +105,7 @@ class DelayBook {
       uv_close(reinterpret_cast<uv_handle_t*>(entry->active), closed);
     }
   };
-  static constexpr auto flow = flux_foundry::make_blueprint<Plan, FlowError>() | ff_static::await_inline<Awaitable>() | flux_foundry::end();
+  inline static const auto flow = flux_foundry::make_blueprint<Plan, FlowError>() | ff_static::await_inline<Awaitable>() | flux_foundry::end();
   using Entries = std::map<std::uint64_t, std::unique_ptr<Entry>>;
   uv_loop_t* loop_;
   std::size_t capacity_;

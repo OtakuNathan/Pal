@@ -47,14 +47,14 @@ struct AccessSpec {
 };
 using KeyResult = std::variant<std::string, Failure>;
 template <class R>
-inline constexpr auto flow = flux_foundry::make_blueprint<portal::invocation<R>, portal::async_error>() |
-                             ff_static::await_inline<portal::ff::invocation_awaitable<portal::invocation<R>>>() | flux_foundry::end();
+inline const auto flow = flux_foundry::make_blueprint<lane::Invocation<R>, portal::async_error>() |
+                         ff_static::await_inline<portal::ff::invocation_awaitable<lane::Invocation<R>>>() | flux_foundry::end();
 template <class R, class Handler> struct InlineReceiver {
   using value_type = flux_foundry::result_t<R, portal::async_error>;
   Handler handler;
   void emplace(value_type&& value) noexcept { handler(std::move(value)); }
 };
-template <class R, class Handler> void invoke(portal::invocation<R> operation, Handler handler) {
+template <class R, class Handler> void invoke(lane::Invocation<R> operation, Handler handler) {
   static_assert(std::is_nothrow_copy_constructible_v<Handler>, "API key continuation must carry only the context and completion token");
   auto runner = flux_foundry::make_fast_runner_view(flow<R>, InlineReceiver<R, Handler>{std::move(handler)});
   runner(std::move(operation));
@@ -113,11 +113,11 @@ public:
 // mount, before the old published generation can be replaced. The only
 // runtime operation here is adding an already authorized typed header.
 class AuthorizedHttp final : public HttpIo {
-  std::shared_ptr<HttpIo> lower_;
+  IoPort<HttpIo> lower_;
   std::optional<http::Header> header_;
 
 public:
-  explicit AuthorizedHttp(std::shared_ptr<HttpIo> lower) : lower_(std::move(lower)) {}
+  explicit AuthorizedHttp(IoPort<HttpIo> lower) : lower_(std::move(lower)) {}
   ~AuthorizedHttp() {
     if(header_ && !header_->value.empty()) OPENSSL_cleanse(header_->value.data(), header_->value.size());
   }
@@ -151,13 +151,13 @@ public:
 // shape never sees key material, and cannot submit until its model image
 // releases the secret transaction and publishes the immutable auth header.
 class AccessService final : public Service {
-  struct Context : std::enable_shared_from_this<Context> {
+  struct Context {
     using State = BindingMachine::State;
     using Event = BindingMachine::Event;
     using Ready = std::function<void(std::optional<Failure>)>;
     BindingMachine phase;
-    std::shared_ptr<security::SecretIo> secrets;
-    std::shared_ptr<AuthorizedHttp> authorized;
+    IoPort<security::SecretIo> secrets;
+    flux_foundry::lite_ptr<AuthorizedHttp> authorized;
     AccessSpec access;
     OwnedService inner;
     std::deque<Ready> waiting;
@@ -166,7 +166,7 @@ class AccessService final : public Service {
     template <Event E> void advance() noexcept {
       if(!phase.template dispatch<E>()) std::terminate();
     }
-    Context(OwnedService service, std::shared_ptr<security::SecretIo> store, std::shared_ptr<AuthorizedHttp> carrier, AccessSpec spec)
+    Context(OwnedService service, IoPort<security::SecretIo> store, flux_foundry::lite_ptr<AuthorizedHttp> carrier, AccessSpec spec)
         : secrets(std::move(store)), authorized(std::move(carrier)), access(std::move(spec)), inner(std::move(service)) {}
     void publish(KeyResult outcome) {
       std::optional<Failure> failure;
@@ -187,18 +187,18 @@ class AccessService final : public Service {
       waiting.clear();
       for(auto& callback : pending) callback(failure);
     }
-    void issue_key(security::SecretCommand value) {
-      invoke(secrets->exchange(std::move(value)), [self = shared_from_this()](auto result) noexcept {
+    void issue_key(LanePin<Context> self, security::SecretCommand value) {
+      invoke(secrets->exchange(std::move(value)), [self](auto result) noexcept {
         if(!self->read_run) std::terminate();
-        auto step = self->read_run->joined(std::move(result), *self->secrets);
-        if(auto* release = std::get_if<security::ReleaseSecret>(&step)) self->issue_key(*release);
+        auto step = self->read_run->joined(std::move(result), *self->secrets.get());
+        if(auto* release = std::get_if<security::ReleaseSecret>(&step)) self->issue_key(self, *release);
         else {
           self->read_run.reset();
           self->publish(std::get<KeyResult>(std::move(step)));
         }
       });
     }
-    void ready(Ready callback) {
+    void ready(LanePin<Context> self, Ready callback) {
       if(phase.state() == State::Bound) {
         callback({});
         return;
@@ -220,18 +220,18 @@ class AccessService final : public Service {
       }
       if(read_run) std::terminate();
       read_run.emplace();
-      issue_key(security::AcquireSecret{access.ref, 20000});
+      issue_key(self, security::AcquireSecret{access.ref, 20000});
     }
     bool drained() const noexcept {
       return phase.state() != State::Resolving && !read_run && waiting.empty() && forwarding == 0 && (!inner || inner->quiescent());
     }
   };
-  std::shared_ptr<Context> context_;
-  template <class R, class A> portal::invocation<R> route(A command, portal::invocation<R> (Service::*method)(A)) {
-    return portal::erase_invocation(portal::make_invocation<R>(context_, [command = std::move(command), method](Context& ctx, auto done) mutable noexcept {
+  LanePin<Context> context_;
+  template <class R, class A> lane::Invocation<R> route(A command, lane::Invocation<R> (Service::*method)(A)) {
+    return lane::Invocation<R>::bind(context_, [command = std::move(command), method](LanePin<Context> ctx, auto done) mutable noexcept {
       // A never-authorized service has no transport/cache carrier to retire.
       if constexpr(std::is_same_v<A, DeactivateTransport> || std::is_same_v<A, RetireCacheTurn>) {
-        if(ctx.phase.state() != BindingMachine::State::Bound) {
+        if(ctx->phase.state() != BindingMachine::State::Bound) {
           if constexpr(std::is_same_v<A, DeactivateTransport>) done.finish(portal::async_result<R>(R(Joined{})));
           else done.finish(portal::async_result<R>(R(CacheTurnRetired{})));
           return portal::async_submission::accept();
@@ -239,12 +239,12 @@ class AccessService final : public Service {
       }
       if constexpr(std::is_same_v<A, Next> || std::is_same_v<A, Close> || std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
                    std::is_same_v<A, PrepareKeepalive>) {
-        if(ctx.phase.state() != BindingMachine::State::Bound) {
+        if(ctx->phase.state() != BindingMachine::State::Bound) {
           done.finish(portal::async_result<R>(R(refused("native API key service has no admitted operation", FailureKind::invalid_request))));
           return portal::async_submission::accept();
         }
       }
-      ctx.ready([owner = ctx.shared_from_this(), command = std::move(command), method, done = std::move(done)](std::optional<Failure> error) mutable {
+      ctx->ready(ctx, [owner = ctx, command = std::move(command), method, done = std::move(done)](std::optional<Failure> error) mutable {
         if(error) {
           done.finish(portal::async_result<R>(R(std::move(*error))));
           return;
@@ -257,14 +257,14 @@ class AccessService final : public Service {
         });
       });
       return portal::async_submission::accept();
-    }));
+    });
   }
 
 public:
-  AccessService(OwnedService service, std::shared_ptr<security::SecretIo> secrets, std::shared_ptr<AuthorizedHttp> carrier, AccessSpec access)
-      : context_(std::make_shared<Context>(std::move(service), std::move(secrets), std::move(carrier), std::move(access))) {}
+  AccessService(OwnedService service, IoPort<security::SecretIo> secrets, flux_foundry::lite_ptr<AuthorizedHttp> carrier, AccessSpec access)
+      : context_(LanePin<Context>::make(std::move(service), std::move(secrets), std::move(carrier), std::move(access))) {}
 #define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                                                                            \
-  portal::invocation<Result> Name(Argument command) override { return route(std::move(command), &Service::Name); }
+  lane::Invocation<Result> Name(Argument command) override { return route(std::move(command), &Service::Name); }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
   bool quiescent() const noexcept override { return context_->drained(); }
@@ -287,8 +287,8 @@ inline ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr
        ((access.header == "x-api-key" || access.header == "x-goog-api-key") && access.prefix.empty())))
     return {{RegistryCode::bind_refused}};
   config.model_options.erase(option);
-  auto authorized = std::make_shared<AuthorizedHttp>(std::move(ports.http));
-  ports.http = authorized;
+  auto authorized = flux_foundry::make_lite_ptr<AuthorizedHttp>(std::move(ports.http));
+  ports.http = IoPort<HttpIo>(authorized);
   auto store = ports.secrets;
   auto binding = shape->bind(std::move(config), std::move(ports));
   if(!binding || !binding.value) return binding;

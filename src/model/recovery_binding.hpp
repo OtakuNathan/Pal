@@ -180,11 +180,11 @@ public:
   std::uint64_t generation_call_id() const noexcept { return budget_facts_ ? budget_facts_->generation_call : 0; }
   std::uint64_t catalogue_generation() const noexcept {
     if(!budget_facts_ || !budget_facts_->context) return 0;
-    auto const& policy = budget_facts_->context->guard.pin.policy().catalog;
+    auto const& policy = budget_facts_->context->guard.pin.policy()->catalog;
     return policy ? policy->generation : 0;
   }
   std::string catalogue_model() const {
-    return budget_facts_ && budget_facts_->context ? budget_facts_->context->guard.pin.policy().target.model : std::string{};
+    return budget_facts_ && budget_facts_->context ? budget_facts_->context->guard.pin.policy()->target.model : std::string{};
   }
   budget::UsagePrefix usage_prefix() const noexcept { return budget_facts_ ? budget_facts_->usage : budget::UsagePrefix{}; }
   bool root_matches(ir::ResponseRef value) const noexcept { return bool(root_) && root_ == value; }

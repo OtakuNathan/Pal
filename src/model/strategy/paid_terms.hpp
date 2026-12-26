@@ -3,10 +3,10 @@
 #include "pal_native/prompt_ir.hpp"
 #include <cmath>
 namespace pal::native_v1::model {
-inline std::optional<std::vector<keepalive::Terms>> declared_paid_terms(ir::Json const& cache) noexcept {
+inline std::optional<std::vector<keepalive::Terms>> declared_paid_terms(ir::Json const* cache) noexcept {
   std::vector<keepalive::Terms> result;
-  auto prices = cache.find("paid_terms");
-  if(prices == cache.end()) return result;
+  auto prices = cache->find("paid_terms");
+  if(prices == cache->end()) return result;
   if(!prices->is_object()) return {};
   for(auto it = prices->begin(); it != prices->end(); ++it) {
     auto ttl = it.key() == "5m" ? 300u : it.key() == "1h" ? 3600u : it.key() == "30m" ? 1800u : 0u;

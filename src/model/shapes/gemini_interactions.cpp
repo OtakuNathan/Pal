@@ -36,8 +36,8 @@ struct GeminiConverter {
           if(auto error = state.lineage->append_system(text)) return error;
         state.system.append(text);
       } else if(message.replay) {
-        if(auto error = message.read_replay([&](ir::Replay const& value) -> ShapeStatus {
-             auto const& replay = value.payload;
+        if(auto error = message.read_replay([&](ir::Replay const* value) -> ShapeStatus {
+             auto const& replay = value->payload;
              if(!replay.is_object() || replay.size() != 1 || !replay.contains("steps") || !replay.at("steps").is_array())
                return unsupported_request("interaction replay.payload must contain only a steps array: " + message_site(message_index, message));
              SemanticDraftCore semantic(std::string(message.message_id));
@@ -93,7 +93,7 @@ struct GeminiConverter {
       if(state.lineage) {
         for(auto i = first; i < steps.size(); ++i)
           if(auto error = state.lineage->step(lease::access::make_ro(static_cast<ir::Json const&>(steps[i])))) return error;
-        if(message.replay && message.read_replay([](ir::Replay const& replay) { return !replay.source_payload; }) && first < steps.size())
+        if(message.replay && message.read_replay([](ir::Replay const* replay) { return !replay->source_payload; }) && first < steps.size())
           if(auto error = state.lineage->mark(std::string(message.message_id))) return error;
       }
       ++message_index;
@@ -198,13 +198,13 @@ struct GeminiConverter {
     return attempt.parent ? std::optional<std::string>(attempt.parent->provider_id) : std::nullopt;
   }
   static ShapeResult<http::Request> render(EndpointConfig const& config, ir::Json root, std::vector<http::UploadChunk> steps,
-                                           std::vector<http::UploadChunk> system, bool streaming, std::shared_ptr<WireStorage> storage) {
+                                           std::vector<http::UploadChunk> system, bool streaming, IoPort<WireStorage> storage) {
     auto lower = prepare_http(config, root, streaming);
     if(!steps.empty() || !system.empty()) {
       if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
       std::array splices{WireSplice{"input", SpliceKind::array, std::move(steps), {}, {}},
                          WireSplice{"system_instruction", SpliceKind::string, std::move(system), {}, {}}};
-      auto manifest = assemble_wire(root, splices, *storage);
+      auto manifest = assemble_wire(root, splices, *storage.get());
       if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
       lower.chunk_body = std::move(std::get<0>(manifest));
     } else {
@@ -216,8 +216,8 @@ struct GeminiConverter {
   }
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request,
                                                      std::optional<GenerationCacheScope> const& cache_scope, GenerationContext context, bool streaming,
-                                                     ProjectionCache<GeminiConverter>& cache, std::shared_ptr<WireStorage> const& storage,
-                                                     GenerationState& owner, GenerationAttempt& attempt, GenerationEvidence&) {
+                                                     ProjectionCache<GeminiConverter>& cache, IoPort<WireStorage> storage, GenerationState& owner,
+                                                     GenerationAttempt& attempt, GenerationEvidence&) {
     if(cache_scope) return invalid_shape_request("interaction continuation cannot use cache scope");
     if(!owner.parents) owner.parents = (*config.continuation)->create();
     if(!owner.parents) return invalid_shape_request("interaction model policy unavailable");
@@ -263,7 +263,7 @@ struct GeminiConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
       return cache.template project<http::Request>(
-          config, request, *storage, [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          config, request, *storage.get(), [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
           ProjectionUse::encode, finish);
     }
     ProjectionState state;

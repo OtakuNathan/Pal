@@ -120,8 +120,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
   struct context {
     using backend_t = BasicHttpBackend;
     EndpointConfig config;
-    std::shared_ptr<HttpIo> io;
-    std::shared_ptr<WireStorage> wire_storage;
+    IoPort<HttpIo> io;
+    IoPort<WireStorage> wire_storage;
     ProjectionCache<Converter> projection;
     [[no_unique_address]] typename GenerationEvidenceCache<Converter>::type generation_evidence_cache;
     [[no_unique_address]] typename PolicyOwner::State generation_policy_owner;
@@ -161,7 +161,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       return policy;
     }
     ModelPolicy const policy;
-    context(EndpointConfig c, std::shared_ptr<HttpIo> p, std::shared_ptr<WireStorage> storage, ModelPolicy value)
+    context(EndpointConfig c, IoPort<HttpIo> p, IoPort<WireStorage> storage, ModelPolicy value)
         : config(std::move(c)), io(std::move(p)), wire_storage(std::move(storage)), policy(value) {}
     static constexpr SemanticFeatures features = [] {
       if constexpr(requires { Converter::features; }) return Converter::features;
@@ -350,7 +350,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(!wire_storage)
             return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
           prepared = projection.encode(
-              config, wire_input, cmd.streaming, *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+              config, wire_input, cmd.streaming, *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
               &evidence, contiguous);
         } else if constexpr(requires { Converter::encode(config, *cmd.request.get(), cmd.streaming, evidence); })
           prepared = Converter::encode(config, *cmd.request.get(), cmd.streaming, evidence);
@@ -781,14 +781,14 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(cmd.request->has_prefix() && wire_storage) {
           if constexpr(requires { Converter::compact_projection_purpose(config); }) {
             prepared = compact_projection.encode_with(
-                config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
                 [&](EndpointConfig const& c, typename Converter::ProjectionState& current, ir::Json& root) {
                   return Converter::prepare_compact_http(c, *cmd.request.get(), current, root, marker_count);
                 },
                 true, Converter::compact_projection_purpose(config));
           } else
             prepared = compact_projection.encode_with(
-                config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
                 Converter::prepare_compact_http, true);
         } else if constexpr(requires { Converter::encode_compact(config, *cmd.request.get(), marker_count); })
           prepared = Converter::encode_compact(config, *cmd.request.get(), marker_count);
@@ -831,7 +831,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               }
             }
             prepared = cache->encode_with(
-                config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
                 [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); }, omit, purpose, use);
             if(use == ProjectionUse::inspect && std::holds_alternative<http::Request>(prepared)) raw_count_projection.reset();
           } else prepared = Converter::encode_count(config, *cmd.request.get(), cmd.mode);
@@ -886,8 +886,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                 auto purpose = ProjectionPurpose::ordinary;
                 if constexpr(requires { Converter::count_projection_purpose(config); }) purpose = Converter::count_projection_purpose(config);
                 return compact_projection.template project<CompactionEvidence>(
-                    config, *cmd.request.get(), *wire_storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, true,
-                    ProjectionUse::inspect,
+                    config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                    true, ProjectionUse::inspect,
                     [&](typename Converter::ProjectionState const& state, ir::Json const&) {
                       return Converter::describe_projection(*cmd.request.get(), state);
                     },
@@ -926,26 +926,14 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       return complete<AuxPrepareResult>(done, StreamOpened{{id}, std::get<0>(measured), {}, compact_marker_count});
     }
   };
-  template <class C, class D> struct object_t {};
-  template <class Signature> struct ResultOf;
-  template <class R, class A> struct ResultOf<portal::free_callable<R(A)>> {
-    using type = R;
-  };
-  template <class Symbol, class Contract, class Receiver, class Tuple> static auto prepare_async(std::shared_ptr<Receiver> receiver, Tuple args) {
-    using Result = typename ResultOf<Contract>::type;
-    return portal::make_invocation<Result>(std::move(receiver), [args = std::move(args)](Receiver& receiver, auto done) mutable noexcept {
-      return receiver.context().execute(std::move(std::get<0>(args)), std::move(done));
-    });
-  }
 };
-template <class Converter> Service* create_service(EndpointConfig const& config, IoPorts io) noexcept {
+template <class Converter> Service* create_service(EndpointConfig config, IoPorts io) noexcept {
   using Backend = BasicHttpBackend<Converter>;
   if(!io.http || config.shape.value != Converter::shape || config.endpoint_id.empty() || config.model_id.empty() || config.base_url.empty()) return nullptr;
   auto policy = Backend::context::bind_policy(config);
   if(!policy) return nullptr;
-  auto ctx = std::make_shared<typename Backend::context>(config, std::move(io.http), std::move(io.wire_storage), *policy);
-  using Delegate = portal::pal_model_service<typename Backend::context>;
-  return new(std::nothrow) ServiceAdapter<Backend>(std::move(ctx), typename Delegate::object_t{});
+  auto ctx = flux_foundry::make_lite_ptr<typename Backend::context>(transfer::move(config), std::move(io.http), std::move(io.wire_storage), *policy);
+  return new(std::nothrow) ServiceAdapter<Backend>(std::move(ctx));
 }
 inline void destroy_service(Service* s) noexcept { delete s; }
 }

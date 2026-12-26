@@ -17,9 +17,9 @@ inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::Messag
   if(suffix && !suffix->empty()) {
     auto segment = segment_facts(ir::MessageRange(suffix));
     if(auto* error = std::get_if<ir::Error>(&segment)) return *error;
-    auto next = *basis;
+    auto next = *basis.get();
     if(auto error = next.sequence.append(std::move(std::get<Segment>(segment)))) return *error;
-    facts = std::make_shared<RecoveryFacts const>(std::move(next));
+    facts = RecoveryFactsRef::make(std::move(next));
   }
   auto tail = measure_tail(facts->sequence, facts->start);
   if(auto* error = std::get_if<ir::Error>(&tail)) return *error;

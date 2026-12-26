@@ -157,7 +157,8 @@ struct SecretFileMachine final : jacquard::SecretFileLanePhase::Machine<SecretFi
 };
 static_assert(SecretFileMachine::validate_rulebook());
 
-class HostSecretPort final : public SecretIo, public std::enable_shared_from_this<HostSecretPort> {
+class SecretLane final {
+  using Pin = LanePin<SecretLane>;
   using State = SecretFileMachine::State;
   using Event = SecretFileMachine::Event;
   using Done = std::function<void(SecretReply)>;
@@ -174,9 +175,9 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
   SecretNumber held_{};
   std::optional<AcquireSecret> acquisition_;
   std::chrono::steady_clock::time_point deadline_{};
-  static constexpr auto delay_flow =
+  inline static const auto delay_flow =
       flux_foundry::make_blueprint<DelayPlan, FileFlowError>() | ff_static::await_inline<SecretDelayAwaitable>() | flux_foundry::end();
-  static constexpr auto blueprint =
+  inline static const auto blueprint =
       flux_foundry::make_blueprint<FileJob, FileFlowError>() | ff_static::await_inline<SecretFileAwaitable>() | flux_foundry::end();
   template <Event E> void advance() noexcept {
     if(!phase_.template dispatch<E>()) {
@@ -186,28 +187,28 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
   }
   struct Receiver {
     using value_type = flux_foundry::result_t<SecretReply, FileFlowError>;
-    std::shared_ptr<HostSecretPort> owner;
-    void emplace(value_type&& reply) noexcept { owner->settle(std::move(reply)); }
+    Pin owner;
+    void emplace(value_type&& reply) noexcept { owner->settle(owner, std::move(reply)); }
   };
   struct DelayReceiver {
     using value_type = flux_foundry::result_t<bool, FileFlowError>;
-    std::shared_ptr<HostSecretPort> owner;
-    void emplace(value_type&& reply) noexcept { owner->retry(std::move(reply)); }
+    Pin owner;
+    void emplace(value_type&& reply) noexcept { owner->retry(owner, std::move(reply)); }
   };
-  void issue_file(SecretCommand command) {
-    auto runner = flux_foundry::make_fast_runner_view(blueprint, Receiver{shared_from_this()});
+  void issue_file(Pin self, SecretCommand command) {
+    auto runner = flux_foundry::make_fast_runner_view(blueprint, Receiver{self});
     runner(FileJob{loop_, lease::access::make_rw<lease::access::shared>(*state_), std::move(command)});
   }
-  void retry(flux_foundry::result_t<bool, FileFlowError> reply) noexcept {
+  void retry(Pin self, flux_foundry::result_t<bool, FileFlowError> reply) noexcept {
     if(!reply.has_value()) {
       advance<Event::WaitFailed>();
-      complete(StoreFailure{StoreCode::unavailable, reply.error().system});
+      complete(self, StoreFailure{StoreCode::unavailable, reply.error().system});
       return;
     }
     advance<Event::Retry>();
-    issue_file(*acquisition_);
+    issue_file(self, *acquisition_);
   }
-  void start(Pending pending) {
+  void start(Pin self, Pending pending) {
     auto kind = phase_.state();
     if(kind == State::Idle) {
       acquisition_ = std::get<AcquireSecret>(pending.command);
@@ -219,22 +220,22 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
       std::terminate();
     }
     in_flight_.emplace(std::move(pending.done));
-    issue_file(std::move(pending.command));
+    issue_file(self, std::move(pending.command));
   }
-  void pump() {
+  void pump(Pin self) {
     if(phase_.state() != State::Idle || pending_.empty()) return;
     auto pending = std::move(pending_.front());
     pending_.pop_front();
-    start(std::move(pending));
+    start(self, std::move(pending));
   }
-  void complete(SecretReply result) noexcept {
+  void complete(Pin self, SecretReply result) noexcept {
     acquisition_.reset();
     auto done = std::move(*in_flight_);
     in_flight_.reset();
     done(std::move(result));
-    pump();
+    pump(self);
   }
-  void settle(flux_foundry::result_t<SecretReply, FileFlowError> reply) noexcept {
+  void settle(Pin self, flux_foundry::result_t<SecretReply, FileFlowError> reply) noexcept {
     auto kind = phase_.state();
     SecretReply result = StoreFailure{StoreCode::unavailable};
     if(reply.has_value()) result = std::move(reply.value());
@@ -254,7 +255,7 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
         advance<Event::ReadBusy>();
         auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - std::chrono::steady_clock::now()).count();
         auto delay = std::uint32_t(std::clamp<std::int64_t>(left, 1, 25));
-        auto runner = flux_foundry::make_fast_runner_view(delay_flow, DelayReceiver{shared_from_this()});
+        auto runner = flux_foundry::make_fast_runner_view(delay_flow, DelayReceiver{self});
         runner(DelayPlan{loop_, delay});
         return;
       } else advance<Event::ReadFailed>();
@@ -265,16 +266,18 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
       std::fputs("native secret file unsolicited join\n", stderr);
       std::terminate();
     }
-    complete(std::move(result));
+    complete(self, std::move(result));
   }
-  void submit(SecretCommand command, Done done) {
+
+public:
+  void submit(Pin self, SecretCommand command, Done done) {
     if(phase_.state() == State::Closed) {
       done(StoreFailure{StoreCode::closed});
       return;
     }
     if(std::holds_alternative<AcquireSecret>(command)) {
       if(phase_.state() == State::Idle && pending_.empty()) {
-        start({std::move(command), std::move(done)});
+        start(self, {std::move(command), std::move(done)});
         return;
       }
       if(pending_.size() >= capacity_) {
@@ -289,25 +292,16 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
       done(StoreFailure{StoreCode::invalid});
       return;
     }
-    start({std::move(command), std::move(done)});
+    start(self, {std::move(command), std::move(done)});
   }
 
-public:
-  HostSecretPort(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
+  SecretLane(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
       : loop_(loop), state_(std::make_unique<SecretFileState>(std::move(root), std::move(keys))), capacity_(capacity) {}
-  ~HostSecretPort() override {
+  ~SecretLane() {
     if(phase_.state() == State::Idle) advance<Event::Close>();
     else if(phase_.state() != State::Closed) std::fputs("native secret file owner destroyed with unsettled transaction\n", stderr);
   }
-  portal::invocation<SecretReply> exchange(SecretCommand command) override {
-    return portal::erase_invocation(
-        portal::make_invocation<SecretReply>(shared_from_this(), [command = std::move(command)](HostSecretPort& owner, auto token) mutable noexcept {
-          owner.submit(std::move(command),
-                       [token = std::move(token)](SecretReply result) mutable noexcept { token.finish(portal::async_result<SecretReply>(std::move(result))); });
-          return portal::async_submission::accept();
-        }));
-  }
-  StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override {
+  StoreStatus abandon_unsubmitted(Pin self, SecretNumber id) noexcept {
     if(phase_.state() != State::Held || !id.value || id.value != held_.value) return StoreFailure{StoreCode::invalid};
     {
       auto writer = lease::access::make_rw(*state_);
@@ -316,9 +310,26 @@ public:
     // Release the authority before a queued acquisition can start.
     held_ = {};
     advance<Event::Abandon>();
-    pump();
+    pump(self);
     return {};
   }
   bool quiescent() const noexcept { return phase_.state() == State::Idle && pending_.empty(); }
+};
+class HostSecretPort final : public SecretIo {
+  LanePin<SecretLane> lane_;
+
+public:
+  HostSecretPort(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
+      : lane_(LanePin<SecretLane>::make(loop, transfer::move(root), transfer::move(keys), capacity)) {}
+  lane::Invocation<SecretReply> exchange(SecretCommand command) override {
+    return lane::Invocation<SecretReply>::bind(lane_, [command = std::move(command)](LanePin<SecretLane> owner, auto token) mutable noexcept {
+      owner->submit(owner, std::move(command),
+                    [token = std::move(token)](SecretReply result) mutable noexcept { token.finish(portal::async_result<SecretReply>(std::move(result))); });
+      return portal::async_submission::accept();
+    });
+  }
+
+  StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override { return lane_->abandon_unsubmitted(lane_, id); }
+  bool quiescent() const noexcept { return lane_->quiescent(); }
 };
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "human_prompt_debug.hpp"
 #include "closed_input.hpp"
 #include "cache_anchor_book.hpp"
@@ -39,6 +40,7 @@
 #include "paid_cache_deadline.hpp"
 #include "retry_attempt.hpp"
 #include "recovery_binding.hpp"
+#include "recovery_grant.hpp"
 #include "recovery_transaction.hpp"
 #include "generation_call.hpp"
 #include "left_table.hpp"
@@ -194,7 +196,7 @@ public:
           else {
             auto result = compacts.settle(value, count, extent);
             if(auto* receipt = std::get_if<compact::CountReceipt>(&result)) return *receipt;
-            return std::move(std::get<Failure>(result));
+            return Receipt(std::get<Failure>(transfer::move(result)));
           }
         },
         terms);
@@ -400,7 +402,7 @@ public:
       auto existing = entry.calls.find(tool->call.call_id);
       if(existing != entry.calls.end()) {
         auto const& prior = std::get<ir::ToolCall>(*existing->second.get());
-        if(prior.name != tool->call.name || !budget::python_equal(prior.arguments, tool->call.arguments))
+        if(prior.name != tool->call.name || !budget::python_equal(&prior.arguments, &tool->call.arguments))
           return invalid("native tool call changed after observation");
         return HostObservation(Activity{});
       }
@@ -435,9 +437,9 @@ public:
          completed && completed->response && found->second.recovery_origin &&
          (completed->response->finish_reason == ir::Finish::length ||
           (found->second.recovery_seed && found->second.recovery_seed->facts && found->second.recovery_seed->facts->context))) {
-        result.recovery = std::make_shared<RecoveryBinding const>(recovery_owner_, found->second.service, std::move(found->second.recovery_endpoint),
-                                                                  std::move(*found->second.recovery_origin), completed->response,
-                                                                  std::move(found->second.recovery_seed), std::move(found->second.recovery_left));
+        result.recovery = RecoveryBindingRef::make(recovery_owner_, found->second.service, std::move(found->second.recovery_endpoint),
+                                                   std::move(*found->second.recovery_origin), completed->response, std::move(found->second.recovery_seed),
+                                                   std::move(found->second.recovery_left));
         found->second.recovery_origin.reset();
         found->second.recovery_binding = result.recovery;
       }
@@ -529,9 +531,37 @@ class ModelHostState {
   struct PoolBinding {
     bool direct;
     std::string ca;
-    std::weak_ptr<HostHttp> value;
+    flux_foundry::lite_ptr<HostHttp> value;
   };
-  using PoolIndex = std::map<std::string, PoolBinding, std::less<>>;
+  // A pool is anchored by its lane and pinned by each admitted generation.
+  // Remove idle anchors outside transport callbacks. Detach a complete map
+  // on final drain so every libuv handle can retire before the loop joins.
+  struct PoolDirectory {
+    using Pin = flux_foundry::lite_ptr<HostHttp>;
+    using Index = std::map<std::string, PoolBinding, std::less<>>;
+    Index index;
+    struct Lookup {
+      bool conflict;
+      Pin value;
+    };
+    Lookup find(std::string_view scope, bool direct, std::string_view ca) const {
+      auto it = index.find(scope);
+      if(it == index.end()) return {false, {}};
+      if(it->second.direct != direct || it->second.ca != ca) return {true, {}};
+      return {false, it->second.value};
+    }
+    auto size() const noexcept { return index.size(); }
+    void record(std::string scope, PoolBinding value) { index.emplace(transfer::move(scope), transfer::move(value)); }
+    Index idle() {
+      Index detached;
+      for(auto it = index.begin(); it != index.end();) {
+        auto current = it++;
+        if(current->second.value.use_count() == 1) detached.insert(index.extract(current));
+      }
+      return detached;
+    }
+    Index detach() { return std::exchange(index, {}); }
+  };
   struct Mounted {
     MountPin source;
     std::optional<replay::CatalogBinding> catalog;
@@ -670,11 +700,12 @@ class ModelHostState {
   std::optional<Task> paid_drain_;
   reminder::Book reminders_;
 
-  std::shared_ptr<HostWireStorage> storage_ = std::make_shared<HostWireStorage>();
-  std::shared_ptr<HostSocketPool> socket_pool_;
-  std::shared_ptr<security::HostSecretPort> secrets_;
+  flux_foundry::lite_ptr<HostWireStorage> storage_ = flux_foundry::make_lite_ptr<HostWireStorage>();
+  flux_foundry::lite_ptr<HostSocketPool> socket_pool_;
+  flux_foundry::lite_ptr<security::HostSecretPort> secrets_;
   std::optional<security::SecretStoreSetup> secret_setup_;
-  execution::OwnerCell<PoolIndex> pools_;
+  PoolDirectory pool_directory_;
+  lease::access::exclusive_access<PoolDirectory> pools_ = lease::access::make_rw(pool_directory_);
   execution::OwnerCell<MountIndex> mounts_;
   Registry registry_;
   struct RetrySlot {
@@ -702,6 +733,7 @@ class ModelHostState {
   using CompactDone = std::function<void(CompactProgramResult)>;
   struct RecoveryProgram {
     RecoveryBindingRef binding;
+    RecoveryIssuer issuer{binding};
     recovery::Transaction transaction;
     std::optional<Completed> transformed;
     bool busy = false; // one outstanding FF effect credit, not a lifecycle phase
@@ -777,8 +809,8 @@ class ModelHostState {
   // Portal invocation. The .so lifetime is still pinned by BoundInvocation,
   // and each FF runner receives a fresh owning invocation value.
   template <class R>
-  static constexpr auto invocation_flow = flux_foundry::make_blueprint<BoundInvocation<R>, portal::async_error>() |
-                                          ff_static::await_inline<portal::ff::invocation_awaitable<BoundInvocation<R>>>() | flux_foundry::end();
+  inline static const auto invocation_flow = flux_foundry::make_blueprint<BoundInvocation<R>, portal::async_error>() |
+                                             ff_static::await_inline<portal::ff::invocation_awaitable<BoundInvocation<R>>>() | flux_foundry::end();
   template <class R, class Handler> struct InlineInvocationReceiver {
     using value_type = flux_foundry::result_t<R, portal::async_error>;
     Handler handler;
@@ -849,13 +881,8 @@ class ModelHostState {
   template <class F> void defer(F fn) noexcept { defer(Task{std::move(fn)}); }
   void shutdown_pools() {
     socket_pool_->shutdown();
-    auto live = pools_.read([](PoolIndex const& index) {
-      std::vector<std::shared_ptr<HostHttp>> values;
-      for(auto const& [key, entry] : index)
-        if(auto value = entry.value.lock()) values.push_back(std::move(value));
-      return values;
-    });
-    for(auto const& pool : live) pool->shutdown();
+    auto detached = pools_->detach();
+    for(auto it = detached.begin(); it != detached.end(); ++it) it->second.value->shutdown();
   }
   struct Drain {
     std::vector<HostNumber> ids;
@@ -879,13 +906,10 @@ class ModelHostState {
     });
     if(!next) {
       auto result = registry_.shutdown();
-      socket_pool_->shutdown();
-      if(!result) {
-        // Disowned caller: no further wire operations are admitted.
-        // Shut down lower pools and retain/quarantine any image that
-        // cannot prove its own semantic join.
-        shutdown_pools();
-      }
+      // Even a successful registry join leaves the host's last pool
+      // pins alive. Waiting for state destruction would wait on uv_run
+      // while those very pools still keep the loop alive.
+      shutdown_pools();
       auto finished = drain_.write([](auto& batch) { return std::move(batch); });
       finished->finish(result);
       return;
@@ -1013,9 +1037,9 @@ class ModelHostState {
 
 public:
   ModelHostState(uv_loop_t& loop, Executor& ff, std::size_t capacity, RecoveryOwnerId owner)
-      : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity), socket_pool_(std::make_shared<HostSocketPool>(&loop, capacity)),
-        recovery_owner_(owner), streams_(capacity, recovery_owner_), lefts_(capacity * 4), budgets_(std::size_t{256}), capacity_(capacity),
-        cache_retirements_(capacity) {}
+      : loop_(loop), ff_(ff), endpoint_configuration_(owner.value()), delays_(&loop, capacity),
+        socket_pool_(flux_foundry::make_lite_ptr<HostSocketPool>(&loop, capacity)), recovery_owner_(owner), streams_(capacity, recovery_owner_),
+        lefts_(capacity * 4), budgets_(std::size_t{256}), capacity_(capacity), cache_retirements_(capacity) {}
   HostTextEndpointReceipt capture_text_endpoint(HostTextEndpointQuery value) const {
     if(pending_catalog_ || pending_selection_) return {HostCatalogCode::busy};
     return endpoint_configuration_.capture_text_endpoint(std::move(value), selection_.active());
@@ -1431,7 +1455,7 @@ public:
   PollStatus cancel_delay(HostNumber id) noexcept { return delays_.cancel(id); }
   void collect() {
     (void)registry_.collect_retired();
-    pools_.write([](PoolIndex& index) { std::erase_if(index, [](auto const& item) { return item.second.value.expired(); }); });
+    auto retired = pools_->idle();
   }
   CloseResult configure_secrets(security::SecretStoreSetup input) {
     if(secrets_)
@@ -1444,13 +1468,13 @@ public:
     if(auto* error = std::get_if<security::StoreFailure>(&keys))
       return host_failure(error->code == security::StoreCode::invalid ? FailureKind::invalid_request : FailureKind::unavailable, Extent::not_submitted,
                           "native secret store initialization refused");
-    secrets_ = std::make_shared<security::HostSecretPort>(&loop_, input.root, std::move(std::get<security::SecretKeys>(keys)), capacity_);
+    secrets_ = flux_foundry::make_lite_ptr<security::HostSecretPort>(&loop_, input.root, std::move(std::get<security::SecretKeys>(keys)), capacity_);
     secret_setup_ = std::move(input);
     return Joined{};
   }
   MountReply mount(MountRequest request, std::optional<replay::CatalogBinding> catalog = {}) {
     if(!request.valid()) return {{RegistryCode::invalid_identity}};
-    auto const& spec = request.spec();
+    auto const& spec = *request.spec();
     if(spec.scope.empty() || spec.endpoint_id.empty() || spec.model_id.empty() || spec.shape.empty()) return {{RegistryCode::invalid_identity}};
     if(catalog && (!catalog_current(catalog, spec.endpoint_id))) return {{RegistryCode::bind_refused}};
     if(catalog) {
@@ -1468,7 +1492,7 @@ public:
     if(known.same) return {registry_.bind(spec.endpoint_id).status(), {}};
     if(known.full) return {{RegistryCode::capacity}};
     auto stamp = std::move(request).retain();
-    auto const& input = stamp.spec();
+    auto const& input = *stamp.spec();
     auto parsed = ir::parse_json(input.options);
     if(auto* error = std::get_if<ir::Error>(&parsed)) {
       (void)error;
@@ -1478,41 +1502,33 @@ public:
     if(catalog) {
       auto admitted = endpoint_configuration_.replay_policy({catalog->endpoint, catalog->digest, catalog->generation, {}});
       if(admitted.code != HostCatalogCode::ok || !admitted.pin) return {{RegistryCode::bind_refused}};
-      auto const& policy = admitted.pin->policy();
+      auto const& policy = *admitted.pin->policy();
       if(policy.target.endpoint != input.endpoint_id || policy.target.model != input.model_id || policy.target.shape != input.shape ||
          !bind_catalogue_replay(options, policy))
         return {{RegistryCode::bind_refused}};
     }
-    struct PoolLookup {
-      bool conflict;
-      std::shared_ptr<HostHttp> value;
-    };
-    auto found = pools_.read([&input](PoolIndex const& index) -> PoolLookup {
-      auto it = index.find(input.scope);
-      if(it == index.end()) return {false, {}};
-      if(it->second.direct != input.direct || it->second.ca != input.ca) return {true, {}};
-      return {false, it->second.value.lock()};
-    });
+    auto found = pools_.borrow_ro()->find(input.scope, input.direct, input.ca);
     if(found.conflict) return {{RegistryCode::bind_refused}};
     auto transport = std::move(found.value);
     if(!transport) {
-      if(pools_.read([](PoolIndex const& index) { return index.size(); }) >= capacity_) return {{RegistryCode::capacity}};
+      if(pools_.borrow_ro()->size() >= capacity_) return {{RegistryCode::capacity}};
       auto initialized = http::Pool::create(&loop_, capacity_, input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca),
                                             input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment, model_entry_socket());
       if(!initialized) return {{RegistryCode::bind_refused}, initialized.status};
-      transport = std::make_shared<HostHttp>(std::move(initialized.pool));
-      pools_.write([&](PoolIndex& index) { index.insert_or_assign(input.scope, PoolBinding{input.direct, input.ca, transport}); });
+      transport = flux_foundry::make_lite_ptr<HostHttp>(std::move(initialized.pool));
+      pools_->record(input.scope, PoolBinding{input.direct, input.ca, transport});
     }
     // The immutable configuration pin is also the exact idempotency stamp.
     // Only a changed binding copies provider configuration into a generation.
     MountIndex prepared;
     prepared.emplace(input.endpoint_id, Mounted{stamp, std::move(catalog)});
     EndpointConfig config{input.endpoint_id, input.model_id, input.base_url, {input.shape}, input.headers, std::move(options)};
-    auto socket = std::make_shared<HostWebSocket>(socket_pool_, input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
-                                                  input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
-    auto status =
-        registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image), std::filesystem::path(input.strategy_image),
-                                   std::move(config), {std::move(transport), std::move(socket), storage_, secrets_});
+    auto socket = flux_foundry::make_lite_ptr<HostWebSocket>(socket_pool_, input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment,
+                                                             input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca));
+    auto status = registry_.publish_composed(std::filesystem::path(input.assembly_image), std::filesystem::path(input.image),
+                                             std::filesystem::path(input.strategy_image), std::move(config),
+                                             {IoPort<HttpIo>(transfer::move(transport)), IoPort<WebSocketIo>(transfer::move(socket)),
+                                              IoPort<WireStorage>(storage_), IoPort<security::SecretIo>(secrets_)});
     if(status) {
       invalidate_keepalive_endpoint(input.endpoint_id);
       streams_.write([endpoint = input.endpoint_id](HostStreams& streams) { streams.erase_anchor_endpoint(endpoint); });
@@ -1559,7 +1575,8 @@ public:
     auto status = registry_.shutdown();
     if(status.joined && secrets_ && !secrets_->quiescent()) return {{RegistryCode::bound_with_work}, false};
     if(status.status) {
-      socket_pool_->shutdown();
+      if(status.joined) shutdown_pools();
+      else socket_pool_->shutdown();
       mounts_.write([](MountIndex& index) { index.clear(); });
       lefts_.write([](LeftTable& table) { table.clear(); });
       budgets_.write([](budget::Book& table) { table.clear(); });
@@ -1614,7 +1631,7 @@ public:
   }
   budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
     std::optional<replay::CatalogBinding> catalogue;
-    if(auto* guard = std::get_if<replay::GuardUse>(&input.replay_policy); guard && guard->pin.valid()) catalogue = guard->pin.policy().catalog;
+    if(auto* guard = std::get_if<replay::GuardUse>(&input.replay_policy); guard && guard->pin.valid()) catalogue = guard->pin.policy()->catalog;
     if(!catalog_current(catalogue, input.key.endpoint)) return {budget::Code::stale_catalog, "native endpoint catalogue generation changed"};
     auto admission = registry_.bind(input.key.endpoint).status();
     if(!admission && admission.code != RegistryCode::missing) return {budget::Code::closed, "native model registry not accepting budget"};
@@ -1910,7 +1927,7 @@ public:
         return;
       }
       program->busy = false;
-      done(HostRecoveryProposed{{program->binding, next.ticket, next.attempt, next.upper, program->transaction.current_response()},
+      done(HostRecoveryProposed{{program->issuer.issue(), next.ticket, next.attempt, next.upper, program->transaction.current_response()},
                                 std::move(receipt.instruction_id),
                                 std::move(program->transformed)});
       return;
@@ -2495,7 +2512,7 @@ public:
     }
     auto candidate = std::get<compact::Attempts::SuccessorCandidate>(std::move(built));
     auto request = candidate.request();
-    budget::Input context{{input.mount.spec().endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
+    budget::Input context{{input.mount.spec()->endpoint_id, std::move(input.scope)}, std::move(input.boundary), "[]", {}, {}, std::move(input.guard)};
     context.frozen_input = request->frozen_input;
     context.active_input = request->active_input;
     context.frozen_tools = request->tools;
@@ -2531,7 +2548,7 @@ public:
         done(OwnedSuccessorResult(std::move(*refusal)));
         return;
       }
-      HostAux args{{input.mount.spec().endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::move(input.mount), input.poll, {}};
+      HostAux args{{input.mount.spec()->endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::move(input.mount), input.poll, {}};
       prepare_scored_count(std::move(args), std::get<compact::CountTerms>(reserved), std::move(request),
                            [done = std::move(done)](HostBudgetOpening result) mutable noexcept {
                              std::visit(
@@ -3959,7 +3976,7 @@ public:
     return result;
   }
   template <class Done> void user_selected(HostAccessSelection input, Done done) {
-    auto selected = registry_.on_user_selected(std::move(input.image), std::move(input.input), {{}, {}, {}, secrets_});
+    auto selected = registry_.on_user_selected(std::move(input.image), std::move(input.input), {{}, {}, {}, IoPort<security::SecretIo>(secrets_)});
     if(auto* immediate = std::get_if<AccessSelectionResult>(&selected)) {
       done(std::move(*immediate));
       return;
@@ -4412,12 +4429,12 @@ private:
       done(HostCatalogueSwitchReceipt{std::move(admission)});
       return;
     }
-    if(!admission.result.resolved || !admission.replay_pin || !admission.replay_pin->policy().history) {
+    if(!admission.result.resolved || !admission.replay_pin || !admission.replay_pin->policy()->history) {
       done(HostCatalogueSwitchReceipt{{HostCatalogCode::invalid}});
       return;
     }
     auto resolved = *admission.result.resolved;
-    auto const& declared = admission.replay_pin->policy();
+    auto const& declared = *admission.replay_pin->policy();
     auto bound_model = declared.catalog && state.bound_mount(*declared.catalog) ? std::optional<std::string>(declared.target.model) : std::nullopt;
     auto bind = [resolved, bound_model = std::move(bound_model)](budget::Input& request) {
       if(!request.surface) {
@@ -4435,7 +4452,7 @@ private:
     bind(input.history.request);
     auto pin = *admission.replay_pin;
     auto source = state.active_catalogue_model();
-    auto target = pin.policy().target.model;
+    auto target = pin.policy()->target.model;
     if(!input.fixed) {
       auto result = assess_materialized_switch(state, std::move(input.history), std::move(pin), std::move(source), std::move(target));
       done(HostCatalogueSwitchReceipt{std::move(admission), std::move(result)});
@@ -4445,8 +4462,8 @@ private:
     auto checked = input.history.request; // immutable pins; detached switch view, never a generation permit
     input.history.request.key.scope = "pal:control:model-switch:history";
     input.history.request.replay_policy = replay::GuardUse{pin, false, true, std::nullopt};
-    checked.replay_policy = replay::GuardUse{pin, true, false, pin.policy().history};
-    input.fixed->replay_policy = replay::GuardUse{pin, false, false, pin.policy().history};
+    checked.replay_policy = replay::GuardUse{pin, true, false, pin.policy()->history};
+    input.fixed->replay_policy = replay::GuardUse{pin, false, false, pin.policy()->history};
     measure_planned(state, std::move(input.history), false, false,
                     [&state, admission = std::move(admission), checked = std::move(checked), fixed = std::move(*input.fixed), source = std::move(source),
                      target = std::move(target), handoff = input.handoff, incompatible = input.incompatible,
@@ -4526,7 +4543,7 @@ private:
       done(HostCataloguePrepared{std::move(admission)});
       return;
     }
-    if(!admission.result.resolved || !admission.replay_pin || (input.check_history && !admission.replay_pin->policy().history)) {
+    if(!admission.result.resolved || !admission.replay_pin || (input.check_history && !admission.replay_pin->policy()->history)) {
       done(HostCataloguePrepared{{HostCatalogCode::invalid}});
       return;
     }
@@ -4539,7 +4556,7 @@ private:
     }
     ir::FrozenInput semantic_prefix;
     if(input.semantic_checkpoint) {
-      auto const& policy = admission.replay_pin->policy();
+      auto const& policy = *admission.replay_pin->policy();
       auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
       auto handoff = input.portable_handoff && policy.catalog && state.valid_handoff(*policy.catalog, *input.portable_handoff);
       if(input.hot_compact) {
@@ -4563,7 +4580,7 @@ private:
     }
     ir::FrozenInput opaque_prefix;
     if(input.opaque_checkpoint) {
-      auto const& policy = admission.replay_pin->policy();
+      auto const& policy = *admission.replay_pin->policy();
       auto route = policy.catalog ? state.compact_route(*policy.catalog) : std::nullopt;
       if(!route || route->mode != HostCompactMode::opaque_window || !input.require_active_route || !input.retain_input || input.retain_usage ||
          !input.check_route || !input.check_history || input.compact || input.generation_call.value || !request.frozen_input || request.active_input ||
@@ -4584,9 +4601,9 @@ private:
     }
     auto resolved = *admission.result.resolved;
     request.replay_policy =
-        replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy().history : std::nullopt};
+        replay::GuardUse{*admission.replay_pin, input.check_route, true, input.check_history ? admission.replay_pin->policy()->history : std::nullopt};
     if(request.surface) {
-      auto const& declared = admission.replay_pin->policy();
+      auto const& declared = *admission.replay_pin->policy();
       if(declared.catalog && state.bound_mount(*declared.catalog)) request.surface->model_hint = declared.target.model;
       auto& target = request.surface->policy;
       target.max_output_tokens = resolved.max_output_tokens;
@@ -4712,8 +4729,8 @@ private:
       }
       if(!plan.policy.admission || plan.policy.terms) return;
       auto advice = *plan.policy.admission;
-      result = state.measure_switch_advice({request_view({pin, true, false, pin.policy().history}),
-                                            request_view({pin, false, false, pin.policy().history}),
+      result = state.measure_switch_advice({request_view({pin, true, false, pin.policy()->history}),
+                                            request_view({pin, false, false, pin.policy()->history}),
                                             {source.value_or(""), std::move(target), bool(source), handoff, incompatible, advice.compact_required,
                                              plan.policy.target, 0, advice.basis.reserved_output}},
                                            std::move(measured.right), std::move(std::get<ir::RequestRef>(fixed)));

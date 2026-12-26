@@ -45,7 +45,7 @@ template <class Result, auto Decode, class Completion, class ReceiverFactory, bo
   static_assert(std::is_nothrow_move_constructible_v<Result>);
   static_assert(std::is_nothrow_invocable_r_v<Result, decltype(Decode), ir::Json>);
   JsonExchangeMachine phase_;
-  std::shared_ptr<HttpIo> io_;
+  IoPort<HttpIo> io_;
   http::RequestId id_{0};
   std::optional<unsigned> status_;
   std::string request_id_;
@@ -99,7 +99,7 @@ template <class Result, auto Decode, class Completion, class ReceiverFactory, bo
   }
 
 public:
-  JsonExchange(std::shared_ptr<HttpIo> io, Completion completion, ReceiverFactory receiver)
+  JsonExchange(IoPort<HttpIo> io, Completion completion, ReceiverFactory receiver)
       : io_(std::move(io)), complete_(std::move(completion)), receiver_(std::move(receiver)) {}
   ~JsonExchange() override {
     if constexpr(Sensitive)

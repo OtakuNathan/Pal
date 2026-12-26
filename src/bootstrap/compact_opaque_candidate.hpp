@@ -15,14 +15,14 @@ using CompactOpaqueResult = std::variant<CompactOpaqueCandidate, CompactCandidat
   namespace checkpoint = history::checkpoint;
   auto invalid = [](std::string why) { return CompactCandidateFailure{checkpoint::Code::validation, std::move(why)}; };
   auto valid_id = [](std::string_view value) { return !value.empty() && ir::valid_utf8(value) && value.find('\0') == value.npos; };
-  if(replay.source_payload || !valid_id(replay.endpoint_id) || !valid_id(replay.model_id) || !model::replay::window_schema(replay) ||
+  if(replay.source_payload || !valid_id(replay.endpoint_id) || !valid_id(replay.model_id) || !model::replay::window_schema(&replay) ||
      ir::validate_wire_json(&replay.payload))
     return invalid("invalid opaque compact replay value");
   auto const& marker = replay.payload["_pal_compaction"];
   auto bound = marker.find("input_token_upper_bound"), prefix = marker.find("covered_prefix");
-  auto adapter = model::replay::text(marker, "adapter");
+  auto adapter = model::replay::text(&marker, "adapter");
   constexpr std::string_view lineage = "native-assembly.v1:";
-  auto origin = model::replay::text(marker, "origin");
+  auto origin = model::replay::text(&marker, "origin");
   auto digest = [](std::string_view text) { return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == text.npos; };
   if(bound == marker.end() || !bound->is_number_unsigned() || !bound->get<std::uint64_t>() || prefix == marker.end() || !prefix->is_array() ||
      !adapter.starts_with(lineage) || !digest(std::string_view(adapter).substr(lineage.size())) || !digest(origin))

@@ -1231,7 +1231,7 @@ void pinned_history_range_contract() {
   check(r[0].legacy_owner_fields().contains("conversation_timestamp") && !w[0].legacy_owner_fields().contains("conversation_timestamp"));
   check(r[0].prompt_region == ir::Region::active_history && same_range_message(r[0], w[0]));
   check(std::get<ir::Text>(w[0].parts[0]).text.size() == 1024 * 1024 &&
-        w[0].read_replay([&](ir::Replay const& replay) { return replay.payload == owner->message.replay->payload; }));
+        w[0].read_replay([&](ir::Replay const* replay) { return replay->payload == owner->message.replay->payload; }));
   namespace replay = pal::native_v1::model::replay;
   auto slots = std::vector<replay::MessageSlot>{{0, "response", {owner, owner}}};
   auto batch = replay::decode_message_slots(ir::Json::array({wire}), slots);

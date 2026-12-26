@@ -67,7 +67,7 @@ struct TestExchangeOwner {
   void start(http::RequestId id) { value->start(id); }
   void resume(http::Observation observation) { value->resume(std::move(observation)); }
 };
-auto exchange(std::shared_ptr<Io> io, std::shared_ptr<Settlement> settled) {
+auto exchange(flux_foundry::lite_ptr<Io> io, std::shared_ptr<Settlement> settled) {
   auto owner = std::make_unique<TestExchangeOwner>();
   auto complete = [settled](m::CountResult value, s::JoinState state) noexcept {
     check(!settled->result);
@@ -77,8 +77,8 @@ auto exchange(std::shared_ptr<Io> io, std::shared_ptr<Settlement> settled) {
   auto receiver = [route = owner.get()]() noexcept {
     return http::owned_receiver([route](http::Observation&& value) noexcept { route->resume(std::move(value)); });
   };
-  owner->value = std::make_unique<s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>>(std::move(io), std::move(complete),
-                                                                                                                   std::move(receiver));
+  owner->value = std::make_unique<s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>>(m::IoPort<m::HttpIo>(std::move(io)),
+                                                                                                                   std::move(complete), std::move(receiver));
   return owner;
 }
 namespace rw = s::responses_wire;
@@ -1468,7 +1468,7 @@ int main(int argc, char** argv) {
     check(f && f->kind == m::FailureKind::protocol && f->ir_error == ir::ErrorKind::schema);
   }
   {
-    auto io = std::make_shared<Io>();
+    auto io = flux_foundry::make_lite_ptr<Io>();
     auto state = std::make_shared<Settlement>();
     auto op = exchange(io, state);
     op->start({1});
@@ -1479,7 +1479,7 @@ int main(int argc, char** argv) {
     check(state->result && state->state == s::JoinState::joined && std::get<m::Counted>(*state->result).input_tokens == 13);
   }
   {
-    auto io = std::make_shared<Io>();
+    auto io = flux_foundry::make_lite_ptr<Io>();
     auto state = std::make_shared<Settlement>();
     auto op = exchange(io, state);
     op->start({1});
@@ -1489,7 +1489,7 @@ int main(int argc, char** argv) {
     check(state->result && state->state == s::JoinState::joined && std::get<m::Failure>(*state->result).kind == m::FailureKind::protocol);
   }
   {
-    auto io = std::make_shared<Io>();
+    auto io = flux_foundry::make_lite_ptr<Io>();
     io->refusals = 1;
     auto state = std::make_shared<Settlement>();
     auto op = exchange(io, state);
@@ -1499,7 +1499,7 @@ int main(int argc, char** argv) {
     check(state->result && state->state == s::JoinState::joined && std::get<m::Failure>(*state->result).kind == m::FailureKind::unavailable);
   }
   {
-    auto io = std::make_shared<Io>();
+    auto io = flux_foundry::make_lite_ptr<Io>();
     io->refusals = 2;
     auto state = std::make_shared<Settlement>();
     auto op = exchange(io, state);

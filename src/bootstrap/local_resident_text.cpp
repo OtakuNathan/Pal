@@ -568,7 +568,7 @@ class LocalResidentTextChannel::Impl {
   void tool_work(std::string claim = {}, TaskDisposition disposition = TaskDisposition::refused) noexcept {
     if(tool_job_ || !tool_source_) return event_error(UV_EPROTO);
     tool_job_ = true;
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
     auto runner = flux_foundry::make_runner_view(blueprint, EventReceiver{tool_mailbox_port_});
     if(!runner(EventJob{loop_,
@@ -612,7 +612,7 @@ class LocalResidentTextChannel::Impl {
     if(event_job_ || !events_ || notice_ || staging_notice_) return event_error(UV_EPROTO);
     event_deferred_ = false;
     event_job_ = true;
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
     EventReceiver receiver{event_mailbox_port_};
     auto runner = flux_foundry::make_runner_view(blueprint, std::move(receiver));
@@ -1198,7 +1198,7 @@ class LocalResidentTextChannel::Impl {
     bool ordinary_turn = std::holds_alternative<LocalSocketMessage>(input) && !message.interaction && (!text || !control::slash_candidate(*text, false));
     route_write_.emplace(std::move(input));
     ++report_.route_writes;
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<UserRouteWriteJob, UserRouteWriteError>() | ff_static::await_inline<UserRouteWriteAwaitable>() | flux_foundry::end();
     RouteReceiver receiver{this, route};
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
@@ -1482,7 +1482,7 @@ public:
   }
   void prepare_attachment(std::string turn, TaskAttachment file, AttachmentReady done) {
     if(!attachment_turn(std::move(turn))) return done(AttachmentFailure::inactive);
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<AttachmentJob, UserRouteWriteError>() | ff_static::await_inline<AttachmentAwaitable>() | flux_foundry::end();
     if(!attachments_.next) return done(AttachmentFailure::worker);
     auto ticket = attachments_.next++;
@@ -1547,7 +1547,7 @@ public:
     if(!on_owner() || preference_.done || (std::holds_alternative<ToolPluginAction>(action) && std::get<ToolPluginAction>(action) == ToolPluginAction::reload))
       return done({false, false, false, UV_EBUSY});
     preference_.done = std::move(done);
-    static constexpr auto blueprint =
+    static const auto blueprint =
         flux_foundry::make_blueprint<PreferenceJob, UserRouteWriteError>() | ff_static::await_inline<PreferenceAwaitable>() | flux_foundry::end();
     auto runner = flux_foundry::make_runner_view(blueprint, PreferenceReceiver{preference_port_});
     if(!runner(PreferenceJob{loop_, root_ + "/pal.sqlite3", std::move(name), std::move(kind), std::move(action)}))

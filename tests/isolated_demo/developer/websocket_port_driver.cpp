@@ -65,7 +65,7 @@ struct Test {
         owner->receive(std::move(result).value());
       }
     };
-    static constexpr auto blueprint = make_blueprint<Command, WaitFailure>() | pal::native_v1::ff_static::await_inline<Awaitable>() | end();
+    static const auto blueprint = make_blueprint<Command, WaitFailure>() | pal::native_v1::ff_static::await_inline<Awaitable>() | end();
     make_runner_view(blueprint, CommandCompletion{this})(Command{socket.port(), std::move(action)});
   }
   void receive(Result value) noexcept {

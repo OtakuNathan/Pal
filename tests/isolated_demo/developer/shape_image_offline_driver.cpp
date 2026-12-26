@@ -70,7 +70,7 @@ struct FixtureWireStorage final : m::WireStorage {
   }
 };
 
-template <class R> R run(portal::invocation<R> invocation, FixtureHttp& io) {
+template <class R> R run(pal::native_v1::lane::Invocation<R> invocation, FixtureHttp& io) {
   std::optional<R> result;
   std::move(invocation).start([&](portal::async_result<R> receipt) noexcept {
     check(receipt.has_value() && !result);
@@ -109,7 +109,7 @@ int stream_corpus(m::ModuleV1 descriptor, std::string shape, bool stateless) {
   std::string input(std::istreambuf_iterator<char>(std::cin), {});
   auto events = ir_test::take(ir::parse_json(input));
   check(events.is_array());
-  auto io = std::make_shared<FixtureHttp>();
+  auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
   io->stream_fixture = true;
   io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::sse});
   for(auto const& event : events) {
@@ -122,7 +122,7 @@ int stream_corpus(m::ModuleV1 descriptor, std::string shape, bool stateless) {
     check(shape == "gemini_interactions");
     config.model_options["store"] = false;
   }
-  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io}), descriptor.destroy);
+  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {m::IoPort<m::HttpIo>(io)}), descriptor.destroy);
   check(bool(service));
   auto opened = run(service->generate({ir_test::take(ir::decode_request(request_input())), "sdk-fixture", true, 1000}), *io);
   check(std::holds_alternative<m::StreamOpened>(opened));
@@ -183,8 +183,8 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
     }
   };
   const FixtureStrategy strategy;
-  auto io = std::make_shared<FixtureHttp>();
-  auto storage = std::make_shared<FixtureWireStorage>();
+  auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
+  auto storage = flux_foundry::make_lite_ptr<FixtureWireStorage>();
   m::EndpointConfig config{"fixture",
                            "offline",
                            "http://127.0.0.1:1/v1",
@@ -194,7 +194,8 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
                             {"cache_marker_policy", {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}}},
                             {"response_keepalive", true}}};
   config.strategy.emplace(lease::access::make_ro(static_cast<m::CommonStrategy const&>(strategy)));
-  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
+  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(
+      descriptor.create(config, {m::IoPort<m::HttpIo>(io), {}, m::IoPort<m::WireStorage>(storage)}), descriptor.destroy);
   check(bool(service));
   auto seed = ir_test::take(ir::decode_request(request_input()));
   auto batch = [](std::string id, std::string text, ir::Region region) {
@@ -353,15 +354,16 @@ int ordinary_prefix_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expe
   const bool gemini = spec.shape == "gemini_interactions";
   const bool anthropic = spec.shape == "anthropic_messages";
   check(chat || gemini || anthropic);
-  auto io = std::make_shared<FixtureHttp>();
-  auto storage = std::make_shared<FixtureWireStorage>();
+  auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
+  auto storage = flux_foundry::make_lite_ptr<FixtureWireStorage>();
   m::EndpointConfig config{"fixture",
                            chat ? "deepseek-fixture" : "offline",
                            "http://127.0.0.1:1/v1",
                            {std::string(spec.shape)},
                            {},
                            chat ? ir::Json::object() : ir::Json{{"instructions", true}}};
-  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
+  auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(
+      descriptor.create(config, {m::IoPort<m::HttpIo>(io), {}, m::IoPort<m::WireStorage>(storage)}), descriptor.destroy);
   check(bool(service));
   auto seed = ir_test::take(ir::decode_request(request_input()));
   auto range = [](std::string id, std::string text, ir::Role role, ir::Region region) {
@@ -530,9 +532,10 @@ int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expecte
   auto interjection = text(ir::Role::user, "turn-u2", ir::Region::active_input, "插话");
   auto tail = text(ir::Role::user, "next-unsealed", ir::Region::active_input, "next round");
   auto corpus = [&](bool advertise_boundary) {
-    auto io = std::make_shared<FixtureHttp>();
-    auto storage = std::make_shared<FixtureWireStorage>();
-    auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(descriptor.create(config, {io, {}, storage}), descriptor.destroy);
+    auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
+    auto storage = flux_foundry::make_lite_ptr<FixtureWireStorage>();
+    auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(
+        descriptor.create(config, {m::IoPort<m::HttpIo>(io), {}, m::IoPort<m::WireStorage>(storage)}), descriptor.destroy);
     check(bool(service));
     auto send = [&](std::vector<ir::MessageSlice> r, std::string boundary, std::string id, bool side = false) {
       auto req = *seed.get();
@@ -682,9 +685,9 @@ int main(int argc, char** argv) {
   if(chat_prefix) return ordinary_prefix_corpus(*descriptor, spec, std::string_view(argv[4]) == "arena");
   if(encode) {
     auto data = ir_test::take(ir::parse_json(std::string(std::istreambuf_iterator<char>(std::cin), {})));
-    auto io = std::make_shared<FixtureHttp>();
+    auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
     m::EndpointConfig config{"fixture", data.at("model").get<std::string>(), "https://example.invalid/v1", {std::string(spec.shape)}, {}, data.at("options")};
-    auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(descriptor->create(config, {io}), descriptor->destroy);
+    auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(descriptor->create(config, {m::IoPort<m::HttpIo>(io)}), descriptor->destroy);
     check(bool(service));
     auto input = request_input();
     input["policy"]["thinking_level"] = data.at("level");
@@ -707,13 +710,13 @@ int main(int argc, char** argv) {
   if(corpus) return stream_corpus(*descriptor, shape, argc == 5);
   std::optional<std::string> baseline_body;
   for(bool annotated : {false, true}) {
-    auto io = std::make_shared<FixtureHttp>();
+    auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
     io->observations.emplace_back(http::Head{200, {}, http::ReceivedFraming::bytes});
     io->observations.emplace_back(http::Chunk{std::string(spec.payload)});
     io->observations.emplace_back(http::End{});
 
     m::EndpointConfig config{"fixture", "offline", "https://example.invalid/v1", {std::string(spec.shape)}, {}, ir::Json::object()};
-    auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(descriptor->create(config, {io}), descriptor->destroy);
+    auto service = std::unique_ptr<m::Service, decltype(descriptor->destroy)>(descriptor->create(config, {m::IoPort<m::HttpIo>(io)}), descriptor->destroy);
     check(bool(service));
     auto input = request_input();
     if(annotated) input["metadata"] = ir::Json{{"arbitrary_local_diagnostic", {{"revision", 42}, {"detail", "owner only"}}}};

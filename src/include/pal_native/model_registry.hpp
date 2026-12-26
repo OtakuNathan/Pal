@@ -13,54 +13,50 @@ namespace retry {
 class Attempt;
 }
 namespace detail {
-std::error_code admission_error(Generation const&, bool new_work) noexcept;
-void enter(Generation&) noexcept;
-void leave(Generation&) noexcept;
+std::error_code admission_error(Generation const*, bool new_work) noexcept;
+void enter(Generation*) noexcept;
+void leave(Generation*) noexcept;
 struct CallGuard {
-  Generation& generation;
-  explicit CallGuard(Generation& g) noexcept : generation(g) { enter(g); }
+  Generation* generation;
+  explicit CallGuard(Generation* g) noexcept : generation(g) { enter(g); }
   ~CallGuard() { leave(generation); }
 };
 }
-// One Portal-erased invocation plus a native lifetime/admission guard. FF's
+// One Portal lane invocation plus a native lifetime/admission guard. FF's
 // concrete invocation adapter consumes this directly: do not allocate a
 // second Portal operation state merely to keep the .so pinned.
 template <class R> class BoundInvocation final {
-  std::shared_ptr<Generation> generation_;
-  std::optional<portal::invocation<R>> call_;
+  LanePin<Generation> generation_;
+  using Call = lane::Invocation<R>;
+  std::variant<std::error_code, Call> prepared_;
   bool new_work_;
-  std::error_code refusal_;
 
 public:
   using result_type = R;
-  BoundInvocation(std::shared_ptr<Generation> generation, std::optional<portal::invocation<R>> call, bool new_work, std::error_code refusal = {}) noexcept
-      : generation_(std::move(generation)), call_(std::move(call)), new_work_(new_work), refusal_(refusal) {}
+  BoundInvocation(LanePin<Generation> generation, std::error_code error, bool start) noexcept
+      : generation_(transfer::move(generation)), prepared_(error), new_work_(start) {}
+  BoundInvocation(LanePin<Generation> generation, Call call, bool start) noexcept
+      : generation_(transfer::move(generation)), prepared_(transfer::move(call)), new_work_(start) {}
   BoundInvocation(BoundInvocation&&) noexcept = default;
   BoundInvocation(BoundInvocation const&) = delete;
   // Member order matters: destroy module-owned invocation before the pin.
   template <class Handler> void start(Handler handler) && {
-    if(refusal_) {
-      handler(portal::async_result<R>(portal::async_error_tag, refusal_));
+    if(auto* refusal = std::get_if<std::error_code>(&prepared_)) {
+      handler(portal::async_result<R>(portal::async_error_tag, *refusal));
       return;
     }
-    auto pin = std::move(generation_);
-    if(!pin) {
-      handler(portal::async_result<R>(portal::async_error_tag, std::make_error_code(std::errc::operation_canceled)));
-      return;
-    }
-    auto error = detail::admission_error(*pin, new_work_);
-    if(error || !call_) {
-      call_.reset();
-      if(!error) error = std::make_error_code(std::errc::operation_canceled);
+    auto pin = std::exchange(generation_, {});
+    auto error = pin ? detail::admission_error(pin.get(), new_work_) : std::make_error_code(std::errc::operation_canceled);
+    if(error) {
+      prepared_.template emplace<std::error_code>(error);
       handler(portal::async_result<R>(portal::async_error_tag, error));
       return;
     }
-    detail::CallGuard guard(*pin);
-    auto call = std::move(*call_);
-    call_.reset();
-    std::move(call).start([pin, handler = std::move(handler)](portal::async_result<R> result) mutable noexcept {
-      detail::CallGuard callback_guard(*pin);
-      handler(std::move(result));
+    detail::CallGuard guard(pin.get());
+    auto call = std::get<Call>(std::exchange(prepared_, std::make_error_code(std::errc::operation_canceled)));
+    transfer::move(call).start([pin, handler = transfer::move(handler)](portal::async_result<R> result) mutable noexcept {
+      detail::CallGuard callback_guard(pin.get());
+      handler(transfer::move(result));
     });
   }
 };
@@ -78,12 +74,12 @@ class BoundService {
   BoundInvocation<RecoveryResult> continue_recovery_transform(RecoveryTransform value) const;
   BoundInvocation<AuxPrepareResult> continue_recovery_count(PrepareAux value) const;
   explicit BoundService(RegistryStatus status) : status_(status) {}
-  explicit BoundService(std::shared_ptr<Generation> generation) : generation_(std::move(generation)), status_{} {}
+  explicit BoundService(LanePin<Generation> generation) : generation_(transfer::move(generation)), status_{} {}
 
 public:
   BoundService() = default;
   explicit operator bool() const noexcept { return bool(generation_); }
-  [[nodiscard]] bool same_generation(BoundService const& other) const noexcept { return generation_ && generation_ == other.generation_; }
+  [[nodiscard]] bool same_generation(BoundService other) const noexcept { return generation_ && generation_ == other.generation_; }
   [[nodiscard]] RegistryStatus status() const noexcept {
     return !generation_ && status_.code == RegistryCode::ok ? RegistryStatus{RegistryCode::missing} : status_;
   }
@@ -91,7 +87,7 @@ public:
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
 private:
-  std::shared_ptr<Generation> generation_;
+  LanePin<Generation> generation_;
   RegistryStatus status_{RegistryCode::missing};
 };
 // Single-owner publication. Old generations remain strongly anchored until

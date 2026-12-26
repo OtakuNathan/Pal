@@ -126,11 +126,11 @@ struct AnthropicConverter {
       }
       std::string role = m.role == ir::Role::assistant ? "assistant" : "user";
       if(m.replay) {
-        if(auto error = m.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
-             auto const& payload = wire_replay.payload;
+        if(auto error = m.read_replay([&](ir::Replay const* wire_replay) -> ShapeStatus {
+             auto const& payload = wire_replay->payload;
              if(payload.contains("_pal_compaction")) {
-               if(!model_boolean(config, "compact") || !state.messages.empty() || role != "assistant" || !m.parts.empty() || wire_replay.shape.value != shape ||
-                  !replay::window_schema(wire_replay))
+               if(!model_boolean(config, "compact") || !state.messages.empty() || role != "assistant" || !m.parts.empty() ||
+                  wire_replay->shape.value != shape || !replay::window_schema(wire_replay))
                  return unsupported_request("invalid signed messages compact window");
                blocks = payload.at("output");
                return {};
@@ -154,26 +154,27 @@ struct AnthropicConverter {
              }
              if(hidden_fragment) {
                if(!state.recovery.bound()) return invalid_shape_request("private replay without model review");
-               auto reviewed = state.recovery.consume(
-                   {m.role, m.prompt_region, false, true,
-                    wire_replay.endpoint_id == config.endpoint_id && wire_replay.model_id == config.model_id && wire_replay.shape.value == config.shape.value,
-                    std::string(m.message_id), replay.recovery_parts(), std::vector<ir::Part>(m.parts.begin(), m.parts.end())});
+               auto reviewed =
+                   state.recovery.consume({m.role, m.prompt_region, false, true,
+                                           wire_replay->endpoint_id == config.endpoint_id && wire_replay->model_id == config.model_id &&
+                                               wire_replay->shape.value == config.shape.value,
+                                           std::string(m.message_id), replay.recovery_parts(), std::vector<ir::Part>(m.parts.begin(), m.parts.end())});
                if(reviewed) return request_ir_failure(*reviewed);
              } else {
                auto matched = replay.matches_result(m.parts);
                if(auto* error = std::get_if<ir::Error>(&matched)) return request_ir_failure(*error);
-               if(!std::get<0>(matched) || (config.response_hooks && wire_replay.source_payload)) {
+               if(!std::get<0>(matched) || (config.response_hooks && wire_replay->source_payload)) {
                  if(!config.response_hooks) return unsupported_request("messages replay semantics");
-                 AcceptedReplayInput proof{wire_replay.endpoint_id == config.endpoint_id && wire_replay.model_id == config.model_id &&
-                                               wire_replay.shape.value == config.shape.value,
+                 AcceptedReplayInput proof{wire_replay->endpoint_id == config.endpoint_id && wire_replay->model_id == config.model_id &&
+                                               wire_replay->shape.value == config.shape.value,
                                            std::string(m.message_id),
-                                           wire_replay,
+                                           *wire_replay,
                                            replay.recovery_parts(),
                                            std::vector<ir::Part>(m.parts.begin(), m.parts.end()),
                                            {},
                                            false};
-                 if(wire_replay.source_payload) {
-                   auto source = *wire_replay.source_payload;
+                 if(wire_replay->source_payload) {
+                   auto source = *wire_replay->source_payload;
                    std::vector<ir::Json> attempts;
                    if(source.is_object() && source.size() == 1 && source.contains("attempts") && source.at("attempts").is_array()) {
                      proof.merged_source = true;
@@ -218,17 +219,17 @@ struct AnthropicConverter {
           else return unsupported_request("Messages user content part");
         }
       }
-      auto effort_update = m.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const& marker) -> ShapeStatus {
+      auto effort_update = m.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const* marker) -> ShapeStatus {
         auto levels = config.model_options.find("thinking_levels");
-        if(!model_boolean(config, "effort_updates") || !valid_effort(ir::Json(marker.effort)) || !effort_binding(config, marker) ||
-           (levels != config.model_options.end() && std::find(levels->begin(), levels->end(), marker.effort) == levels->end()))
+        if(!model_boolean(config, "effort_updates") || !valid_effort(ir::Json(marker->effort)) || !effort_binding(config, *marker) ||
+           (levels != config.model_options.end() && std::find(levels->begin(), levels->end(), marker->effort) == levels->end()))
           return unsupported_request("Messages effort update policy");
-        if(!marker.route_origin.empty()) {
+        if(!marker->route_origin.empty()) {
           auto actual = config.model_options.find("native_origin");
-          if(actual == config.model_options.end() || *actual != marker.route_origin) return unsupported_request("Messages effort update lineage");
+          if(actual == config.model_options.end() || *actual != marker->route_origin) return unsupported_request("Messages effort update lineage");
         }
-        if(!blocks.empty() && marker.effort != "off") {
-          messages.push_back({{"role", "system"}, {"content", ir::Json::array()}, {"output_config", {{"effort", marker.effort}}}});
+        if(!blocks.empty() && marker->effort != "off") {
+          messages.push_back({{"role", "system"}, {"content", ir::Json::array()}, {"output_config", {{"effort", marker->effort}}}});
           if(diagnostics)
             if(auto error = diagnostics->row(messages.back(), m.prompt_region)) return error;
           if(audit)
@@ -487,7 +488,7 @@ struct AnthropicConverter {
     attempt.ticket.reset();
     return std::optional<anthropic_cache::SettlementEvidence>(std::move(receipt));
   }
-  static ShapeResult<ir::WireDescriptionRef> describe_raw(EndpointConfig const& config, ir::Request const& request, std::shared_ptr<WireStorage> const& storage,
+  static ShapeResult<ir::WireDescriptionRef> describe_raw(EndpointConfig const& config, ir::Request const& request, IoPort<WireStorage> storage,
                                                           GenerationState& owner) {
     auto finish = [](DiagnosticConverter::ProjectionState& state, ir::Json const& body) { return state.diagnostics.finish(body); };
     if(request.has_prefix()) {
@@ -495,7 +496,7 @@ struct AnthropicConverter {
       if(!owner.diagnostics) owner.diagnostics.reset(new(std::nothrow) ProjectionCache<DiagnosticConverter>());
       if(!owner.diagnostics) return failure(FailureKind::unavailable);
       return owner.diagnostics->template project<ir::WireDescriptionRef>(
-          config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
+          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
           finish);
     }
     auto state = DiagnosticConverter::projection_state(request, false, ProjectionPurpose::ordinary);
@@ -506,7 +507,7 @@ struct AnthropicConverter {
   }
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const& config, ir::Request const& request, std::optional<GenerationCacheScope> const& scope,
                                                      GenerationContext, bool streaming, ProjectionCache<AnthropicConverter>& projection,
-                                                     std::shared_ptr<WireStorage> const& storage, GenerationState& owner, GenerationAttempt& attempt,
+                                                     IoPort<WireStorage> storage, GenerationState& owner, GenerationAttempt& attempt,
                                                      GenerationEvidence& evidence) {
     auto policy = economic_policy(config.model_options.at("anthropic_cache_policy"));
     std::optional<anthropic_cache::KeepaliveCarrier> claim;
@@ -565,7 +566,7 @@ struct AnthropicConverter {
       if(offer) {
         if(!storage) return unsupported_request("Anthropic keepalive requires resident sealed wire storage");
         auto splices = projection_splices(std::move(state));
-        auto pair = anthropic_cache::assemble_keepalive_pair(body, splices, *storage, policy->gateway);
+        auto pair = anthropic_cache::assemble_keepalive_pair(body, splices, *storage.get(), policy->gateway);
         if(auto* error = std::get_if<Failure>(&pair)) return std::move(*error);
         auto manifests = std::move(std::get<0>(pair));
         auto heartbeat = prepare_http(config, body, false);
@@ -576,7 +577,7 @@ struct AnthropicConverter {
       } else if(request.has_prefix() || claim) {
         if(!storage) return unsupported_request("Anthropic compact proof requires sealed wire storage");
         auto splices = projection_splices(std::move(state));
-        auto manifest = assemble_wire(body, splices, *storage);
+        auto manifest = assemble_wire(body, splices, *storage.get());
         if(auto* error = std::get_if<Failure>(&manifest)) return std::move(*error);
         lower.chunk_body = std::move(std::get<0>(manifest));
       } else {
@@ -595,7 +596,7 @@ struct AnthropicConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("Anthropic frozen economic storage missing");
       result = projection.template project<http::Request>(
-          config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
+          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
           finish, ProjectionPurpose::anthropic_economic);
     } else {
       auto state = projection_state(request, false, ProjectionPurpose::anthropic_economic);
@@ -663,7 +664,7 @@ struct AnthropicConverter {
     if(std::holds_alternative<ir::Error>(accounting)) return invalid_shape_response("invalid messages compact accounting");
     if(!value.contains("type") || value.at("type") != "message" || !value.contains("role") || value.at("role") != "assistant" ||
        !value.contains("stop_reason") || value.at("stop_reason") != "compaction" || !value.contains("content") ||
-       !replay::window_output(value.at("content"), shape) || usage.at("iterations").empty()) {
+       !replay::window_output(&value.at("content"), shape) || usage.at("iterations").empty()) {
       auto failed = invalid_shape_response("invalid signed messages compact output");
       failed.evidence.usage = std::move(std::get<0>(accounting));
       return failed;

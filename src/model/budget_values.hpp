@@ -117,8 +117,8 @@ inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
   Size result;
   result.image = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) { return std::holds_alternative<ir::Image>(part); });
   if(message.replay)
-    return message.read_replay([&](ir::Replay const& replay) -> ir::Result<Size> {
-      auto const& payload = replay.payload;
+    return message.read_replay([&](ir::Replay const* replay) -> ir::Result<Size> {
+      auto const& payload = replay->payload;
       if(auto marker = payload.find("_pal_compaction"); marker != payload.end()) {
         result.native_window = true;
         if(!marker->is_object()) return schema("invalid budget compact marker");

@@ -808,7 +808,7 @@ int main(int argc, char** argv) {
                         {"metadata", std::get<ir::Json>(std::move(parsed))},
                         {"compact_mode", actual.compact_route->mode == m::HostCompactMode::opaque_window ? "opaque_window" : "semantic_checkpoint"},
                         {"compact_visible_tokens", actual.compact_route->visible_tokens},
-                        {"accepted", replay.pin->policy().accepted.size()}});
+                        {"accepted", replay.pin->policy()->accepted.size()}});
         bindings.push_back(*actual.binding);
       }
       // Refused candidate must not publish any part of its new generation.
@@ -861,7 +861,8 @@ int main(int argc, char** argv) {
         auto const& r = row.declaration.persisted;
         for(auto ttl : {"30m", "5m", "1h"}) {
           m::CacheLifetimeQuery q{r.provider, r.model_id, r.wire_shape, r.base_url, r.auth_kind, r.transport, {ttl}};
-          auto terms = m::declared_paid_terms(row.declaration.request_capabilities.value("prompt_cache", ir::Json::object()));
+          auto cache_config = row.declaration.request_capabilities.value("prompt_cache", ir::Json::object());
+          auto terms = m::declared_paid_terms(&cache_config);
           check(terms.has_value());
           q.paid_terms = *terms;
           auto l = host.cache_lifetime({row.assembly.path, std::move(q)});
@@ -1059,12 +1060,12 @@ int main(int argc, char** argv) {
     auto prepared_value = std::move(*prepared.prepared->input);
     // An opening missing the measured native active pin is refused before
     // it can reach the provider; carry the exact owner-issued input.
-    auto wrong = generate({{prepared_value, {0, "[]", {}}, mount(argv[2], argv[3]), {}, 3000, stream}, "wrong-input", stream});
+    auto wrong = generate({{prepared_value, {0, "[]", {}}, m::MountRequest(mount(argv[2], argv[3])), {}, 3000, stream}, "wrong-input", stream});
     auto* failure = std::get_if<m::Failure>(&wrong);
     check(failure && failure->extent == m::Extent::not_submitted);
     m::CountProjection projection{0, "[]", {}};
     projection.active_input = prepared_value.active_input;
-    auto opening = generate({{prepared_value, projection, mount(argv[2], argv[3]), {}, 3000, stream}, "typed-response", stream});
+    auto opening = generate({{prepared_value, projection, m::MountRequest(mount(argv[2], argv[3])), {}, 3000, stream}, "typed-response", stream});
     check(std::holds_alternative<m::HostOpened>(opening));
     auto id = std::get<m::HostOpened>(opening).id;
     ir::Json final;
@@ -1084,8 +1085,8 @@ int main(int argc, char** argv) {
         else check(std::holds_alternative<m::Activity>(value));
       }
       if(stream) check(text == "native typed answer");
-      auto cancelled_opening =
-          generate({{std::move(prepared_value), std::move(projection), mount(argv[2], argv[3]), {}, 3000, stream}, "cancelled-response", stream});
+      auto cancelled_opening = generate(
+          {{std::move(prepared_value), std::move(projection), m::MountRequest(mount(argv[2], argv[3])), {}, 3000, stream}, "cancelled-response", stream});
       check(std::holds_alternative<m::HostOpened>(cancelled_opening));
       auto cancelled = std::get<m::HostOpened>(cancelled_opening).id;
       check(std::holds_alternative<m::CancelSignalled>(consumer.call<m::CancelResult>(m::AsyncCancel{cancelled})));
@@ -1444,7 +1445,7 @@ int main(int argc, char** argv) {
     check(std::holds_alternative<m::HostObservation>(combined));
     auto merged = std::get<m::Completed>(std::get<m::HostObservation>(combined).value).response;
     check(merged->provider_response_count == 2 && merged->attempt_ids.size() == 2);
-    binding.reset();
+    binding = {};
     auto replacement = opened(host, candidate.dump(), "replacement");
     check(finish(host, replacement).at("finish_reason") == "stop");
     check(bool(host.shutdown()));

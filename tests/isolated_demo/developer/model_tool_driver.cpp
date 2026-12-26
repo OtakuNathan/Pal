@@ -73,9 +73,10 @@ int main(int argc, char** argv) {
   ir::Json output = {{"observations", ir::Json::array()}, {"response", nullptr}};
   {
     flux_foundry::uv_executor ff(&loop, 64);
-    auto http = std::make_shared<HostHttp>(loop);
+    auto http = flux_foundry::make_lite_ptr<HostHttp>(loop);
     m::Registry registry;
-    check(bool(registry.publish(argv[1], {"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()}, {http, nullptr})));
+    check(bool(
+        registry.publish(argv[1], {"endpoint", "offline", argv[3], {argv[2]}, {{"X-Arbitrary", "one"}}, ir::Json::object()}, {m::IoPort<m::HttpIo>(http)})));
     auto service = registry.bind("endpoint");
     check(bool(service));
     if(mode == "refused") {

@@ -1195,7 +1195,7 @@ PyObject* release_recovery_binding(PyObject*, PyObject* value) {
   if(PyCapsule_IsValid(value, portal::recovery_binding_name)) {
     auto* pin = portal::recovery_binding(value);
     if(pin) {
-      pin->reset();
+      *pin = {};
       Py_RETURN_TRUE;
     }
   }

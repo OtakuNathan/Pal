@@ -89,13 +89,13 @@ int main(int argc, char** argv) {
   ir::Json out = ir::Json::object();
   {
     flux_foundry::uv_executor ff(&loop, 64);
-    auto io = std::make_shared<HostHttp>(loop);
-    auto storage = std::make_shared<Storage>();
+    auto io = flux_foundry::make_lite_ptr<HostHttp>(loop);
+    auto storage = flux_foundry::make_lite_ptr<Storage>();
     m::Registry registry;
     auto images = std::filesystem::path(argv[1]).parent_path();
     auto assembly = images / "pal_model_default_assembly.so";
     auto strategy = images / "pal_model_common_strategies.so";
-    check(bool(registry.publish_composed(assembly, argv[1], strategy, config, {io, nullptr, storage})));
+    check(bool(registry.publish_composed(assembly, argv[1], strategy, config, {m::IoPort<m::HttpIo>(io), {}, m::IoPort<m::WireStorage>(storage)})));
     auto service = registry.bind("endpoint");
     if(shape == "openai_response") {
       auto described = run(loop, service.prepare_aux({selected, m::AuxKind::describe_compact, m::CountMode::generation, 0, 3000, true}));

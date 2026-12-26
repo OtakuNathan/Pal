@@ -18,8 +18,8 @@ inline constexpr std::array<std::pair<std::uint32_t, std::uint32_t>, 64> unicode
     {0x16ac0, 0x16ac9}, {0x16b50, 0x16b59}, {0x1d7ce, 0x1d7ff}, {0x1e140, 0x1e149}, {0x1e2f0, 0x1e2f9}, {0x1e4f0, 0x1e4f9}, {0x1e950, 0x1e959},
     {0x1fbf0, 0x1fbf9},
 }};
-inline std::shared_ptr<const DecimalRanges> native_decimal_ranges() {
-  static const auto value = std::make_shared<const DecimalRanges>(unicode_decimal_ranges.begin(), unicode_decimal_ranges.end());
+inline flux_foundry::lite_ptr<const DecimalRanges> native_decimal_ranges() {
+  static const auto value = flux_foundry::make_lite_ptr<const DecimalRanges>(unicode_decimal_ranges.begin(), unicode_decimal_ranges.end());
   return value;
 }
 }

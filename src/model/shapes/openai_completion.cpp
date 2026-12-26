@@ -65,8 +65,8 @@ struct CompletionConverter {
       return unsupported_request("invalid completion role");
     }
     if(m.replay)
-      return m.read_replay([&](ir::Replay const& wire_replay) -> ShapeStatus {
-        auto const& payload = wire_replay.payload;
+      return m.read_replay([&](ir::Replay const* wire_replay) -> ShapeStatus {
+        auto const& payload = wire_replay->payload;
         if(!payload.is_object() || payload.size() != 1) return unsupported_request("completion replay envelope");
         SemanticDraftCore replay(std::string(m.message_id));
         auto emit_replay = [&](ir::Json const& raw) -> ShapeStatus {
@@ -317,15 +317,15 @@ struct CompletionConverter {
     }
   };
   using EvidenceCache = ProjectionCache<AuditConverter>;
-  static ShapeStatus prepare_evidence(EvidenceCache& cache, EndpointConfig const& config, ir::Request const& request,
-                                      std::shared_ptr<WireStorage> const& storage, GenerationEvidence& evidence) {
+  static ShapeStatus prepare_evidence(EvidenceCache& cache, EndpointConfig const& config, ir::Request const& request, IoPort<WireStorage> storage,
+                                      GenerationEvidence& evidence) {
     if(!config.model_options.contains("cache_marker_policy")) return {};
     ShapeResult<GenerationEvidence> value;
     auto finish = [](ChatPrefixAudit& state, ir::Json const& root) { return state.finish(root); };
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("missing chat audit storage");
       value = cache.template project<GenerationEvidence>(
-          config, request, *storage, [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
+          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
           finish);
     } else {
       auto state = AuditConverter::projection_state(request, false);

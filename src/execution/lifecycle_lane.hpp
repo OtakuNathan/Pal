@@ -321,7 +321,7 @@ class GateLane final {
     // The immutable blueprint has resident image lifetime; every physical
     // FF receipt joins before that owner can be torn down. Borrow its view
     // without allocating or reference-counting a blueprint control block.
-    static constexpr auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
+    static const auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
     auto runner = flux_foundry::make_runner_view(blueprint, receiver);
     // This static blueprint is always present. FF declines to start only if
     // controller allocation fails, before any file effect or receiver call.
