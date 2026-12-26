@@ -155,6 +155,7 @@ private:
   // The streaming path holds the sole owner across chunks. Both entry points
   // report a failed append only after cleanup, without returning a writer.
   friend Opened append_streams(Writer, std::vector<StreamRange>);
+  friend Outcome<Ref> copy_staged(int, int, std::string, Ref) noexcept;
   [[nodiscard]] Failure write_chunk(std::string_view bytes) noexcept {
     if(bytes.size() > std::numeric_limits<std::uint64_t>::max() - size_) return fail({FileCode::overflow, FileStage::write});
     std::size_t offset = 0;
