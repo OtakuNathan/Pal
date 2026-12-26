@@ -719,7 +719,7 @@ class DialogueOwner::Impl {
     }
     auto published = memory_->write([&](ColdMemory& state) -> h::TableLookup {
       auto& table = *state.records;
-      auto current = turn.projection->current(table, *state.cut);
+      auto current = turn.projection->current(&table, state.cut.get());
       if(!current) return {current, {}};
       return table.stream_response(turn.input.turn, turn.staged, false, turn.input.timestamp);
     });
@@ -995,7 +995,8 @@ class DialogueOwner::Impl {
         turn.root_effort = std::move(root.payload);
       }
       return pr::ModelProjection::capture(
-          *state.records, *state.cut, {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits, turn.input.frozen_tools});
+          state.records.get(), state.cut.get(),
+          {{"", turn.input.turn, turn.active}, turn.input.policy, turn.input.surface, turn.input.limits, turn.input.frozen_tools});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&projection)) return fail_before_stream(history_fault(*error));
     turn.projection = std::get<pr::ModelProjection>(std::move(projection));
@@ -1169,7 +1170,8 @@ class DialogueOwner::Impl {
        value.admission.result.decision.code == m::policy::Code::ok && !value.failure && value.prepared) {
       auto const& plan = value.prepared->budget.count.plan;
       if(plan.measured && plan.policy.count != m::budget::CountAction::local) {
-        auto input = memory_->write([&](ColdMemory& state) { return turn.projection->bind_count(*state.records, *state.cut, value, turn.input.timeout_ms); });
+        auto input =
+            memory_->write([&](ColdMemory& state) { return turn.projection->bind_count(state.records.get(), state.cut.get(), &value, turn.input.timeout_ms); });
         if(!input) return fail_before_stream(fault(DialogueCode::model, std::move(value)));
         auto operation = model_operation<E::OpenCount>(DialogueOperation::count_open, std::move(*input));
         if(auto* error = std::get_if<DialogueFault>(&operation)) return fail_before_stream(std::move(*error));
@@ -1193,7 +1195,7 @@ class DialogueOwner::Impl {
           }
           return std::get<DialogueWait>(std::move(operation));
         }
-        auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records, *state.cut); });
+        auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(state.records.get(), state.cut.get()); });
         if(!current) return fail_before_stream(history_fault(current));
         if(!available_ticket() || !phase_.dispatch<E::BudgetCompact>()) return fail_before_stream(fault(DialogueCode::exhausted));
         turn.optional_compact = turn.manual_compact && !plan.policy.admission->compact_required && !pending_overflow;
@@ -1203,7 +1205,7 @@ class DialogueOwner::Impl {
       }
     }
     auto bound = memory_->write([&](ColdMemory& state) {
-      return turn.projection->bind_catalogue(*state.records, *state.cut, std::move(value), turn.input.timeout_ms, turn.input.stream);
+      return turn.projection->bind_catalogue(state.records.get(), state.cut.get(), std::move(value), turn.input.timeout_ms, turn.input.stream);
     });
     if(auto* error = std::get_if<h::TableOutcome>(&bound)) return fail_before_stream(history_fault(*error));
     if(auto* error = std::get_if<m::Failure>(&bound)) return fail_before_stream(model_fault(std::move(*error)));
@@ -1230,7 +1232,7 @@ class DialogueOwner::Impl {
     // do not reuse its old bound opening or submit a generation.
     if(turn.clarified) return schedule_measure();
     if(!turn.projection) return fail_before_stream(fault(DialogueCode::invariant));
-    auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(*state.records, *state.cut); });
+    auto current = memory_->write([&](ColdMemory& state) { return turn.projection->current(state.records.get(), state.cut.get()); });
     if(!current) return fail_before_stream(history_fault(current));
     auto operation =
         model_operation<E::Open>(DialogueOperation::open, m::BoundHumanGenerate{{std::move(ready.opening), turn.round_response_id(), turn.input.stream},
@@ -1331,7 +1333,7 @@ class DialogueOwner::Impl {
     if(!personal_store_ || !personal_store_->ensure_open()) return;
     if(auto pending = personal_store_->pending()) {
       bool durable = false;
-      auto observed = pr::observe_epoch(*memory.records, *memory.cut);
+      auto observed = pr::observe_epoch(memory.records.get(), memory.cut.get());
       if(auto* epoch = std::get_if<pr::EpochObservation>(&observed)) {
         if(!epoch->cold() && epoch->epoch == pending->epoch) {
           auto pinned = memory.records->preamble_batch(epoch->epoch, epoch->preamble);
@@ -1434,7 +1436,7 @@ class DialogueOwner::Impl {
       auto& turn = *turn_;
       if(m::prompt_debug_failed(result.debug_failure) && !m::prompt_debug_failed(turn.report.debug_failure)) turn.report.debug_failure = result.debug_failure;
       if(installed) {
-        auto next_epoch = memory_->write([](ColdMemory& state) { return pr::observe_epoch(*state.records, *state.cut); });
+        auto next_epoch = memory_->write([](ColdMemory& state) { return pr::observe_epoch(state.records.get(), state.cut.get()); });
         if(auto* epoch = std::get_if<pr::EpochObservation>(&next_epoch); epoch && !epoch->cold() && available_ticket() && phase_.dispatch<E::ResumeActive>()) {
           turn.input.epoch = std::move(*epoch);
           turn.input.contributions.clear();
@@ -2281,14 +2283,14 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(phase_.state() == S::Faulted && terminal_storage_fault_) return *terminal_storage_fault_;
     if(phase_.state() != S::Ready || pending_ || paid_cancel_) return fault(DialogueCode::busy);
-    auto value = memory_->read([](ColdMemory const& memory) { return pr::observe_epoch(*memory.records, *memory.cut); });
+    auto value = memory_->read([](ColdMemory const& memory) { return pr::observe_epoch(memory.records.get(), memory.cut.get()); });
     if(auto* error = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *error);
     return std::get<pr::EpochObservation>(std::move(value));
   }
   std::variant<pr::EpochObservation, DialogueFault> side_epoch() {
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(!side_available()) return fault(DialogueCode::busy);
-    auto value = memory_->read([](ColdMemory const& state) { return pr::observe_epoch(*state.records, *state.cut); });
+    auto value = memory_->read([](ColdMemory const& state) { return pr::observe_epoch(state.records.get(), state.cut.get()); });
     if(auto* failed = std::get_if<pr::EpochFailure>(&value)) return fault(DialogueCode::prompt, *failed);
     return std::get<pr::EpochObservation>(std::move(value));
   }
@@ -2296,7 +2298,7 @@ public:
     if(!on_owner()) return fault(DialogueCode::wrong_owner);
     if(side_.busy() || side_.faulted() || phase_.state() != S::Ready || pending_ || turn_ || paid_cancel_) return fault(DialogueCode::busy);
     auto captured = memory_->read([next_authors = std::move(next_authors), hot](ColdMemory const& state) mutable {
-      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, std::move(next_authors), {}, hot);
+      return pr::capture_compact_projection(state.records.get(), state.cut.get(), {}, false, std::move(next_authors), {}, hot);
     });
     if(auto* failure = std::get_if<h::TableOutcome>(&captured)) return history_fault(*failure);
     if(auto* failure = std::get_if<pr::EpochFailure>(&captured)) return fault(DialogueCode::prompt, *failure);
@@ -2313,7 +2315,7 @@ public:
     auto epoch_value = std::get<pr::EpochObservation>(std::move(observed));
     auto now = std::chrono::steady_clock::now();
     if(reset_offer_ && reset_offer_->expires > now && reset_offer_->offer.sequence == *current.sequence &&
-       reset_offer_->offer.clear_personal == clear_personal && reset_offer_->epoch.same(epoch_value)) {
+       reset_offer_->offer.clear_personal == clear_personal && reset_offer_->epoch.same(&epoch_value)) {
       reset_offer_->expires = now + std::chrono::seconds(60);
       return reset_offer_->offer;
     }
@@ -2341,7 +2343,7 @@ public:
     auto current = journal_->view();
     auto observed = epoch();
     auto* epoch_value = std::get_if<pr::EpochObservation>(&observed);
-    if(current.code != MemoryCheckpointCode::ok || current.sequence != permit.offer.sequence || !epoch_value || !permit.epoch.same(*epoch_value))
+    if(current.code != MemoryCheckpointCode::ok || current.sequence != permit.offer.sequence || !epoch_value || !permit.epoch.same(epoch_value))
       return fault(DialogueCode::stale);
     if(!valid_identity(input.operation) || !valid_identity(input.timezone) || input.operation.size() > 256) return fault(DialogueCode::invalid);
     // Ordinary /reset replaces the epoch while keeping the profile. Do not
@@ -2507,7 +2509,8 @@ public:
        input.run.size() > 256 || !valid_identity(input.timestamp) || !valid_identity(input.timezone) || !input.timeout_ms)
       return refuse_active_compact(ticket, fault(DialogueCode::invalid));
     auto captured = memory_->write([&](ColdMemory& state) {
-      return pr::capture_compact_projection(*state.records, *state.cut, {}, false, input.next_authors, h::TurnKey{turn.input.turn, turn.active.value});
+      return pr::capture_compact_projection(state.records.get(), state.cut.get(), {}, false, input.next_authors,
+                                            h::TurnKey{turn.input.turn, turn.active.value});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return refuse_active_compact(ticket, history_fault(*error));
     if(auto* error = std::get_if<pr::EpochFailure>(&captured)) return refuse_active_compact(ticket, fault(DialogueCode::prompt, *error));
@@ -2641,8 +2644,8 @@ public:
     load_personal_if_ready();
     if(input.epoch.cold() && personal_) personal_semantics::add_author(input.contributions, *personal_);
     auto captured = memory_->write([&](ColdMemory& state) {
-      return pr::TransientProjection::capture(*state.records, *state.cut, std::move(input.epoch), std::move(input.contributions), std::move(input.message),
-                                              std::move(input.text), std::move(input.policy), std::move(input.surface), input.limits,
+      return pr::TransientProjection::capture(state.records.get(), state.cut.get(), std::move(input.epoch), std::move(input.contributions),
+                                              std::move(input.message), std::move(input.text), std::move(input.policy), std::move(input.surface), input.limits,
                                               std::move(input.frozen_tools),
                                               turn_ && !turn_->report.memory_closed ? turn_->side_round_prefix : ir::ActiveInput{});
     });
@@ -2673,7 +2676,7 @@ public:
       return history_fault({h::TableCode::unsupported, "native human body requires artifact exposure"});
     auto actual = epoch();
     if(auto* error = std::get_if<DialogueFault>(&actual)) return *error;
-    if(!input.epoch.same(std::get<pr::EpochObservation>(actual))) return fault(DialogueCode::stale);
+    if(!input.epoch.same(&std::get<pr::EpochObservation>(actual))) return fault(DialogueCode::stale);
     if(!phase_.dispatch<E::Begin>()) return fault(DialogueCode::invariant);
     advice_.reset();
     input.surface.model_hint.reset();
@@ -2816,9 +2819,9 @@ public:
         if(turn.input.epoch.cold() && personal_) personal_semantics::add_author(turn.input.contributions, *personal_);
         pr::EpochInput input{turn.input.epoch, turn.input.turn, turn.input.boundary, turn.active, std::move(turn.input.contributions), turn.input.reminders};
         if(auto error = std::get<PassivePrompt>(std::move(observed)).contribute(*state.records, input)) return *error;
-        auto value = pr::prepare_epoch(*state.records, *state.cut, std::move(input), false);
+        auto value = pr::prepare_epoch(state.records.get(), state.cut.get(), std::move(input), false);
         if(auto* accepted = std::get_if<pr::EpochPrepared>(&value); accepted && accepted->mutation.changed) {
-          if(auto error = pr::validate_epoch(*state.records, *state.cut, accepted->observed, accepted->turn, accepted->active)) {
+          if(auto error = pr::validate_epoch(state.records.get(), state.cut.get(), accepted->observed, accepted->turn, accepted->active)) {
             auto aborted = state.records->abort(accepted->mutation.ticket);
             if(!aborted) turn.report.cleanup = history_fault(aborted);
             return *error;
@@ -3098,7 +3101,7 @@ public:
                 proposal = SwitchIntent{value, observed_active_};
                 m::HostGenerationPolicyQuery query{value.endpoint, value.digest, value.generation, std::move(value.policy), {}, false, ""};
                 auto captured = memory_->write([&](ColdMemory& state) {
-                  return pr::capture_switch(*state.records, *state.cut,
+                  return pr::capture_switch(state.records.get(), state.cut.get(),
                                             {std::move(query), std::move(value.surface), value.limits, std::move(value.fixed_if_cold)});
                 });
                 if(auto* error = std::get_if<h::TableOutcome>(&captured)) return history_fault(*error);
@@ -3160,7 +3163,7 @@ public:
     }
     using Capture = std::variant<std::pair<pr::CompactProjection, ir::MessageBatch>, DialogueFault>;
     auto captured = memory_->read([&](ColdMemory const& state) -> Capture {
-      auto observed = pr::observe_epoch(*state.records, *state.cut);
+      auto observed = pr::observe_epoch(state.records.get(), state.cut.get());
       if(auto* error = std::get_if<pr::EpochFailure>(&observed)) return fault(DialogueCode::prompt, *error);
       auto epoch = std::get<pr::EpochObservation>(std::move(observed));
       ir::MessageBatch fixed;
@@ -3173,8 +3176,8 @@ public:
         if(!pinned.wire) return fault(DialogueCode::history);
         fixed = std::move(pinned.wire);
       }
-      auto source = pr::capture_compact_projection(*state.records, *state.cut, epoch.cold() ? std::optional<ir::MessageBatch>{fixed} : std::nullopt, true,
-                                                   handoff.options.next_authors);
+      auto source = pr::capture_compact_projection(state.records.get(), state.cut.get(), epoch.cold() ? std::optional<ir::MessageBatch>{fixed} : std::nullopt,
+                                                   true, handoff.options.next_authors);
       if(auto* error = std::get_if<h::TableOutcome>(&source)) return history_fault(*error);
       if(auto* error = std::get_if<pr::EpochFailure>(&source)) return fault(DialogueCode::prompt, *error);
       return std::pair{std::get<pr::CompactProjection>(std::move(source)), std::move(fixed)};
@@ -3203,10 +3206,10 @@ public:
     auto const& request = handoff.request;
     m::HostGenerationPolicyQuery query{request.endpoint, request.digest, request.generation, request.policy, {}, false, ""};
     auto captured = memory_->write([&](ColdMemory& state) -> pr::SwitchProjection {
-      auto observed = pr::observe_epoch(*state.records, *state.cut);
+      auto observed = pr::observe_epoch(state.records.get(), state.cut.get());
       if(auto* failure = std::get_if<pr::EpochFailure>(&observed)) return *failure;
       auto cold = std::get<pr::EpochObservation>(observed).cold();
-      return pr::capture_switch(*state.records, *state.cut,
+      return pr::capture_switch(state.records.get(), state.cut.get(),
                                 {std::move(query), request.surface, request.limits, cold ? std::optional<ir::MessageBatch>{handoff.fixed} : std::nullopt});
     });
     if(auto* error = std::get_if<h::TableOutcome>(&captured)) return finish_handoff(true, history_fault(*error));

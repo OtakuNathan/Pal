@@ -1,4 +1,8 @@
 #pragma once
+#include <tuple>
+#include "../include/pal_native/read_range.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <numeric>
@@ -17,11 +21,16 @@ struct Fragment {
 struct Manifest {
   std::vector<Fragment> fragments;
 };
+inline int rank(Region region, std::string_view id) noexcept;
 struct Block {
   std::size_t ordinal;
   Region region;
   std::string id, title;
   std::int64_t priority;
+  auto order_key() const noexcept {
+    bool prioritized = region == Region::developer || region == Region::reminder;
+    return std::tuple{region, rank(region, id), prioritized ? priority : 0, prioritized ? std::string_view(title) : std::string_view{}};
+  }
 };
 struct Plan {
   Code code = Code::ok;
@@ -129,57 +138,48 @@ public:
     // overlays follow authored contributions regardless of their priority.
     std::vector<std::size_t> order(manifest.fragments.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-      auto const& left = manifest.fragments[a];
-      auto const& right = manifest.fragments[b];
-      if(left.overlay != right.overlay) return !left.overlay;
-      if(!left.overlay && left.priority != right.priority) return left.priority < right.priority;
+    std::sort(order.begin(), order.end(), [fragments = &manifest.fragments](std::size_t a, std::size_t b) {
+      auto const* left = &(*fragments)[a];
+      auto const* right = &(*fragments)[b];
+      if(left->overlay != right->overlay) return !left->overlay;
+      if(!left->overlay && left->priority != right->priority) return left->priority < right->priority;
       return a < b;
     });
     for(auto i : order) {
-      auto& f = manifest.fragments[i];
-      if(f.overlay) {
-        plan.blocks.push_back({i, Region::reminder, std::move(f.block_id), std::move(f.title), f.reminder_priority});
+      auto* f = &manifest.fragments[i];
+      if(f->overlay) {
+        plan.blocks.push_back({i, Region::reminder, std::exchange(f->block_id, {}), std::exchange(f->title, {}), f->reminder_priority});
         continue;
       }
-      auto section = canonical(f.section);
-      auto rule = std::find_if(std::begin(sections), std::end(sections), [section](Section const& r) { return r.name == section; });
+      auto section = canonical(f->section);
+      auto rule = read_range::first(std::begin(sections), std::end(sections), [section](Section const* r) { return r->name == section; });
       if(rule == std::end(sections)) return {Code::unknown_section, i, {}};
-      if(!f.body && !f.protocol) continue;
+      if(!f->body && !f->protocol) continue;
       Region target;
-      if(f.target == "system") target = Region::system;
-      else if(f.target == "developer") target = Region::developer;
-      else if(f.target == "user_context") target = Region::user;
-      else if(f.target == "runtime_reminder") target = Region::reminder;
+      if(f->target == "system") target = Region::system;
+      else if(f->target == "developer") target = Region::developer;
+      else if(f->target == "user_context") target = Region::user;
+      else if(f->target == "runtime_reminder") target = Region::reminder;
       else return {Code::invalid_target, i, {}};
       if(target != rule->region && !(section == "task_flow" && target == Region::reminder)) return {Code::invalid_target, i, {}};
       std::string id;
-      std::string title = std::move(f.title);
+      std::string title = std::exchange(f->title, {});
       // The portable developer rank used source_priority or 1000.
       // Keep the raw zero in the source ordering and detached metadata.
-      auto priority = target == Region::developer && !f.priority ? 1000 : f.priority;
+      auto priority = target == Region::developer && !f->priority ? 1000 : f->priority;
       if(target == Region::reminder) {
-        id = std::string(strip(f.block_id.empty() ? section : std::string_view(f.block_id)));
-        if(title.empty()) title = id;
-        priority = f.reminder_priority;
+        id.assign(std::string(strip(f->block_id.empty() ? section : std::string_view(f->block_id))));
+        if(title.empty()) title.assign(id);
+        priority = f->reminder_priority;
       } else if(target == Region::user) {
-        id = f.block_id.empty() ? (section == "memory" ? "memory_projection" : "available_artifacts") : std::move(f.block_id);
+        id.assign(f->block_id.empty() ? (section == "memory" ? "memory_projection" : "available_artifacts") : std::exchange(f->block_id, {}));
       } else {
-        id = section == "memory_system" ? "memory_context" : std::string(section);
+        id.assign(section == "memory_system" ? "memory_context" : std::string(section));
       }
-      if(title.empty() && target != Region::reminder) title = rule->title;
-      plan.blocks.push_back({i, target, std::move(id), std::move(title), priority});
+      if(title.empty() && target != Region::reminder) title.assign(rule->title);
+      plan.blocks.push_back({i, target, transfer::move(id), transfer::move(title), priority});
     }
-    std::stable_sort(plan.blocks.begin(), plan.blocks.end(), [](Block const& a, Block const& b) {
-      if(a.region != b.region) return a.region < b.region;
-      auto ar = rank(a.region, a.id), br = rank(b.region, b.id);
-      if(ar != br) return ar < br;
-      if(a.region == Region::developer || a.region == Region::reminder) {
-        if(a.priority != b.priority) return a.priority < b.priority;
-        return a.title < b.title;
-      }
-      return false;
-    });
+    std::ranges::stable_sort(plan.blocks, {}, &Block::order_key);
     return plan;
   }
 };

@@ -561,7 +561,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     auto main_input = bound_input(owner, generation, 'a', "parallel-main", "parallel main question");
     b::DialogueStep main = consume_boundaries(owner, owner.begin(std::move(main_input)));
     auto main_ticket = std::get<b::DialogueWait>(main).ticket;
-    check(take<pr::EpochObservation>(owner.side_epoch()).same(side_input.epoch));
+    check(take<pr::EpochObservation>(owner.side_epoch()).same(&side_input.epoch));
     b::DialogueStep side = owner.begin(std::move(side_input));
     auto side_ticket = std::get<b::DialogueWait>(side).ticket;
     check(main_ticket.session != side_ticket.session);
@@ -589,7 +589,7 @@ void parallel_side(std::string directory, m::MountInput config) {
     auto late_side = bound_input(owner, generation, 'a', "late-side", "late side question");
     late_side.transient = true;
     main = consume_boundaries(owner, owner.begin(bound_input(owner, generation, 'a', "late-main", "late main question")));
-    check(take<pr::EpochObservation>(owner.side_epoch()).same(late_side.epoch));
+    check(take<pr::EpochObservation>(owner.side_epoch()).same(&late_side.epoch));
     side = owner.begin(std::move(late_side));
     check(std::holds_alternative<b::DialogueWait>(side));
     while(std::holds_alternative<b::DialogueWait>(main)) main = consume_boundaries(owner, next(std::move(main)));
@@ -1313,7 +1313,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   check(restored.ready && restored.transport.ok() && restored.recovery && restored.recovery->code == b::ColdRestoreCode::prepared &&
         restored.recovery->sequence == 2);
   auto memory = std::move(restored.recovery->memory);
-  auto projection = take<pr::CompactProjection>(pr::capture_compact_projection(*memory->records, *memory->cut));
+  auto projection = take<pr::CompactProjection>(pr::capture_compact_projection(memory->records.get(), memory->cut.get()));
   auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin};
   auto const run = std::string("private-compact-archive");
   check(storage.begin_install_compact_text(&*memory, source, run, "absent-candidate", "{}", std::string(when)).admission.code ==
@@ -1403,7 +1403,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   check(header["compact_op_id"] == run && header["conversation_id"] == source.stamp.incarnation && header["source_stamp"] == source.pin.stamp &&
         header["record_count"] == 4 && header["timezone"] == "UTC");
   check(storage.view().sequence == 2 && memory->records->index().keys.size() == 2);
-  check(!pr::validate_compact_source(*memory->records, *memory->cut, projection));
+  check(!pr::validate_compact_source(memory->records.get(), memory->cut.get(), &projection));
   // The actual encrypted archive is readable through the original owner.
   // Staging alone must not retire history or publish a calendar file.
   auto inventory = archive::inventory(directory);
@@ -1459,7 +1459,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   auto record = memory->cut->read_run(run);
   check(record.status == h::Status::ok && record.run && record.run->phase == h::RunPhase::committed &&
         record.run->committed_revision == installed.cut->revision);
-  auto committed_epoch = take<pr::EpochObservation>(pr::observe_epoch(*memory->records, *memory->cut));
+  auto committed_epoch = take<pr::EpochObservation>(pr::observe_epoch(memory->records.get(), memory->cut.get()));
   check(!committed_epoch.cold() && committed_epoch.epoch == next_preamble.epoch);
   auto fixed = memory->records->preamble_batch(committed_epoch.epoch, committed_epoch.preamble);
   check(bool(fixed.outcome) && fixed.wire && fixed.wire->size() == next_preamble.messages->size());
@@ -1495,7 +1495,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     wait(reading);
     auto fresh = external.take_restore(reading.ticket);
     check(fresh.ready && fresh.transport.ok() && fresh.recovery && fresh.recovery->sequence == 3 && fresh.recovery->memory);
-    auto restored_epoch = take<pr::EpochObservation>(pr::observe_epoch(*fresh.recovery->memory->records, *fresh.recovery->memory->cut));
+    auto restored_epoch = take<pr::EpochObservation>(pr::observe_epoch(fresh.recovery->memory->records.get(), fresh.recovery->memory->cut.get()));
     check(!restored_epoch.cold() && restored_epoch.epoch == next_preamble.epoch);
     auto restored_fixed = fresh.recovery->memory->records->frozen_preamble(restored_epoch.epoch, {});
     check(bool(restored_fixed.outcome) &&
@@ -1676,10 +1676,10 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   partial.whole = 1;
   partial.cut_id = "fixture-left-only";
   h::CutAuthority cut(partial);
-  auto left = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, cut));
+  auto left = take<pr::CompactProjection>(pr::capture_compact_projection(saved.memory->records.get(), &cut));
   check(left.source.ids.size() == 3 && left.successor.value && left.successor.value->ids.size() == 3 && left.source.ids[1] == "first-user" &&
         left.source.ids[2] == "first-assistant" && left.successor.value->ids[1] == "second-user" && left.successor.value->ids[2] == "second-assistant");
-  check(!pr::validate_compact_source(*saved.memory->records, cut, left));
+  check(!pr::validate_compact_source(saved.memory->records.get(), &cut, &left));
   auto token = saved.memory->records->lookup("first");
   check(bool(token.outcome));
   auto row = saved.memory->records->read("first", token.token);
@@ -1692,10 +1692,10 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   auto message_only = saved.memory->records->validate_frozen_span(left.source_pin, {partial.whole, partial.intra}, left.source_pin.stamp);
   auto complete = saved.memory->records->validate_owned_compact_span(left.source_pin, partial);
   check(bool(message_only.outcome) && message_only.seen && bool(complete.outcome) && !complete.seen);
-  auto stale_header = pr::validate_compact_source(*saved.memory->records, cut, left);
+  auto stale_header = pr::validate_compact_source(saved.memory->records.get(), &cut, &left);
   check(stale_header && stale_header->code == h::TableCode::stale);
-  left = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, cut));
-  check(!pr::validate_compact_source(*saved.memory->records, cut, left));
+  left = take<pr::CompactProjection>(pr::capture_compact_projection(saved.memory->records.get(), &cut));
+  check(!pr::validate_compact_source(saved.memory->records.get(), &cut, &left));
 
   auto next = partial;
   next.cut_id = "fixture-left-promoted";
@@ -1703,12 +1703,12 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   next.whole = 2;
   auto promote = cut.prepare(h::Change::promote, &partial, next);
   check(promote.status == h::Status::ok && cut.publish(promote.ticket).status == h::Status::ok);
-  auto stale = pr::validate_compact_source(*saved.memory->records, cut, left);
+  auto stale = pr::validate_compact_source(saved.memory->records.get(), &cut, &left);
   check(stale && stale->code == h::TableCode::stale);
   // Native table candidate (separate detached fixture) preserves the
   // retained right record and exact token rather than rebuilding R.
   h::CutAuthority partial_cut(partial);
-  auto frozen = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, partial_cut));
+  auto frozen = take<pr::CompactProjection>(pr::capture_compact_projection(saved.memory->records.get(), &partial_cut));
   auto right = saved.memory->records->lookup("second");
   check(bool(right.outcome));
   auto retained = saved.memory->records->read("second", right.token);
@@ -1977,7 +1977,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
       check(before.epoch == pending->epoch);
       auto offer = take<b::DialogueResetOffer>(owner.offer_reset());
       check(take<b::DialogueFault>(owner.reset({offer.ticket, "blocked-reset", "UTC"})).code == b::DialogueCode::storage);
-      check(before.same(take<pr::EpochObservation>(owner.epoch())));
+      check(take<pr::EpochObservation>(owner.epoch()).same(&before));
       check(profile.pending() && profile.read()->revision == 0);
 
       sql("DROP TRIGGER fail_personal_promotion");

@@ -2188,17 +2188,17 @@ public:
     if(cache->token == record->token && cache->projection) return TableProjectionBatch{{}, table_id_, token, cache->ids, cache->projection, cache->facts};
     return {};
   }
-  [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string_view id, TableNumber token, ProjectionHead const* head) const {
+  [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string_view id, TableNumber token, ProjectionHead head) const {
     auto key = lookup(id);
     if(!key.outcome) return TableSeedProjection{{key.outcome}};
     if(key.token.value != token.value) return TableSeedProjection{{{TableCode::stale, "continuity record changed"}}};
-    bool valid = transfer::inspect(head, [](auto const* pin) { return bool(*pin); });
+    bool valid = transfer::inspect(&head, [](auto const* pin) { return bool(*pin); });
     if(!valid) return TableSeedProjection{{{TableCode::invalid, "missing leading projection"}}};
     std::optional<ir::Role> role;
-    if(auto batch = std::get_if<ir::MessageBatch>(head)) {
+    if(auto batch = std::get_if<ir::MessageBatch>(&head)) {
       if(!(*batch)->empty()) role.emplace((*batch)->front().role);
     } else {
-      for(auto slice : std::get<ir::ActiveInput>(*head)->slices())
+      for(auto slice : std::get<ir::ActiveInput>(head)->slices())
         if(!slice.messages().empty()) {
           role.emplace(slice.messages().front().role);
           break;
@@ -2213,8 +2213,8 @@ public:
     if(record->seed_projection && record->seed_projection->wire.token.value == token.value) return *record->seed_projection;
     return {};
   }
-  template <class Project> TableSeedProjection project_request_seed(std::string_view id, TableNumber token, ProjectionHead const* head, Project project) {
-    if(auto cached = cached_request_seed(id, token, head)) return *transfer::move(cached);
+  template <class Project> TableSeedProjection project_request_seed(std::string_view id, TableNumber token, ProjectionHead head, Project project) {
+    if(auto cached = cached_request_seed(id, token, transfer::move(head))) return *transfer::move(cached);
     auto* record = &*current_->index.find(id)->second;
     return seal_request_seed(record, token, 0, transfer::move(project));
   }
@@ -2304,7 +2304,7 @@ public:
     ProjectionHead head = facts->head       ? ProjectionHead(facts->head)
                           : active_nonempty ? *std::exchange(input.active, std::nullopt)
                                             : ProjectionHead(facts->empty_head);
-    return project_request_seed(identity->turn_id, {identity->token}, &head, transfer::move(project));
+    return project_request_seed(identity->turn_id, {identity->token}, transfer::move(head), transfer::move(project));
   }
   [[nodiscard]] TableProjectionBatch project_settled(std::string_view id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary) {
     auto key = lookup(id);
@@ -2996,7 +2996,7 @@ public:
     auto header = [](ir::Role role) { return role == ir::Role::system || role == ir::Role::developer; };
     if(standalone && identity->position == 0 && record->turn.messages->size() == 1 && (head->empty() || !header(head->front().role))) {
       ProjectionHead projected_head(transfer::move(head));
-      auto seed = project_request_seed(identity->turn_id, {identity->token}, &projected_head, transfer::move(project));
+      auto seed = project_request_seed(identity->turn_id, {identity->token}, transfer::move(projected_head), transfer::move(project));
       if(!seed.wire.outcome) return {seed.wire.outcome};
       if(!seed.raw || !seed.wire.messages || seed.wire.ids.size() != 1) return {{TableCode::schema, "invalid control continuity receipt"}};
       return {{}, control.handoff || seed.wire.facts.native_window, control.unbound_opaque, transfer::move(seed)};

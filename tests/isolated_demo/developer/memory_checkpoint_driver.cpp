@@ -546,9 +546,9 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
       auto opening = state.records->prepare_opening(
           "left", {"{}", h::IngressText{"left-user", "private left question", "{}", "user_request"}, "2026-12-07T00:00:00+00:00", std::string{}}, false);
       check(opening.outcome && opening.changed && state.records->publish(opening.ticket));
-      auto initial = std::get<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+      auto initial = std::get<pr::EpochObservation>(pr::observe_epoch(&*state.records, &*state.cut));
       auto prepared = std::get<pr::EpochPrepared>(
-          pr::prepare_epoch(*state.records, *state.cut, {initial, "left", "private-continuity", opening.token, authors("old fixed prompt")}, false));
+          pr::prepare_epoch(&*state.records, &*state.cut, {initial, "left", "private-continuity", opening.token, authors("old fixed prompt")}, false));
       check(prepared.mutation.changed && state.records->publish(prepared.mutation.ticket));
       ir::Response response;
       response.message = {ir::Role::assistant, {ir::Text{"private left answer"}}, "left-assistant"};
@@ -585,9 +585,9 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
         check(appended.outcome && appended.changed && state.records->publish(appended.ticket));
         right_opening.token = appended.token;
       }
-      check(std::holds_alternative<h::TableOutcome>(pr::capture_compact_projection(*state.records, *state.cut)));
+      check(std::holds_alternative<h::TableOutcome>(pr::capture_compact_projection(&*state.records, &*state.cut)));
       return std::get<pr::CompactProjection>(
-          pr::capture_compact_projection(*state.records, *state.cut, {}, false, authors("new fixed prompt"), h::TurnKey{"right", right_opening.token.value}));
+          pr::capture_compact_projection(&*state.records, &*state.cut, {}, false, authors("new fixed prompt"), h::TurnKey{"right", right_opening.token.value}));
     });
     auto contains_id = [](auto const& ids, std::string id) { return std::ranges::find(ids, id) != ids.end(); };
     check(contains_id(projection.source.ids, "left-user") && contains_id(projection.source.ids, "right-user") == sampled &&
@@ -641,9 +641,9 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
     auto stale = install(source);
     check(!stale.installed && !stale.history_published && stale.admission.code == Code::history && writer.view().sequence == 1);
     auto recaptured = memory.read([&](b::ColdMemory const& state) {
-      auto invalid = pr::validate_compact_source(*state.records, *state.cut, projection);
+      auto invalid = pr::validate_compact_source(&*state.records, &*state.cut, &projection);
       check(invalid && invalid->code == h::TableCode::stale);
-      return std::get<pr::CompactProjection>(pr::capture_compact_projection(*state.records, *state.cut, {}, false, authors("new fixed prompt"), next));
+      return std::get<pr::CompactProjection>(pr::capture_compact_projection(&*state.records, &*state.cut, {}, false, authors("new fixed prompt"), next));
     });
     check(recaptured.successor.value && contains_id(recaptured.successor.value->ids, "right-user") != sampled &&
           contains_id(recaptured.successor.value->ids, "right-extra") && !contains_id(recaptured.successor.value->ids, "left-user"));
@@ -708,7 +708,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
     check(reconciled.ready && reconciled.transport.ok() && reconciled.checkpoint.ok() && reconciled.archive &&
           reconciled.archive->stage == archive::ReconcileStage::complete && reconciled.archive->receipt.code == archive::Code::ok);
     memory.read([&](b::ColdMemory const& state) {
-      auto now = std::get<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+      auto now = std::get<pr::EpochObservation>(pr::observe_epoch(&*state.records, &*state.cut));
       check(!now.cold() && now.epoch != projection.epoch.epoch);
       auto preamble = state.records->preamble_batch(now.epoch, now.preamble);
       check(preamble.outcome && preamble.messages && preamble.messages->size() == 1);

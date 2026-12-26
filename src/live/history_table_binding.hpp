@@ -217,10 +217,10 @@ public:
   auto project_request_seed(std::string const& id, TableNumber token, ::pal::native_v1::history::ProjectionHead head) {
     using Result = ::pal::native_v1::history::TableSeedProjection;
     if(owner_ != std::this_thread::get_id()) return Result{{{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}}};
-    auto cached = table_.read([&id, token, &head](Table const& table) { return table.cached_request_seed(id, token, &head); });
+    auto cached = table_.read([&id, token, &head](Table const& table) { return table.cached_request_seed(id, token, head); });
     if(cached) return std::move(*cached);
     return write_owner([&id, token, &head](Table& table) {
-      return table.project_request_seed(id, token, &head, [](auto const* seed) {
+      return table.project_request_seed(id, token, head, [](auto const* seed) {
         return ::pal::native_v1::history::compact_continuity(seed, ::pal::native_v1::model::replay::window_schema);
       });
     });

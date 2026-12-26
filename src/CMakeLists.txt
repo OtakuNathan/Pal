@@ -267,10 +267,10 @@ if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE)
 endif()
 
 if(PAL_NATIVE_BUILD_APP OR PAL_NATIVE_BUILD_LIVE OR PAL_NATIVE_BUILD_RESIDENT_OWNER OR
-   (PAL_NATIVE_BUILD_TESTS AND (PAL_NATIVE_BUILD_HTTP OR PAL_NATIVE_JACQUARD_INCLUDE_DIR)))
+   PAL_NATIVE_BUILD_TESTS)
     find_library(PAL_NATIVE_LIBUV_LIBRARY uv)
     if(NOT PAL_NATIVE_LIBUV_LIBRARY)
-        message(FATAL_ERROR "input blocker: libuv is required for the resident owner.")
+        message(FATAL_ERROR "input blocker: libuv is required for native owner affinity checks.")
     endif()
 endif()
 
@@ -582,6 +582,7 @@ if(PAL_NATIVE_BUILD_TESTS)
     add_executable(native_prompt_layout_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/prompt_layout_driver.cpp)
     target_include_directories(native_prompt_layout_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/prompt)
+    target_link_libraries(native_prompt_layout_driver PRIVATE ${PAL_NATIVE_LIBUV_LIBRARY})
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(native_prompt_layout_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_prompt_layout_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)

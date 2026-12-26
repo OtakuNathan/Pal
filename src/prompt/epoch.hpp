@@ -11,7 +11,7 @@ struct EpochObservation {
   std::string epoch;
   history::TableNumber preamble{};
   [[nodiscard]] bool cold() const noexcept { return !preamble.value; }
-  bool same(EpochObservation const& other) const noexcept { return table == other.table && epoch == other.epoch && preamble.value == other.preamble.value; }
+  bool same(EpochObservation const* other) const noexcept { return table == other->table && epoch == other->epoch && preamble.value == other->preamble.value; }
 };
 enum class EpochCode { ok, cut, history, stale, layout, author, render, ir };
 struct EpochFailure {
@@ -61,7 +61,7 @@ using FixedEpochResult = std::variant<ir::MessageBatch, EpochFailure>;
 // Cold read-only advice and actual prompt preparation share the same
 // layout, renderer and stable message construction. No table mutation.
 [[nodiscard]] FixedEpochResult prepare_fixed_epoch(std::string epoch, std::vector<EpochContribution> contributions);
-[[nodiscard]] bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept;
+[[nodiscard]] bool valid_fixed_epoch(ir::MessageBatch const* fixed) noexcept;
 using FixedSuccessorResult = std::variant<history::FixedPreambleCommit, EpochFailure>;
 [[nodiscard]] FixedSuccessorResult prepare_fixed_successor(history::OwnerStamp source, std::vector<EpochContribution> contributions);
 
@@ -69,8 +69,8 @@ using FixedSuccessorResult = std::variant<history::FixedPreambleCommit, EpochFai
 // No reference crosses a suspension. The enclosing publication transaction
 // must join the existing result-protection receipt, validate the same
 // observation again and publish/abort the actual TurnTable candidate.
-[[nodiscard]] EpochRead observe_epoch(history::TurnTable const&, history::CutAuthority const&);
-[[nodiscard]] std::optional<EpochFailure> validate_epoch(history::TurnTable const&, history::CutAuthority const&, EpochObservation, std::string,
+[[nodiscard]] EpochRead observe_epoch(history::TurnTable const*, history::CutAuthority const*);
+[[nodiscard]] std::optional<EpochFailure> validate_epoch(history::TurnTable const*, history::CutAuthority const*, EpochObservation, std::string,
                                                          history::TableNumber);
-[[nodiscard]] EpochResult prepare_epoch(history::TurnTable&, history::CutAuthority const&, EpochInput, bool include_refs);
+[[nodiscard]] EpochResult prepare_epoch(history::TurnTable*, history::CutAuthority const*, EpochInput, bool include_refs);
 }

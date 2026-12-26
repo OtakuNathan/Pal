@@ -1,3 +1,6 @@
+#include "pal_native/read_range.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "core_guidance.hpp"
 #include "../execution/prompt_guidance.hpp"
 #include "repository_guidance.hpp"
@@ -6,17 +9,19 @@
 namespace pal::native_v1::prompt {
 std::vector<EpochContribution> with_tool_authors(std::vector<EpochContribution> authors, ToolGuidance guidance) {
   namespace g = execution::guidance;
-  auto add = [&](std::string section, std::string title, std::string text, std::int64_t priority, bool system = false) {
-    authors.push_back({{std::move(section), system ? "system" : "developer", std::move(title), "", priority, 0, true, false, false},
-                       {"execution.prompt", "", false, false},
-                       std::move(text),
-                       {},
-                       ContributionLifetime::fixed_epoch});
+  auto add = [authors = &authors](std::string section, std::string title, std::string text, std::int64_t priority, bool system = false) {
+    authors->push_back({{transfer::move(section), system ? "system" : "developer", transfer::move(title), "", priority, 0, true, false, false},
+                        {"execution.prompt", "", false, false},
+                        transfer::move(text),
+                        {},
+                        ContributionLifetime::fixed_epoch});
   };
   if(guidance.discovery) add("tool_guidance", "Tool Guidance", std::string(g::routing), 92);
-  if(std::any_of(guidance.guides.begin(), guidance.guides.end(), [](auto const& guide) { return guide.section == "skill_guide"; }))
+  if(read_range::any(guidance.guides.begin(), guidance.guides.end(), [](auto const* guide) { return guide->section == "skill_guide"; }))
     add("system_map", "System Map", "Skills provide reusable procedures and reference manuals.", 89, true);
-  for(auto& guide : guidance.guides) { add(std::move(guide.section), std::move(guide.title), std::move(guide.text), guide.priority); }
+  for(auto guide = guidance.guides.begin(); guide != guidance.guides.end(); ++guide) {
+    add(std::exchange(guide->section, {}), std::exchange(guide->title, {}), std::exchange(guide->text, {}), guide->priority);
+  }
   return authors;
 }
 EpochContribution repository_work_contribution(bool cold) {
@@ -34,12 +39,12 @@ std::vector<EpochContribution> with_core_fixed_authors(std::vector<EpochContribu
                        std::string(item.text),
                        {},
                        ContributionLifetime::fixed_epoch});
-  auto operating = [&](std::string body, int priority) {
-    authors.push_back({{"operating_guidance", "developer", "Operating Guidance", "", priority, 0, true, false, false},
-                       {"core.operating_guidance", "", false, false},
-                       std::move(body),
-                       {},
-                       ContributionLifetime::fixed_epoch});
+  auto operating = [authors = &authors](std::string body, int priority) {
+    authors->push_back({{"operating_guidance", "developer", "Operating Guidance", "", priority, 0, true, false, false},
+                        {"core.operating_guidance", "", false, false},
+                        transfer::move(body),
+                        {},
+                        ContributionLifetime::fixed_epoch});
   };
   operating(R"(Answer directly when possible.
 Use tools when action, inspection or verification is needed.

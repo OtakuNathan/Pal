@@ -1,3 +1,4 @@
+#include <thread>
 #include "layout.hpp"
 #include "render.hpp"
 #include "user_text.hpp"
