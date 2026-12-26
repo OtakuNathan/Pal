@@ -1,11 +1,16 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include <pal_native/plugin_service.hpp>
 #include "sidecar_once.hpp"
 #include <uv.h>
 #include <cerrno>
+#include <cstdio>
 #include <algorithm>
 #include <vector>
 #include <list>
+#include "pal_native/interop/uv/handle.hpp"
+#include "pal_native/read_range.hpp"
 #include <functional>
 #include <pal_native/sidecar.hpp>
 #include <memory>
@@ -29,45 +34,60 @@ using Done = sidecar_host::Once<Reply>;
 using Response = std::variant<sidecar::Receipt, Trouble>;
 using Deadline = std::optional<std::uint64_t>;
 using ResponsePort = sidecar_host::Once<Response>;
-struct Descriptor {
-  void operator()(int* value) const noexcept {
-    ::close(*value);
-    delete value;
+// The descriptor itself is the ownership token. A socket does not need
+// storage separate from the channel or generation which owns it.
+class Socket {
+  int fd_{-1};
+
+public:
+  Socket() = default;
+  explicit Socket(int fd) noexcept : fd_(fd) {}
+  Socket(Socket const&) = delete;
+  Socket& operator=(Socket const&) = delete;
+  Socket(Socket&& source) noexcept : fd_(std::exchange(source.fd_, -1)) {}
+  ~Socket() { reset(); }
+  explicit operator bool() const noexcept { return fd_ >= 0; }
+  int operator*() const noexcept { return fd_; }
+  [[nodiscard]] Socket take() noexcept { return Socket(std::exchange(fd_, -1)); }
+  void reset() noexcept {
+    if(fd_ >= 0 && ::close(std::exchange(fd_, -1)) != 0) std::fprintf(stderr, "sidecar socket close failed (%d)\n", errno);
+  }
+  void reset(Socket next) noexcept {
+    reset();
+    fd_ = std::exchange(next.fd_, -1);
   }
 };
-using Socket = std::unique_ptr<int, Descriptor>;
 struct Pair {
   Socket host, child;
 };
 inline std::variant<Pair, int> open_pair(int kind = SOCK_STREAM) noexcept {
   int pair[2];
   if(int rc = uv_socketpair(kind, 0, pair, UV_NONBLOCK_PIPE, 0)) return rc;
-  Socket host(new(std::nothrow) int(pair[0])), child(new(std::nothrow) int(pair[1]));
-  if(!host || !child) {
-    if(!host) ::close(pair[0]);
-    if(!child) ::close(pair[1]);
-    return UV_ENOMEM;
-  }
+  Socket host(pair[0]), child(pair[1]);
 #ifdef SO_NOSIGPIPE
   int on = 1;
   if(::setsockopt(*host, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on)) return uv_translate_sys_error(errno);
 #endif
-  return Pair{std::move(host), std::move(child)};
+  return Pair{transfer::move(host), transfer::move(child)};
 }
 using Demand = std::function<void(sidecar::Request)>;
 struct Watch final : uv_poll_t {
   struct Alarm final : uv_timer_t {
-    static void dispose(uv_handle_t* handle) noexcept { delete static_cast<Alarm*>(reinterpret_cast<uv_timer_t*>(handle)); }
+    static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<Alarm> reclaim(static_cast<Alarm*>(uv_handle_get_data(handle))); }
   };
   struct CloseAlarm {
-    void operator()(Alarm* alarm) const noexcept { uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_timer_t*>(alarm)), Alarm::dispose); }
+    void operator()(Alarm* alarm) const noexcept {
+      auto* h = interop::uv_handle(static_cast<uv_timer_t*>(alarm));
+      uv_handle_set_data(h, alarm);
+      uv_close(h, Alarm::dispose);
+    }
   };
   std::unique_ptr<Alarm, CloseAlarm> alarm;
   Socket socket;
   struct Pending {
     std::uint64_t serial, method, revision, fingerprint;
     Deadline deadline;
-    Bytes bytes;
+    std::optional<Bytes> bytes;
     std::size_t sent{};
     Done done;
     std::optional<ResponsePort> typed;
@@ -82,16 +102,17 @@ struct Watch final : uv_poll_t {
   int disconnect_code{};
   std::uint64_t attachment{}, last{}, last_demand{};
   Demand demand;
+  Watch(Socket peer, Demand listener) noexcept : uv_poll_t{}, socket(transfer::move(peer)), demand(transfer::move(listener)) {}
   Bytes inbound;
   std::size_t received{};
-  static void dispose(uv_handle_t* handle) noexcept { delete static_cast<Watch*>(reinterpret_cast<uv_poll_t*>(handle)); }
+  static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<Watch> reclaim(static_cast<Watch*>(uv_handle_get_data(handle))); }
   void fail(int code, wire::errc protocol = wire::errc::transport_failed) noexcept {
     disconnect_code = code;
     uv_poll_stop(this);
     uv_timer_stop(alarm.get());
     socket.reset();
     auto batch = std::exchange(pending, {});
-    for(auto& call : batch) call.fail(Trouble{code, protocol, call.sent != 0});
+    for(auto call = batch.begin(); call != batch.end(); ++call) call->fail(Trouble{code, protocol, call->sent != 0});
   }
   static void timeout(uv_timer_t* handle) noexcept {
     auto* self = static_cast<Watch*>(handle->data);
@@ -99,7 +120,7 @@ struct Watch final : uv_poll_t {
     if(!self->attachment) return self->fail(UV_ETIMEDOUT);
     const auto now = uv_now(self->loop);
     while(self->socket) {
-      auto it = std::ranges::find_if(self->pending, [now](auto const& c) { return c.deadline && *c.deadline <= now; });
+      auto it = read_range::first(self->pending.begin(), self->pending.end(), [now](Pending const* c) { return c->deadline && *c->deadline <= now; });
       if(it == self->pending.end()) break;
       auto done = it->done.take();
       auto typed = it->typed ? it->typed->take() : ResponsePort{};
@@ -117,37 +138,40 @@ struct Watch final : uv_poll_t {
       if(int rc = self->arm()) self->fail(rc);
     }
   }
+  auto writable_request() noexcept {
+    return read_range::first(pending.begin(), pending.end(), [](Pending const* c) { return c->bytes.has_value(); });
+  }
   int arm() noexcept {
     if(pending.empty()) {
       uv_timer_stop(alarm.get());
       return demand ? uv_poll_start(this, UV_READABLE, pump) : uv_poll_stop(this);
     }
     Deadline at;
-    for(auto const& call : pending)
-      if(call.deadline && (!at || *call.deadline < *at)) at = call.deadline;
+    for(auto call = pending.cbegin(); call != pending.cend(); ++call)
+      if(call->deadline && (!at || *call->deadline < *at)) at.emplace(*call->deadline);
     if(at) {
       auto now = uv_now(loop);
       if(int rc = uv_timer_start(alarm.get(), timeout, *at > now ? *at - now : 0, 0)) return rc;
     } else uv_timer_stop(alarm.get());
-    bool writable = std::ranges::any_of(pending, [](auto const& c) { return c.sent < c.bytes.size(); });
+    bool writable = writable_request() != pending.end();
     return uv_poll_start(this, UV_READABLE | (writable ? UV_WRITABLE : 0), pump);
   }
   static void pump(uv_poll_t* handle, int status, int events) noexcept {
     auto* self = static_cast<Watch*>(handle);
     if(status < 0) return self->fail(status);
     if(events & UV_WRITABLE) {
-      auto it = std::ranges::find_if(self->pending, [](auto const& c) { return c.sent < c.bytes.size(); });
+      auto it = self->writable_request();
       if(it != self->pending.end()) {
 #ifdef MSG_NOSIGNAL
         constexpr int flags = MSG_NOSIGNAL;
 #else
         constexpr int flags = 0;
 #endif
-        auto n = ::send(*self->socket, it->bytes.data() + it->sent, it->bytes.size() - it->sent, flags);
+        auto n = ::send(*self->socket, it->bytes->data() + it->sent, it->bytes->size() - it->sent, flags);
         if(n > 0) {
           it->sent += static_cast<size_t>(n);
-          if(it->sent == it->bytes.size()) {
-            Bytes{}.swap(it->bytes);
+          if(it->sent == it->bytes->size()) {
+            it->bytes.reset();
             if(int rc = self->arm()) return self->fail(rc);
           }
         } else if(!n || (errno != EAGAIN && errno != EINTR && errno != EWOULDBLOCK)) return self->fail(n ? uv_translate_sys_error(errno) : UV_EPIPE);
@@ -180,31 +204,30 @@ struct Watch final : uv_poll_t {
       self->last_demand = request.value.serial;
       self->received = 0;
       self->inbound.resize(rpc::header_size);
-      self->demand(std::move(request.value));
+      self->demand(transfer::move(request).value);
       return;
     }
     std::uint64_t serial{};
-    sidecar::Receipt receipt;
+    std::optional<sidecar::Receipt> receipt;
     if(self->attachment) {
       auto decoded = sidecar::read_reply(wire::view(self->inbound), response.method_id);
       if(!decoded || decoded.value.attachment != self->attachment) return self->fail(UV_EPROTO, wire::errc::invalid_value);
       serial = decoded.value.serial;
-      receipt = std::move(decoded.value);
+      receipt.emplace(transfer::move(decoded).value);
     }
     auto it = std::ranges::find(self->pending, serial, &Pending::serial);
-    if(it == self->pending.end() || !it->bytes.empty() || it->method != response.method_id || it->revision != response.revision ||
+    if(it == self->pending.end() || it->bytes || it->method != response.method_id || it->revision != response.revision ||
        it->fingerprint != response.fingerprint)
       return self->fail(UV_EPROTO, wire::errc::incompatible_schema);
     auto notify = it->done.take();
     auto typed = it->typed ? it->typed->take() : ResponsePort{};
     self->pending.erase(it);
-    Bytes result;
-    if(notify) result = std::move(self->inbound);
+    auto result = notify ? std::exchange(self->inbound, {}) : Bytes{};
     self->received = 0;
     self->inbound.resize(rpc::header_size);
     if(int rc = self->arm()) self->fail(rc);
-    if(typed) typed(std::move(receipt));
-    else if(notify) notify(std::move(result));
+    if(typed) typed(*transfer::move(receipt));
+    else if(notify) notify(transfer::move(result));
   }
 };
 class Channel final {
@@ -212,7 +235,9 @@ class Channel final {
     void operator()(Watch* watch) const noexcept {
       if(watch->socket) watch->fail(UV_ECANCELED);
       watch->alarm.reset();
-      uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_poll_t*>(watch)), Watch::dispose);
+      auto* h = interop::uv_handle(static_cast<uv_poll_t*>(watch));
+      uv_handle_set_data(h, watch);
+      uv_close(h, Watch::dispose);
     }
   };
   std::unique_ptr<Watch, Close> watch_;
@@ -226,7 +251,7 @@ class Channel final {
       if(*deadline_ms > UINT64_MAX - now) return UV_EINVAL;
       *deadline_ms += now;
     }
-    watch_->pending.push_back({serial, e.method_id, e.revision, e.fingerprint, deadline_ms, std::move(frame), 0, std::move(done), {}});
+    watch_->pending.push_back({serial, e.method_id, e.revision, e.fingerprint, deadline_ms, transfer::move(frame), 0, transfer::move(done), {}});
     if(int rc = watch_->arm()) {
       watch_->pending.pop_back();
       watch_->fail(rc);
@@ -239,31 +264,29 @@ class Channel final {
 public:
   [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment = 0, Demand demand = {}) noexcept {
     if(!loop || !socket || watch_) return UV_EINVAL;
-    auto watch = std::unique_ptr<Watch>(new(std::nothrow) Watch{});
-    auto alarm = std::unique_ptr<Watch::Alarm>(new(std::nothrow) Watch::Alarm{});
+    auto watch = storage::try_owner<Watch>(transfer::move(socket), transfer::move(demand));
+    auto alarm = storage::try_owner<Watch::Alarm>();
     if(!watch || !alarm) return UV_ENOMEM;
     if(int rc = uv_timer_init(loop, alarm.get())) return rc;
-    alarm->data = watch.get();
     watch->alarm.reset(alarm.release());
-    watch->socket = std::move(socket);
     if(int rc = uv_poll_init_socket(loop, watch.get(), *watch->socket)) return rc;
     watch->inbound.resize(rpc::header_size);
     watch->attachment = attachment;
-    watch->demand = std::move(demand);
     watch_.reset(watch.release());
+    watch_->alarm->data = watch_.get();
     return 0;
   }
   void close() noexcept { watch_.reset(); }
   [[nodiscard]] int send(Bytes frame, std::uint64_t deadline_ms, Done done) noexcept {
     if(!watch_ || !watch_->socket) return UV_ENOTCONN;
     if(watch_->attachment || !watch_->pending.empty()) return UV_EBUSY;
-    return enqueue(std::move(frame), 0, deadline_ms, std::move(done));
+    return enqueue(transfer::move(frame), 0, deadline_ms, transfer::move(done));
   }
   bool connected() const noexcept { return watch_ && watch_->socket; }
   int disconnect_code() const noexcept { return watch_ ? watch_->disconnect_code : UV_ENOTCONN; }
   std::size_t pending() const noexcept { return watch_ ? watch_->pending.size() : 0; }
   template <class M> std::uint64_t exchange(std::string body, Deadline deadline_ms, ResponsePort completion) noexcept {
-    auto rc = request<M>(std::move(body), deadline_ms, {}, &completion);
+    auto rc = request<M>(transfer::move(body), deadline_ms, {}, &completion);
     if(rc) {
       completion(Trouble{rc, rc == UV_EMSGSIZE ? wire::errc::limit_exceeded : wire::errc::transport_failed, false});
       return 0;
@@ -279,7 +302,7 @@ public:
     auto serial = ++watch_->last;
     Bytes frame;
     if(rpc::encode_request<M>(frame, limits, watch_->attachment, serial, body) != wire::errc::ok) return UV_EMSGSIZE;
-    return enqueue(std::move(frame), serial, deadline_ms, std::move(done), typed);
+    return enqueue(transfer::move(frame), serial, deadline_ms, transfer::move(done), typed);
   }
 };
 }

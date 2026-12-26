@@ -65,7 +65,9 @@ public:
     current.provider = server->attachment();
     auto pair = transport::open_pair();
     if(auto* rc = std::get_if<int>(&pair)) return settle(key, link, *rc);
-    current.channel = std::get<transport::Pair>(std::move(pair));
+    auto link_pair = std::get<transport::Pair>(transfer::move(pair));
+    current.channel.host.reset(link_pair.host.take());
+    current.channel.child.reset(link_pair.child.take());
     Json description = {{"service", key.service},
                         {"consumer", client->identity()},
                         {"provider", server->identity()},

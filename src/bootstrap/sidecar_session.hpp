@@ -201,7 +201,7 @@ class Session final {
     auto rights = transport::open_pair(SOCK_DGRAM);
     if(auto* rc = std::get_if<int>(&rights)) return broken(*rc);
     auto delivery = std::get<transport::Pair>(std::move(rights));
-    transfer_ = std::move(delivery.host);
+    transfer_.reset(delivery.host.take());
     auto command = spec_.command;
     command.peer_fd = *delivery.child;
     command.private_fd = *sockets.child;
@@ -237,7 +237,10 @@ public:
   Session(Loop owner, Declaration spec, std::function<void()> revoke = {}) : owner_(std::move(owner)), spec_(std::move(spec)), revoke_(std::move(revoke)) {
     if(spec_.contract.contains("tool_observations") || spec_.contract.contains("tasks")) {
       auto pair = transport::open_pair(SOCK_DGRAM);
-      if(auto* link = std::get_if<transport::Pair>(&pair)) events_ = std::move(*link);
+      if(auto* link = std::get_if<transport::Pair>(&pair)) {
+        events_.host.reset(link->host.take());
+        events_.child.reset(link->child.take());
+      }
     }
   }
   bool replace(Declaration spec) const noexcept {

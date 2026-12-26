@@ -124,7 +124,7 @@ class Directory final {
         EventTransfer{port, attachment, bool(job.selection), {}, Once<Json>{transfer::move(reply)}}.pull(event_query(std::move(job)));
       });
     };
-    return std::make_unique<EventSource>(transport::Socket(new int(fd)), std::move(request));
+    return std::make_unique<EventSource>(transport::Socket(fd), std::move(request));
   }
   mutable std::map<std::string, std::unique_ptr<BuiltinService>> builtin_;
   struct Invocation {

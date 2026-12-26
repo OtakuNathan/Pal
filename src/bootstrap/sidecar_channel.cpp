@@ -237,8 +237,8 @@ public:
     auto result = lifecycle_request(post_, {name_, sidecar::Configure::id, request.dump(), std::get<Declaration>(std::move(launch)), std::move(incoming.child),
                                             std::move(signals.child), link_});
     if(!result) return false;
-    stream_ = std::move(incoming.host);
-    echo_ = std::move(signals.host);
+    stream_.reset(incoming.host.take());
+    echo_.reset(signals.host.take());
     return configure(std::move(*result));
   }
   bool framed_ingress() const noexcept override { return true; }
