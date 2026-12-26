@@ -114,14 +114,16 @@ FixedSuccessorResult prepare_fixed_successor(h::OwnerStamp source, std::vector<E
     candidate.title = block.title;
     plan.candidates.push_back(std::move(candidate));
   }
-  auto baseline = pc::prepare("compact-summary", ir::Json::object(), h::MessageSeries{}, pc::ActiveIndex{}, std::move(plan), nullptr, nullptr,
-                              [](pc::ChecklistView&) -> std::optional<pc::Failure> { return {}; });
+  auto metadata = ir::Json::object();
+  pc::ActiveIndex visible{};
+  auto baseline = pc::PlanBuilder{}.prepare("compact-summary", &metadata, h::MessageSeries{}, &visible, std::move(plan), nullptr, nullptr,
+                                            [](pc::ChecklistView*) -> std::optional<pc::Failure> { return {}; });
   if(auto* error = std::get_if<pc::Failure>(&baseline)) return EpochFailure{EpochCode::history, {h::TableCode::plan, error->diagnostic}};
   auto* result = std::get_if<pc::Plan>(&baseline);
   if(!result || !result->additions.empty() || !result->state.contains("preamble_sources"))
     return EpochFailure{EpochCode::history, {h::TableCode::plan, "invalid next fixed instruction baseline"}};
   h::FixedPreambleCommit candidate{std::move(epoch), std::get<ir::MessageBatch>(std::move(fixed)), std::move(result->state["preamble_sources"])};
-  if(auto valid = h::validate_fixed_preamble_commit(source, candidate); !valid) return history_failure(valid);
+  if(auto valid = candidate.validate(source.incarnation, source.generation); !valid) return history_failure(valid);
   return candidate;
 }
 bool valid_fixed_epoch(ir::MessageBatch const& fixed) noexcept {

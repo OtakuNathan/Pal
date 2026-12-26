@@ -318,7 +318,8 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
     void shutdown() noexcept override { closure = port.detach(); }
   } service(effects, out, root, lib_dir, server_url, std::move(shape), std::move(build_options));
 
-  auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, {effects.bind_effects(),trace.bind_observer(),{},service.bind_service()}));
+  auto resident =
+      take<std::unique_ptr<n::Resident>>(n::Resident::create({16, 32, 2}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()}));
   check(resident->post(n::UserInput{"turn-1", std::string{"use native tools"}, "binding-1"}) == n::Enqueue::queued);
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
   while(trace.releases.load(std::memory_order_acquire) < 1 && std::chrono::steady_clock::now() < deadline)
@@ -562,12 +563,12 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
   std::size_t contexts = 0, results = 0;
   auto const& view = **messages;
   for(auto it = view.begin(); it != view.end(); ++it) {
-    auto const& message = *it;
-    if(message.message_id.rfind("tool-context:", 0) == 0) {
+    auto const* message = *it;
+    if(message->message_id.rfind("tool-context:", 0) == 0) {
       ++contexts;
-      context = &message;
+      context = message;
     }
-    for(auto const& part : message.parts)
+    for(auto const& part : message->parts)
       if(std::holds_alternative<ir::ToolResult>(part)) ++results;
   }
   check(contexts == 1 && results == 2 && context);

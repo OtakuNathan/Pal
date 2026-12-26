@@ -453,7 +453,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_reset(ColdMemory& source, std:
   if(facts.status != Status::ok || !facts.stamp || *facts.stamp != *durable_cut_ || facts.abandoned)
     return {MemoryCheckpointCode::cut, {}, {}, facts.status == Status::ok ? Status::stale : facts.status};
   auto observed = restored_archive_cursor_ ? *restored_archive_cursor_ : cursor_;
-  auto membership = source.records->archive_membership(observed);
+  auto membership = source.records->archive_membership(&observed);
   if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
   auto archive = source.records->checkpoint_reset_archive({operation, facts.stamp->incarnation, std::move(timezone)});
   if(!archive.checkpoint.outcome) return {MemoryCheckpointCode::history, {}, archive.checkpoint.outcome};
@@ -588,7 +588,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_compact_archive(ColdMemory con
   if(!frozen.outcome) return {MemoryCheckpointCode::history, {}, frozen.outcome};
   if(!frozen.seen) return {MemoryCheckpointCode::history, {}, {TableCode::stale, "compact archive source changed"}};
   if(next_preamble) {
-    auto valid = validate_fixed_preamble_commit(source.stamp, *next_preamble);
+    auto valid = validate_fixed_preamble_commit(&source.stamp, &*next_preamble);
     if(!valid) return {MemoryCheckpointCode::history, {}, valid};
   }
   // The selected native history proof supplies all archived rows.
@@ -712,10 +712,11 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
   message.owner.conversation.archive_reference = ir::import_summary_archive_reference(std::move(*header));
   auto sealed = ir::NativeValues::seal_messages({std::move(message)});
   if(auto* error = std::get_if<ir::Error>(&sealed)) return {{MemoryCheckpointCode::history, {}, table_error(*error)}};
-  auto prepared = memory.records->prepare_owned_compact_install(
-      source.pin, prospective,
-      {"compact-summary", TurnState::settled, 0, ir::Json{{"compact_retained_result_refs", ir::Json::array()}}, std::get<ir::MessageBatch>(std::move(sealed))},
-      false, staged_->next_preamble);
+  auto prepared =
+      memory.records->prepare_owned_compact_install(source.pin, prospective,
+                                                    {"compact-summary", TurnState::settled, 0, ir::Json{{"compact_retained_result_refs", ir::Json::array()}},
+                                                     MessageSeries(std::get<ir::MessageBatch>(std::move(sealed)))},
+                                                    false, staged_->next_preamble);
   if(!prepared.outcome) return {{MemoryCheckpointCode::history, {}, prepared.outcome}};
   MemoryCompactInstall result;
   auto reject_table = [&](MemoryCheckpointAdmission failure) {
@@ -740,7 +741,7 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory& memory,
     reject_table({MemoryCheckpointCode::metadata, {}, {}, {}, metadata.code});
     return result;
   }
-  auto reservation = memory.cut->prepare(Change::install, source.stamp, next, run, candidate);
+  auto reservation = memory.cut->prepare(Change::install, &source.stamp, next, run, candidate);
   if(reservation.status != Status::ok) {
     reject_table({MemoryCheckpointCode::cut, {}, {}, reservation.status});
     return result;
@@ -819,7 +820,7 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_archive_reconcile(ColdMemory& 
     active = active_compact_debt_->right;
     if(auto valid = memory.records->validate_owned_compact_boundary(*durable_cut_, active); !valid) return {MemoryCheckpointCode::history, {}, valid};
   }
-  auto membership = memory.records->archive_membership(observed, std::move(active));
+  auto membership = memory.records->archive_membership(&observed, std::move(active));
   if(!membership.outcome) return {MemoryCheckpointCode::history, {}, membership.outcome};
   archive_outbox::Checkpoint checkpoint{durable_cut_->incarnation, {}, std::move(membership.compact_ids)};
   checkpoint.live.reserve(membership.live.size());

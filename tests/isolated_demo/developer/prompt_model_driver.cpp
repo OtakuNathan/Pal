@@ -324,7 +324,7 @@ void epoch_only() {
     check(take<ir::Json>(ir::encode_message(&((*expected_fixed.get())[i]))) == take<ir::Json>(ir::encode_message(&((*pinned.wire.get())[i]))));
   auto initial_ledger = state.records->frozen_preamble(warm.epoch, {});
   check(bool(initial_ledger.outcome) &&
-        h::submission_detail::json_equal(take<ir::Json>(ir::parse_json(initial_ledger.payload))["sources"], initial_baseline.sources));
+        h::submission_detail::json_equal(&take<ir::Json>(ir::parse_json(initial_ledger.payload))["sources"], &initial_baseline.sources));
   auto prior = state.records->model_projection("", "epoch-turn", token);
   check(bool(prior.outcome) && prior.right);
   // A changed persona is not read on the warm epoch; an actual changed
@@ -354,7 +354,7 @@ void epoch_only() {
   promoted.cut_id = "promoted-cut";
   promoted.whole = 1;
   ++promoted.revision;
-  auto promotion = state.cut->prepare(h::Change::promote, *promoted_from.stamp, promoted);
+  auto promotion = state.cut->prepare(h::Change::promote, &*promoted_from.stamp, promoted);
   check(promotion.status == h::Status::ok && state.cut->publish(promotion.ticket).status == h::Status::ok);
   check(warm.same(take<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut))));
   // Exercise the actual generated cut authority in isolation. This is
@@ -364,15 +364,15 @@ void epoch_only() {
   auto old = state.cut->read();
   check(old.status == h::Status::ok && old.stamp);
   auto next_fixed = take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(*old.stamp, contributions(true, "new persona", "new guidance")));
-  check(bool(h::validate_fixed_preamble_commit(*old.stamp, next_fixed)));
+  check(bool(h::validate_fixed_preamble_commit(&*old.stamp, &next_fixed)));
   auto next = *old.stamp;
   next.cut_id = "new-cut";
   next.whole = 1;
   ++next.revision;
   ++next.generation;
-  check(state.cut->open_run("private-compact", *old.stamp) == h::Status::ok);
+  check(state.cut->open_run("private-compact", &*old.stamp) == h::Status::ok);
   check(state.cut->ready_run("private-compact", "candidate") == h::Status::ok);
-  auto promote = state.cut->prepare(h::Change::install, *old.stamp, next, "private-compact", "candidate");
+  auto promote = state.cut->prepare(h::Change::install, &*old.stamp, next, "private-compact", "candidate");
   check(promote.status == h::Status::ok && state.cut->publish(promote.ticket).status == h::Status::ok);
   auto stale = pr::validate_epoch(*state.records, *state.cut, staged.observed, staged.turn, staged.active);
   check(stale && stale->code == pr::EpochCode::stale && bool(state.records->abort(staged.mutation.ticket)));

@@ -1319,7 +1319,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
   check(storage.begin_install_compact_text(*memory, source, run, "absent-candidate", "{}", std::string(when)).admission.code ==
         b::MemoryCheckpointCode::archive);
   check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
-  check(memory->cut->open_run(run, source.stamp) == h::Status::ok);
+  check(memory->cut->open_run(run, &source.stamp) == h::Status::ok);
   check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code == b::MemoryCheckpointCode::cut);
   auto generated = compact_model_candidate(directory, db, std::move(query), projection, run);
   auto document = std::move(generated.document);
@@ -1499,7 +1499,7 @@ void compact_archive_stage(std::string directory, std::string db, m::HostEndpoin
     check(!restored_epoch.cold() && restored_epoch.epoch == next_preamble.epoch);
     auto restored_fixed = fresh.recovery->memory->records->frozen_preamble(restored_epoch.epoch, {});
     check(bool(restored_fixed.outcome) &&
-          h::submission_detail::json_equal(take<ir::Json>(ir::parse_json(restored_fixed.payload))["sources"], next_preamble.sources));
+          h::submission_detail::json_equal(&take<ir::Json>(ir::parse_json(restored_fixed.payload))["sources"], &next_preamble.sources));
     auto changed = fresh.recovery->memory->metadata->read();
     changed.background_ids.push_back("private-concurrent-checkpoint");
     check(fresh.recovery->memory->metadata->replace({changed.context_epoch, std::move(changed.background_ids), std::move(changed.receipts), {}}).code ==
@@ -1701,7 +1701,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   next.cut_id = "fixture-left-promoted";
   ++next.revision;
   next.whole = 2;
-  auto promote = cut.prepare(h::Change::promote, partial, next);
+  auto promote = cut.prepare(h::Change::promote, &partial, next);
   check(promote.status == h::Status::ok && cut.publish(promote.ticket).status == h::Status::ok);
   auto stale = pr::validate_compact_source(*saved.memory->records, cut, left);
   check(stale && stale->code == h::TableCode::stale);
@@ -1716,7 +1716,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
   direct.semantic_kind = "runtime_context_summary";
   auto seed = take<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(direct)}));
   auto replacement = saved.memory->records->prepare_owned_compact_install(
-      frozen.source_pin, partial, {"compact-summary", h::TurnState::settled, 0, ir::Json::object(), std::move(seed)}, false);
+      frozen.source_pin, partial, {"compact-summary", h::TurnState::settled, 0, ir::Json::object(), h::MessageSeries(std::move(seed))}, false);
   check(bool(replacement.outcome) && replacement.retired == std::vector<std::string>{"first"} && bool(saved.memory->records->publish(replacement.ticket)));
   check(saved.memory->records->lookup("second").token.value == right.token.value &&
         saved.memory->records->read("second", right.token).payload == retained.payload && saved.memory->records->index().keys.size() == 2);
@@ -2246,7 +2246,7 @@ void inline_history_compact_source() {
   h::FrozenSpanProof proof;
   ir::Json metadata = {{"prompt_context_state", {{"excluded", {"withdrawn"}}}}};
   proof.turns.push_back({"history", {h::MessageSeries(batch), 0, 2}, h::FrozenTurnHeader{h::TurnState::settled, 1, metadata}});
-  h::FrozenSpanPin pin{std::make_shared<const h::FrozenSpanProof>(std::move(proof)), std::this_thread::get_id(), "fixture"};
+  h::FrozenSpanPin pin{flux_foundry::make_lite_ptr<const h::FrozenSpanProof>(std::move(proof)), pal::native_v1::ThreadAffinity{}, "fixture"};
   auto visible = h::project_owned_frozen_compact(pin, fixed, true, m::replay::window_schema);
   check(visible.outcome && visible.ids == std::vector<std::string>{"system", "jpeg"});
   check(pin.value->turns.front().messages.size() == 2);
@@ -2881,14 +2881,14 @@ int main(int argc, char** argv) {
         check(observed.code == b::ColdRestoreCode::prepared && observed.memory && observed.memory->records->is_active(delivery.message).seen);
         auto messages =
             take<h::MessageSeries>(observed.memory->records->read_messages(delivery.message, observed.memory->records->lookup(delivery.message).token));
-        check(messages && !messages->empty() && messages->back().role == ir::Role::assistant);
+        check(messages && !messages->empty() && messages->back()->role == ir::Role::assistant);
         // Channel ownership ends at detached text. The durable
         // History retains the full native provider replay independently.
         std::string durable_text;
-        for(auto const& part : messages->back().parts)
+        for(auto const& part : messages->back()->parts)
           if(auto* text = std::get_if<ir::Text>(&part)) durable_text += text->text;
-        check(durable_text == delivery.text && messages->back().replay && messages->back().replay->shape.value == "openai_completion" &&
-              messages->back().replay->endpoint_id == "endpoint");
+        check(durable_text == delivery.text && messages->back()->replay && messages->back()->replay->shape.value == "openai_completion" &&
+              messages->back()->replay->endpoint_id == "endpoint");
         results.round_sequences.push_back(observed.sequence);
         ++results.offers;
         if(delivery.binding == "rejected-binding") return n::DeliveryRejected{"private outbox refusal"};
@@ -2989,11 +2989,11 @@ int main(int argc, char** argv) {
     // JSON compatibility container. Compare the reconstructed record.
     check(first && !first->empty());
     auto const& body = first->front();
-    check(body.role == ir::Role::user && body.message_id == "first" && body.parts.size() == 3);
-    check(std::get<ir::Text>(body.parts[0]).text == "private first question");
-    check(std::get<ir::Image>(body.parts[1]).source == image);
-    check(std::get<ir::Text>(body.parts[2]).text == "native trailing segment");
-    check(body.metadata.empty() && body.owner.conversation.origin == ir::ConversationAnnotation{std::string("user")});
+    check(body->role == ir::Role::user && body->message_id == "first" && body->parts.size() == 3);
+    check(std::get<ir::Text>(body->parts[0]).text == "private first question");
+    check(std::get<ir::Image>(body->parts[1]).source == image);
+    check(std::get<ir::Text>(body->parts[2]).text == "native trailing segment");
+    check(body->metadata.empty() && body->owner.conversation.origin == ir::ConversationAnnotation{std::string("user")});
     std::filesystem::remove_all(directory, ec);
     check(!ec);
     std::cout << "native dialogue lifecycle passed\n";
@@ -3084,8 +3084,8 @@ int main(int argc, char** argv) {
     auto after = take<h::MessageSeries>(durable.memory->records->read_messages("crashed", durable.memory->records->lookup("crashed").token));
     check(before && after && before->size() == after->size());
     for(std::size_t i = 0; i < before->size(); ++i) {
-      auto prior = ir::encode_message(&((*before)[i]));
-      auto recovered = ir::encode_message(&((*after)[i]));
+      auto prior = ir::encode_message((*before)[i]);
+      auto recovered = ir::encode_message((*after)[i]);
       check(take<ir::Json>(std::move(prior)) == take<ir::Json>(std::move(recovered)));
     }
     auto generation = configure(owner, mount(argv[1], argv[2]));
@@ -3159,8 +3159,8 @@ int main(int argc, char** argv) {
       auto observed = b::read_cold_restore(directory, descriptors());
       check(observed.code == b::ColdRestoreCode::prepared && observed.sequence == 2 && observed.memory && observed.memory->records->is_active("admitted").seen);
       auto messages = take<h::MessageSeries>(observed.memory->records->read_messages("admitted", observed.memory->records->lookup("admitted").token));
-      check(messages && !messages->empty() && messages->back().role == ir::Role::assistant &&
-            std::get<ir::Text>(messages->back().parts.front()).text == "private first answer");
+      check(messages && !messages->empty() && messages->back()->role == ir::Role::assistant &&
+            std::get<ir::Text>(messages->back()->parts.front()).text == "private first answer");
       successful(take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(sealed.ticket))), 3, "private first answer");
     } else {
       auto closing = take<b::DialogueCloseReady>(owner.preflight(persisted.ticket));

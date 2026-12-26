@@ -987,9 +987,8 @@ class DialogueOwner::Impl {
         auto current = state.cut->read();
         if(current.status != h::Status::ok || !current.stamp) return h::TableOutcome{h::TableCode::stale, "missing generation effort epoch"};
         auto const& r = *effort_route_;
-        auto root = state.records->generation_effort(
-            turn.input.turn, turn.active,
-            {{r.model, r.shape, r.origin, r.endpoints}, current.stamp->incarnation, current.stamp->generation, r.levels, r.updates});
+        h::GenerationEffort policy{{r.model, r.shape, r.origin, r.endpoints}, current.stamp->incarnation, current.stamp->generation, r.levels, r.updates};
+        auto root = state.records->generation_effort(turn.input.turn, turn.active, &policy);
         if(!root.outcome) return root.outcome;
         turn.input.policy.request.level = root.payload ? m::policy::level_index(*root.payload) : std::nullopt;
         if(root.payload && !turn.input.policy.request.level) return h::TableOutcome{h::TableCode::schema, "invalid pinned generation effort"};
@@ -1491,7 +1490,7 @@ class DialogueOwner::Impl {
       auto& owned = current.model_projection.emplace<SemanticCompactProjection>(std::get<SemanticCompactProjection>(std::move(projection)));
       preparation = owned.preparation();
     }
-    auto status = memory_->write([&](ColdMemory& state) { return state.cut->open_run(input.run, current.source.stamp); });
+    auto status = memory_->write([&](ColdMemory& state) { return state.cut->open_run(input.run, &current.source.stamp); });
     if(status != h::Status::ok) return finish_compact(true, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
     current.run_open = true;
     auto operation = model_operation<E::MeasureCompact>(DialogueOperation::compact_prepare, std::move(preparation));
@@ -2142,7 +2141,10 @@ public:
     if(turn_ && effort_route_) {
       result.root = turn_->root_effort;
       auto const& r = *effort_route_;
-      auto pin = memory_->read([&](ColdMemory const& state) { return state.records->latest_effort_pin({r.model, r.shape, r.origin, r.endpoints}); });
+      auto pin = memory_->read([&](ColdMemory const& state) {
+        h::EffortRoute route{r.model, r.shape, r.origin, r.endpoints};
+        return state.records->latest_effort_pin(&route);
+      });
       if(!pin.outcome) result.pin_unavailable = true;
       else if(!pin.payload.empty()) {
         auto doc = ir::parse_json(pin.payload);

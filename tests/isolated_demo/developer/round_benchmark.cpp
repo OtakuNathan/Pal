@@ -23,7 +23,7 @@ int main() {
       m.message_id = "draft";
       m.parts.emplace_back(ir::Text{std::to_string(i)});
       auto sealed = ir::NativeValues::seal_messages({std::move(m)});
-      auto result = table.stream_assistant_value("r", std::get<ir::MessageBatch>(sealed));
+      auto result = table.stream_assistant_value("r", &(std::get<ir::MessageBatch>(sealed)));
       if(!result.outcome) std::abort();
       return result;
     };

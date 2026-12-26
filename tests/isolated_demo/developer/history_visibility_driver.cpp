@@ -32,13 +32,13 @@ int main() {
   metadata["prompt_context_state"]["excluded"] = ir::Json::array({"hidden"});
   metadata["observation_coverage"]["plugin"]["states"]["state"] = {{"revision", 1}, {"message_id", "result"}};
   auto visit = [&](auto fn) {
-    for(std::size_t i = 0; i < messages.size(); ++i) fn(messages[i], i);
+    for(std::size_t i = 0; i < messages.size(); ++i) fn(&messages[i], i);
   };
-  auto settled = v::index(metadata, true, visit);
+  auto settled = v::index(&metadata, true, visit);
   if(settled.code != v::Code::ok || settled.messages.size() != 3 || settled.messages[1].position != 3 || settled.results.size() != 1 ||
      settled.results[0].message != "result" || settled.coverage.size() != 1)
     return 1;
-  if(v::index(metadata, false, visit).messages.size() != 4) return 2;
+  if(v::index(&metadata, false, visit).messages.size() != 4) return 2;
   if(v::round_safety(visit).code != v::RoundCode::safe) return 3;
   messages[4].state = ir::State::in_progress;
   if(v::round_safety(visit).code != v::RoundCode::in_progress) return 4;
@@ -47,5 +47,5 @@ int main() {
   auto unpaired = v::round_safety(visit);
   if(unpaired.code != v::RoundCode::unpaired || unpaired.unpaired != std::vector<std::string>{"c"}) return 5;
   metadata["prompt_context_state"]["excluded"] = 123;
-  if(v::index(metadata, false, visit).code != v::Code::invalid_context) return 6;
+  if(v::index(&metadata, false, visit).code != v::Code::invalid_context) return 6;
 }

@@ -26,7 +26,7 @@ template <class CheckWindow> inline std::variant<ir::Message, TableOutcome> comp
   } else {
     for(auto const& part : seed.parts)
       if(std::holds_alternative<ir::ArtifactRef>(part)) return TableOutcome{TableCode::unsupported, "compact seed requires artifact exposure"};
-    value.parts.emplace_back(ir::Text{continuity_reference_text(summary_rendered_text(seed))});
+    value.parts.emplace_back(ir::Text{continuity_reference_text(summary_rendered_text(&seed))});
     value.controls.cache_boundary = ir::CacheBoundary::continuity_start;
   }
   return value;
@@ -48,14 +48,14 @@ public:
     auto const& message = (*owner.get())[index];
     if(message.instruction_scope != ir::Scope::persistent) return {TableCode::unsupported, "scoped compact preamble"};
     auto policy = closed ? artifacts_ : HistoricalArtifactProjection::refuse;
-    auto normalized = TurnTable::wire_needs_normalization(message, out.facts, false, policy);
+    auto normalized = TurnTable::wire_needs_normalization(&message, &out.facts, false, policy);
     if(auto* error = std::get_if<TableOutcome>(&normalized)) return *error;
     filter_metadata |= std::get<bool>(normalized);
     // The raw request view remains pre-metadata-filter, but may not
     // contain unresolved references. The source span still owns the
     // original archival L1 message and is used for archive installation.
     auto selected = owner;
-    if(policy == HistoricalArtifactProjection::unavailable && has_artifact_refs(message)) {
+    if(policy == HistoricalArtifactProjection::unavailable && has_artifact_refs(&message)) {
       auto projected = ir::NativeValues::seal_messages({unavailable_artifacts(message)});
       if(auto* error = std::get_if<ir::Error>(&projected)) return table_error(*error);
       selected = std::get<ir::MessageBatch>(std::move(projected));
@@ -85,28 +85,28 @@ public:
       }
     }
     for(std::size_t i = 0; i < messages.size(); ++i) {
-      auto const& message = messages.at(i);
-      if(excluded.contains(message.message_id) || message.instruction_scope == ir::Scope::next_user_message) {
+      auto const* message = messages.at(i);
+      if(excluded.contains(message->message_id) || message->instruction_scope == ir::Scope::next_user_message) {
         ++hidden;
         continue;
       }
-      auto const& context = message.owner.context;
-      if(message.semantic_kind == "pal_prompt_context" && context.truthy(ir::ContextField::authored)) {
+      auto const& context = message->owner.context;
+      if(message->semantic_kind == "pal_prompt_context" && context.truthy(ir::ContextField::authored)) {
         auto key = context.text(ir::ContextField::key);
         if(key && *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary") {
           ++hidden;
           continue;
         }
         auto scope = context.text(ir::ContextField::scope_turn);
-        if(message.role == ir::Role::developer && (!scope || *scope != "")) {
+        if(message->role == ir::Role::developer && (!scope || *scope != "")) {
           ++hidden;
           continue;
         }
       }
-      if((side == CompactSide::source && message.semantic_kind == "runtime_context_summary") || i >= messages.end - messages.begin) {
-        std::variant<ir::Message, TableOutcome> projected = side == CompactSide::source && message.semantic_kind == "runtime_context_summary"
-                                                                ? compact_continuity(message, check_window)
-                                                                : std::variant<ir::Message, TableOutcome>(message);
+      if((side == CompactSide::source && message->semantic_kind == "runtime_context_summary") || i >= messages.end - messages.begin) {
+        std::variant<ir::Message, TableOutcome> projected = side == CompactSide::source && message->semantic_kind == "runtime_context_summary"
+                                                                ? compact_continuity(*message, check_window)
+                                                                : std::variant<ir::Message, TableOutcome>(*message);
         if(auto* error = std::get_if<TableOutcome>(&projected)) return {*error};
         std::vector<ir::Message> single;
         single.emplace_back(std::get<ir::Message>(std::move(projected)));
@@ -184,7 +184,7 @@ inline FrozenCompactInput project_frozen_compact(FrozenSpanPin pin, std::string 
     if(context == meta.end()) continue;
     if(!context->is_object()) return {{TableCode::unsupported, "legacy compact context"}};
     auto preamble = context->find("stable");
-    if(preamble != context->end() && visibility::truthy(*preamble)) stable = &*preamble;
+    if(preamble != context->end() && visibility::truthy(&*preamble)) stable = &*preamble;
   }
   ir::Json fallback;
   if(!stable) {
@@ -211,7 +211,7 @@ inline TableCompactSuccessor project_owned_compact_successor(TurnTable const& ta
   CompactInputBuilder builder(table.artifact_projection());
   for(std::size_t i = 0; i < preamble->size(); ++i)
     if(auto status = builder.append(preamble, i); !status) return {status};
-  auto status = table.visit_compact_right(pin, [&](auto const& metadata, SubmissionSpan const& messages, TurnState state) {
+  auto status = table.visit_compact_right(&pin, [&](auto const& metadata, SubmissionSpan const& messages, TurnState state) {
     return builder.append_turn(metadata, messages, CompactSide::successor, check_window, state != TurnState::active);
   });
   if(!status) return {status};
@@ -259,9 +259,9 @@ inline TurnResult decode_pinned_compact_turn(std::string_view payload, CompactJs
   if(error) return table_error(*error);
   auto decoded = decode_turn_fields(std::move(turn));
   if(auto* seed = std::get_if<DecodedTurn>(&decoded)) {
-    auto const& msg = seed->value.messages->front();
-    if(seed->value.state != TurnState::settled || msg.role != ir::Role::assistant || msg.semantic_kind != "runtime_context_summary" ||
-       msg.instruction_scope != ir::Scope::persistent || !msg.parts.empty() || !msg.replay || msg.replay->source_payload || !check_window(&*msg.replay))
+    auto const* msg = seed->value.messages->front();
+    if(seed->value.state != TurnState::settled || msg->role != ir::Role::assistant || msg->semantic_kind != "runtime_context_summary" ||
+       msg->instruction_scope != ir::Scope::persistent || !msg->parts.empty() || !msg->replay || msg->replay->source_payload || !check_window(&*msg->replay))
       return TableOutcome{TableCode::schema, "invalid native compact install window"};
   }
   return decoded;
@@ -286,7 +286,7 @@ inline FrozenCompactInput insert_compact_seed(CompactSuccessorPin pin, std::stri
   auto const& prior = *pin.value;
   FrozenCompactInput next;
   next.facts = prior.facts;
-  auto normalized = TurnTable::wire_needs_normalization(message, next.facts);
+  auto normalized = TurnTable::wire_needs_normalization(&message, &next.facts);
   if(auto* error = std::get_if<TableOutcome>(&normalized)) return {*error};
   next.leading = prior.leading;
   next.ids = prior.ids;
@@ -342,13 +342,13 @@ inline bool same_range_message(ir::MessageView a, ir::MessageView b) noexcept {
     return false;
   if(a.replay != b.replay) return false;
   if(a.replay && !a.same_replay_storage(b) && !a.read_replay([&](ir::Replay const* left) {
-       return b.read_replay([&](ir::Replay const* right) { return replay_equal_with(*left, *right, frozen_json_equal); });
+       return b.read_replay([&](ir::Replay const* right) { return replay_equal_with(&*left, &*right, frozen_json_equal); });
      }))
     return false;
   if(a.parts.size() != b.parts.size()) return false;
   if(a.parts.data() == b.parts.data()) return true;
   return a.parts.size() == b.parts.size() &&
-         std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [](auto const& x, auto const& y) { return part_equal_with(x, y, frozen_json_equal); });
+         std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), [](auto const& x, auto const& y) { return part_equal_with(&x, &y, frozen_json_equal); });
 }
 // The cold reader receives exact coextensive raw/wire slices. The native
 // route only receives IDs, admission facts and immutable owner pins.
@@ -379,13 +379,14 @@ inline FrozenCompactInput compose_history_ranges(HistoryRanges selected) {
         // Compare only the authored shells before admitting native payloads.
         if(shell.is_object() && alternate->is_object()) {
           auto rm = shell.find("metadata"), wm = alternate->find("metadata");
-          if(rm != shell.end() && wm != alternate->end() && rm->is_object() && wm->is_object() &&
-             submission_detail::frozen_json_equal(ir::MetadataView(lease::access::make_ro(std::as_const(*rm)), ir::MetadataSelection::model).materialize(),
-                                                  *wm)) {
-            auto raw_fields = shell, wire_fields = *alternate;
-            raw_fields.erase("metadata");
-            wire_fields.erase("metadata");
-            model_view = submission_detail::frozen_json_equal(raw_fields, wire_fields);
+          if(rm != shell.end() && wm != alternate->end() && rm->is_object() && wm->is_object()) {
+            auto projected = ir::MetadataView(lease::access::make_ro(std::as_const(*rm)), ir::MetadataSelection::model).materialize();
+            if(submission_detail::frozen_json_equal(&projected, &*wm)) {
+              auto raw_fields = shell, wire_fields = *alternate;
+              raw_fields.erase("metadata");
+              wire_fields.erase("metadata");
+              model_view = submission_detail::frozen_json_equal(&raw_fields, &wire_fields);
+            }
           }
         }
       }

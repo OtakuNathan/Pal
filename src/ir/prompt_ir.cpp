@@ -770,7 +770,7 @@ Status import_legacy_model_controls(Message* message) {
 }
 }
 Status Message::import_record() {
-  IR_STATUS(import_conversation_record(this));
+  IR_STATUS(import_conversation_record());
   IR_STATUS(import_legacy_model_controls(this));
   IR_STATUS(import_provider_commitments(this));
   IR_STATUS(import_replay_controls(this));
@@ -1513,7 +1513,7 @@ Result<WireDescriptionRef> NativeValues::seal_wire_description(WireDescriptionDa
   return WireDescriptionRef(std::in_place, transfer::move(data));
 }
 Status Response::import_record() {
-  IR_STATUS(import_conversation_record(&message));
+  IR_STATUS(message.import_conversation_record());
   IR_STATUS(import_provider_commitments(&message));
   IR_STATUS(import_replay_controls(&message));
   return validate_response(this);

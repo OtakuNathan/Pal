@@ -505,6 +505,7 @@ struct Message {
   Scope instruction_scope = Scope::persistent;
   MessageOwnerRecord owner{};
   MessageModelControls controls{};
+  [[nodiscard]] Status import_conversation_record();
 
 private:
   friend class MetadataView;
@@ -575,7 +576,8 @@ inline Status import_context_identity(Message* message) {
   return {};
 }
 // The legacy metadata map is the input of this converter only.
-inline Status import_conversation_record(Message* message) {
+inline Status Message::import_conversation_record() {
+  auto* message = this;
   if(auto error = import_context_identity(message)) return error;
   auto import = [message](char const* key, ConversationAnnotation* destination) -> Status {
     auto found = message->metadata.find(key);

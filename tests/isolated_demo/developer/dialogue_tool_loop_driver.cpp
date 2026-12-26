@@ -627,9 +627,9 @@ void test_background(std::string const& lib_dir) {
   auto series = take<h::MessageSeries>(restored.memory->records->read_messages(observation_id, key.token));
   check(series && !series->empty());
   auto const& opening = series->front();
-  check(opening.message_id == observation_id && opening.semantic_kind == "runtime_context_artifact" && opening.role == ir::Role::user);
-  check(std::holds_alternative<std::monostate>(opening.owner.conversation.origin));
-  check(std::get<ir::Text>(opening.parts.at(0)).text == "Background package result for demo");
+  check(opening->message_id == observation_id && opening->semantic_kind == "runtime_context_artifact" && opening->role == ir::Role::user);
+  check(std::holds_alternative<std::monostate>(opening->owner.conversation.origin));
+  check(std::get<ir::Text>(opening->parts.at(0)).text == "Background package result for demo");
   cleanup_dir(dir);
 }
 void test_side_sealed_round(std::string const& lib_dir) {

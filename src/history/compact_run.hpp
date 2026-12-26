@@ -14,10 +14,8 @@ struct RunView {
   std::uint64_t committed_revision = 0;
 };
 struct RunMachine final : jacquard::CompactRunPhase::Machine<RunMachine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, RunMachine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
   [[nodiscard]] RunPhase phase() const noexcept {
     switch(state()) {
     case State::Running:

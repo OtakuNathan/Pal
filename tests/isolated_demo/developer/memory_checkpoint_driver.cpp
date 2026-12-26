@@ -289,7 +289,7 @@ void multi_module_checkpoint() {
         R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Private history summarized."},"continuity":{"constraints":[],"state":[],"decisions":[],"references":[]},"retained_result_refs":[]})";
     auto candidate = std::get<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
     recovered.write([&](b::ColdMemory& state) {
-      check(state.cut->open_run(run, source.stamp) == h::Status::ok);
+      check(state.cut->open_run(run, &source.stamp) == h::Status::ok);
       check(state.cut->ready_run(run, candidate) == h::Status::ok);
       return true;
     });
@@ -558,7 +558,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
       stamp.cut_id = "left-cut";
       stamp.whole = 1;
       stamp.revision = 1;
-      auto promoted = state.cut->prepare(h::Change::promote, *current.stamp, stamp);
+      auto promoted = state.cut->prepare(h::Change::promote, &*current.stamp, stamp);
       check(promoted.status == h::Status::ok && state.cut->publish(promoted.ticket).status == h::Status::ok);
       auto right_opening = state.records->prepare_opening(
           "right", {"{}", h::IngressText{"right-user", "private retained active question", "{}", "user_request"}, "2026-12-07T00:00:02+00:00", std::string{}},
@@ -597,7 +597,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
         R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Private history summarized."},"continuity":{"constraints":[],"state":[],"decisions":[],"references":[]},"retained_result_refs":[]})");
     auto candidate = std::get<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
     memory.write([&](b::ColdMemory& state) {
-      check(state.cut->open_run(run, source.stamp) == h::Status::ok);
+      check(state.cut->open_run(run, &source.stamp) == h::Status::ok);
       check(state.cut->ready_run(run, candidate) == h::Status::ok);
       return true;
     });
@@ -908,9 +908,9 @@ int main(int argc, char** argv) {
       next.cut_id = "first-cut";
       next.whole = 1;
       next.revision = 1;
-      auto prepared = state.cut->prepare(h::Change::promote, *current.stamp, next);
+      auto prepared = state.cut->prepare(h::Change::promote, &*current.stamp, next);
       check(prepared.status == h::Status::ok && state.cut->publish(prepared.ticket).status == h::Status::ok);
-      check(state.cut->open_run("private-abandoned-run", next) == h::Status::ok);
+      check(state.cut->open_run("private-abandoned-run", &next) == h::Status::ok);
       check(state.cut->ready_run("private-abandoned-run", "private-candidate") == h::Status::ok);
       epoch(state, 8);
       return true;

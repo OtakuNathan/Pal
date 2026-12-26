@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "compact_run.hpp"
 #include "owner_stamp.hpp"
 #include <cstdint>
@@ -6,7 +7,8 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <thread>
+#include <string_view>
+#include "../include/pal_native/thread_affinity.hpp"
 #include <utility>
 #define SM_DEF "history_cut_txn.inc"
 #include "jacquard/machine.hpp"
@@ -56,12 +58,7 @@ struct PublishReceipt {
   std::optional<RunView> reset_run;
 };
 struct CutTxn final : jacquard::HistoryCutTxn::Machine<CutTxn> {
-  struct Rules {
-    constexpr bool operator()(trans_t<State::Idle, Event::Prepare, State::Prepared>, CutTxn&) const noexcept { return true; }
-    constexpr bool operator()(trans_t<State::Prepared, Event::Publish, State::Idle>, CutTxn&) const noexcept { return true; }
-    constexpr bool operator()(trans_t<State::Prepared, Event::Abort, State::Idle>, CutTxn&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(CutTxn::validate_rulebook());
 
@@ -75,31 +72,31 @@ class CutAuthority final {
     Change kind;
     RunRecord* install_run;
   };
-  const std::thread::id owner_ = std::this_thread::get_id();
+  const ThreadAffinity owner_{};
   OwnerStamp current_;
   CutTxn txn_;
   std::optional<Pending> pending_;
   std::uint64_t next_ticket_ = 1;
   std::map<std::string, RunRecord, std::less<>> runs_;
   RunRecord* active_ = nullptr;
-  RunRecord* find(std::string const& id) noexcept {
+  RunRecord* find(std::string_view id) noexcept {
     auto it = runs_.find(id);
     return it == runs_.end() ? nullptr : &it->second;
   }
-  static bool identity(std::string const& id) noexcept { return id.find_first_not_of(" \t\r\n\v\f") != id.npos && id.find('\0') == id.npos; }
-  static bool valid(OwnerStamp const& s) noexcept { return identity(s.incarnation) && identity(s.cut_id); }
+  static bool identity(std::string_view id) noexcept { return id.find_first_not_of(" \t\r\n\v\f") != id.npos && id.find('\0') == id.npos; }
+  static bool valid(OwnerStamp const* s) noexcept { return identity(s->incarnation) && identity(s->cut_id); }
   static bool advances(std::uint64_t old, std::uint64_t next) noexcept { return old != std::numeric_limits<std::uint64_t>::max() && next == old + 1; }
-  static bool valid_change(Change kind, OwnerStamp const& a, OwnerStamp const& b) noexcept {
+  static bool valid_change(Change kind, OwnerStamp const* a, OwnerStamp const* b) noexcept {
     if(!valid(b)) return false;
     switch(kind) {
     case Change::promote:
-      return a.incarnation == b.incarnation && a.generation == b.generation && advances(a.revision, b.revision) && a.cut_id != b.cut_id &&
-             (b.whole > a.whole || (b.whole == a.whole && b.intra > a.intra));
+      return a->incarnation == b->incarnation && a->generation == b->generation && advances(a->revision, b->revision) && a->cut_id != b->cut_id &&
+             (b->whole > a->whole || (b->whole == a->whole && b->intra > a->intra));
     case Change::install:
-      return a.incarnation == b.incarnation && advances(a.revision, b.revision) && advances(a.generation, b.generation) && a.cut_id != b.cut_id &&
-             b.whole == 1 && b.intra == 0;
+      return a->incarnation == b->incarnation && advances(a->revision, b->revision) && advances(a->generation, b->generation) && a->cut_id != b->cut_id &&
+             b->whole == 1 && b->intra == 0;
     case Change::reset:
-      return a.incarnation != b.incarnation && a.cut_id != b.cut_id && b.whole == 0 && b.intra == 0 && b.revision == 0 && b.generation == 0;
+      return a->incarnation != b->incarnation && a->cut_id != b->cut_id && b->whole == 0 && b->intra == 0 && b->revision == 0 && b->generation == 0;
     case Change::restore:
       // Physical-history bounds are a separate owner-loop guard before
       // an already-validated restore requests publication.
@@ -107,15 +104,15 @@ class CutAuthority final {
     }
     return false;
   }
-  bool on_owner() const noexcept { return owner_ == std::this_thread::get_id(); }
+  bool on_owner() const noexcept { return owner_.here(); }
 
 public:
-  explicit CutAuthority(OwnerStamp initial) : current_(std::move(initial)) {}
+  explicit CutAuthority(OwnerStamp initial) : current_(transfer::move(initial)) {}
   CutAuthority(CutAuthority const&) = delete;
   CutAuthority& operator=(CutAuthority const&) = delete;
   [[nodiscard]] ReadReceipt read() const {
     if(!on_owner()) return {Status::wrong_owner, {}};
-    if(!valid(current_)) return {Status::invalid, {}};
+    if(!valid(&current_)) return {Status::invalid, {}};
     return {Status::ok, current_};
   }
   // Checkpoint the committed cut and live compact identity from this owner,
@@ -124,38 +121,38 @@ public:
     auto receipt = read();
     if(receipt.status != Status::ok) return {receipt.status, {}, {}};
     if(!receipt.stamp) return {Status::invalid, {}, {}};
-    if(!active_) return {Status::ok, std::move(receipt.stamp), {}};
+    if(!active_) return {Status::ok, std::exchange(receipt.stamp, {}), {}};
     auto phase = active_->machine.phase();
     if(phase != RunPhase::running && phase != RunPhase::ready) return {Status::invalid, {}, {}};
-    for(auto const& [id, record] : runs_)
-      if(&record == active_) return {Status::ok, std::move(receipt.stamp), AbandonedRunFact{id, phase}};
+    for(auto run = runs_.begin(); run != runs_.end(); ++run)
+      if(&run->second == active_) return {Status::ok, transfer::move(receipt).stamp, AbandonedRunFact{run->first, phase}};
     return {Status::invalid, {}, {}};
   }
-  [[nodiscard]] Status open_run(std::string id, OwnerStamp const& expected) {
+  [[nodiscard]] Status open_run(std::string id, OwnerStamp const* expected) {
     if(!on_owner()) return Status::wrong_owner;
-    if(!valid(current_) || !identity(id)) return Status::invalid;
-    if(current_ != expected) return Status::stale;
+    if(!valid(&current_) || !identity(id)) return Status::invalid;
+    if(!current_.matches(expected)) return Status::stale;
     if(runs_.contains(id)) return Status::duplicate_run;
     if(active_ || pending_) return Status::busy;
-    active_ = &runs_.try_emplace(std::move(id)).first->second;
+    active_ = &runs_.try_emplace(transfer::move(id)).first->second;
     return Status::ok;
   }
-  [[nodiscard]] RunReceipt read_run(std::string const& id) const {
+  [[nodiscard]] RunReceipt read_run(std::string_view id) const {
     if(!on_owner()) return {Status::wrong_owner, {}};
     auto it = runs_.find(id);
     if(it == runs_.end()) return {Status::stale, {}};
     return {Status::ok, it->second.view()};
   }
-  [[nodiscard]] Status ready_run(std::string const& id, std::string candidate) noexcept {
+  [[nodiscard]] Status ready_run(std::string_view id, std::string candidate) noexcept {
     if(!on_owner()) return Status::wrong_owner;
     auto* run = find(id);
     if(!run) return Status::stale;
     if(run != active_) return Status::terminal_run;
     if(!run->machine.dispatch<RunMachine::Event::MarkReady>()) return Status::candidate_conflict;
-    run->candidate_id = std::move(candidate);
+    run->candidate_id.assign(transfer::move(candidate));
     return Status::ok;
   }
-  [[nodiscard]] Status close_run(std::string const& id, bool cancelled) noexcept {
+  [[nodiscard]] Status close_run(std::string_view id, bool cancelled) noexcept {
     if(!on_owner()) return Status::wrong_owner;
     auto* run = find(id);
     if(!run) return Status::stale;
@@ -165,13 +162,13 @@ public:
     active_ = nullptr;
     return Status::ok;
   }
-  [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const& expected, OwnerStamp next, std::string const& run_id = {},
-                                       std::string const& candidate_id = {}) noexcept {
+  [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next, std::string_view run_id = {},
+                                       std::string_view candidate_id = {}) noexcept {
     if(!on_owner()) return {Status::wrong_owner, {}};
-    if(!valid(current_)) return {Status::invalid, {}};
+    if(!valid(&current_)) return {Status::invalid, {}};
     if(txn_.state() != CutTxn::State::Idle) return {Status::busy, {}};
-    if(current_ != expected) return {Status::stale, {}};
-    if(!valid_change(kind, current_, next)) return {Status::invalid, {}};
+    if(!current_.matches(expected)) return {Status::stale, {}};
+    if(!valid_change(kind, &current_, &next)) return {Status::invalid, {}};
     RunRecord* run = nullptr;
     if(kind == Change::install) {
       run = find(run_id);
@@ -186,7 +183,7 @@ public:
     Ticket ticket{next_ticket_};
     // Moves into the reserved slot do not allocate. The guarded metadata
     // prepare never runs an external effect or reenters the machine.
-    pending_.emplace(Pending{ticket, std::move(next), kind, run});
+    pending_.emplace(Pending{ticket, transfer::move(next), kind, run});
     if(!txn_.dispatch<CutTxn::Event::Prepare>()) {
       pending_.reset();
       return {Status::invalid, {}};
@@ -207,23 +204,23 @@ public:
     // No external effects, allocation or reentry between the checked
     // generated transitions and publication of the metadata.
     if(pending_->kind == Change::install) {
-      auto& run = *active_;
-      if(!run.machine.dispatch<RunMachine::Event::Commit>()) return {Status::invalid, {}};
-      run.committed_revision = pending_->next.revision;
+      auto* run = &*active_;
+      if(!run->machine.dispatch<RunMachine::Event::Commit>()) return {Status::invalid, {}};
+      run->committed_revision = pending_->next.revision;
       active_ = nullptr;
     } else if(pending_->kind == Change::reset) {
       if(active_) {
         if(!active_->machine.dispatch<RunMachine::Event::Cancel>()) return {Status::invalid, {}};
-        reset_run.emplace(RunView{active_->machine.phase(), std::move(active_->candidate_id), 0});
+        reset_run.emplace(RunView{active_->machine.phase(), std::exchange(active_->candidate_id, {}), 0});
         active_ = nullptr;
       }
       runs_.clear();
     }
     // check_publish established Prepared and the rulebook permits Publish.
     if(!txn_.dispatch<CutTxn::Event::Publish>()) return {Status::invalid, {}};
-    current_ = std::move(pending_->next);
+    current_.replace(std::exchange(pending_->next, {}));
     pending_.reset();
-    return {Status::ok, std::move(reset_run)};
+    return {Status::ok, transfer::move(reset_run)};
   }
   [[nodiscard]] Status abort(Ticket ticket) noexcept {
     if(!on_owner()) return Status::wrong_owner;

@@ -196,7 +196,7 @@ PrefixPromotion promote_closed_prefix(ColdMemory& memory) noexcept {
   auto identity = random_identity("cut-");
   if(!identity) return {{}, Status::invalid};
   auto next = OwnerStamp{prior.incarnation, std::move(*identity), target.position.whole, target.position.intra, prior.revision + 1, prior.generation};
-  auto prepared = memory.cut->prepare(Change::promote, prior, std::move(next));
+  auto prepared = memory.cut->prepare(Change::promote, &prior, std::move(next));
   if(prepared.status != Status::ok) return {{}, prepared.status};
   auto published = memory.cut->publish(prepared.ticket);
   if(published.status != Status::ok) return {{}, published.status, memory.cut->abort(prepared.ticket)};
@@ -311,7 +311,7 @@ ColdRestoreResult prepare_cold_restore(persistence::Reply journal, ColdRestoreIn
       if(!promoted_id) return result;
       result.code = ColdRestoreCode::cut;
       auto next = OwnerStamp{initial.incarnation, std::move(*promoted_id), position.position.whole, position.position.intra, 1, 0};
-      auto prepared = candidate->cut->prepare(Change::promote, initial, std::move(next));
+      auto prepared = candidate->cut->prepare(Change::promote, &initial, std::move(next));
       result.cut_failure = prepared.status;
       if(prepared.status != Status::ok) return result;
       result.cut_failure = candidate->cut->publish(prepared.ticket).status;
