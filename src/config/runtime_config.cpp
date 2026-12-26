@@ -1,5 +1,8 @@
 #include "pal_native/runtime_config.hpp"
 #include "pal_native/text_trim.hpp"
+#include "pal_native/transfer.hpp"
+#include <iterator>
+#include <type_traits>
 #include <toml++/toml.hpp>
 #include <algorithm>
 #include <charconv>
@@ -23,8 +26,8 @@
 
 namespace pal::native_v1::config {
 namespace {
-std::optional<std::string> numeric_string(std::string value) {
-  value = text::strip(std::move(value));
+std::optional<std::string> numeric_string(std::string raw) {
+  auto value = text::strip(transfer::move(raw));
   if(value.empty()) return {};
   std::string result;
   result.reserve(value.size());
@@ -135,50 +138,52 @@ bool falsey(toml::node const* node) {
 class Loader {
   // Own the parsed document; local parser-node views never escape.
   toml::table input_;
-  LoadReceipt value_;
-  void diagnostic(std::string field, FieldCode code) { value_.diagnostics.push_back({std::move(field), code}); }
+  std::vector<FieldDiagnostic> diagnostics_;
+  void diagnostic(std::string field, FieldCode code) { diagnostics_.push_back({transfer::move(field), code}); }
   toml::node const* field(std::string_view section, std::string_view key) const {
     auto node = input_.get(section);
     auto table = node ? node->as_table() : nullptr;
     return table ? table->get(key) : nullptr;
   }
-  template <class T, class Parse> void scalar(std::string_view section, std::string_view key, T& field_value, Parse parse) {
+  template <class T, class Parse> void scalar(std::string_view section, std::string_view key, T* field_value, Parse parse) {
     if(auto node = field(section, key)) {
       auto parsed = parse(node);
-      if(parsed) field_value = std::move(*parsed);
-      else diagnostic(std::string(section) + "." + std::string(key), FieldCode::invalid_value);
+      if(parsed) {
+        if constexpr(std::is_same_v<T, std::string>) field_value->assign(*transfer::move(parsed));
+        else *field_value = *parsed;
+      } else diagnostic(std::string(section) + "." + std::string(key), FieldCode::invalid_value);
     }
   }
-  void schedule(std::string_view section, std::string_view key, std::vector<double>& field_value) {
+  void schedule(std::string_view section, std::string_view key, std::vector<double>* field_value) {
     auto node = field(section, key);
     if(!node) return;
     auto array = node->as_array();
     auto label = std::string(section) + "." + std::string(key);
     if(!array) {
-      diagnostic(std::move(label), FieldCode::invalid_value);
+      diagnostic(transfer::move(label), FieldCode::invalid_value);
       return;
     }
     std::vector<double> values;
     values.reserve(array->size());
-    for(auto const& item : *array) {
-      auto parsed = number(&item);
+    for(auto item = array->cbegin(); item != array->cend(); ++item) {
+      auto parsed = number(&*item);
       if(parsed && *parsed > 0) values.push_back(*parsed);
       else diagnostic(label, FieldCode::dropped_entry);
     }
     std::sort(values.begin(), values.end());
     values.erase(std::unique(values.begin(), values.end()), values.end());
-    if(!values.empty()) field_value = std::move(values);
-    else diagnostic(std::move(label), FieldCode::invalid_value);
+    if(!values.empty()) field_value->assign(values.begin(), values.end());
+    else diagnostic(transfer::move(label), FieldCode::invalid_value);
   }
-  void urls(std::string_view section, std::string_view key, std::string_view legacy, std::vector<std::string>& field_value) {
+  void urls(std::string_view section, std::string_view key, std::string_view legacy, std::vector<std::string>* field_value) {
     auto node = field(section, key);
     if(!node) node = field(section, legacy);
     if(!node) return;
     auto label = std::string(section) + "." + std::string(key);
-    std::vector<std::string> values;
-    auto add = [&values](std::string value) {
-      value = text::strip(std::move(value));
-      if(!value.empty() && std::find(values.begin(), values.end(), value) == values.end()) values.push_back(std::move(value));
+    field_value->clear();
+    auto add = [field_value](std::string raw) {
+      auto value = text::strip(transfer::move(raw));
+      if(!value.empty() && std::find(field_value->begin(), field_value->end(), value) == field_value->end()) field_value->push_back(transfer::move(value));
     };
     if(auto input = node->as_string()) {
       std::string_view remaining = input->get();
@@ -189,36 +194,35 @@ class Loader {
         remaining.remove_prefix(end + 1);
       }
     } else if(auto array = node->as_array()) {
-      for(auto const& item : *array) {
-        if(falsey(&item)) continue;
-        auto parsed = scalar_text(&item);
-        if(parsed) add(std::move(*parsed));
+      for(auto item = array->cbegin(); item != array->cend(); ++item) {
+        if(falsey(&*item)) continue;
+        auto parsed = scalar_text(&*item);
+        if(parsed) add(*transfer::move(parsed));
         else diagnostic(label, FieldCode::dropped_entry);
       }
-    } else diagnostic(std::move(label), FieldCode::invalid_value);
-    field_value = std::move(values);
+    } else diagnostic(transfer::move(label), FieldCode::invalid_value);
   }
 
 public:
-  explicit Loader(toml::table table) : input_(std::move(table)) {}
+  explicit Loader(toml::table table) : input_(transfer::move(table)) {}
   [[nodiscard]] LoadReceipt load() {
-    value_.code = LoadCode::loaded;
+    RuntimeConfig config;
     for(auto section : {"read", "budget", "stagnation", "llm", "memory"}) {
       auto node = input_.get(section);
       if(node && !node->is_table()) diagnostic(section, FieldCode::invalid_section);
     }
-#define PAL_CONFIG_INT(section, key, field, initial) scalar(#section, #key, value_.value.field, integer);
-#define PAL_CONFIG_FLOAT(section, key, field, initial) scalar(#section, #key, value_.value.field, number);
-#define PAL_CONFIG_TEXT(section, key, field, initial) scalar(#section, #key, value_.value.field, scalar_text);
-#define PAL_CONFIG_SCHEDULE(section, key, field, ...) schedule(#section, #key, value_.value.field);
-#define PAL_CONFIG_URLS(section, key, legacy, field) urls(#section, #key, #legacy, value_.value.field);
+#define PAL_CONFIG_INT(section, key, field, initial) scalar(#section, #key, &config.field, integer);
+#define PAL_CONFIG_FLOAT(section, key, field, initial) scalar(#section, #key, &config.field, number);
+#define PAL_CONFIG_TEXT(section, key, field, initial) scalar(#section, #key, &config.field, scalar_text);
+#define PAL_CONFIG_SCHEDULE(section, key, field, ...) schedule(#section, #key, &config.field);
+#define PAL_CONFIG_URLS(section, key, legacy, field) urls(#section, #key, #legacy, &config.field);
 #include "pal_native/runtime_config_fields.def"
 #undef PAL_CONFIG_INT
 #undef PAL_CONFIG_FLOAT
 #undef PAL_CONFIG_TEXT
 #undef PAL_CONFIG_SCHEDULE
 #undef PAL_CONFIG_URLS
-    return std::move(value_);
+    return {LoadCode::loaded, 0, 0, transfer::move(config), std::exchange(diagnostics_, {})};
   }
 };
 }
@@ -236,7 +240,7 @@ LoadReceipt load_runtime_config(std::string path) noexcept {
   char buffer[16 * 1024];
   while(input.read(buffer, sizeof(buffer)) || input.gcount()) contents.append(buffer, static_cast<std::size_t>(input.gcount()));
   if(input.bad() || !input.eof()) return {LoadCode::unreadable};
-  return parse_runtime_config(std::move(contents));
+  return parse_runtime_config(transfer::move(contents));
 }
 LoadReceipt parse_runtime_config(std::string contents) noexcept {
   auto parsed = toml::parse(std::string_view(contents));
@@ -244,7 +248,7 @@ LoadReceipt parse_runtime_config(std::string contents) noexcept {
     auto where = parsed.error().source().begin;
     return {LoadCode::malformed, static_cast<std::uint32_t>(where.line), static_cast<std::uint32_t>(where.column)};
   }
-  return Loader(std::move(parsed).table()).load();
+  return Loader(transfer::move(parsed).table()).load();
 }
 namespace {
 constexpr std::string_view embedding_key(EmbeddingField field) {
@@ -301,7 +305,7 @@ std::string quote_embedding(std::string_view text) {
   return out + '"';
 }
 std::optional<std::string> section_name(std::string line) {
-  auto text = text::strip(std::move(line));
+  auto text = text::strip(transfer::move(line));
   if(!text.starts_with('[') || text.starts_with("[[")) return {};
   auto end = text.find(']');
   if(end == text.npos) return {};
@@ -310,7 +314,7 @@ std::optional<std::string> section_name(std::string line) {
   return text::strip(text.substr(1, end - 1));
 }
 std::string line_key(std::string line) {
-  auto text = text::strip(std::move(line));
+  auto text = text::strip(transfer::move(line));
   auto equal = text.find('=');
   if(text.starts_with('#') || equal == text.npos) return {};
   return text::strip(text.substr(0, equal));
@@ -341,43 +345,46 @@ EmbeddingRenderReceipt render_embedding_config(std::string source, std::vector<E
   auto parsed = toml::parse(std::string_view(source));
   if(!parsed) return EmbeddingEditCode::invalid_source;
   if(edits.empty()) return EmbeddingEditCode::invalid_patch;
-  auto expected = std::move(parsed).table();
+  auto expected = transfer::move(parsed).table();
   if(!expected.contains("memory")) expected.insert("memory", toml::table{});
   auto* memory = expected.get_as<toml::table>("memory");
   if(!memory) return EmbeddingEditCode::invalid_source;
   std::set<std::string, std::less<>> keys;
   std::vector<std::string> managed;
-  for(auto& edit : edits) {
-    auto key = embedding_key(edit.field);
+  for(auto edit = edits.begin(); edit != edits.end(); ++edit) {
+    auto key = embedding_key(edit->field);
     if(key.empty() || !keys.emplace(key).second) return EmbeddingEditCode::invalid_patch;
     std::string lexeme;
-    if(edit.field == EmbeddingField::remote_base_urls) {
-      auto* urls = std::get_if<std::vector<std::string>>(&edit.value);
+    if(edit->field == EmbeddingField::remote_base_urls) {
+      auto* urls = std::get_if<std::vector<std::string>>(&edit->value);
       if(!urls) return EmbeddingEditCode::invalid_patch;
       toml::array array;
-      lexeme = "[";
-      for(auto& url : *urls) {
+      lexeme.push_back('[');
+      for(auto url = urls->begin(); url != urls->end(); ++url) {
         if(lexeme.size() != 1) lexeme += ", ";
-        lexeme += quote_embedding(url);
-        array.push_back(std::move(url));
+        lexeme += quote_embedding(*url);
+        array.push_back(std::exchange(*url, {}));
       }
       lexeme += ']';
-      memory->insert_or_assign(key, std::move(array));
+      memory->insert_or_assign(key, transfer::move(array));
     } else {
-      auto* value = std::get_if<std::string>(&edit.value);
+      auto* value = std::get_if<std::string>(&edit->value);
       if(!value || value->empty()) return EmbeddingEditCode::invalid_patch;
-      lexeme = quote_embedding(*value);
-      memory->insert_or_assign(key, std::move(*value));
+      lexeme.assign(quote_embedding(*value));
+      memory->insert_or_assign(key, std::exchange(*value, {}));
     }
     managed.push_back(std::string(key) + " = " + lexeme);
   }
   std::vector<std::string> out;
   bool in_memory = false, saw_memory = false, inserted = false;
-  auto append = [&] {
-    if(!out.empty() && !text::strip(out.back()).empty()) out.emplace_back();
-    for(auto& line : managed) out.push_back(std::move(line));
+  auto append = [target = &out, patch = &managed] {
+    if(!target->empty() && !text::strip(target->back()).empty()) target->emplace_back();
+    target->insert(target->end(), std::make_move_iterator(patch->begin()), std::make_move_iterator(patch->end()));
+    patch->clear();
   };
-  for(auto& line : split_lines(std::move(source))) {
+  auto lines = split_lines(transfer::move(source));
+  for(auto it = lines.begin(); it != lines.end(); ++it) {
+    auto line = std::exchange(*it, {});
     if(auto section = section_name(line)) {
       if(in_memory && !inserted) {
         append();
@@ -386,7 +393,7 @@ EmbeddingRenderReceipt render_embedding_config(std::string source, std::vector<E
       in_memory = *section == "memory";
       saw_memory |= in_memory;
     } else if(in_memory && keys.contains(line_key(line))) continue;
-    out.push_back(std::move(line));
+    out.push_back(transfer::move(line));
   }
   if(in_memory && !inserted) append();
   if(!saw_memory) {
@@ -395,7 +402,7 @@ EmbeddingRenderReceipt render_embedding_config(std::string source, std::vector<E
     append();
   }
   std::string generated;
-  for(auto& line : out) {
+  for(std::string_view line : out) {
     generated += line;
     generated += '\n';
   }
@@ -412,14 +419,14 @@ EmbeddingRenderReceipt render_embedding_config(std::string source, std::vector<E
   auto target = toml::parse(std::string_view(generated));
   if(!target) return EmbeddingEditCode::invalid_target;
   if(target.table() != expected) return EmbeddingEditCode::changed_unmanaged_data;
-  auto config = Loader(std::move(target).table()).load();
-  return EmbeddingRender{std::move(generated), std::move(config.value)};
+  auto config = Loader(transfer::move(target).table()).load();
+  return EmbeddingRender{transfer::move(generated), transfer::move(config).value};
 }
-Owner::Owner(std::string path) noexcept : receipt_(load_runtime_config(std::move(path))) {}
+Owner::Owner(std::string path) noexcept : receipt_(load_runtime_config(transfer::move(path))) {}
 LoadReceipt Owner::read() const { return receipt_; }
 RuntimeConfig Owner::value() const { return receipt_.value; }
 DialogueConfigReceipt Owner::dialogue() const {
-  auto failure = [&](DialogueConfigCode code) -> DialogueConfigReceipt {
+  auto failure = [this](DialogueConfigCode code) -> DialogueConfigReceipt {
     return DialogueConfigFailure{code, receipt_.code, receipt_.line, receipt_.column, receipt_.diagnostics};
   };
   if(receipt_.code != LoadCode::loaded && receipt_.code != LoadCode::missing) return failure(DialogueConfigCode::load);
@@ -429,18 +436,18 @@ DialogueConfigReceipt Owner::dialogue() const {
     if(!std::isfinite(value) || value < 1 || value > UINT32_MAX) return {};
     return static_cast<std::uint32_t>(value);
   };
-  auto const& cfg = receipt_.value;
-  auto request = milliseconds(cfg.llm_request_timeout_seconds);
-  auto compact = milliseconds(cfg.llm_compaction_timeout_seconds);
+  auto const* cfg = &receipt_.value;
+  auto request = milliseconds(cfg->llm_request_timeout_seconds);
+  auto compact = milliseconds(cfg->llm_compaction_timeout_seconds);
   if(!request) return failure(DialogueConfigCode::request_timeout);
   if(!compact) return failure(DialogueConfigCode::compact_timeout);
-  if(cfg.context_margin_min < 0) return failure(DialogueConfigCode::context_margin);
-  if(cfg.fallback_max_output_tokens <= 0) return failure(DialogueConfigCode::fallback_output);
-  if(cfg.llm_max_output_recovery_attempts < 0) return failure(DialogueConfigCode::recovery_attempts);
+  if(cfg->context_margin_min < 0) return failure(DialogueConfigCode::context_margin);
+  if(cfg->fallback_max_output_tokens <= 0) return failure(DialogueConfigCode::fallback_output);
+  if(cfg->llm_max_output_recovery_attempts < 0) return failure(DialogueConfigCode::recovery_attempts);
   return DialogueConfig{receipt_.code,
-                        static_cast<std::uint64_t>(cfg.fallback_max_output_tokens),
-                        static_cast<std::uint64_t>(cfg.context_margin_min),
-                        static_cast<std::uint64_t>(cfg.llm_max_output_recovery_attempts),
+                        static_cast<std::uint64_t>(cfg->fallback_max_output_tokens),
+                        static_cast<std::uint64_t>(cfg->context_margin_min),
+                        static_cast<std::uint64_t>(cfg->llm_max_output_recovery_attempts),
                         *request,
                         *compact};
 }
