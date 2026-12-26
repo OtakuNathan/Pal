@@ -100,9 +100,7 @@ public:
   }
   [[nodiscard]] persistence::Failure status() const noexcept { return init_; }
   [[nodiscard]] StorageReply storage_status() const { return storage_; }
-  [[nodiscard]] ArchiveTimezoneRead archive_timezone() const {
-    return on_consumer() ? archive_timezone_ : ArchiveTimezoneRead{{StorageCode::unavailable}, {}};
-  }
+  [[nodiscard]] ArchiveTimezoneRead archive_timezone() const { return on_consumer() ? archive_timezone_ : ArchiveTimezoneRead{{StorageCode::unavailable}, {}}; }
   [[nodiscard]] int wake_fd() const noexcept { return receipts_.fd(); }
   [[nodiscard]] persistence::Admission submit(ReadOperation operation) noexcept {
     if(!on_consumer()) return {{persistence::Code::unavailable}};

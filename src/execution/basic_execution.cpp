@@ -454,7 +454,8 @@ public:
     if(ec) return finish(id, invalid("Could not resolve the result snapshot directory. Check runtime permissions."));
     auto relative = resolved.lexically_relative(snapshots);
     if(!relative.empty() && *relative.begin() != "..")
-      return finish(id, file_problem(resolved.string(), "immutable_result_snapshot", "Managed result snapshots are read-only. Edit the original source instead."));
+      return finish(id,
+                    file_problem(resolved.string(), "immutable_result_snapshot", "Managed result snapshots are read-only. Edit the original source instead."));
     if(input.alias == "write_file" || input.alias == "edit_file") return launch_mutation(id, resolved.string(), std::move(args), input.alias == "edit_file");
     finish(id, *invocation_failure("unknown_tool", "execution", input.alias));
   }

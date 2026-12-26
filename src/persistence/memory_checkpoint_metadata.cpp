@@ -112,8 +112,7 @@ Receipt decode(Query query) noexcept {
   for(auto it = value.begin(); it != value.end(); ++it) {
     if(std::find(payload_fields.begin(), payload_fields.end(), it.key()) == payload_fields.end()) return refuse(Code::unknown_field);
   }
-  if(query.projection == Projection::detached_retired && (value.contains("l1_turns") || value.contains("history_root")))
-    return refuse(Code::unknown_field);
+  if(query.projection == Projection::detached_retired && (value.contains("l1_turns") || value.contains("history_root"))) return refuse(Code::unknown_field);
   Receipt out;
   auto epoch = value.find("context_epoch");
   if(epoch != value.end() && !epoch->is_null()) {
