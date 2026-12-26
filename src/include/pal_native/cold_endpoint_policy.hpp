@@ -1,5 +1,6 @@
 #pragma once
 #include "pal_native/model_host_values.hpp"
+#include "transfer.hpp"
 
 namespace pal::native_v1::model {
 // Offline declaration admission through the actual selected assembly and
@@ -13,15 +14,15 @@ struct ColdEndpointPolicyFault {
 };
 class ColdEndpointAdmission {
   endpoints::Row row_;
-  explicit ColdEndpointAdmission(endpoints::Row row) : row_(std::move(row)) {}
+  explicit ColdEndpointAdmission(endpoints::Row row) : row_(transfer::move(row)) {}
   friend struct ColdEndpointInspector;
 
 public:
   ColdEndpointAdmission(ColdEndpointAdmission const&) = delete;
   ColdEndpointAdmission& operator=(ColdEndpointAdmission const&) = delete;
   ColdEndpointAdmission(ColdEndpointAdmission&&) noexcept = default;
-  ColdEndpointAdmission& operator=(ColdEndpointAdmission&&) noexcept = default;
-  [[nodiscard]] endpoints::Row take() && noexcept { return std::move(row_); }
+  ColdEndpointAdmission& operator=(ColdEndpointAdmission&&) noexcept = delete;
+  [[nodiscard]] endpoints::Row take() && noexcept { return std::exchange(row_, {}); }
 };
 // A read-only transition contains the exact canonical source and admitted
 // successor, plus the affected old replay identities. It grants no storage

@@ -1,5 +1,6 @@
 #pragma once
-#include "endpoint_inventory.hpp"
+#include "../include/pal_native/transfer.hpp"
+#include "endpoint_write.hpp"
 
 namespace pal::native_v1::model::endpoints {
 enum class EraseStage { input, open, begin, schema, catalogue, active, missing, endpoint, effort, clear_active, commit };
@@ -48,46 +49,37 @@ inline EraseStage stage(InventoryStage value) noexcept {
 // Cold configuration transaction. The embedding holds the exact offline
 // runtime lease and has refused a pending migration. This command never
 // selects a replacement endpoint, deletes credentials, or loads model SOs.
-inline EraseOutcome erase_persisted(std::string path, std::string endpoint_id) {
-  endpoint_id = text::strip(std::move(endpoint_id));
+inline EraseOutcome erase_persisted(std::string path, std::string requested) {
+  auto endpoint_id = text::strip(transfer::move(requested));
   if(path.empty() || path.find('\0') != path.npos || endpoint_id.empty() || !ir::valid_utf8(endpoint_id) || endpoint_id.find('\0') != endpoint_id.npos)
     return EraseFault{EraseStage::input, {settings::Code::invalid}};
-  sqlite3* raw = nullptr;
-  auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr);
-  sqlite::Database db(raw);
-  if(code != SQLITE_OK) return EraseFault{EraseStage::open, settings::detail::sqlite_failure(code)};
-  if((code = sqlite3_busy_timeout(db.get(), 5000)) != SQLITE_OK) return EraseFault{EraseStage::open, settings::detail::sqlite_failure(code)};
-  // Match the persisted repository's foreign-key constraint policy.
-  if((code = sqlite3_exec(db.get(), "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return EraseFault{EraseStage::open, settings::detail::sqlite_failure(sqlite3_extended_errcode(db.get()))};
-  if((code = sqlite3_exec(db.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr)) != SQLITE_OK)
-    return EraseFault{EraseStage::begin, settings::detail::sqlite_failure(sqlite3_extended_errcode(db.get()))};
-  auto fail = [&](EraseStage stage, settings::Reply status) -> EraseOutcome {
-    return EraseFault{stage, settings::rollback_transaction(db, std::move(status))};
-  };
+  OfflineWrite<EraseStage, EraseFault> write;
+  if(auto failed = write.begin(transfer::move(path))) return *transfer::move(failed);
+  auto* raw = write.get();
   // Schema, catalogue, existence and active selection are inspected under
   // the same SQLite writer transaction as all three possible removals.
-  auto inventory = read_inventory(db.get(), true);
-  if(auto* failure = std::get_if<InventoryFault>(&inventory)) return fail(mutation_detail::stage(failure->stage), {failure->code, failure->sqlite_code});
-  auto snapshot = std::get<PersistedInventory>(std::move(inventory));
-  if(std::ranges::none_of(snapshot.rows, [&](auto const& row) { return row.endpoint_id == endpoint_id; }))
-    return fail(EraseStage::missing, {settings::Code::invalid});
+  auto inventory = read_inventory(raw, true);
+  if(auto* failure = std::get_if<InventoryFault>(&inventory))
+    return write.reject(mutation_detail::stage(failure->stage), {failure->code, failure->sqlite_code});
+  auto snapshot = std::get<PersistedInventory>(transfer::move(inventory));
+  if(std::ranges::find(snapshot.rows, endpoint_id, &Row::endpoint_id) == snapshot.rows.end())
+    return write.reject(EraseStage::missing, {settings::Code::invalid});
   bool active = snapshot.active == endpoint_id;
-  auto status = mutation_detail::erase_row(db.get(), "DELETE FROM llm_endpoints WHERE endpoint_id=?1", endpoint_id, true);
-  if(!status) return fail(EraseStage::endpoint, std::move(status));
+  auto status = mutation_detail::erase_row(raw, "DELETE FROM llm_endpoints WHERE endpoint_id=?1", endpoint_id, true);
+  if(!status) return write.reject(EraseStage::endpoint, transfer::move(status));
   auto effort_key = settings::detail::setting_key({settings::Kind::effort, endpoint_id});
-  if(!effort_key) return fail(EraseStage::effort, {settings::Code::invalid});
-  constexpr char erase_setting[] = "DELETE FROM pal_runtime_settings WHERE setting_key=?1";
-  status = mutation_detail::erase_row(db.get(), erase_setting, std::move(*effort_key), false);
-  if(!status) return fail(EraseStage::effort, std::move(status));
+  if(!effort_key) return write.reject(EraseStage::effort, {settings::Code::invalid});
+  static constexpr char erase_setting[] = "DELETE FROM pal_runtime_settings WHERE setting_key=?1";
+  if(auto status = mutation_detail::erase_row(raw, erase_setting, *transfer::move(effort_key), false); !status)
+    return write.reject(EraseStage::effort, transfer::move(status));
   if(active) {
     auto active_key = settings::detail::setting_key({settings::Kind::active, ""});
-    if(!active_key) return fail(EraseStage::clear_active, {settings::Code::invalid});
-    status = mutation_detail::erase_row(db.get(), erase_setting, std::move(*active_key), true);
-    if(!status) return fail(EraseStage::clear_active, std::move(status));
+    if(!active_key) return write.reject(EraseStage::clear_active, {settings::Code::invalid});
+    if(auto status = mutation_detail::erase_row(raw, erase_setting, *transfer::move(active_key), true); !status)
+      return write.reject(EraseStage::clear_active, transfer::move(status));
   }
-  status = settings::commit_transaction(db);
-  if(!status || status.extent != settings::Extent::committed) return EraseFault{EraseStage::commit, std::move(status)};
-  return EraseReceipt{std::move(endpoint_id), active, std::move(status)};
+  auto commit = write.commit();
+  if(!commit || commit.extent != settings::Extent::committed) return EraseFault{EraseStage::commit, transfer::move(commit)};
+  return EraseReceipt{transfer::move(endpoint_id), active, transfer::move(commit)};
 }
 }

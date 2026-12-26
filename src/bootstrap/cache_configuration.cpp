@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "../model/cache_configuration.hpp"
 #include "../model/settings_store.hpp"
 #include "runtime_root_lease.hpp"
@@ -46,14 +47,14 @@ int configure_cache_reminder(std::string root, c::Patch patch, bool writing, boo
   auto request = c::command(patch, writing ? timestamp() : std::string{});
   if(!request) return failure("input", {s::Code::invalid}, json);
   std::error_code ec;
-  auto directory = std::filesystem::canonical(std::move(root), ec);
+  auto directory = std::filesystem::canonical(transfer::move(root), ec);
   auto database = directory / "pal.sqlite3";
   if(ec || !std::filesystem::is_regular_file(database, ec) || ec) return failure("runtime_database", {s::Code::unavailable}, json, {}, ec.value());
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired)) {
     auto busy = fault->code == RuntimeLeaseCode::native_busy || fault->code == RuntimeLeaseCode::legacy_busy;
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
-    if(busy && fault->cleanup.ok() && !fault->directory_cleanup) return configuration_cache_live(directory.string(), std::move(patch), json, timeout_ms);
+    if(busy && fault->cleanup.ok() && !fault->directory_cleanup) return configuration_cache_live(directory.string(), transfer::move(patch), json, timeout_ms);
 #else
     (void)timeout_ms;
 #endif
@@ -69,21 +70,21 @@ int configure_cache_reminder(std::string root, c::Patch patch, bool writing, boo
                     .dump(),
                 json ? stdout : stderr, 2);
   }
-  auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+  auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
   if(auto fence = lease.endpoint_migration_fence()) return failure("endpoint_migration", {s::Code::unavailable}, json, lease.close(), fence->system);
-  s::SnapshotReceipt result;
+  std::optional<s::SnapshotReceipt> result;
   {
     s::Store owner;
     auto opened = owner.configure({database.string()}, !writing);
-    if(!opened) return failure("open", std::move(opened), json, lease.close());
-    result = owner.snapshot(std::move(*request));
+    if(!opened) return failure("open", transfer::move(opened), json, lease.close());
+    result.emplace(owner.snapshot(*transfer::move(request)));
   }
   auto cleanup = lease.close();
-  if(!result.storage) return failure("snapshot", std::move(result.storage), json, cleanup);
-  if(!cleanup.ok()) return failure("lease_cleanup", std::move(result.storage), json, cleanup);
-  auto projected = c::complete(std::move(result), writing);
-  if(!projected.storage || !projected.current) return failure("projection", std::move(projected.storage), json);
-  auto view = std::move(projected.current);
+  if(!result->storage) return failure("snapshot", transfer::move(result)->storage, json, cleanup);
+  if(!cleanup.ok()) return failure("lease_cleanup", transfer::move(result)->storage, json, cleanup);
+  auto projected = c::complete(*transfer::move(result), writing);
+  if(!projected.storage || !projected.current) return failure("projection", transfer::move(projected).storage, json);
+  auto view = transfer::move(projected).current;
   // Both numeric fields contain admitted canonical positive decimal digits.
   // Serialize them directly instead of narrowing arbitrary-width values.
   return emit(std::string("{\"status\":\"ok\",\"activation\":\"on_start\",\"state\":{\"mode\":\"") +

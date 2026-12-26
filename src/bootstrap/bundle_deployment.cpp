@@ -1,3 +1,6 @@
+#include "pal_native/interop/posix/symbol.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "bundle_deployment.hpp"
 #include "pal_native/model_host_port.hpp"
 #include "../persistence/io.hpp"
@@ -56,35 +59,38 @@ bool same_file(struct stat a, struct stat b) noexcept {
 using ImageRead = std::variant<m::ColdImageArtifact, BundleFailure>;
 ImageRead inspect_image(int directory, std::filesystem::path root, Image image) {
   auto name = std::string(image.filename);
-  auto identity = std::string(image.identity);
-  p::Descriptor fd(::openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
-  auto fail = [&](BundleCode code, int system = 0) -> ImageRead { return BundleFailure{code, system, identity, fd.close()}; };
-  if(!fd.valid()) return fail(BundleCode::image_open, errno);
+  struct ImageFile {
+    p::Descriptor fd;
+    std::string identity;
+    ImageRead fail(BundleCode code, int system = 0) noexcept { return BundleFailure{code, system, std::exchange(identity, {}), fd.close()}; }
+  };
+  ImageFile file{p::Descriptor(::openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)), std::string(image.identity)};
+  if(!file.fd.valid()) return file.fail(BundleCode::image_open, errno);
   struct stat before{};
-  if(::fstat(fd.get(), &before)) return fail(BundleCode::image_type, errno);
-  if(!S_ISREG(before.st_mode)) return fail(BundleCode::image_type);
-  if(before.st_size <= 0 || static_cast<std::uint64_t>(before.st_size) > max_image) return fail(BundleCode::image_size);
+  if(::fstat(file.fd.get(), &before)) return file.fail(BundleCode::image_type, errno);
+  if(!S_ISREG(before.st_mode)) return file.fail(BundleCode::image_type);
+  if(before.st_size <= 0 || static_cast<std::uint64_t>(before.st_size) > max_image) return file.fail(BundleCode::image_size);
   auto digest = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-  if(!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) return fail(BundleCode::image_hash);
+  if(!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) return file.fail(BundleCode::image_hash);
   std::array<unsigned char, 64 * 1024> buffer;
   std::uint64_t total = 0;
   for(;;) {
-    auto count = ::read(fd.get(), buffer.data(), buffer.size());
+    auto count = ::read(file.fd.get(), buffer.data(), buffer.size());
     if(count < 0 && errno == EINTR) continue;
-    if(count < 0) return fail(BundleCode::image_hash, errno);
+    if(count < 0) return file.fail(BundleCode::image_hash, errno);
     if(!count) break;
     total += static_cast<std::uint64_t>(count);
-    if(total > static_cast<std::uint64_t>(before.st_size)) return fail(BundleCode::image_changed);
-    if(EVP_DigestUpdate(digest.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) return fail(BundleCode::image_hash);
+    if(total > static_cast<std::uint64_t>(before.st_size)) return file.fail(BundleCode::image_changed);
+    if(EVP_DigestUpdate(digest.get(), buffer.data(), static_cast<std::size_t>(count)) != 1) return file.fail(BundleCode::image_hash);
   }
   p::Hash hash{};
   unsigned size = 0;
-  if(EVP_DigestFinal_ex(digest.get(), hash.data(), &size) != 1 || size != hash.size()) return fail(BundleCode::image_hash);
+  if(EVP_DigestFinal_ex(digest.get(), hash.data(), &size) != 1 || size != hash.size()) return file.fail(BundleCode::image_hash);
   struct stat after{}, named{};
-  if(::fstat(fd.get(), &after) || ::fstatat(directory, name.c_str(), &named, AT_SYMLINK_NOFOLLOW)) return fail(BundleCode::image_changed, errno);
-  if(total != static_cast<std::uint64_t>(before.st_size) || !same_file(before, after) || !same_file(after, named)) return fail(BundleCode::image_changed);
-  if(auto code = fd.close()) return fail(BundleCode::close, code);
-  return m::ColdImageArtifact{std::move(identity), (root / name).string(), "sha256:" + p::hex(hash)};
+  if(::fstat(file.fd.get(), &after) || ::fstatat(directory, name.c_str(), &named, AT_SYMLINK_NOFOLLOW)) return file.fail(BundleCode::image_changed, errno);
+  if(total != static_cast<std::uint64_t>(before.st_size) || !same_file(before, after) || !same_file(after, named)) return file.fail(BundleCode::image_changed);
+  if(auto code = file.fd.close()) return file.fail(BundleCode::close, code);
+  return m::ColdImageArtifact{transfer::move(file).identity, (root / name).string(), "sha256:" + p::hex(hash)};
 }
 bool same_artifacts(std::vector<m::ColdImageArtifact> before, std::vector<m::ColdImageArtifact> after) noexcept {
   if(before.size() != after.size()) return false;
@@ -98,7 +104,7 @@ BundleDirectory native_bundle_directory() {
   auto executable = executable_location();
   if(!executable) return BundleFailure{BundleCode::executable_location};
   Dl_info location{};
-  if(!::dladdr(reinterpret_cast<void const*>(&m::settle_budget_count), &location) || !location.dli_fname) return BundleFailure{BundleCode::host_location};
+  if(!interop::image_location(&m::settle_budget_count, &location) || !location.dli_fname) return BundleFailure{BundleCode::host_location};
   std::error_code ec;
   auto host = std::filesystem::canonical(location.dli_fname, ec);
   if(ec || !host.filename().string().starts_with("libpal_native_model_host") || !std::filesystem::is_regular_file(host, ec) || ec)
@@ -116,36 +122,38 @@ BundleDirectory native_bundle_directory() {
 
 BundleRead read_native_bundle() {
   auto located = native_bundle_directory();
-  if(auto* failure = std::get_if<BundleFailure>(&located)) return std::move(*failure);
-  auto directory = std::filesystem::path(std::get<std::string>(std::move(located)));
+  if(std::holds_alternative<BundleFailure>(located)) return std::get<BundleFailure>(transfer::move(located));
+  auto directory = std::filesystem::path(std::get<std::string>(transfer::move(located)));
   p::Descriptor root(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!root.valid()) return BundleFailure{BundleCode::directory, errno};
   m::HostEndpointPolicyQuery query;
-  query.declared_transport = m::ColdDeclaredTransport{"", false};
-  for(auto image : images) {
+  query.declared_transport.emplace(m::ColdDeclaredTransport{"", false});
+  for(std::size_t slot = 0; slot < std::size(images); ++slot) {
+    auto image = images[slot];
     auto loaded = inspect_image(root.get(), directory, image);
     if(auto* failure = std::get_if<BundleFailure>(&loaded)) {
       failure->directory_cleanup = root.close();
-      return std::move(*failure);
+      return std::get<BundleFailure>(transfer::move(loaded));
     }
-    auto value = std::get<m::ColdImageArtifact>(std::move(loaded));
+    auto value = std::get<m::ColdImageArtifact>(transfer::move(loaded));
     switch(image.kind) {
     case Kind::shape:
-      query.shapes.push_back(std::move(value));
+      query.shapes.push_back(transfer::move(value));
       break;
     case Kind::assembly:
-      query.assemblies.push_back(std::move(value));
+      query.assemblies.push_back(transfer::move(value));
       break;
     case Kind::strategy:
-      query.strategies.push_back(std::move(value));
+      query.strategies.push_back(transfer::move(value));
       break;
     }
   }
   if(auto code = root.close()) return BundleFailure{BundleCode::close, code};
-  return BundleInventory{std::move(query)};
+  return BundleInventory{transfer::move(query)};
 }
 bool same_bundle_images(m::HostEndpointPolicyQuery before, m::HostEndpointPolicyQuery after) noexcept {
-  return same_artifacts(std::move(before.shapes), std::move(after.shapes)) && same_artifacts(std::move(before.assemblies), std::move(after.assemblies)) &&
-         same_artifacts(std::move(before.strategies), std::move(after.strategies));
+  return same_artifacts(std::exchange(before.shapes, {}), std::exchange(after.shapes, {})) &&
+         same_artifacts(std::exchange(before.assemblies, {}), std::exchange(after.assemblies, {})) &&
+         same_artifacts(std::exchange(before.strategies, {}), std::exchange(after.strategies, {}));
 }
 }

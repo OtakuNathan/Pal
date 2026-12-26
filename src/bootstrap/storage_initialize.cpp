@@ -1,3 +1,5 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "runtime_root_lease.hpp"
 #include "../identity/service.hpp"
 #include "../config/plugin_preferences.hpp"
@@ -101,10 +103,10 @@ Result prepare(std::string path, std::string stamp) {
     auto ddl = schema();
     if((code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", nullptr, nullptr, nullptr)) != SQLITE_OK) return {"schema_begin", 0, code};
     if((code = sqlite3_exec(raw, ddl.c_str(), nullptr, nullptr, nullptr)) != SQLITE_OK) {
-      auto error = s::rollback_transaction(db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)));
+      auto error = s::rollback_transaction(&db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)));
       return {"schema", 0, error.sqlite_code, error.cleanup_code};
     }
-    auto commit = s::commit_transaction(db);
+    auto commit = s::commit_transaction(&db);
     if(!commit) return {"schema_commit", 0, commit.sqlite_code, commit.cleanup_code};
     auto* closing = db.release();
     if((code = sqlite3_close(closing)) != SQLITE_OK) {
@@ -117,7 +119,7 @@ Result prepare(std::string path, std::string stamp) {
     identity::ResidentIdentityOwner owner;
     auto configured = owner.configure(path);
     if(!configured) return {"identity_open", 0, configured.sqlite_code, configured.cleanup_code};
-    auto actual = owner.apply(identity::EnsureDefaults{std::move(stamp)});
+    auto actual = owner.apply(identity::EnsureDefaults{transfer::move(stamp)});
     if(!actual.storage || !actual.snapshot.persona || !actual.snapshot.preferences)
       return {"identity_defaults", 0, actual.storage.sqlite_code, actual.storage.cleanup_code};
   }
@@ -126,7 +128,7 @@ Result prepare(std::string path, std::string stamp) {
   if(!checked || checked->active || !checked->rows.empty()) return {"verify"};
   auto plugins = config::plugins::read(path);
   if(auto* fault = std::get_if<config::plugins::Fault>(&plugins)) return {"plugin_configuration", 0, fault->sqlite_code};
-  auto roster = std::get<config::plugins::Snapshot>(std::move(plugins));
+  auto roster = std::get<config::plugins::Snapshot>(transfer::move(plugins));
   if(!roster.bundle_table_present || !roster.preferences.empty() || !roster.bundles.empty()) return {"plugin_configuration"};
   auto channels = channel::configuration::inspect(path);
   if(auto* fault = std::get_if<channel::configuration::Fault>(&channels)) return {"channel_configuration", 0, fault->sqlite_code};
@@ -147,45 +149,48 @@ Result initialize(std::string root, p::Descriptor directory) {
   auto stamp = timestamp();
   if(!stamp) return {"timestamp"};
   if(::mkdirat(directory.get(), stage_name, 0700)) return {"stage_create", errno};
-  p::Descriptor stage(::openat(directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  p::Descriptor file;
-  // Only clean up the exact file/directory created by this attempt. If
-  // interrupted by a crash, an unresolved staging entry refuses retry.
-  auto finish = [&](Result result) {
-    if(file.valid()) {
-      if(same_entry(stage.get(), database_name, file.get())) {
-        if(::unlinkat(stage.get(), database_name, 0) && !result.cleanup) result.cleanup = errno;
+  // Only remove entries held by this attempt. An unmatched staging entry refuses retry.
+  struct Staging {
+    p::Descriptor directory, stage, file;
+    Result finish(Result result) {
+      if(file.valid()) {
+        if(same_entry(stage.get(), database_name, file.get())) {
+          if(::unlinkat(stage.get(), database_name, 0) && !result.cleanup) result.cleanup = errno;
+        } else if(!result.cleanup) result.cleanup = ESTALE;
+        if(auto code = file.close(); !result.cleanup) result.cleanup = code;
+      }
+      if(stage.valid() && same_entry(directory.get(), stage_name, stage.get())) {
+        if(::unlinkat(directory.get(), stage_name, AT_REMOVEDIR) && !result.cleanup) result.cleanup = errno;
       } else if(!result.cleanup) result.cleanup = ESTALE;
-      if(auto code = file.close(); !result.cleanup) result.cleanup = code;
+      if(auto code = stage.close(); !result.cleanup) result.cleanup = code;
+      if(::fsync(directory.get()) && !result.cleanup) result.cleanup = errno;
+      if(auto code = directory.close(); !result.cleanup) result.cleanup = code;
+      if(result.ok() && result.cleanup) return {"cleanup", result.system, result.sqlite, result.cleanup, result.extent};
+      return result;
     }
-    if(stage.valid() && same_entry(directory.get(), stage_name, stage.get())) {
-      if(::unlinkat(directory.get(), stage_name, AT_REMOVEDIR) && !result.cleanup) result.cleanup = errno;
-    } else if(!result.cleanup) result.cleanup = ESTALE;
-    if(auto code = stage.close(); !result.cleanup) result.cleanup = code;
-    if(::fsync(directory.get()) && !result.cleanup) result.cleanup = errno;
-    if(auto code = directory.close(); !result.cleanup) result.cleanup = code;
-    if(result.ok() && result.cleanup) result.stage = "cleanup";
-    return result;
   };
-  if(!stage.valid()) return finish({"stage_open", errno});
-  file.reset(p::Descriptor(::openat(stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
-  if(!file.valid()) return finish({"database_create", errno});
+  p::Descriptor stage(::openat(directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Staging pending{transfer::move(directory), transfer::move(stage), {}};
+  if(!pending.stage.valid()) return pending.finish({"stage_open", errno});
+  pending.file.reset(p::Descriptor(::openat(pending.stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
+  if(!pending.file.valid()) return pending.finish({"database_create", errno});
   auto path = root + "/" + stage_name + "/" + database_name;
-  auto result = prepare(std::move(path), std::move(*stamp));
-  if(!result.ok()) return finish(result);
-  if(auto code = only_entries(stage.get(), Contents::staging)) return finish({"unsettled_database", code});
+  auto result = prepare(transfer::move(path), *transfer::move(stamp));
+  if(!result.ok()) return pending.finish(result);
+  if(auto code = only_entries(pending.stage.get(), Contents::staging)) return pending.finish({"unsettled_database", code});
   // The SQLite handles have all closed. Publish exactly the prepared
   // private file, never overwrite, and settle the directory entry.
   p::Descriptor named_root(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   struct stat named{}, held{};
-  if(!named_root.valid() || ::fstat(named_root.get(), &named) || ::fstat(directory.get(), &held) || named.st_dev != held.st_dev ||
-     named.st_ino != held.st_ino || !same_entry(directory.get(), stage_name, stage.get()) || !same_entry(stage.get(), database_name, file.get()))
-    return finish({"stage_replaced", ESTALE});
-  if(auto code = named_root.close()) return finish({"root_close", code});
-  if(::fsync(file.get())) return finish({"database_sync", errno});
-  if(::linkat(stage.get(), database_name, directory.get(), database_name, 0)) return finish({"publish", errno});
-  if(::fsync(directory.get())) return finish({"publish_sync", errno, 0, 0, s::Extent::unknown});
-  return finish({{}, 0, 0, 0, s::Extent::committed});
+  if(!named_root.valid() || ::fstat(named_root.get(), &named) || ::fstat(pending.directory.get(), &held) || named.st_dev != held.st_dev ||
+     named.st_ino != held.st_ino || !same_entry(pending.directory.get(), stage_name, pending.stage.get()) ||
+     !same_entry(pending.stage.get(), database_name, pending.file.get()))
+    return pending.finish({"stage_replaced", ESTALE});
+  if(auto code = named_root.close()) return pending.finish({"root_close", code});
+  if(::fsync(pending.file.get())) return pending.finish({"database_sync", errno});
+  if(::linkat(pending.stage.get(), database_name, pending.directory.get(), database_name, 0)) return pending.finish({"publish", errno});
+  if(::fsync(pending.directory.get())) return pending.finish({"publish_sync", errno, 0, 0, s::Extent::unknown});
+  return pending.finish({{}, 0, 0, 0, s::Extent::committed});
 }
 int report(Result outcome, RuntimeLeaseCleanup cleanup = {}, int lease_code = 0, int directory_cleanup = 0) {
   auto encoded = Json{{"stage", outcome.stage},
@@ -202,9 +207,9 @@ int report(Result outcome, RuntimeLeaseCleanup cleanup = {}, int lease_code = 0,
   return 2;
 }
 }
-int initialize_storage(std::string root) {
+int initialize_storage(std::string path) {
   std::error_code ec;
-  root = std::filesystem::canonical(std::move(root), ec).string();
+  auto root = std::filesystem::canonical(transfer::move(path), ec).string();
   if(ec || !std::filesystem::is_directory(root, ec) || ec) return report({"root", ec.value()});
   // Avoid even creating the lease file in a non-private runtime root.
   {
@@ -216,12 +221,11 @@ int initialize_storage(std::string root) {
   auto acquired = RuntimeRootLease::acquire(root);
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
     return report({"root_lock", fault->system}, fault->cleanup, static_cast<int>(fault->code), fault->directory_cleanup);
-  auto lease = std::get<RuntimeRootLease>(std::move(acquired));
-  Result outcome;
-  if(auto marker = lease.endpoint_migration_fence()) outcome = {"endpoint_migration", marker->system};
-  else outcome = initialize(root, lease.directory());
+  auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
+  auto marker = lease.endpoint_migration_fence();
+  auto outcome = marker ? Result{"endpoint_migration", marker->system} : initialize(transfer::move(root), lease.directory());
   auto cleanup = lease.close();
-  if(!cleanup.ok() && outcome.ok()) outcome.stage = "lease_close";
+  if(!cleanup.ok() && outcome.ok()) return report({"lease_close", outcome.system, outcome.sqlite, outcome.cleanup, outcome.extent}, cleanup);
   if(!outcome.ok()) return report(outcome, cleanup);
   constexpr std::string_view message = "Native storage initialized. No endpoint or credential was selected or provisioned.\n";
   if(std::fwrite(message.data(), 1, message.size(), stdout) != message.size() || std::fflush(stdout) == EOF) {
@@ -231,20 +235,22 @@ int initialize_storage(std::string root) {
   return 0;
 }
 int inspect_plugin_configuration(std::string root) {
-  auto outcome = config::plugins::read((std::filesystem::path(std::move(root)) / database_name).string());
+  auto outcome = config::plugins::read((std::filesystem::path(transfer::move(root)) / database_name).string());
   if(auto* fault = std::get_if<config::plugins::Fault>(&outcome)) {
     auto encoded = Json{{"status", "error"}, {"stage", static_cast<int>(fault->stage)}, {"sqlite", fault->sqlite_code}}.dump();
     std::fprintf(stderr, "pal-native plugin configuration: %s\n", encoded.c_str());
     return 2;
   }
-  auto snapshot = std::get<config::plugins::Snapshot>(std::move(outcome));
+  auto snapshot = std::get<config::plugins::Snapshot>(transfer::move(outcome));
   Json preferences = Json::array(), bundles = Json::array();
-  for(auto& row : snapshot.preferences) preferences.push_back({{"id", std::move(row.id)}, {"enabled", row.enabled ? Json(*row.enabled) : Json(nullptr)}});
-  for(auto& row : snapshot.bundles) bundles.push_back({{"id", std::move(row.id)}, {"version", std::move(row.version)}, {"enabled", row.enabled}});
+  for(auto row = snapshot.preferences.begin(); row != snapshot.preferences.end(); ++row)
+    preferences.push_back({{"id", std::exchange(row->id, {})}, {"enabled", row->enabled ? Json(*row->enabled) : Json(nullptr)}});
+  for(auto row = snapshot.bundles.begin(); row != snapshot.bundles.end(); ++row)
+    bundles.push_back({{"id", std::exchange(row->id, {})}, {"version", std::exchange(row->version, {})}, {"enabled", row->enabled}});
   auto encoded = Json{{"status", "observed"},
                       {"bundle_table_present", snapshot.bundle_table_present},
-                      {"preferences", std::move(preferences)},
-                      {"bundles", std::move(bundles)}}
+                      {"preferences", transfer::move(preferences)},
+                      {"bundles", transfer::move(bundles)}}
                      .dump();
   encoded += '\n';
   return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 2;
@@ -258,7 +264,7 @@ int inspect_plugin_roster(std::string root) {
     return 2;
   };
   std::error_code ec;
-  auto directory = std::filesystem::canonical(std::move(root), ec);
+  auto directory = std::filesystem::canonical(transfer::move(root), ec);
   if(ec || !std::filesystem::is_directory(directory, ec) || ec) return refusal("root", ec.value());
   auto database = directory / database_name;
   if(!std::filesystem::is_regular_file(database, ec) || ec) return refusal("database", ec.value());
@@ -268,7 +274,7 @@ int inspect_plugin_roster(std::string root) {
     std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
     return 2;
   }
-  auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+  auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
   auto read = plugins::read(database.string(), true);
   if(auto* fault = std::get_if<plugins::Fault>(&read)) {
     auto cleanup = lease.close();
@@ -283,7 +289,7 @@ int inspect_plugin_roster(std::string root) {
     std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
     return 2;
   }
-  auto outcome = plugins::observe_roster(std::move(directory), std::get<plugins::Snapshot>(std::move(read)));
+  auto outcome = plugins::observe_roster(transfer::move(directory), std::get<plugins::Snapshot>(transfer::move(read)));
   auto cleanup = lease.close();
   if(auto* fault = std::get_if<plugins::RosterFault>(&outcome)) {
     auto diagnostic = Json{
@@ -291,7 +297,7 @@ int inspect_plugin_roster(std::string root) {
         {"stage", "manifest"},
         {"code", static_cast<int>(fault->stage)},
         {"source", static_cast<int>(fault->source)},
-        {"identity", std::move(fault->identity)},
+        {"identity", std::exchange(fault->identity, {})},
         {"system", fault->system},
         {"line", fault->line},
         {"column", fault->column},
@@ -305,27 +311,28 @@ int inspect_plugin_roster(std::string root) {
     std::fputs("pal-native plugin roster: lease close refused\n", stderr);
     return 2;
   }
-  auto roster = std::get<plugins::Roster>(std::move(outcome));
+  auto roster = std::get<plugins::Roster>(transfer::move(outcome));
   Json rows = Json::array(), missing = Json::array();
-  for(auto& row : roster.rows) {
-    auto& facts = row.manifest;
-    rows.push_back({{"id", std::move(facts.id)},
-                    {"module", std::move(facts.module)},
-                    {"version", std::move(facts.version)},
-                    {"source", facts.source == plugins::Source::first_party ? "first_party" : "third_party"},
-                    {"enabled", row.enabled},
-                    {"enabled_source", static_cast<int>(row.enabled_source)},
-                    {"removal_pending", row.removal_pending},
-                    {"requires_plugins", std::move(facts.requires_plugins)},
-                    {"requires_ports", std::move(facts.requires_ports)},
-                    {"channel_types", std::move(facts.channel_types)}});
+  for(auto row = roster.rows.begin(); row != roster.rows.end(); ++row) {
+    auto* facts = &row->manifest;
+    rows.push_back({{"id", std::exchange(facts->id, {})},
+                    {"module", std::exchange(facts->module, {})},
+                    {"version", std::exchange(facts->version, {})},
+                    {"source", facts->source == plugins::Source::first_party ? "first_party" : "third_party"},
+                    {"enabled", row->enabled},
+                    {"enabled_source", static_cast<int>(row->enabled_source)},
+                    {"removal_pending", row->removal_pending},
+                    {"requires_plugins", std::exchange(facts->requires_plugins, {})},
+                    {"requires_ports", std::exchange(facts->requires_ports, {})},
+                    {"channel_types", std::exchange(facts->channel_types, {})}});
   }
-  for(auto& item : roster.missing) missing.push_back({{"plugin", std::move(item.plugin)}, {"dependency", std::move(item.dependency)}});
+  for(auto item = roster.missing.begin(); item != roster.missing.end(); ++item)
+    missing.push_back({{"plugin", std::exchange(item->plugin, {})}, {"dependency", std::exchange(item->dependency, {})}});
   auto encoded = Json{{"status", "observed"},
-                      {"rows", std::move(rows)},
-                      {"dependency_order", std::move(roster.dependency_order)},
-                      {"missing", std::move(missing)},
-                      {"persisted_without_manifest", std::move(roster.persisted_without_manifest)}}
+                      {"rows", transfer::move(rows)},
+                      {"dependency_order", std::exchange(roster.dependency_order, {})},
+                      {"missing", transfer::move(missing)},
+                      {"persisted_without_manifest", transfer::move(roster).persisted_without_manifest}}
                      .dump();
   encoded += '\n';
   return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 2;
