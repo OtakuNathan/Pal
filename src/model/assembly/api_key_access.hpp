@@ -289,9 +289,9 @@ inline ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr
     return {{RegistryCode::bind_refused}};
   config.model_options.erase(option);
   auto authorized = flux_foundry::make_lite_ptr<AuthorizedHttp>(std::exchange(ports.http, {}));
-  std::exchange(ports.http, IoPort<HttpIo>(authorized));
+  IoPorts guarded{IoPort<HttpIo>(authorized), std::exchange(ports.websocket, {}), std::exchange(ports.wire_storage, {}), ports.secrets};
   auto store = ports.secrets;
-  auto binding = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(ports));
+  auto binding = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(guarded));
   if(!binding || !binding.value) return binding;
   auto instance = storage::try_owner<AccessService>(transfer::move(binding).value, transfer::move(store), transfer::move(authorized), transfer::move(access));
   if(!instance) return {{RegistryCode::capacity}};

@@ -108,9 +108,11 @@ class ChatPrefixAudit {
   ShapeStatus snapshot(MarkerPath path, CacheDigest digest, std::string_view suffix, std::string const* parent) {
     if(!digest.append(suffix)) return cache_digest_refused();
     auto found = std::ranges::find(points_, path, &MarkerDigestPoint::path);
-    MarkerDigestPoint point{path, digest, *parent};
-    if(found == points_.end()) points_.push_back(transfer::move(point));
-    else std::exchange(*found, transfer::move(point));
+    if(found == points_.end()) points_.push_back({path, digest, *parent});
+    else {
+      found->digest.restore(&digest);
+      found->parent_type.assign(*parent);
+    }
     return {};
   }
   static bool claimed(MarkerPath path, ChatMarkerTargets targets) noexcept { return targets.first == path || targets.last == path; }
@@ -130,7 +132,7 @@ class ChatPrefixAudit {
         if(*span && (*span)->item == *row->item)
           if(auto error = capture_span(&*span, *row->item, row->digest)) return error;
     }
-    std::exchange(rolling_, row->digest);
+    rolling_.restore(&row->digest);
     open_.reset();
     return {};
   }
@@ -157,9 +159,9 @@ class ChatPrefixAudit {
     auto end = seam_trim_end(value);
     TextRun run{base};
     if(auto error = run.append_text(value.substr(0, end))) return error;
-    std::exchange(row->trimmed, run.digest);
+    row->trimmed.restore(&run.digest);
     if(auto error = run.append_text(value.substr(end))) return error;
-    std::exchange(row->digest, run.digest);
+    row->digest.restore(&run.digest);
     return {};
   }
   ShapeStatus begin_row(ir::Json const* row, std::optional<std::size_t> item, bool mergeable, ChatMarkerTargets targets, ir::Json const* raw = nullptr,
@@ -241,7 +243,7 @@ class ChatPrefixAudit {
       if(auto error = append(&open_->digest, "\\n\\n")) return error;
     TextRun run{open_->digest};
     if(auto error = run.append_text(guidance_)) return error;
-    std::exchange(open_->digest, run.digest);
+    open_->digest.restore(&run.digest);
     open_->nonempty = true;
     return {};
   }

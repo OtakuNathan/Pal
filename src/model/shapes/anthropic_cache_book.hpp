@@ -37,6 +37,14 @@ struct TrackState {
   Fact submitted;
   std::uint64_t submitted_sequence = 0, last_recorded_sequence = 0, accumulated = 0, submitted_at = 0;
   Decision last_decision = Decision::unavailable;
+  void clear() noexcept {
+    submitted.reset();
+    submitted_sequence = 0;
+    last_recorded_sequence = 0;
+    accumulated = 0;
+    submitted_at = 0;
+    last_decision = Decision::unavailable;
+  }
 };
 struct Data {
   TrackState anchor, frontier;
@@ -74,12 +82,12 @@ inline ShapeResult<bool> invalidate(TrackState* track, SpanIndex auto* index) {
   if(!current) {
     auto renamed = index->first_fingerprint(track->submitted->fingerprint);
     if(std::holds_alternative<Failure>(renamed)) return std::get<Failure>(transfer::move(renamed));
-    std::exchange(current, std::get<0>(transfer::move(renamed)));
+    if(auto match = std::get<0>(transfer::move(renamed))) current.emplace(*transfer::move(match));
     if(!valid_lookup(&current)) return invalid_shape_request("invalid Anthropic span evidence");
     if(current && current->fingerprint != track->submitted->fingerprint) return invalid_shape_request("Anthropic fingerprint lookup mismatch");
   }
   if(!current || current->fingerprint.empty() || current->fingerprint != track->submitted->fingerprint) {
-    std::exchange(*track, {});
+    track->clear();
     return true;
   }
   track->submitted.emplace(*transfer::move(current));
@@ -158,7 +166,7 @@ struct Candidate {
     auto invalidated = invalidate(&data.anchor, index);
     if(std::holds_alternative<Failure>(invalidated)) return std::get<Failure>(transfer::move(invalidated));
     if(std::get<0>(invalidated)) {
-      std::exchange(data.frontier, {});
+      data.frontier.clear();
       data.frontier_epoch.reset();
     }
     auto frontier_invalid = invalidate(&data.frontier, index);
@@ -166,16 +174,17 @@ struct Candidate {
     auto stable_fingerprint = stable ? stable->fingerprint : std::string{};
     if(!data.anchor.submitted) {
       if(!data.anchor_base.empty() && data.anchor_base != stable_fingerprint) {
-        std::exchange(data.anchor, {});
-        std::exchange(data.frontier, {});
+        data.anchor.clear();
+        data.frontier.clear();
         data.frontier_epoch.reset();
       }
       data.anchor_base.assign(transfer::move(stable_fingerprint));
     }
     auto epoch = anchor ? std::optional(Epoch{transfer::move(frontier_turn), anchor->fingerprint}) : std::nullopt;
     if(data.frontier_epoch != epoch) {
-      std::exchange(data.frontier, {});
-      std::exchange(data.frontier_epoch, epoch);
+      data.frontier.clear();
+      if(epoch) data.frontier_epoch.emplace(*epoch);
+      else data.frontier_epoch.reset();
     }
     auto stable_base = stable && stable->tokens >= policy.minimum ? stable->tokens : 0;
     auto estimate = std::max(tokens(&anchor), tokens(&frontier));
@@ -226,7 +235,9 @@ inline bool record_track(TrackState* state, TrackPlan const* plan, std::uint64_t
 class Book {
   struct Scope {
     Phase phase;
-    Data data;
+    // Empty only during insertion of a fresh scope. Publish the fully
+    // validated track pair as a single generation, including its epoch.
+    std::optional<Data> committed;
     std::optional<Plan> pending;
     std::uint64_t incarnation = 0, sequence = 0, last_success = 0, touched = 0;
   };
@@ -283,7 +294,7 @@ public:
       return invalid_shape_request("Anthropic scope clock or sequence extent");
     auto sequence = fresh ? 1 : it->second.sequence + 1;
     auto incarnation = fresh ? next_incarnation_ : it->second.incarnation;
-    Candidate candidate{fresh ? Data{} : it->second.data};
+    Candidate candidate{fresh ? Data{} : *it->second.committed};
     auto value = candidate.prepare(Ticket{key, incarnation, sequence}, transfer::move(frontier_turn), policy, index);
     if(std::holds_alternative<Failure>(value)) return std::get<Failure>(transfer::move(value));
     auto plan = std::get<0>(transfer::move(value));
@@ -291,7 +302,7 @@ public:
     if(fresh) scope->incarnation = next_incarnation_++;
     transition<Phase::Event::Prepare>(scope);
     scope->sequence = sequence;
-    std::exchange(scope->data, transfer::move(candidate).data);
+    scope->committed.emplace(transfer::move(candidate).data);
     scope->pending.emplace(plan);
     touch(&key, scope, now);
     prune(&key, now);
@@ -322,13 +333,13 @@ public:
          !has_target(&plan->points, applied[i]))
         return Settlement::invalid_receipt;
     }
-    auto candidate = scope->data;
+    auto candidate = *scope->committed;
     if(!record_track(&candidate.anchor, &plan->anchor, ticket->sequence, applied, now)) return invalid_shape_request("Anthropic accumulated token extent");
     if(plan->frontier.epoch == candidate.frontier_epoch)
       if(!record_track(&candidate.frontier, &plan->frontier, ticket->sequence, applied, now))
         return invalid_shape_request("Anthropic accumulated token extent");
     transition<Phase::Event::Succeed>(scope);
-    std::exchange(scope->data, transfer::move(candidate));
+    scope->committed.emplace(transfer::move(candidate));
     scope->last_success = ticket->sequence;
     scope->pending.reset();
     touch(&ticket->scope, scope, now);
@@ -371,13 +382,13 @@ public:
       return TrackObservation{bool(state->submitted), tokens(&state->submitted), state->accumulated,
                               state->submitted_at,    state->submitted_sequence, state->last_recorded_sequence};
     };
-    return LedgerObservation{now, value->last_success, track(&value->data.anchor), track(&value->data.frontier)};
+    return LedgerObservation{now, value->last_success, track(&value->committed->anchor), track(&value->committed->frontier)};
   }
   [[nodiscard]] std::optional<Snapshot> snapshot(ScopeKey const* key) const {
     auto it = scopes_.find(*key);
     if(it == scopes_.end()) return {};
     auto const* scope = &it->second;
-    return Snapshot{scope->incarnation, scope->sequence, scope->last_success, scope->phase.state(), scope->data};
+    return Snapshot{scope->incarnation, scope->sequence, scope->last_success, scope->phase.state(), *scope->committed};
   }
   [[nodiscard]] std::size_t size() const noexcept { return scopes_.size(); }
 };

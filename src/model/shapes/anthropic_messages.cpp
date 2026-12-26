@@ -504,7 +504,8 @@ struct AnthropicConverter {
     if(kind == anthropic_cache::Settlement::accepted && !observation) return invalid_shape_request("Anthropic accepted economic observation unavailable");
     bool available = false;
     if(kind == anthropic_cache::Settlement::accepted && keepalive_authorized && attempt->capture_epoch && attempt->capture_epoch == state->keepalive_epoch) {
-      std::exchange(state->keepalive, std::exchange(attempt->keepalive, {}));
+      if(attempt->keepalive) state->keepalive.emplace(*std::exchange(attempt->keepalive, std::nullopt));
+      else state->keepalive.reset();
       available = bool(state->keepalive);
     }
     auto receipt = anthropic_cache::SettlementEvidence{*std::exchange(attempt->ticket, std::nullopt),
@@ -520,7 +521,7 @@ struct AnthropicConverter {
     };
     if(request->has_prefix()) {
       if(!storage) return invalid_shape_request("Anthropic diagnostic storage missing");
-      if(!owner->diagnostics) std::exchange(owner->diagnostics, storage::try_owner<ProjectionCache<DiagnosticConverter>>());
+      if(!owner->diagnostics) owner->diagnostics.reset(storage::try_owner<ProjectionCache<DiagnosticConverter>>().release());
       if(!owner->diagnostics) return failure(FailureKind::unavailable);
       return owner->diagnostics->template project<ir::WireDescriptionRef>(
           config, request, &*storage.get(), [config](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false,
@@ -546,11 +547,18 @@ struct AnthropicConverter {
       std::size_t count = 0;
       for(auto point = value.points.begin(); point != value.points.end(); ++point) {
         if(!point->span.target) continue;
+        if(attempt->count >= attempt->applied.size()) return invalid_shape_request("Anthropic marker capacity");
         attempt->applied[attempt->count++].assign(point->span.message_id);
         auto selected_paths = std::span(selected).first(count);
         auto found = std::ranges::find(selected_paths, *point->span.target, &decltype(selected)::value_type::first);
-        if(found == selected_paths.end()) std::exchange(selected[count++], std::pair{*point->span.target, point->ttl});
-        else found->second = point->ttl;
+        if(found == selected_paths.end()) {
+          if(count >= selected.size()) return invalid_shape_request("Anthropic marker selection capacity");
+          auto* slot = &selected[count++];
+          slot->first.root = point->span.target->root;
+          slot->first.item = point->span.target->item;
+          if(point->span.target->block) slot->first.block.emplace(*point->span.target->block);
+          slot->second = point->ttl;
+        } else found->second = point->ttl;
       }
       auto paths = std::span(selected.data(), count);
       if(auto error = state->economic->messages.apply(&state->messages, anthropic_cache::Root::messages, paths, storage)) return *transfer::move(error);
@@ -567,7 +575,7 @@ struct AnthropicConverter {
   struct EconomicWire {
     std::optional<anthropic_cache::KeepaliveCarrier> claim;
     std::optional<anthropic_cache::CompactBoundaries> boundaries{};
-    http::Request lower{};
+
     ShapeResult<http::Request> render(EndpointConfig const* config, ir::Request const* request, bool streaming, EconomicPolicy policy, WireStorage* storage,
                                       GenerationAttempt* attempt, EvidenceDraft* evidence, ProjectionState* state, ir::Json* body) {
       wire_json::put(body, "messages", std::exchange(state->messages.tail, {}));
@@ -575,7 +583,7 @@ struct AnthropicConverter {
       if(auto error = finalize_generation(config, request, body)) return *transfer::move(error);
       if(policy.gateway != body->contains("session_id") || body->contains("prompt_cache_key"))
         return invalid_shape_request("Anthropic marker affinity mismatch");
-      std::exchange(lower, prepare_http(config, body, streaming));
+      auto lower = prepare_http(config, body, streaming);
       bool offer = attempt->capture_epoch && attempt->count && anthropic_cache::keepalive_eligible(body);
       if(offer || claim) boundaries.emplace(anthropic_cache::compact_boundaries(&evidence->anthropic->plan, state->economic->audit.raw_controls(), body));
       if(offer) {
@@ -605,7 +613,7 @@ struct AnthropicConverter {
         if(std::holds_alternative<Failure>(proof)) return std::get<Failure>(transfer::move(proof));
         if(!std::get<0>(proof)) return unsupported_request("Anthropic compact marked prefix changed");
       }
-      return std::exchange(lower, {});
+      return lower;
     }
   };
   static ShapeResult<http::Request> prepare_stateful(EndpointConfig const* config, ir::Request const* request, std::optional<GenerationCacheScope> const* scope,

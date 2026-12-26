@@ -126,28 +126,31 @@ struct UploadInsertion {
 };
 enum class UploadPatchError { unsealed, stale_source, invalid_offset, unordered, overflow };
 using UploadPatchResult = std::variant<ChunkBody, UploadPatchError>;
-[[nodiscard]] inline UploadPatchResult insert_upload_chunks(ChunkBody source, std::span<UploadInsertion const> patches) {
-  for(auto it = source.chunks.begin(); it != source.chunks.end(); ++it)
+// Apply to the caller's uncommitted body. Check every pin and position
+// before taking the original vector, then construct the new slices in order.
+[[nodiscard]] inline std::optional<UploadPatchError> insert_upload_chunks_into(std::vector<UploadChunk>* chunks, std::span<UploadInsertion const> patches) {
+  for(auto it = chunks->begin(); it != chunks->end(); ++it)
     if(!*it) return UploadPatchError::unsealed;
-  if(patches.empty()) return source;
-  if(patches.size() > (source.chunks.max_size() - source.chunks.size()) / 2) return UploadPatchError::overflow;
+  if(patches.empty()) return {};
+  if(patches.size() > (chunks->max_size() - chunks->size()) / 2) return UploadPatchError::overflow;
   for(std::size_t i = 0; i < patches.size(); ++i) {
     auto const* patch = &patches[i];
     if(!patch->source || !patch->inserted) return UploadPatchError::unsealed;
-    if(patch->chunk_index >= source.chunks.size() || patch->source != source.chunks[patch->chunk_index]) return UploadPatchError::stale_source;
+    if(patch->chunk_index >= chunks->size() || patch->source != (*chunks)[patch->chunk_index]) return UploadPatchError::stale_source;
     if(patch->offset > patch->source.bytes().size()) return UploadPatchError::invalid_offset;
     if(i > 0) {
       auto const* previous = &patches[i - 1];
       if(patch->position() <= previous->position()) return UploadPatchError::unordered;
     }
   }
-  ChunkBody result;
-  result.chunks.reserve(source.chunks.size() + 2 * patches.size());
+  auto source = std::exchange(*chunks, {});
+
+  chunks->reserve(source.size() + 2 * patches.size());
   std::size_t next = 0;
-  for(std::size_t i = 0; i < source.chunks.size(); ++i) {
-    auto chunk = std::exchange(source.chunks[i], {});
+  for(std::size_t i = 0; i < source.size(); ++i) {
+    auto chunk = std::exchange(source[i], {});
     if(next == patches.size() || patches[next].chunk_index != i) {
-      result.chunks.push_back(transfer::move(chunk));
+      chunks->push_back(transfer::move(chunk));
       continue;
     }
     std::size_t cursor = 0;
@@ -156,18 +159,22 @@ using UploadPatchResult = std::variant<ChunkBody, UploadPatchError>;
       if(patches[patch].offset != cursor) {
         auto slice = chunk.slice(cursor, patches[patch].offset - cursor);
         if(!slice) return UploadPatchError::invalid_offset;
-        result.chunks.push_back(*transfer::move(slice));
+        chunks->push_back(*transfer::move(slice));
       }
-      result.chunks.push_back(patches[patch].inserted);
+      chunks->push_back(patches[patch].inserted);
       cursor = patches[patch].offset;
     }
     if(cursor != chunk.bytes().size()) {
       auto slice = chunk.slice(cursor, chunk.bytes().size() - cursor);
       if(!slice) return UploadPatchError::invalid_offset;
-      result.chunks.push_back(*transfer::move(slice));
+      chunks->push_back(*transfer::move(slice));
     }
   }
-  return result;
+  return {};
+}
+[[nodiscard]] inline UploadPatchResult insert_upload_chunks(ChunkBody source, std::span<UploadInsertion const> patches) {
+  if(auto error = insert_upload_chunks_into(&source.chunks, patches)) return *error;
+  return source;
 }
 
 } // namespace pal::native_v1::http

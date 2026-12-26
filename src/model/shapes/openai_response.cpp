@@ -226,7 +226,7 @@ struct ResponsesConverter {
   static auto projection_key(ir::Request const* request) { return request->policy.thinking_level; }
   static ProjectionState projection_state(ir::Request const* request, bool omit_updates, ProjectionPurpose purpose) {
     ProjectionState state;
-    std::exchange(state.thinking, request->policy.thinking_level);
+    if(request->policy.thinking_level) state.thinking.emplace(*request->policy.thinking_level);
     state.omit_updates = omit_updates;
     state.purpose = purpose;
     return state;
@@ -307,7 +307,7 @@ struct ResponsesConverter {
       }
     }
     auto* items = &state->input.tail;
-    std::vector<ir::WireComponent> previous_owners;
+    std::optional<std::vector<ir::WireComponent>> previous_owners;
     if(prefix != marker->end() && !prefix->empty() && prefix->size() <= state->suppressible) {
       auto frozen = state->frozen_preamble.size();
       if(frozen > state->suppressible || state->suppressible - frozen > items->size()) return invalid_shape_request("responses covered preamble extent");
@@ -326,7 +326,7 @@ struct ResponsesConverter {
         if(state->diagnostics) {
           auto erased = state->diagnostics->discard(prefix->size());
           if(std::holds_alternative<Failure>(erased)) return std::get<Failure>(transfer::move(erased));
-          std::exchange(previous_owners, std::get<0>(transfer::move(erased)));
+          previous_owners.emplace(std::get<0>(transfer::move(erased)));
         }
         auto remove_tail = std::min(tail, prefix->size());
         items->erase(items->end() - static_cast<ir::Json::difference_type>(remove_tail), items->end());
@@ -359,7 +359,7 @@ struct ResponsesConverter {
       auto emitted = *item;
       clean_replay(config, state, &emitted);
       std::optional<ir::WireComponent> owner;
-      if(preserves_spans && position < previous_owners.size() && previous_owners[position] != state->diagnostic_owner)
+      if(preserves_spans && previous_owners && position < previous_owners->size() && (*previous_owners)[position] != state->diagnostic_owner)
         owner.emplace(ir::WireComponent::unknown);
       if(auto error = push(config, state, transfer::move(emitted), owner, &*item)) return *transfer::move(error);
       ++position;
@@ -696,20 +696,23 @@ struct ResponsesConverter {
     }
     return {"POST", transfer::move(url), transfer::move(headers), std::nullopt, streaming ? http::Framing::auto_sse : http::Framing::bytes};
   }
+  struct ComparisonBaseline {
+    std::string response_id;
+    ir::WireDescriptionRef wire;
+    std::string key_hash;
+  };
   struct GenerationState {
     std::optional<responses_keepalive::Carrier> carrier;
     std::uint64_t sequence = 0;
     // Diagnostic baseline: the most recent completed provider response id.
-    std::string last_response_id;
-    ir::WireDescriptionRef last_wire{};
-    std::string last_key_hash;
+    std::optional<ComparisonBaseline> last;
   };
   struct GenerationAttempt {
     std::optional<responses_keepalive::Carrier> carrier;
     std::uint64_t capture = 0;
     bool diagnostics_enabled = false;
     std::optional<ir::Json> cache_report;
-    ir::WireDescriptionRef wire{};
+    std::optional<ir::WireDescriptionRef> wire;
     std::string key_hash;
   };
   static void configure_generation(GenerationAttempt* attempt, bool native_owned) noexcept {
@@ -763,24 +766,23 @@ struct ResponsesConverter {
     if(auto* digest = std::get_if<ir::WireDigest>(&key)) {
       attempt->key_hash.assign(diagnostic_hex(digest->hash));
       wire_json::put(report, "cache_key_hash", attempt->key_hash);
-      if(!owner->last_key_hash.empty()) wire_json::put(report, "cache_key_changed", owner->last_key_hash != attempt->key_hash);
+      if(owner->last && !owner->last->key_hash.empty()) wire_json::put(report, "cache_key_changed", owner->last->key_hash != attempt->key_hash);
     }
-    if(!evidence->wire_description) return;
-    std::exchange(attempt->wire, *evidence->wire_description);
-    if(!attempt->wire) return;
+    if(!evidence->wire_description || !*evidence->wire_description) return;
+    attempt->wire.emplace(*evidence->wire_description);
     // Share frozen digest slices. Never retain input text or request headers.
-    auto summary = attempt->wire->summary();
+    auto summary = (*attempt->wire)->summary();
     constexpr std::array components{"stable", "history", "dynamic", "unknown", "tools"};
     static_assert(components.size() == static_cast<size_t>(ir::WireComponent::count));
     for(std::size_t i = 0; i < components.size(); ++i)
       wire_json::put(&(*report)["component_hashes"], components[i], diagnostic_hex(summary.components[i].hash));
     wire_json::put(&(*report)["component_hashes"], "parameters", diagnostic_hex(summary.parameters));
-    auto cmp = ir::compare_wire_descriptions(owner->last_wire, attempt->wire);
+    auto cmp = ir::compare_wire_descriptions(owner->last ? owner->last->wire : ir::WireDescriptionRef{}, *attempt->wire);
     constexpr std::array changes{"first_request", "tools_changed", "parameters_changed", "prefix_changed", "dynamic_changed", "history_appended", "unchanged"};
     wire_json::put(report, "wire_change", changes[static_cast<size_t>(cmp.reason)]);
     wire_json::put(report, "input_items", summary.count);
     wire_json::put(report, "common_input_items", nullptr);
-    if(owner->last_wire) {
+    if(owner->last && owner->last->wire) {
       wire_json::put(report, "common_input_items", cmp.first_different_item.value_or(summary.count));
       wire_json::put(report, "prefix_preserved", cmp.prefix_preserved);
       if(cmp.first_different_component) wire_json::put(report, "first_changed_component", components[static_cast<size_t>(*cmp.first_different_component)]);
@@ -806,9 +808,8 @@ struct ResponsesConverter {
     if(facts->generation_id && diagnostic_identifier(*facts->generation_id)) wire_json::put(&event, "response_id", *facts->generation_id);
     if(completed && completed->response && facts->generation_id && diagnostic_identifier(*facts->generation_id) &&
        (completed->response->finish_reason == ir::Finish::stop || completed->response->finish_reason == ir::Finish::tool_calls)) {
-      owner->last_response_id.assign(*facts->generation_id);
-      std::exchange(owner->last_wire, std::exchange(attempt->wire, {}));
-      owner->last_key_hash.assign(std::exchange(attempt->key_hash, {}));
+      owner->last.emplace(ComparisonBaseline{*facts->generation_id, std::exchange(attempt->wire, std::nullopt).value_or(ir::WireDescriptionRef{}),
+                                             std::exchange(attempt->key_hash, {})});
     }
     auto const* usage = facts->usage ? &*facts->usage : completed && completed->response ? &completed->response->usage : nullptr;
     auto count = [usage, report = &event](char const* key, std::int64_t ir::Usage::* member) {
@@ -838,7 +839,7 @@ struct ResponsesConverter {
   }
   static std::optional<KeepaliveTicket> accept_carrier(GenerationState* state, GenerationAttempt* attempt, bool authorized) noexcept {
     if(!authorized || !attempt->carrier || !attempt->capture || attempt->capture != state->sequence) return {};
-    std::exchange(state->carrier, std::exchange(attempt->carrier, {}));
+    state->carrier.emplace(*std::exchange(attempt->carrier, std::nullopt));
     return KeepaliveTicket(state->carrier->ticket);
   }
   struct HttpProjection {
@@ -860,9 +861,9 @@ struct ResponsesConverter {
         attempt->cache_report.emplace(
             ir::Json{{"comparison_response_id", nullptr}, {"marker_scan_stopped", state->markers->stopped()}, {"markers", transfer::move(points)}});
         describe_cache_input(owner, attempt, evidence, state->input.frozen_items);
-        if(!owner->last_response_id.empty()) {
-          wire_json::put(&body->at("prompt_cache_options"), "comparison_response_id", owner->last_response_id);
-          wire_json::put(&*attempt->cache_report, "comparison_response_id", owner->last_response_id);
+        if(owner->last && !owner->last->response_id.empty()) {
+          wire_json::put(&body->at("prompt_cache_options"), "comparison_response_id", owner->last->response_id);
+          wire_json::put(&*attempt->cache_report, "comparison_response_id", owner->last->response_id);
         }
       }
       if(claim) {
@@ -987,9 +988,9 @@ struct ResponsesConverter {
         ParentQuery query{attempt->scope, attempt->root, attempt->items, {}};
         for(auto id : (*policy)->known(attempt->scope))
           if(auto candidate = lineage->find(transfer::move(id))) query.candidates.push_back((*transfer::move(candidate)).coordinate);
-        std::exchange(chosen, (*policy)->choose(transfer::move(query)));
-        if(chosen) {
-          std::exchange(point, lineage->find(chosen->coordinate.message_id));
+        if(auto candidate = (*policy)->choose(transfer::move(query))) {
+          chosen.emplace(*transfer::move(candidate));
+          if(auto match = lineage->find(chosen->coordinate.message_id)) point.emplace(*transfer::move(match));
           if(!point || point->coordinate.items != chosen->coordinate.items || point->coordinate.digest != chosen->coordinate.digest ||
              !point->coordinate.items || point->coordinate.items >= lineage->items || chosen->provider_id.empty())
             return invalid_shape_request("socket model returned unproved parent");
@@ -1000,20 +1001,21 @@ struct ResponsesConverter {
       if(std::holds_alternative<Failure>(full)) return std::get<Failure>(transfer::move(full));
       auto full_wire = std::get<0>(transfer::move(full));
       if(chosen) {
-        std::vector<http::UploadChunk> suffix;
-        if(point->coordinate.items < frozen_items) {
-          if(!point->cut) return invalid_shape_request("socket frozen parent coordinate missing");
-          auto sliced = wire_parent_suffix(std::exchange(splices[0].prefix, {}), *point->cut);
-          if(std::holds_alternative<Failure>(sliced)) return std::get<Failure>(transfer::move(sliced));
-          std::exchange(suffix, std::get<0>(transfer::move(sliced)));
-        } else {
+        auto suffix = [point = &*point, frozen_items, root,
+                       prefix = std::exchange(splices[0].prefix, {})]() mutable -> ShapeResult<std::vector<http::UploadChunk>> {
+          if(point->coordinate.items < frozen_items) {
+            if(!point->cut) return invalid_shape_request("socket frozen parent coordinate missing");
+            return wire_parent_suffix(std::exchange(prefix, {}), *point->cut);
+          }
           auto skip = point->coordinate.items - frozen_items;
           auto* tail = &root->at("input");
           if(skip > tail->size()) return invalid_shape_request("socket active parent coordinate missing");
           tail->erase(tail->begin(), tail->begin() + static_cast<std::ptrdiff_t>(skip));
-        }
+          return std::vector<http::UploadChunk>{};
+        }();
+        if(std::holds_alternative<Failure>(suffix)) return std::get<Failure>(transfer::move(suffix));
         wire_json::put(root, "previous_response_id", chosen->provider_id);
-        std::array delta_splices{WireSplice{"input", SpliceKind::array, transfer::move(suffix), {}, {}}};
+        std::array delta_splices{WireSplice{"input", SpliceKind::array, std::get<0>(transfer::move(suffix)), {}, {}}};
         auto delta = render(storage, delta_splices);
         if(std::holds_alternative<Failure>(delta)) return std::get<Failure>(transfer::move(delta));
         auto selected = std::get<0>(transfer::move(delta));
@@ -1232,7 +1234,7 @@ struct ResponsesConverter {
       preamble.evidence.covered_prefix.push_back({{"role", "user"}, {"content", "Continue."}});
     auto evidence = transfer::move(preamble).evidence;
     if(auto error = validate_wire_json(&evidence.covered_prefix)) return request_ir_failure(error->kind, std::string(error->diagnostic));
-    std::exchange(evidence.effective_effort, transfer::move(effort).last);
+    if(effort.last) evidence.effective_effort.emplace(*transfer::move(effort).last);
     return evidence;
   }
   static DescribeCompactResult describe_projection(ir::Request const* request, ProjectionState const* state) {

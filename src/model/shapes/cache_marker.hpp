@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../include/pal_native/drain.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -71,10 +72,14 @@ class MarkerIndex {
   }
   void remember(MarkerPath path, ir::MessageView message, std::uint64_t position, bool continuity_only) {
     auto found = std::ranges::find(owners_, path, &MarkerOwner::path);
-    MarkerOwner owner{path, std::string(message.message_id), position, message.role != ir::Role::system && message.role != ir::Role::developer,
-                      continuity_only};
-    if(found == owners_.end()) owners_.push_back(transfer::move(owner));
-    else std::exchange(*found, transfer::move(owner));
+    auto closed = message.role != ir::Role::system && message.role != ir::Role::developer;
+    if(found == owners_.end()) owners_.push_back({path, std::string(message.message_id), position, closed, continuity_only});
+    else {
+      found->message_id.assign(message.message_id);
+      found->position = position;
+      found->closed_anchor = closed;
+      found->continuity_only = continuity_only;
+    }
   }
   static void append(std::vector<MarkerPath>* out, std::optional<MarkerPath> path) {
     if(path) out->push_back(*path);
@@ -293,7 +298,7 @@ struct FrozenMarkerSite {
 class MarkerProjection {
   MarkerIndex index_;
   std::vector<FrozenMarkerSite> sites_;
-  http::UploadChunk fragment_;
+  std::optional<http::UploadChunk> fragment_;
   CacheDigest frozen_digest_;
   std::size_t digest_items_ = 0;
   bool track_digest_ = true;
@@ -348,7 +353,7 @@ public:
     }
     auto found = std::ranges::find(rollback_, frozen, &DigestCheckpoint::items);
     if(frozen > digest_items_ || found == rollback_.end()) return invalid_shape_request("cache digest rollback coordinate missing");
-    std::exchange(frozen_digest_, found->state);
+    frozen_digest_.restore(&found->state);
     digest_items_ = frozen;
     rollback_.erase(found, rollback_.end());
     return {};
@@ -371,19 +376,19 @@ public:
     for(auto site = sites_.cbegin(); site != sites_.cend(); ++site)
       if(site->chunk_index >= old.size() || site->source != old[site->chunk_index] || site->offset > site->source.bytes().size())
         return invalid_shape_request("cache marker packed coordinate changed");
-    for(auto site = sites_.begin(); site != sites_.end(); ++site) {
-      if(site->chunk_index < begin) continue;
-      if(site->chunk_index >= end) {
-        site->chunk_index = begin + packed.size() + (site->chunk_index - end);
+    auto previous = std::exchange(sites_, {});
+    sites_.reserve(previous.size());
+    for(auto site : transfer::Drain{transfer::move(previous)}) {
+      if(site.chunk_index < begin || site.chunk_index >= end) {
+        if(site.chunk_index >= end) site.chunk_index = begin + packed.size() + (site.chunk_index - end);
+        sites_.push_back(transfer::move(site));
         continue;
       }
-      const auto logical = starts[site->chunk_index - begin] + site->offset;
+      const auto logical = starts[site.chunk_index - begin] + site.offset;
       auto it = std::lower_bound(ends.begin(), ends.end(), logical);
       if(it == ends.end()) return invalid_shape_request("cache marker packed offset changed");
       const auto block = static_cast<std::size_t>(it - ends.begin());
-      site->chunk_index = begin + block;
-      site->offset = logical - (block ? ends[block - 1] : 0);
-      std::exchange(site->source, packed[block]);
+      sites_.push_back({site.path, begin + block, logical - (block ? ends[block - 1] : 0), packed[block], site.digest, std::exchange(site.parent_type, {})});
     }
     return {};
   }
@@ -408,8 +413,9 @@ public:
     auto sealed = storage->seal(std::exchange(run.bytes, {}));
     if(!sealed) return failure(FailureKind::unavailable, Extent::not_submitted, "marker projection storage refused");
     if(!run.offsets.empty() && !fragment_) {
-      std::exchange(fragment_, storage->seal(",\"prompt_cache_breakpoint\":{\"mode\":\"explicit\"}"));
-      if(!fragment_) return failure(FailureKind::unavailable, Extent::not_submitted, "marker wire fragment storage refused");
+      auto sealed_fragment = storage->seal(",\"prompt_cache_breakpoint\":{\"mode\":\"explicit\"}");
+      if(!sealed_fragment) return failure(FailureKind::unavailable, Extent::not_submitted, "marker wire fragment storage refused");
+      fragment_.emplace(transfer::move(sealed_fragment));
     }
     for(auto site = run.offsets.cbegin(); site != run.offsets.cend(); ++site) {
       if(track_digest_) {
@@ -420,7 +426,7 @@ public:
     }
     chunks->push_back(transfer::move(sealed));
     *frozen += count;
-    std::exchange(frozen_digest_, run.rolling);
+    frozen_digest_.restore(&run.rolling);
     digest_items_ = *frozen;
     return {};
   }
@@ -515,14 +521,13 @@ public:
       }
       auto site = std::ranges::find(sites_, path, &FrozenMarkerSite::path);
       if(site == sites_.end()) return invalid_shape_request("cache marker frozen target missing");
-      patches.push_back({site->chunk_index, site->offset, site->source, fragment_});
+      if(!fragment_) return invalid_shape_request("cache marker fragment missing");
+      patches.push_back({site->chunk_index, site->offset, site->source, *fragment_});
     }
     if(!patches.empty()) {
-      if(!fragment_) return invalid_shape_request("cache marker fragment missing");
+
       std::ranges::sort(patches, {}, &http::UploadInsertion::position);
-      auto patched = http::insert_upload_chunks(http::ChunkBody{std::exchange(*chunks, {})}, patches);
-      if(!std::holds_alternative<http::ChunkBody>(patched)) return invalid_shape_request("cache marker frozen coordinate changed");
-      std::exchange(*chunks, std::get<http::ChunkBody>(transfer::move(patched)).chunks);
+      if(http::insert_upload_chunks_into(chunks, patches)) return invalid_shape_request("cache marker frozen coordinate changed");
     }
     for(auto path : targets) wire_json::put(target(tail, frozen, path), "prompt_cache_breakpoint", {{"mode", "explicit"}});
     return {};

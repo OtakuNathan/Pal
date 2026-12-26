@@ -72,7 +72,8 @@ class WireDiagnostics {
   ShapeStatus commit_target() {
     if(!target_) return {};
     auto value = *std::exchange(target_, std::nullopt);
-    std::exchange(groups_, value.claims == value.original ? value.original_groups : value.mixed_groups);
+    auto const* committed = value.claims == value.original ? &value.original_groups : &value.mixed_groups;
+    for(std::size_t i = 0; i < groups_.size(); ++i) groups_[i].restore(&(*committed)[i]);
     if(auto error = units_.push(value.claims, value.digest)) return error;
     return units_.append(transfer::move(value).trailing);
   }

@@ -254,13 +254,14 @@ class DeepSeekStream final : public ResponseHook {
   }
   HookBatch finish(Completed completed) {
     if(!completed.response) return fail(transfer::move(completed), "DeepSeek missing typed response");
-    auto candidate = *completed.response.get();
+    auto const* source = completed.response.get();
+    auto const* original = &source->message;
     std::string cumulative_text, cumulative_reason;
     std::vector<ir::Reasoning> existing_reason;
     HookBatch result;
     // A non-streaming shape publishes only Completed. The same lexical
     // fold consumes its parts in order; it never emits pre-join receipts.
-    for(auto p = candidate.message.parts.cbegin(); p != candidate.message.parts.cend(); ++p) {
+    for(auto p = original->parts.cbegin(); p != original->parts.cend(); ++p) {
       if(auto* value = std::get_if<ir::Text>(&*p)) {
         cumulative_text += value->text;
         if(!streamed_) (void)text(value->text);
@@ -284,16 +285,32 @@ class DeepSeekStream final : public ResponseHook {
     }
     auto reason_tail = cumulative_reason.substr(source_reason_.size());
     if(!reason_tail.empty()) part(ir::Reasoning{transfer::move(reason_tail)});
-    for(auto p = candidate.message.parts.cbegin(); p != candidate.message.parts.cend(); ++p)
+    for(auto p = original->parts.cbegin(); p != original->parts.cend(); ++p)
       if(auto* value = std::get_if<ir::ToolCall>(&*p); value && !calls_.contains(value->call_id)) {
         auto receipt = tool(*value);
         if(streamed_) push(&result, transfer::move(receipt).first);
       }
 
     bool hidden = gate_.hidden() || !recovery_.empty();
-    candidate.message.state = ir::State::complete;
+    // The terminal is immutable. Keep provider evidence and replay
+    // metadata, but build semantic parts only once.
+    auto rebuild = hidden && source->finish_reason != ir::Finish::length;
+    ir::Message message{original->role,
+                        rebuild ? std::vector<ir::Part>{} : projected_.take(),
+                        original->message_id,
+                        ir::State::complete,
+                        original->semantic_kind,
+                        original->prompt_region,
+                        original->replay,
+                        original->metadata,
+                        original->instruction_scope,
+                        original->owner,
+                        original->controls};
+    ir::Response candidate{transfer::move(message),         source->finish_reason,          source->usage,
+                           source->provider_response_count, source->provider_generation_id, source->returned_model,
+                           source->actual_provider,         source->service_tier,           source->attempt_ids,
+                           source->reasoning_context};
     if(hidden && candidate.finish_reason == ir::Finish::length) {
-      std::exchange(candidate.message.parts, projected_.take());
       candidate.message.controls.recovery_replay = ir::RecoveryReplay::preserve;
     } else if(hidden) {
       if(candidate.finish_reason != ir::Finish::stop && candidate.finish_reason != ir::Finish::tool_calls)
@@ -304,7 +321,6 @@ class DeepSeekStream final : public ResponseHook {
       auto split = split_prefix(std::exchange(envelope.prefix, {}), thinking_, !existing_reason.empty());
       if(auto* error = std::get_if<ir::Error>(&split)) return fail(transfer::move(completed), std::string(error->diagnostic));
       auto prefix = std::get<0>(transfer::move(split));
-      candidate.message.parts.clear();
       for(auto reason : transfer::Drain{transfer::move(existing_reason)}) candidate.message.parts.emplace_back(transfer::move(reason));
       if(recovery_.empty()) {
         if(!prefix.reasoning.empty()) candidate.message.parts.emplace_back(ir::Reasoning{std::exchange(prefix.reasoning, {})});
@@ -327,7 +343,6 @@ class DeepSeekStream final : public ResponseHook {
       }
       candidate.finish_reason = ir::Finish::tool_calls;
     } else {
-      std::exchange(candidate.message.parts, projected_.take());
       if(candidate.message.parts.empty()) return fail(transfer::move(completed), "DeepSeek response has no semantic parts");
     }
     if(candidate.message.replay) {
@@ -339,10 +354,11 @@ class DeepSeekStream final : public ResponseHook {
     }
     auto sealed = ir::NativeValues::seal_response(transfer::move(candidate));
     if(auto* error = std::get_if<ir::Error>(&sealed)) return fail(transfer::move(completed), std::string(error->diagnostic));
-    std::exchange(completed.response, std::get<0>(transfer::move(sealed)));
-    completed.replay = completed.response->message.replay ? ReplayProof::exact : ReplayProof::unproven;
-    if(!streamed_) return {transfer::move(completed), {}};
-    push(&result, transfer::move(completed));
+    auto response = std::get<0>(transfer::move(sealed));
+    auto proof = response->message.replay ? ReplayProof::exact : ReplayProof::unproven;
+    Completed normalized{transfer::move(response), proof, std::exchange(completed.evidence, {}), transfer::move(completed).diagnostic_frames};
+    if(!streamed_) return {transfer::move(normalized), {}};
+    push(&result, transfer::move(normalized));
     return result;
   }
 
@@ -401,11 +417,7 @@ bool same_parts(std::vector<ir::Part> first, std::vector<ir::Part> second) {
   return true;
 }
 bool safe_fragment(ReplayReviewInput input, bool continued, bool thinking) {
-  ir::Response raw;
-  raw.message.role = ir::Role::assistant;
-  raw.message.message_id.assign(std::exchange(input.message_id, {}));
-  std::exchange(raw.message.parts, std::exchange(input.raw, {}));
-  raw.finish_reason = ir::Finish::length;
+  ir::Response raw{{ir::Role::assistant, std::exchange(input.raw, {}), std::exchange(input.message_id, {})}, ir::Finish::length, {}};
   auto sealed = ir::NativeValues::seal_response(transfer::move(raw));
   if(!std::holds_alternative<ir::ResponseRef>(sealed)) return false;
   // This is a pure length projection. Nonempty prior context indicates
@@ -422,11 +434,7 @@ struct NormalizedReplay {
   bool hidden, adapted;
 };
 ir::Result<NormalizedReplay> normalize_replay_parts(std::string id, std::vector<ir::Part> parts, ir::Finish finish, bool thinking, std::string prefix = {}) {
-  ir::Response raw;
-  raw.message.role = ir::Role::assistant;
-  raw.message.message_id.assign(transfer::move(id));
-  std::exchange(raw.message.parts, transfer::move(parts));
-  raw.finish_reason = finish;
+  ir::Response raw{{ir::Role::assistant, transfer::move(parts), transfer::move(id)}, finish, {}};
   auto sealed = ir::NativeValues::seal_response(transfer::move(raw));
   if(std::holds_alternative<ir::Error>(sealed)) return std::get<ir::Error>(sealed);
   DeepSeekStream review(thinking, transfer::move(prefix));
@@ -448,12 +456,12 @@ std::string raw_body(std::vector<ir::Part> parts) {
 // call IDs came from the last attempt, which is not present in raw wire.
 // The accepted typed inventory supplies those IDs (never diagnostic raw
 // text); the normalized source must still match every name and argument.
-ir::Result<std::vector<ir::Part>> align_merged_calls(std::vector<ir::Part> parts, std::vector<ir::Part> accepted) {
+ir::Status align_merged_calls(std::vector<ir::Part>* parts, std::vector<ir::Part> accepted) {
   std::vector<ir::ToolCall> calls;
   for(auto p : transfer::Drain{transfer::move(accepted)})
     if(std::holds_alternative<ir::ToolCall>(p)) calls.push_back(std::get<ir::ToolCall>(transfer::move(p)));
   std::size_t index = 0;
-  for(auto part = parts.begin(); part != parts.end(); ++part)
+  for(auto part = parts->begin(); part != parts->end(); ++part)
     if(auto* call = std::get_if<ir::ToolCall>(&*part)) {
       if(index >= calls.size() || call->name != calls[index].name || nlohmann::json(call->arguments) != nlohmann::json(calls[index].arguments))
         return grammar_error("DeepSeek merged replay tool semantics changed");
@@ -463,7 +471,7 @@ ir::Result<std::vector<ir::Part>> align_merged_calls(std::vector<ir::Part> parts
       call->call_id.assign(std::exchange(calls[index++].call_id, {}));
     }
   if(index != calls.size()) return grammar_error("DeepSeek merged replay inventory changed");
-  return parts;
+  return {};
 }
 bool prove_accepted_replay(AcceptedReplayInput input, bool thinking) {
   if(!input.exact_endpoint) return false;
@@ -486,12 +494,7 @@ bool prove_accepted_replay(AcceptedReplayInput input, bool thinking) {
         normalize_replay_parts(input.message_id, std::exchange(attempt.parts, {}), final ? ir::Finish::stop : ir::Finish::length, thinking, prefix);
     if(!std::holds_alternative<NormalizedReplay>(normalized)) return false;
     auto value = std::get<NormalizedReplay>(transfer::move(normalized));
-    if(input.merged_source && final && value.adapted) {
-      auto aligned = align_merged_calls(std::exchange(value.parts, {}), input.accepted);
-      auto* parts = std::get_if<std::vector<ir::Part>>(&aligned);
-      if(!parts) return false;
-      std::exchange(value.parts, std::get<std::vector<ir::Part>>(transfer::move(aligned)));
-    }
+    if(input.merged_source && final && value.adapted && align_merged_calls(&value.parts, input.accepted)) return false;
     auto bound = bind_messages_replay({input.replay.shape, input.replay.endpoint_id, input.replay.model_id, transfer::move(attempt).payload, {}},
                                       lease::access::make_ro(std::as_const(value.parts)), value.adapted);
     auto* replay = std::get_if<ir::Replay>(&bound);

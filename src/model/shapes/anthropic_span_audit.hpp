@@ -73,7 +73,7 @@ class SpanAudit {
   ShapeStatus close_row() {
     if(!open_) return {};
     if(auto error = append(&open_->digest, open_->suffix)) return error;
-    std::exchange(rolling_, open_->digest);
+    rolling_.restore(&open_->digest);
     open_.reset();
     return {};
   }
@@ -214,13 +214,13 @@ public:
       if(failure_) return *failure_;
       SpanFact result{draft->message_id, {}, 0, draft->position, draft->target, draft->region, draft->complete, draft->parent};
       if(std::holds_alternative<std::monostate>(draft->prefix)) return result;
-      CacheDigest digest;
       bool system = std::holds_alternative<std::uint64_t>(draft->prefix), first = system;
+      auto digest = system ? CacheDigest{} : std::get<CacheDigest>(draft->prefix);
       if(system) {
         if(!digest.initialize()) return cache_digest_refused();
         if(!digest.append("{")) return cache_digest_refused();
       } else {
-        std::exchange(digest, std::get<CacheDigest>(draft->prefix));
+
         if(!digest.append("]")) return cache_digest_refused();
       }
       for(auto field = fields_.begin(); field != fields_.end(); ++field) {

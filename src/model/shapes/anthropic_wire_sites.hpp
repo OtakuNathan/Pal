@@ -1,4 +1,5 @@
 #pragma once
+#include "../../include/pal_native/drain.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -139,19 +140,21 @@ class WireSites {
   };
   static ShapeStatus patch(std::vector<http::UploadChunk>* pins, std::span<Patch const> patches) {
     if(patches.empty()) return {};
-    std::vector<http::UploadChunk> output;
-    output.reserve(pins->size() + patches.size() * 2);
+    // This lane is still a draft. A rejected edit discards the entire
+    // projection. No published pin set is modified here.
+    auto original = std::exchange(*pins, {});
+    pins->reserve(original.size() + patches.size() * 2);
     std::size_t applied = 0;
-    for(auto source = (*pins).cbegin(); source != (*pins).cend(); ++source) {
+    for(auto source : transfer::Drain{transfer::move(original)}) {
       std::array<Patch const*, 4> edits{};
       std::size_t count = 0;
       for(auto edit = patches.begin(); edit != patches.end(); ++edit)
-        if(edit->site.source == *source) {
+        if(edit->site.source == source) {
           if(count == edits.size()) return invalid_shape_request("Anthropic patch capacity");
           edits[count++] = &*edit;
         }
       if(!count) {
-        output.push_back(*source);
+        pins->push_back(transfer::move(source));
         continue;
       }
       for(std::size_t i = 1; i < count; ++i) {
@@ -166,25 +169,25 @@ class WireSites {
       std::size_t offset = 0;
       for(std::size_t i = 0; i < count; ++i) {
         auto const* edit = &*edits[i];
-        if(edit->site.begin < offset || edit->site.end < edit->site.begin || edit->site.end > source->bytes().size() || !edit->value)
+        if(edit->site.begin < offset || edit->site.end < edit->site.begin || edit->site.end > source.bytes().size() || !edit->value)
           return invalid_shape_request("Anthropic wire edit extent");
         if(edit->site.begin > offset) {
-          auto slice = source->slice(offset, edit->site.begin - offset);
+          auto slice = source.slice(offset, edit->site.begin - offset);
           if(!slice) return invalid_shape_request("Anthropic wire edit prefix");
-          output.push_back(*transfer::move(slice));
+          pins->push_back(*transfer::move(slice));
         }
-        output.push_back(edit->value);
+        pins->push_back(edit->value);
         offset = edit->site.end;
         ++applied;
       }
-      if(offset < source->bytes().size()) {
-        auto slice = source->slice(offset, source->bytes().size() - offset);
+      if(offset < source.bytes().size()) {
+        auto slice = source.slice(offset, source.bytes().size() - offset);
         if(!slice) return invalid_shape_request("Anthropic wire edit suffix");
-        output.push_back(*transfer::move(slice));
+        pins->push_back(*transfer::move(slice));
       }
     }
     if(applied != patches.size()) return invalid_shape_request("Anthropic frozen wire site changed");
-    std::exchange(*pins, transfer::move(output));
+
     return {};
   }
   static ir::Json control(Ttl ttl) { return {{"type", "ephemeral"}, {"ttl", ttl == Ttl::hour ? "1h" : "5m"}}; }
@@ -237,7 +240,7 @@ public:
   ShapeStatus apply(WireArray* lane, Root root, std::span<std::pair<Path, Ttl> const> selected, WireStorage* storage) const {
     std::vector<Patch> closed, seam;
     struct Fragments {
-      std::array<http::UploadChunk, 4> values;
+      std::array<std::optional<http::UploadChunk>, 4> values;
       ShapeResult<http::UploadChunk> get(WireStorage* storage, Ttl ttl, bool replace) {
         if(!storage) return invalid_shape_request("Anthropic marker requires resident storage");
         auto index = static_cast<std::size_t>(ttl) * 2 + replace;
@@ -246,9 +249,9 @@ public:
           if(!replace) bytes.insert(0, ",\"cache_control\":");
           auto sealed = seal_bytes(&*storage, transfer::move(bytes));
           if(std::holds_alternative<Failure>(sealed)) return std::get<Failure>(transfer::move(sealed));
-          std::exchange(values[index], std::get<0>(transfer::move(sealed)));
+          values[index].emplace(std::get<0>(transfer::move(sealed)));
         }
-        return values[index];
+        return *values[index];
       }
     } fragments;
     for(auto [path, ttl] : selected) {

@@ -100,12 +100,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::string response_message_id;
     std::optional<unsigned> status;
     http::ReceivedFraming framing = http::ReceivedFraming::bytes;
-    std::string body;
+    std::optional<std::string> body{std::in_place};
     std::optional<BoundedDiagnosticFrames> diagnostic_frames;
     std::optional<typename Converter::StreamDecoder> decoder;
     std::unique_ptr<ResponseHook> response_hook;
     std::optional<Observation> terminal_candidate;
-    std::vector<Observation> pending;
+    std::optional<std::vector<Observation>> pending;
     std::size_t pending_index = 0;
     bool pulling = false;
     std::uint32_t timeout_ms = 0;
@@ -212,8 +212,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(failed_generation(stream, result)) {
         if(!stream->diagnostic_frames) stream->diagnostic_frames.emplace();
         auto pin = (*std::exchange(stream->diagnostic_frames, std::nullopt)).detach();
-        if(auto* failure = std::get_if<Failure>(result)) std::exchange(failure->diagnostic_frames, transfer::move(pin));
-        else std::exchange(std::get<Completed>(*result).diagnostic_frames, transfer::move(pin));
+        if(auto* failure = std::get_if<Failure>(result)) failure->diagnostic_frames.swap(pin);
+        else std::get<Completed>(*result).diagnostic_frames.swap(pin);
       }
       stream->diagnostic_frames.reset();
     }
@@ -314,11 +314,12 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if constexpr(requires { Converter::accept_attempt(&generation_policy_owner, attempt, keepalive_authorized); }) {
         auto accepted = Converter::accept_attempt(&generation_policy_owner, attempt, keepalive_authorized);
         if(std::holds_alternative<Failure>(accepted)) return std::get<Failure>(transfer::move(accepted));
-        std::exchange(receipt.anthropic, std::get<0>(transfer::move(accepted)));
+        if(auto settlement = std::get<0>(transfer::move(accepted))) receipt.anthropic.emplace(*transfer::move(settlement));
         if(receipt.anthropic && receipt.anthropic->keepalive_available) receipt.carrier.emplace(receipt.anthropic->ticket);
       }
       if constexpr(requires { Converter::accept_carrier(&generation_policy_owner, attempt, keepalive_authorized); }) {
-        std::exchange(receipt.carrier, Converter::accept_carrier(&generation_policy_owner, attempt, keepalive_authorized));
+        if(auto carrier = Converter::accept_carrier(&generation_policy_owner, attempt, keepalive_authorized)) receipt.carrier.emplace(*transfer::move(carrier));
+        else receipt.carrier.reset();
         receipt.carrier_requires_current_left = bool(receipt.carrier);
       }
       return receipt;
@@ -356,7 +357,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if constexpr(requires { Converter::supports_contiguous_http(&config); }) {
         contiguous = cmd.context.purpose == GenerationPurpose::conversation && Converter::supports_contiguous_http(&config);
         if(contiguous && cmd.request->logical_scope_id == "pal:resident" && !(cmd.cache_scope && cmd.cache_scope->compact_claim))
-          std::exchange(sealed_round_layout, sealed_round_wire_layout(cmd.request.get(), cmd.context.sealed_round_through));
+          if(auto sealed = sealed_round_wire_layout(cmd.request.get(), cmd.context.sealed_round_through)) sealed_round_layout.emplace(*transfer::move(sealed));
       }
       auto const* wire_input = &(sealed_round_layout ? *sealed_round_layout : *cmd.request.get());
       bool stateful = false;
@@ -417,7 +418,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(config.response_hooks) {
         auto started = (*config.response_hooks)->start(cmd.request);
         if(std::holds_alternative<Failure>(started)) return complete<GenerateResult>(transfer::move(done), std::get<Failure>(transfer::move(started)));
-        std::exchange(hook, std::get<0>(transfer::move(started)));
+        hook.reset(std::get<0>(transfer::move(started)).release());
         if(!hook) return complete<GenerateResult>(transfer::move(done), invalid_shape_request("model response hook did not bind"));
       }
       // Prepare the entire stream slot before issuing external I/O.
@@ -493,14 +494,13 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           streams.erase(it);
           return complete<Observation>(transfer::move(done), lower_failure(*failed));
         }
-        std::exchange(s->lower, std::get<http::RequestId>(admitted));
+        s->lower.value = std::get<http::RequestId>(admitted).value;
         if(!s->phase.template dispatch<ShapeStreamMachine::Event::Submit>()) shape_stream_invariant();
       }
-      if((s->phase.state() == ShapeStreamMachine::State::Submitted || s->phase.state() == ShapeStreamMachine::State::TerminalStaged) &&
-         s->pending_index < s->pending.size()) {
-        auto value = std::exchange(s->pending[s->pending_index++], Activity{});
-        if(s->pending_index == s->pending.size()) {
-          s->pending.clear();
+      if((s->phase.state() == ShapeStreamMachine::State::Submitted || s->phase.state() == ShapeStreamMachine::State::TerminalStaged) && s->pending) {
+        auto value = std::exchange((*s->pending)[s->pending_index++], Activity{});
+        if(s->pending_index == s->pending->size()) {
+          s->pending.reset();
           s->pending_index = 0;
         }
         return complete<Observation>(transfer::move(done), transfer::move(value));
@@ -536,19 +536,19 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if constexpr(requires { Converter::observe_headers(&s->policy_attempt, std::span<const http::Header>(h->headers)); })
             Converter::observe_headers(&s->policy_attempt, std::span<const http::Header>(h->headers));
           result.emplace<Activity>(Activity{h->status, std::exchange(h->headers, {}), {}, s->wire_send});
-        } else if(auto* c = std::get_if<http::Chunk>(&value)) s->body.append(c->bytes);
+        } else if(auto* c = std::get_if<http::Chunk>(&value)) s->body->append(c->bytes);
         else if(std::holds_alternative<http::End>(value)) {
           if(!s->status) result.emplace<Failure>(failure(FailureKind::protocol, Extent::unknown));
           else if(*s->status < 200 || *s->status >= 300) {
             auto f = failure(FailureKind::provider, Extent::submitted);
             f.http_status.emplace(*s->status);
-            attach_provider_detail(&f, ir::parse_json(s->body));
+            attach_provider_detail(&f, ir::parse_json(*s->body));
             result.emplace<Failure>(transfer::move(f));
           } else if(s->framing == http::ReceivedFraming::sse) {
             if(!s->decoder) result.emplace<Failure>(failure(FailureKind::protocol, Extent::submitted));
             else transfer::install(&result, adapt_end(s, s->decoder->finish(&config)));
           } else {
-            auto parsed = ir::parse_json(s->body);
+            auto parsed = ir::parse_json(*s->body);
             if(auto* error = std::get_if<ir::Error>(&parsed)) result.emplace<Failure>(ir_protocol_failure(*error));
             else transfer::install(&result, adapt_end(s, decode_body(s, std::get<0>(transfer::move(parsed)))));
           }
@@ -581,7 +581,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                   decoded.tail.pop_back();
                 }
                 transfer::install(&result, std::exchange(decoded.first, Activity{}));
-                std::exchange(s->pending, transfer::move(decoded).tail);
+                if(!decoded.tail.empty()) s->pending.emplace(transfer::move(decoded).tail);
                 s->pending_index = 0;
               }
             }
@@ -595,7 +595,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           // once. No new engine, credentials or endpoint are consulted.
           if constexpr(requires { Converter::retry_generation(&generation_policy_owner, &s->policy_attempt, std::declval<Failure const*>()); }) {
             if(auto* rejected = std::get_if<Failure>(&result);
-               rejected && s->status && *s->status == 404 && s->phase.state() != ShapeStreamMachine::State::Cancelling && s->pending.empty()) {
+               rejected && s->status && *s->status == 404 && s->phase.state() != ShapeStreamMachine::State::Cancelling && !s->pending) {
               if(auto retry = Converter::retry_generation(&generation_policy_owner, &s->policy_attempt, rejected)) {
                 retry->timeout_ms = s->timeout_ms;
                 retry->timeout_mode = http::TimeoutMode::network_inactivity;
@@ -608,7 +608,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                   s->prepared.emplace(*transfer::move(retry));
                   s->lower.value = 0;
                   s->status.reset();
-                  s->body.clear();
+                  s->body->clear();
                   s->terminal_candidate.reset();
                   s->diagnostic_frames.reset();
                   s->pending_index = 0;
@@ -634,10 +634,10 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           }
           if(failed_generation(s, &result) && std::holds_alternative<http::End>(value) && s->status && *s->status >= 200 && *s->status < 300 &&
              s->framing != http::ReceivedFraming::sse)
-            retain_diagnostic_frame(s, std::exchange(s->body, {}));
-          if constexpr(requires(Failure const* error) { Converter::report_compact_failure(error, s->status, s->framing, s->body.size()); }) {
+            retain_diagnostic_frame(s, std::exchange(*s->body, {}));
+          if constexpr(requires(Failure const* error) { Converter::report_compact_failure(error, s->status, s->framing, s->body->size()); }) {
             if(auto* error = std::get_if<Failure>(&result); error && std::holds_alternative<CompactOp>(s->operation))
-              Converter::report_compact_failure(error, s->status, s->framing, s->body.size());
+              Converter::report_compact_failure(error, s->status, s->framing, s->body->size());
           }
           finish_diagnostic(s, &result);
           if(!retain_policy) streams.erase(it);
@@ -648,8 +648,8 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
             s->decoder.reset();
             s->response_hook.reset();
             s->terminal_candidate.reset();
-            std::exchange(s->body, {});
-            std::exchange(s->pending, {});
+            s->body.reset();
+            s->pending.reset();
             s->pending_index = 0;
           }
         }
@@ -686,7 +686,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(!io->cancel(s->lower)) return complete<CancelResult>(transfer::move(done), failure(FailureKind::transport, Extent::unknown));
       if(!s->phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
       s->terminal_candidate.reset();
-      s->pending.clear();
+      s->pending.reset();
       s->pending_index = 0;
       return complete<CancelResult>(transfer::move(done), CancelSignalled{});
     }
@@ -707,17 +707,17 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
       auto* s = &it->second;
       if(s->phase.state() == ShapeStreamMachine::State::Joined) {
-        Joined receipt;
         if(cmd.disposition == GenerationDisposition::accept) {
           auto accepted = accept_policy(&s->policy_attempt, cmd.keepalive_authorized);
           if(auto* error = std::get_if<Failure>(&accepted)) {
             error->extent = Extent::submitted;
             return complete<CloseResult>(transfer::move(done), std::get<Failure>(transfer::move(accepted)));
           }
-          std::exchange(receipt, std::get<0>(transfer::move(accepted)));
+          streams.erase(it);
+          return complete<CloseResult>(transfer::move(done), std::get<0>(transfer::move(accepted)));
         } else discard_policy(&s->policy_attempt);
         streams.erase(it);
-        return complete<CloseResult>(transfer::move(done), transfer::move(receipt));
+        return complete<CloseResult>(transfer::move(done), Joined{});
       }
       if(cmd.disposition == GenerationDisposition::accept)
         return complete<CloseResult>(transfer::move(done),
@@ -747,7 +747,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(!io->cancel(s->lower)) return complete<CloseResult>(transfer::move(done), failure(FailureKind::transport, Extent::unknown));
       if(!s->phase.template dispatch<ShapeStreamMachine::Event::Cancel>()) shape_stream_invariant();
       s->terminal_candidate.reset();
-      s->pending.clear();
+      s->pending.reset();
       s->pending_index = 0;
       s->pulling = true;
       if(io->next(s->lower, transfer::move(receiver)) != http::NextAdmission::queued) {
@@ -769,7 +769,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(exchange->settled()) return;
       auto current = auxiliaries.find(id);
       if(current == auxiliaries.end() || current->second) json_exchange_invariant();
-      std::exchange(current->second, transfer::move(exchange));
+      current->second.reset(exchange.release());
     }
     template <class Result, auto Decode, class Done, class JoinedEffect>
     portal::async_submission start_exchange(http::Request request, Done done, JoinedEffect joined_effect) {
@@ -800,7 +800,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(!exchange->settled()) {
         auto current = auxiliaries.find(id);
         if(current == auxiliaries.end() || current->second) json_exchange_invariant();
-        std::exchange(current->second, transfer::move(exchange));
+        current->second.reset(exchange.release());
       }
       return portal::async_submission::accept();
     }
@@ -916,9 +916,6 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       }
     }
     template <class Done> portal::async_submission execute(PrepareAux cmd, Done done) {
-      Outbound wire;
-      Operation operation;
-      std::optional<std::uint64_t> compact_marker_count;
       if(cmd.kind == AuxKind::describe_compact) {
         if constexpr(requires { Converter::describe_compact(&config, cmd.request.get()); }) {
           if(!policy.compact) return complete<AuxPrepareResult>(transfer::move(done), failure(FailureKind::unsupported));
@@ -946,16 +943,19 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(std::holds_alternative<Failure>(prepared)) return complete<AuxPrepareResult>(transfer::move(done), std::get<Failure>(transfer::move(prepared)));
         if(auto* cached = std::get_if<Counted>(&prepared)) return complete<AuxPrepareResult>(transfer::move(done), *cached);
         auto value = std::get<PreparedCount>(transfer::move(prepared));
-        operation.template emplace<CountOp>(CountOp{value.key});
-        std::exchange(wire.request, transfer::move(value).request);
+        auto op = CountOp{value.key};
+        return admit_auxiliary(transfer::move(done), Outbound{transfer::move(value).request}, op);
       } else if(cmd.kind == AuxKind::compact) {
         auto prepared = prepare_compact({std::exchange(cmd.request, {}), cmd.target_input_tokens, cmd.timeout_ms, cmd.full_projection});
         if(std::holds_alternative<Failure>(prepared)) return complete<AuxPrepareResult>(transfer::move(done), std::get<Failure>(transfer::move(prepared)));
         auto value = std::get<0>(transfer::move(prepared));
-        std::exchange(compact_marker_count, value.marker_count);
-        operation.template emplace<CompactOp>();
-        std::exchange(wire.request, transfer::move(value).request);
-      } else return complete<AuxPrepareResult>(transfer::move(done), invalid_shape_request("invalid auxiliary operation"));
+        auto count = value.marker_count;
+        return admit_auxiliary(transfer::move(done), Outbound{transfer::move(value).request}, CompactOp{}, count);
+      }
+      return complete<AuxPrepareResult>(transfer::move(done), invalid_shape_request("invalid auxiliary operation"));
+    }
+    template <class Done>
+    portal::async_submission admit_auxiliary(Done done, Outbound wire, Operation operation, std::optional<std::uint64_t> compact_marker_count = {}) {
       if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<AuxPrepareResult>(transfer::move(done), failure(FailureKind::unavailable));
       auto measured = wire.size();
       if(std::holds_alternative<Failure>(measured)) return complete<AuxPrepareResult>(transfer::move(done), std::get<Failure>(transfer::move(measured)));

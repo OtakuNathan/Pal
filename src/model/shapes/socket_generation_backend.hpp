@@ -1,4 +1,6 @@
 #pragma once
+#include "../../include/pal_native/drain.hpp"
+#include "../../include/pal_native/storage/owner.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -62,7 +64,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::string sent_parent_id;
     bool seen_frame = false, parent_verified = false, first_frame_seen = false;
     std::unique_ptr<SocketIo> socket;
-    Clock::time_point socket_created{};
+    std::optional<Clock::time_point> socket_created;
     std::uint64_t socket_epoch = 0;
     std::string access_binding;
     std::string last_provider_id;
@@ -91,7 +93,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       if(socket) socket->shutdown();
       socket.reset();
       last_provider_id.clear();
-      std::exchange(socket_created, {});
+      socket_created.reset();
     }
     void detach() noexcept {
       detach_socket();
@@ -113,7 +115,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     void finish_diagnostic(Observation* result) {
       if(auto* failed = std::get_if<Failure>(result)) {
         if(!diagnostic) diagnostic.emplace();
-        std::exchange(failed->diagnostic_frames, (*std::exchange(diagnostic, std::nullopt)).detach());
+        auto frames = (*std::exchange(diagnostic, std::nullopt)).detach();
+        failed->diagnostic_frames.swap(frames);
       }
       diagnostic.reset();
     }
@@ -155,8 +158,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
         return false;
       }
       if(stream->socket_epoch != idle->epoch) return false;
-      std::exchange(stream->socket, std::exchange(idle->socket, {}));
-      std::exchange(stream->socket_created, idle->created);
+      stream->socket.reset(idle->socket.release());
+      stream->socket_created.emplace(idle->created);
       stream->last_provider_id.assign(std::exchange(idle->last_provider_id, {}));
       idle.reset();
       return true;
@@ -216,8 +219,8 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
             s->accept_ready = false;
           }
         }
-        if(s->accept_ready && s->socket && current_socket(s->socket_created, s->socket_epoch))
-          idle.emplace(Carrier{std::exchange(s->socket, {}), s->socket_created, s->socket_epoch, transfer::move(provider)});
+        if(s->accept_ready && s->socket && s->socket_created && current_socket(*s->socket_created, s->socket_epoch))
+          idle.emplace(Carrier{std::exchange(s->socket, {}), *s->socket_created, s->socket_epoch, transfer::move(provider)});
       }
       s->detach();
       s->template advance<Event::Join>();
@@ -390,25 +393,25 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
           auto kind = error->code == ws::InitCode::closed ? FailureKind::closed : FailureKind::unavailable;
           return terminal_failure(s, failure(kind, Extent::not_submitted, "native WebSocket stage refused"), transfer::move(done));
         }
-        std::exchange(s->socket, std::get<0>(transfer::move(created)));
-        std::exchange(s->socket_created, Clock::now());
+        s->socket.reset(std::get<0>(transfer::move(created)).release());
+        s->socket_created.emplace(Clock::now());
         s->template advance<Event::BeginOpen>();
         return issue(cmd.id.value, SocketCommand{lease::access::make_rw(*s->socket), ws::Open{}}, transfer::move(done));
       }
       if(state == State::ReadyToSend) {
         if(!s->request) shape_stream_invariant();
-        ws::Send action;
-        if(s->parent && s->parent->suffix && !s->last_provider_id.empty() && s->last_provider_id == s->parent->suffix->provider_id) {
-          auto selected = *std::exchange(s->parent->suffix, std::nullopt);
-          s->sent_parent_id.assign(std::exchange(selected.provider_id, {}));
-          s->active_wire_bytes = selected.bytes;
-          std::exchange(action, transfer::move(selected).request);
-        } else {
-          std::exchange(action, *std::exchange(s->request, std::nullopt));
+        auto action = [s]() -> ws::Send {
+          if(s->parent && s->parent->suffix && !s->last_provider_id.empty() && s->last_provider_id == s->parent->suffix->provider_id) {
+            auto selected = *std::exchange(s->parent->suffix, std::nullopt);
+            s->sent_parent_id.assign(std::exchange(selected.provider_id, {}));
+            s->active_wire_bytes = selected.bytes;
+            return transfer::move(selected).request;
+          }
           s->sent_parent_id.clear();
           s->active_wire_bytes = s->wire_bytes;
           if(s->parent) s->parent->suffix.reset();
-        }
+          return *std::exchange(s->request, std::nullopt);
+        }();
         s->template advance<Event::BeginSend>();
         return issue(cmd.id.value, SocketCommand{lease::access::make_rw(*s->socket), transfer::move(action)}, transfer::move(done));
       }

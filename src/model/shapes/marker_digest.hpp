@@ -7,6 +7,7 @@
 #include <charconv>
 #include <limits>
 #include <openssl/sha.h>
+#include <optional>
 
 namespace pal::native_v1::model::shapes {
 
@@ -151,20 +152,41 @@ struct CanonicalValue {
 struct CacheDigest {
   // SHA256_CTX is a plain fixed-size state. Copies are independent snapshots;
   // no retained input bytes or allocator-backed EVP state are needed.
-  SHA256_CTX state{};
+private:
+  std::optional<SHA256_CTX> state_;
+
+public:
   std::uint64_t characters = 0;
-  [[nodiscard]] bool initialize() noexcept { return SHA256_Init(&state) == 1; }
+  [[nodiscard]] bool initialize() noexcept {
+    characters = 0;
+    if(SHA256_Init(&state_.emplace()) == 1) return true;
+    state_.reset();
+    return false;
+  }
+  // Resume an independent copy of an immutable prefix checkpoint. An
+  // unstarted prefix must remain unstarted until initialize succeeds.
+  void restore(CacheDigest const* checkpoint) noexcept {
+    if(this == checkpoint) return;
+    characters = checkpoint->characters;
+    if(checkpoint->state_) state_.emplace(*checkpoint->state_);
+    else state_.reset();
+  }
+  [[nodiscard]] bool finish(unsigned char* hash) const noexcept {
+    if(!state_) return false;
+    auto copy = *state_;
+    return SHA256_Final(hash, &copy) == 1;
+  }
   [[nodiscard]] bool append(std::string_view bytes) noexcept {
     std::uint64_t chars = 0;
     for(char ch : bytes) chars += (static_cast<unsigned char>(ch) & 0xc0) != 0x80;
-    if(chars > std::numeric_limits<std::uint64_t>::max() - characters || SHA256_Update(&state, bytes.data(), bytes.size()) != 1) return false;
+    if(!state_ || chars > std::numeric_limits<std::uint64_t>::max() - characters || SHA256_Update(&*state_, bytes.data(), bytes.size()) != 1) return false;
     characters += chars;
     return true;
   }
   [[nodiscard]] ShapeResult<std::string> hex() const {
-    auto copy = state;
+
     std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
-    if(SHA256_Final(digest.data(), &copy) != 1) return failure(FailureKind::unavailable, Extent::not_submitted, "cache boundary digest unavailable");
+    if(!finish(digest.data())) return failure(FailureKind::unavailable, Extent::not_submitted, "cache boundary digest unavailable");
     constexpr char digits[] = "0123456789abcdef";
     std::string result;
     result.reserve(64);

@@ -202,9 +202,7 @@ public:
       if(std::binary_search(selected.begin(), selected.end(), site->path)) patches.push_back({site->chunk_index, site->offset, site->source, *fragment});
     if(patches.empty()) return std::size_t{0};
     std::ranges::sort(patches, {}, &http::UploadInsertion::position);
-    auto patched = http::insert_upload_chunks(http::ChunkBody{std::exchange(lane->frozen, {})}, patches);
-    if(!std::holds_alternative<http::ChunkBody>(patched)) return invalid_shape_request("chat marker frozen coordinate changed");
-    std::exchange(lane->frozen, std::get<http::ChunkBody>(transfer::move(patched)).chunks);
+    if(http::insert_upload_chunks_into(&lane->frozen, patches)) return invalid_shape_request("chat marker frozen coordinate changed");
     return patches.size();
   }
 };
@@ -212,13 +210,13 @@ public:
 class ChatMarkerProjection {
   MarkerIndex index_;
   ChatMarkerLane head_, body_;
-  http::UploadChunk fragment_;
+  std::optional<http::UploadChunk> fragment_;
 
   ShapeStatus ensure_fragment(WireStorage* storage) {
     if(fragment_) return {};
     auto sealed = seal_bytes(storage, ",\"prompt_cache_breakpoint\":{\"mode\":\"explicit\"}");
     if(std::holds_alternative<Failure>(sealed)) return std::get<Failure>(transfer::move(sealed));
-    std::exchange(fragment_, std::get<0>(transfer::move(sealed)));
+    fragment_.emplace(std::get<0>(transfer::move(sealed)));
     return {};
   }
   static ShapeResult<std::size_t> append_contiguous(ir::Json* out, WireArray* lane, std::size_t base, std::span<MarkerPath const> selected) {
@@ -262,9 +260,9 @@ public:
     if(auto error = body_.freeze(body, original_head, false, selected, storage)) return error;
     if(selected.empty()) return {};
     if(auto error = ensure_fragment(storage)) return error;
-    auto a = head_.apply(head, head_paths, &fragment_);
+    auto a = head_.apply(head, head_paths, &*fragment_);
     if(std::holds_alternative<Failure>(a)) return std::get<Failure>(transfer::move(a));
-    auto b = body_.apply(body, selected, &fragment_);
+    auto b = body_.apply(body, selected, &*fragment_);
     if(std::holds_alternative<Failure>(b)) return std::get<Failure>(transfer::move(b));
     if(std::get<0>(a) + std::get<0>(b) != selected.size()) return invalid_shape_request("chat marker frozen targets missing");
     return {};

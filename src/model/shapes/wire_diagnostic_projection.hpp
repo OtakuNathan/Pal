@@ -79,16 +79,19 @@ struct DiagnosticGroup {
   bool begin() noexcept {
     bytes = 1;
     count = 0;
-    std::exchange(digest, CacheDigest{});
+
     return digest.initialize() && digest.append("[");
   }
-  ShapeResult<ir::WireDigest> finish() const {
+  void restore(DiagnosticGroup const* source) noexcept {
+    digest.restore(&source->digest);
+    bytes = source->bytes;
+    count = source->count;
+  }
+  bool finish(ir::WireDigest* result) const noexcept {
     auto state = digest;
-    if(bytes == std::numeric_limits<std::uint64_t>::max() || !state.append("]")) return cache_digest_refused();
-    ir::WireDigest result;
-    result.bytes = bytes + 1;
-    if(SHA256_Final(result.hash.data(), &state.state) != 1) return cache_digest_refused();
-    return result;
+    if(bytes == std::numeric_limits<std::uint64_t>::max() || !state.append("]") || !state.finish(result->hash.data())) return false;
+    result->bytes = bytes + 1;
+    return true;
   }
 };
 // Each shape chooses parameter order; the digest layout and publication
@@ -97,18 +100,17 @@ inline ShapeResult<ir::WireDescriptionRef> seal_diagnostic_groups(std::span<Diag
                                                                   std::vector<ir::WireUnitSlice> slices, std::uint64_t count, std::uint64_t non_dynamic) {
   constexpr auto tools = static_cast<std::size_t>(ir::WireComponent::tools);
   if(groups.size() != tools) return invalid_shape_request("wire diagnostic group count");
-  ir::WireDescriptionData data{transfer::move(slices), {}, {}, count, non_dynamic};
-  for(std::size_t i = 0; i < tools; ++i) {
-    auto part = groups[i].finish();
-    if(std::holds_alternative<Failure>(part)) return std::get<Failure>(transfer::move(part));
-    std::exchange(data.components[i], std::get<0>(part));
-  }
   auto tool_digest = DiagnosticValue{ir::Json::array({body->contains("tools") ? body->at("tools") : ir::Json::array()})}.digest();
   if(std::holds_alternative<Failure>(tool_digest)) return std::get<Failure>(transfer::move(tool_digest));
-  std::exchange(data.components[tools], std::get<0>(tool_digest));
   auto params = DiagnosticValue{transfer::move(parameters)}.digest();
   if(std::holds_alternative<Failure>(params)) return std::get<Failure>(transfer::move(params));
-  std::exchange(data.parameters, std::get<0>(params).hash);
+  ir::WireDescriptionData data{transfer::move(slices), {}, std::get<0>(params).hash, count, non_dynamic};
+  for(std::size_t i = 0; i < tools; ++i)
+    if(!groups[i].finish(&data.components[i])) return cache_digest_refused();
+  auto* output = &data.components[tools];
+  auto const* tool = &std::get<0>(tool_digest);
+  output->bytes = tool->bytes;
+  std::ranges::copy(tool->hash, output->hash.begin());
   auto sealed = ir::NativeValues::seal_wire_description(transfer::move(data));
   if(auto* error = std::get_if<ir::Error>(&sealed)) return request_ir_failure(error->kind, std::string(error->diagnostic));
   return std::get<0>(transfer::move(sealed));
@@ -131,7 +133,7 @@ class WireDiagnosticProjection {
     bool invalidate() noexcept {
       for(std::size_t i = 0; i < groups.size(); ++i)
         if(i != index(Component::history) && !groups[i].begin()) return false;
-      std::exchange(groups[index(Component::history)], all);
+      groups[index(Component::history)].restore(&all);
       non_dynamic = units;
       return true;
     }
@@ -202,7 +204,12 @@ public:
       }
       if(remove) return invalid_shape_request("wire diagnostic missing rollback units");
     }
-    std::exchange(state_, rollback_[first].before);
+    auto const* checkpoint = &rollback_[first].before;
+    state_.items = checkpoint->items;
+    state_.units = checkpoint->units;
+    state_.non_dynamic = checkpoint->non_dynamic;
+    state_.all.restore(&checkpoint->all);
+    for(std::size_t i = 0; i < region_count; ++i) state_.groups[i].restore(&checkpoint->groups[i]);
     rollback_.resize(first);
     return owners;
   }

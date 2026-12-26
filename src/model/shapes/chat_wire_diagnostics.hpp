@@ -34,8 +34,8 @@ class ChatWireDiagnostics {
       return true;
     }
     bool begin(DiagnosticGroup first, DiagnosticGroup unknown) noexcept {
-      std::exchange(original, first);
-      std::exchange(mixed, unknown);
+      original.restore(&first);
+      mixed.restore(&unknown);
       return unit.initialize() && original.start_value() && mixed.start_value();
     }
     ShapeStatus text(std::string_view value) {
@@ -50,7 +50,11 @@ class ChatWireDiagnostics {
   struct StringSeam {
     Component original, claims;
     std::string suffix;
-    TextDigest start, trimmed, current;
+    TextDigest start;
+    struct TextEnding {
+      TextDigest trimmed, current;
+    };
+    std::optional<TextEnding> ending;
   };
   std::optional<StringSeam> seam_;
   ShapeStatus record(Component region, ir::WireDigest digest) {
@@ -75,9 +79,9 @@ class ChatWireDiagnostics {
   ShapeStatus set_text(TextDigest base, std::string_view value) {
     auto end = seam_trim_end(value);
     if(auto error = base.text(value.substr(0, end))) return error;
-    std::exchange(seam_->trimmed, base);
+    auto trimmed = base;
     if(auto error = base.text(value.substr(end))) return error;
-    std::exchange(seam_->current, base);
+    seam_->ending.emplace(trimmed, base);
     return {};
   }
 
@@ -91,12 +95,13 @@ public:
   ShapeStatus close() {
     if(!seam_) return {};
     auto* row = &*seam_;
-    auto value = row->current;
+    if(!row->ending) return cache_digest_refused();
+    auto value = row->ending->current;
     if(!value.fragment(row->suffix)) return cache_digest_refused();
     ir::WireDigest digest;
     digest.bytes = value.bytes;
-    if(SHA256_Final(digest.hash.data(), &value.unit.state) != 1) return cache_digest_refused();
-    std::exchange(groups_[index(row->claims)], row->claims == row->original ? value.original : value.mixed);
+    if(!value.unit.finish(digest.hash.data())) return cache_digest_refused();
+    groups_[index(row->claims)].restore(row->claims == row->original ? &value.original : &value.mixed);
     if(auto error = record(row->claims, digest)) return error;
     seam_.reset();
     return {};
@@ -138,7 +143,7 @@ public:
     TextDigest base;
     if(!base.begin(groups_[index(region)], groups_[index(Component::unknown)])) return cache_digest_refused();
     if(!base.fragment(before)) return cache_digest_refused();
-    seam_.emplace(StringSeam{region, region, transfer::move(after), base, base, base});
+    seam_.emplace(StringSeam{region, region, transfer::move(after), base, {}});
     return set_text(base, content->get_ref<std::string const&>());
   }
   ShapeStatus merged_block(ir::Json const* block, Component first, Component next) { return append_unit(block, unite(first, next)); }
@@ -152,7 +157,8 @@ public:
     case TextEdit::replace_empty:
       return set_text(seam_->start, value);
     case TextEdit::append_trimmed: {
-      auto base = seam_->trimmed;
+      if(!seam_->ending) return cache_digest_refused();
+      auto base = seam_->ending->trimmed;
       if(!base.fragment("\\n\\n")) return cache_digest_refused();
       return set_text(base, value);
     }
@@ -160,10 +166,10 @@ public:
     return invalid_shape_request("chat diagnostic text edit");
   }
   ShapeStatus guidance_text(std::string_view value, bool separator) {
-    if(!seam_) return invalid_shape_request("chat diagnostic guidance seam");
+    if(!seam_ || !seam_->ending) return invalid_shape_request("chat diagnostic guidance seam");
     if(separator)
-      if(!seam_->current.fragment("\\n\\n")) return cache_digest_refused();
-    return seam_->current.text(value);
+      if(!seam_->ending->current.fragment("\\n\\n")) return cache_digest_refused();
+    return seam_->ending->current.text(value);
   }
   ShapeStatus freeze() {
     if(pending_.empty()) return {};
