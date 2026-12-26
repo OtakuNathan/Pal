@@ -200,12 +200,12 @@ inline Outcome<Loaded> replay(int dir, Key const& key, Head head) {
     auto value = decode_value(std::move(record.payload));
     if(!value.failure.ok()) return {value.failure};
     if(!sequence) {
-      if(record.kind != RecordKind::base || record.previous != 0 || !identity(value.value, true)) return {{Code::invalid}};
+      if(record.kind != RecordKind::base || record.previous != 0 || !identity(&value.value, true)) return {{Code::invalid}};
       indexed = std::move(value.value);
     } else {
       if(record.kind != RecordKind::delta || record.previous != sequence || record.sequence != sequence + 1) return {{Code::invalid}};
-      auto hash = spec(indexed);
-      if(!apply(indexed, std::move(value.value)) || !identity(indexed, true) || spec(indexed) != hash) return {{Code::invalid}};
+      auto hash = spec(&indexed);
+      if(!apply(&indexed, std::move(value.value)) || !identity(&indexed, true) || spec(&indexed) != hash) return {{Code::invalid}};
     }
     sequence = record.sequence;
     prior = decoded.value.digest;
@@ -213,7 +213,7 @@ inline Outcome<Loaded> replay(int dir, Key const& key, Head head) {
   }
   if(sequence != head.sequence || !equal_hash(prior, head.tail)) return {{Code::authentication}};
   // Validate logical order and identity before any restored state becomes live.
-  if(!validate_indexed(indexed)) return {{Code::invalid}};
+  if(!validate_indexed(&indexed)) return {{Code::invalid}};
   return {{}, {std::move(indexed), stamp.value}};
 }
 struct HeadSync {

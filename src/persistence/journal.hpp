@@ -64,10 +64,10 @@ inline Outcome<Json> decode_history_shell(HistoryShellValue input) {
     payload_bytes += part.payload.bytes.size();
     modules[part.module_id] = {{"schema_version", part.schema_version}, {"payload", Json::object()}};
   }
-  if(!identity(shell, false)) return {{Code::invalid}};
+  if(!identity(&shell, false)) return {{Code::invalid}};
   // Account for the full original packed-value bound without serializing
   // any contributed body twice. Each placeholder is an empty map (1 byte).
-  auto header = encode_value(shell);
+  auto header = encode_snapshot(&shell);
   if(!header.failure.ok()) return {header.failure};
   if(header.value.size() < query.modules.size() || payload_bytes > max_record - (header.value.size() - query.modules.size())) return {{Code::overflow}};
   for(auto& part : query.modules) {
@@ -78,7 +78,7 @@ inline Outcome<Json> decode_history_shell(HistoryShellValue input) {
   }
   // The per-module parser bounds standalone DTOs. Also enforce the
   // aggregate node/depth/UTF-8 invariant of the original whole value.
-  if(!plain_json(shell)) return {{Code::invalid}};
+  if(!plain_json(&shell)) return {{Code::invalid}};
   return {{}, std::move(shell)};
 }
 // Only the history payload argument accepts a detached native capture.
@@ -106,7 +106,7 @@ template <class Sync = HeadSync> class JournalOwner {
   HistoryCursor history_;
   bool read_only_;
   Reply reply(Failure failure = {}, bool changed = false, std::uint64_t bytes = 0, Bytes snapshot = {}) const {
-    return {failure, cursor_ ? cursor_->sequence : 0, bytes, cursor_ ? spec(indexed_) : std::string{}, changed, std::move(snapshot)};
+    return {failure, cursor_ ? cursor_->sequence : 0, bytes, cursor_ ? spec(&indexed_) : std::string{}, changed, std::move(snapshot)};
   }
   Reply failed_read(Failure failure) {
     if(failure.code == Code::authentication || failure.code == Code::invalid || failure.code == Code::io) {
@@ -208,7 +208,7 @@ public:
     if(!cursor_) return reply();
     auto snapshot = restore_snapshot(indexed_, cursor_->sequence, view);
     if(!snapshot.failure.ok()) return reply(snapshot.failure);
-    auto packed = encode_value(snapshot.value);
+    auto packed = encode_snapshot(&snapshot.value);
     if(!packed.failure.ok()) return reply(packed.failure);
     return reply({}, false, 0, std::move(packed.value));
   }
@@ -225,14 +225,14 @@ public:
     // must establish a fresh baseline even for a byte-identical full save.
     history_ = {};
     if(cursor_ && cursor_->sequence == std::numeric_limits<std::uint64_t>::max()) return reply({Code::overflow});
-    if(cursor_ && !rebase && spec(indexed_) != spec(candidate.value)) return reply({Code::invalid});
-    bool base = rebase || !cursor_ || !same_object_keys(indexed_, candidate.value);
+    if(cursor_ && !rebase && spec(&indexed_) != spec(&candidate.value)) return reply({Code::invalid});
+    bool base = rebase || !cursor_ || !same_object_keys(&indexed_, &candidate.value);
     Json payload;
     if(!base) {
-      payload = delta(indexed_, candidate.value);
+      payload = delta(&indexed_, &candidate.value);
       if(payload.empty()) return reply();
     }
-    auto encoded = encode_value(base ? candidate.value : payload);
+    auto encoded = encode_snapshot(base ? &candidate.value : &payload);
     if(!encoded.failure.ok()) return reply(encoded.failure);
     return commit_record(dir.value.get(), std::move(encoded.value), base, [&] {
       indexed_ = std::move(candidate.value);
@@ -253,14 +253,14 @@ public:
     // partial receipt must not consume the required authenticated recovery.
     if(phase_.state() == JournalMachine::State::Uncertain) {
       auto prior = exported.value.find("prior_table");
-      if(prior == exported.value.end() || !unsigned_number(*prior)) return reply({Code::invalid});
+      if(prior == exported.value.end() || !unsigned_number(&*prior)) return reply({Code::invalid});
       if(prior->get<std::uint64_t>()) return reply({Code::stale});
     }
     auto dir = save_directory(rebase);
     if(!dir.failure.ok()) return reply(dir.failure);
     if(cursor_ && cursor_->sequence == std::numeric_limits<std::uint64_t>::max()) return reply({Code::overflow});
-    if(cursor_ && !rebase && spec(indexed_) != spec(candidate.value)) return reply({Code::invalid});
-    bool base = rebase || !cursor_ || !same_object_keys(indexed_, candidate.value);
+    if(cursor_ && !rebase && spec(&indexed_) != spec(&candidate.value)) return reply({Code::invalid});
+    bool base = rebase || !cursor_ || !same_object_keys(&indexed_, &candidate.value);
     auto prepared = prepare_history(std::move(candidate.value), std::move(exported.value), indexed_, history_, base);
     if(!prepared.failure.ok()) return reply(prepared.failure);
     auto patch = std::move(prepared.value);
@@ -271,7 +271,7 @@ public:
       history_ = std::move(patch.cursor);
       return reply();
     }
-    auto encoded = encode_value(write_base ? patch.shell : patch.operations);
+    auto encoded = encode_snapshot(write_base ? &patch.shell : &patch.operations);
     if(!encoded.failure.ok()) return reply(encoded.failure);
     reserve_history(indexed_, patch);
     return commit_record(dir.value.get(), std::move(encoded.value), write_base, [&] {
@@ -302,7 +302,7 @@ public:
     auto last = cursor_ ? cursor_->sequence : 0;
     if(head.failure.ok() && head.value) last = std::max(last, head.value->sequence);
     if(last == std::numeric_limits<std::uint64_t>::max()) return reply({Code::overflow});
-    auto packed = encode_value(candidate.value);
+    auto packed = encode_snapshot(&candidate.value);
     if(!packed.failure.ok()) return reply(packed.failure);
     auto result = publish<Sync>(dir.value.get(), key_, {}, Record{RecordKind::base, last + 1, 0, {}, std::move(packed.value)}, true);
     if(result.failure.extent == Extent::unknown) {

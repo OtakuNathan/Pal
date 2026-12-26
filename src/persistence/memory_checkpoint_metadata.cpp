@@ -33,7 +33,7 @@ Outcome<std::string> text_field(Json const& object, std::string_view field) {
 }
 Outcome<std::uint64_t> integer_field(Json const& object, std::string_view field) {
   auto item = object.find(field);
-  if(item == object.end() || !unsigned_number(*item)) return {{persistence::Code::invalid}};
+  if(item == object.end() || !unsigned_number(&*item)) return {{persistence::Code::invalid}};
   return {{}, item->get<std::uint64_t>()};
 }
 Outcome<std::vector<std::string>> strings(Json const& value, bool nonempty) {
@@ -116,7 +116,7 @@ Receipt decode(Query query) noexcept {
   Receipt out;
   auto epoch = value.find("context_epoch");
   if(epoch != value.end() && !epoch->is_null()) {
-    if(!unsigned_number(*epoch)) return refuse(Code::invalid_epoch);
+    if(!unsigned_number(&*epoch)) return refuse(Code::invalid_epoch);
     out.context_epoch = epoch->get<std::uint64_t>();
   }
   auto background = value.find("background_handoff_ids");
@@ -294,7 +294,7 @@ Receipt Owner::apply(Mutation query) noexcept {
 
 Encoded encode(WriteQuery query) noexcept {
   auto value = make_payload(std::move(query));
-  auto packed = encode_value(value);
+  auto packed = encode_snapshot(&value);
   if(!packed.failure.ok()) return {packed.failure.code == persistence::Code::overflow ? EncodeCode::overflow : EncodeCode::invalid, {}};
   return {EncodeCode::ok, std::move(packed.value)};
 }

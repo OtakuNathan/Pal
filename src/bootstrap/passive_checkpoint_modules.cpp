@@ -314,7 +314,7 @@ PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> PassiveCheckpointPlan:
           refused = failure(slot.id, PassiveStage::prepare, p::manifest::Code::invalid_payload);
           break;
         }
-        auto packed = p::encode_value((*found)["payload"]);
+        auto packed = p::encode_snapshot(&(*found)["payload"]);
         if(!packed.failure.ok()) {
           refused = failure(slot.id, PassiveStage::prepare, packed.failure);
           break;

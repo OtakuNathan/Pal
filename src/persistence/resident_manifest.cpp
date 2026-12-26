@@ -13,11 +13,11 @@
 namespace pal::native_v1::persistence::manifest {
 HeaderCode validate_header(HeaderQuery query) noexcept {
   auto actual = decode_value(std::move(query.snapshot));
-  if(!actual.failure.ok() || !identity(actual.value, false) || !actual.value["modules"].empty()) return HeaderCode::invalid;
+  if(!actual.failure.ok() || !identity(&actual.value, false) || !actual.value["modules"].empty()) return HeaderCode::invalid;
   if(query.expected.empty()) return HeaderCode::ok;
   auto expected = decode_value(std::move(query.expected));
-  if(!expected.failure.ok() || !identity(expected.value, false) || !expected.value["modules"].empty()) return HeaderCode::invalid;
-  return semantic_equal(actual.value, expected.value) ? HeaderCode::ok : HeaderCode::identity_mismatch;
+  if(!expected.failure.ok() || !identity(&expected.value, false) || !expected.value["modules"].empty()) return HeaderCode::invalid;
+  return semantic_equal(&actual.value, &expected.value) ? HeaderCode::ok : HeaderCode::identity_mismatch;
 }
 namespace {
 using SchemaPair = std::pair<std::string, std::string>;
@@ -241,7 +241,7 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     return {RecoveryCode::invalid_manifest, std::move(compiled)};
   }
   auto decoded = decode_value(std::move(value.snapshot));
-  if(!decoded.failure.ok() || !identity(decoded.value, false)) return {RecoveryCode::invalid_header};
+  if(!decoded.failure.ok() || !identity(&decoded.value, false)) return {RecoveryCode::invalid_header};
   auto snapshot = std::move(decoded.value);
   auto stored_digest = snapshot["runtime_spec_hash"].get<std::string>();
   if(!value.sequence || snapshot["sequence"].get<std::uint64_t>() != value.sequence || stored_digest != value.stored_digest)
@@ -284,14 +284,14 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     auto records = payload.find("l1_turns");
     if(records == payload.end() || !records->is_array()) return {RecoveryCode::invalid_history, std::move(admitted), upgraded};
     history_count = records->size();
-    auto detached = encode_value(*records);
+    auto detached = encode_snapshot(&*records);
     if(!detached.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
     history = std::move(detached.value);
     payload.erase(records);
     if(auto root = payload.find("history_root"); root != payload.end()) {
       if(!root->is_null()) {
         if(!normalize_root(*root)) return {RecoveryCode::invalid_history, std::move(admitted), upgraded};
-        auto detached_root = encode_value(*root);
+        auto detached_root = encode_snapshot(&*root);
         if(!detached_root.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
         root_wire = std::move(detached_root.value);
       }
@@ -299,11 +299,11 @@ RecoveryReceipt Owner::admit_recovery(RecoveryQuery value) noexcept {
     }
     auto owner = std::move(payload);
     payload = Json::object();
-    auto detached_metadata = encode_value(owner);
+    auto detached_metadata = encode_snapshot(&owner);
     if(!detached_metadata.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
     metadata = std::move(detached_metadata.value);
   }
-  auto packed = encode_value(snapshot);
+  auto packed = encode_snapshot(&snapshot);
   if(!packed.failure.ok()) return {RecoveryCode::encode_failure, std::move(admitted), upgraded};
   return {RecoveryCode::ok,    std::move(admitted), upgraded, std::move(packed.value), std::move(history), history_count,
           std::move(metadata), std::move(root_wire)};

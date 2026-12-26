@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
   }
   auto decoded = p::decode_value(std::move(loaded.snapshot));
   check(decoded.failure.ok());
-  auto* payload = p::memory_payload(decoded.value);
+  auto* payload = p::memory_payload(&decoded.value);
   check(payload && payload->contains("last_cut") && payload->contains("l1_turns"));
   auto cut = payload->at("last_cut").get<std::string>();
   auto turns = std::move(payload->at("l1_turns"));

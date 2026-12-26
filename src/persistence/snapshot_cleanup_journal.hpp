@@ -34,7 +34,7 @@ template <class Sync> snapshot_retirement::Settlement JournalOwner<Sync>::settle
   // Encode the one exact durable change before any unlink.
   auto operations = Json::array(
       {Json::array({static_cast<unsigned>(DeltaKind::set), Json::array({"modules", "execution", "payload", "result_snapshots"}), prepared.value.snapshots})});
-  auto encoded = encode_value(operations);
+  auto encoded = encode_snapshot(&operations);
   if(!encoded.failure.ok()) return reject(encoded.failure);
   for(auto& ref : prepared.value.retired) {
     auto physical = snapshot_retirement::retire(root_, {std::move(ref.snapshot_id), std::move(ref.path), std::move(ref.digest), ref.size_bytes,

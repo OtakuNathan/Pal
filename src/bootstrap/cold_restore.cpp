@@ -154,7 +154,7 @@ manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt& recei
   if(modules->size() != target.order.size() || std::ranges::any_of(target.order, [&](auto const& id) { return !modules->contains(id); }))
     return manifest::RecoveryCode::invalid_manifest;
   shell["runtime_spec_hash"] = target.digest;
-  auto packed = encode_value(shell);
+  auto packed = encode_snapshot(&shell);
   if(!packed.failure.ok()) return manifest::RecoveryCode::encode_failure;
   receipt.snapshot = std::move(packed.value);
   receipt.manifest = std::move(target);

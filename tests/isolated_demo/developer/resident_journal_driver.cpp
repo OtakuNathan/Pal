@@ -58,7 +58,7 @@ void typed_shell_contract() {
   value["modules"]["custom"] = {{"schema_version", "opaque"}, {"payload", {{"large", 9223372036854775808ULL}, {"text", "中"}, {"null", nullptr}}}};
   auto query = typed_shell(value);
   auto decoded = decode_history_shell(query);
-  check(decoded.failure.ok() && semantic_equal(decoded.value, value));
+  check(decoded.failure.ok() && semantic_equal(&decoded.value, &value));
   auto duplicate = query;
   duplicate.modules.push_back(duplicate.modules.front());
   check(decode_history_shell(std::move(duplicate)).failure.code == Code::invalid);
@@ -92,11 +92,11 @@ void recovery_view_contract() {
   auto before = indexed.value;
   auto recovery = restore_snapshot(indexed.value, 1, SnapshotReadView::resident_recovery);
   auto normal = restore_snapshot(indexed.value, 1);
-  check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before && semantic_equal(normal.value, value) &&
+  check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before && semantic_equal(&normal.value, &value) &&
         normal.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] == value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]);
   turn["state"] = "interrupted";
   turn["metadata"]["interrupt_reason"] = "resident process restart";
-  check(semantic_equal(recovery.value, value));
+  check(semantic_equal(&recovery.value, &value));
 }
 void shell_ancestor_and_root_order_contract() {
   std::array<char, 48> scratch{};
@@ -190,12 +190,12 @@ void shell_delta_contract() {
   expected["modules"]["execution"]["payload"]["turn_records"] = "changed";
   expected["modules"]["execution"]["payload"]["clock"] = 2;
   auto shell = expected;
-  (*memory_payload(shell))["turn_records"] = Json::object();
-  auto operations = delta(old, shell, DeltaScope::history_shell);
-  check(operations.size() == 2 && operations == delta(old, expected));
+  (*memory_payload(&shell))["turn_records"] = Json::object();
+  auto operations = delta(&old, &shell, DeltaScope::history_shell);
+  check(operations.size() == 2 && operations == delta(&old, &expected));
   check(!shell_touches_records_ancestor(operations));
-  check(pal::native_v1::persistence::apply(old, std::move(operations)) && old == expected);
-  check(delta(old, shell).size() == 1);
+  check(pal::native_v1::persistence::apply(&old, std::move(operations)) && old == expected);
+  check(delta(&old, &shell).size() == 1);
 }
 int main() {
   shell_delta_contract();
@@ -221,7 +221,7 @@ int main() {
   check(recovery.failure.ok() && recovery.sequence == 1 && recovery_value.failure.ok() &&
         recovery_value.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] == "interrupted");
   auto b_read = decode_value(b.read().snapshot);
-  check(b_read.failure.ok() && semantic_equal(b_read.value, value) &&
+  check(b_read.failure.ok() && semantic_equal(&b_read.value, &value) &&
         b_read.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] == value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]);
   auto changed = value;
   changed["stage_key"] = "changed";
@@ -306,7 +306,7 @@ int main() {
     auto resumed = owner.save_history(typed_shell(shell), full(key2, turn), false);
     check(resumed.failure.ok() && resumed.sequence == 9);
     auto restored = decode_value(owner.read().snapshot);
-    check(restored.failure.ok() && semantic_equal(restored.value["modules"]["memory"]["payload"]["l1_turns"][0], turn) &&
+    check(restored.failure.ok() && semantic_equal(&restored.value["modules"]["memory"]["payload"]["l1_turns"][0], &turn) &&
           restored.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] == turn["messages"]);
     // Non-alphabetical wire JSON key order (e.g. replay blocks and tool_use inputs)
     // must survive base writes, partial deltas, key-reordering deltas, and cold reads byte-for-byte.

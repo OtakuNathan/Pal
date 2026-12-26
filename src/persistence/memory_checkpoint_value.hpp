@@ -42,7 +42,7 @@ inline Json make_payload(WriteQuery query) {
 }
 // The packed shell and typed metadata cannot both claim these fields.
 inline bool attach_payload(Json& shell, WriteQuery query) {
-  auto* memory = memory_payload(shell);
+  auto* memory = memory_payload(&shell);
   if(!memory || memory->contains("context_epoch") || memory->contains("background_handoff_ids") || memory->contains("compaction_receipts") ||
      memory->contains("history_root"))
     return false;

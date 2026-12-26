@@ -47,22 +47,22 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
   auto& keys = capture["keys"];
   auto& prior = capture["prior"];
   auto& changed = capture["changed"];
-  if(!unsigned_number(table) || !table.get<std::uint64_t>() || !unsigned_number(prior_table) || !keys.is_array() || !prior.is_array() || !changed.is_array())
+  if(!unsigned_number(&table) || !table.get<std::uint64_t>() || !unsigned_number(&prior_table) || !keys.is_array() || !prior.is_array() || !changed.is_array())
     return {{Code::invalid}};
   auto number = table.get<std::uint64_t>();
   bool partial = prior_table.get<std::uint64_t>() != 0;
   if(partial && (prior_table != table || previous.table != number || prior != previous.keys)) return {{Code::stale}};
   if(!partial && !prior.empty()) return {{Code::invalid}};
-  auto* old_payload = memory_payload(indexed);
+  auto* old_payload = memory_payload(&indexed);
   if(partial && (!old_payload || !old_payload->contains("turn_records") || !old_payload->at("turn_records").is_object())) return {{Code::invalid}};
-  auto* payload = memory_payload(shell);
+  auto* payload = memory_payload(&shell);
   if(!payload || !payload->contains("turn_records") || !payload->at("turn_records").empty()) return {{Code::invalid}};
   HistoryPatch patch{std::move(shell), Json::array(), {}, {}, {number, {}, {}}, partial};
-  payload = memory_payload(patch.shell);
+  payload = memory_payload(&patch.shell);
   std::set<std::string> required;
   auto order = Json::array();
   for(auto const& key : keys) {
-    if(!key.is_array() || key.size() != 2 || !key[0].is_string() || !unsigned_number(key[1]) || !key[1].get<std::uint64_t>()) return {{Code::invalid}};
+    if(!key.is_array() || key.size() != 2 || !key[0].is_string() || !unsigned_number(&key[1]) || !key[1].get<std::uint64_t>()) return {{Code::invalid}};
     auto id = key[0].get<std::string>();
     auto token = key[1].get<std::uint64_t>();
     auto old = previous.stats.find(id);
@@ -77,7 +77,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
     auto id = record.value["turn_id"].get<std::string>();
     if(!required.erase(id)) return {{Code::invalid}};
     std::size_t nodes = 0;
-    if(!plain_json_impl(record.value, 5, nodes)) return {{Code::invalid}};
+    if(!plain_json_impl(&record.value, 5, &nodes)) return {{Code::invalid}};
     auto& stats = patch.cursor.stats.find(id)->second;
     // Include maximum encoded string-key overhead in aggregate bounds.
     stats.bytes = Json::to_msgpack(record.value).size() + id.size() + 5;
@@ -88,7 +88,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
   (*payload)["turn_order"] = std::move(order);
   patch.cursor.keys = std::move(keys);
   std::size_t nodes = 0;
-  if(!plain_json_impl(patch.shell, 0, nodes)) return {{Code::invalid}};
+  if(!plain_json_impl(&patch.shell, 0, &nodes)) return {{Code::invalid}};
   auto bytes = Json::to_msgpack(patch.shell).size() + 5;
   if(bytes > max_record) return {{Code::overflow}};
   for(auto const& [id, stats] : patch.cursor.stats) {
@@ -100,7 +100,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
     auto& records = (*payload)["turn_records"];
     for(auto& [id, value] : patch.updates) records.emplace(std::move(id), std::move(value));
     patch.updates.clear();
-    if(!base) patch.operations = delta(indexed, patch.shell);
+    if(!base) patch.operations = delta(&indexed, &patch.shell);
     return {{}, std::move(patch)};
   }
   // The hot path compares the shell and only changed records. The stable
@@ -129,7 +129,7 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
     if(auto fault = materialize(); !fault.ok()) return {fault};
     return {{}, std::move(patch)};
   }
-  patch.operations = delta(indexed, patch.shell, DeltaScope::history_shell);
+  patch.operations = delta(&indexed, &patch.shell, DeltaScope::history_shell);
   // A shell diff that replaces turn_records or any ancestor would overwrite
   // unchanged turns with the shell's empty turn_records map. Promote to a
   // full materialized base record instead.
@@ -149,13 +149,13 @@ inline Outcome<HistoryPatch> prepare_history(Json shell, Json capture, Json cons
     path.push_back(id);
     auto old = old_records.find(id);
     if(old == old_records.end()) patch.operations.push_back(Json::array({static_cast<unsigned>(DeltaKind::set), std::move(path), value}));
-    else changes(*old, value, path, patch.operations);
+    else changes(&*old, &value, &path, &patch.operations);
   }
   return {{}, std::move(patch)};
 }
 inline void reserve_history(Json& indexed, HistoryPatch const& patch) {
   if(!patch.partial) return;
-  if(auto* old = memory_payload(indexed)) {
+  if(auto* old = memory_payload(&indexed)) {
     auto& records = (*old)["turn_records"].get_ref<Json::object_t&>();
     records.reserve(records.size() + patch.updates.size());
   }
@@ -164,8 +164,8 @@ inline void reserve_history(Json& indexed, HistoryPatch const& patch) {
 // allocation; no callback or borrowed value escapes the storage owner.
 inline void install_history(Json& indexed, HistoryPatch patch) noexcept {
   if(patch.partial) {
-    auto* old = memory_payload(indexed);
-    auto* current = memory_payload(patch.shell);
+    auto* old = memory_payload(&indexed);
+    auto* current = memory_payload(&patch.shell);
     auto& records = (*old)["turn_records"].get_ref<Json::object_t&>();
     for(auto const& id : patch.removed) records.erase(id);
     for(auto& [id, value] : patch.updates) {
