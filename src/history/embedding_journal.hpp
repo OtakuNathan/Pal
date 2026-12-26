@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "embedding_configuration.hpp"
 #include "l3_inventory.hpp"
 #define SM_DEF "embedding_migration_phase.inc"
@@ -31,17 +34,17 @@ inline std::optional<State> transition(State state, Event event) {
     if(edges[i].from == state && edges[i].event == event) return edges[i].to;
   return {};
 }
-inline bool text(Json const& row, char const* key) {
-  auto value = row.find(key);
-  return value != row.end() && value->is_string() && !value->get_ref<std::string const&>().empty();
+inline bool text(Json const* row, char const* key) {
+  auto value = row->find(key);
+  return value != row->end() && value->is_string() && !value->get_ptr<const std::string*>()->empty();
 }
-inline bool optional_text(Json const& row, char const* key) {
-  auto value = row.find(key);
-  return value == row.end() || value->is_string();
+inline bool optional_text(Json const* row, char const* key) {
+  auto value = row->find(key);
+  return value == row->end() || value->is_string();
 }
-inline std::optional<std::uint64_t> count(Json const& value) {
-  if(value.is_number_unsigned()) return value.get<std::uint64_t>();
-  if(value.is_number_integer() && value.get<std::int64_t>() >= 0) return static_cast<std::uint64_t>(value.get<std::int64_t>());
+inline std::optional<std::uint64_t> count(Json const* value) {
+  if(value->is_number_unsigned()) return value->get<std::uint64_t>();
+  if(value->is_number_integer() && value->get<std::int64_t>() >= 0) return static_cast<std::uint64_t>(value->get<std::int64_t>());
   return {};
 }
 inline bool run_name(std::string_view name) {
@@ -61,57 +64,59 @@ inline std::optional<Record> decode(std::string data) {
   auto* row = std::get_if<Json>(&parsed);
   if(!row || !row->is_object()) return {};
   for(auto key : {"run_id", "stage", "source_generation", "config_before_digest", "config_target_digest"})
-    if(!text(*row, key)) return {};
+    if(!text(&*row, key)) return {};
   for(auto key : {"candidate_generation", "patch", "target_identity", "refreshed"})
     if(!row->contains(key)) return {};
   auto run = (*row)["run_id"].get<std::string>(), source = (*row)["source_generation"].get<std::string>();
   auto state = phase((*row)["stage"].get<std::string>());
-  auto refreshed = count((*row)["refreshed"]);
+  auto refreshed = count(&((*row)["refreshed"]));
   if(!run_name(run) || !l3_inventory::detail::generation_name(source) || !state || !refreshed ||
-     !cfg::valid_digest((*row)["config_before_digest"].get_ref<std::string const&>()) ||
-     !cfg::valid_digest((*row)["config_target_digest"].get_ref<std::string const&>()))
+     !cfg::valid_digest(*(*row)["config_before_digest"].get_ptr<std::string const*>()) ||
+     !cfg::valid_digest(*(*row)["config_target_digest"].get_ptr<std::string const*>()))
     return {};
   std::optional<std::string> candidate;
-  auto const& candidate_value = (*row)["candidate_generation"];
-  if(!candidate_value.is_null()) {
-    if(!candidate_value.is_string()) return {};
-    candidate = candidate_value.get<std::string>();
+  auto const* candidate_value = &(*row)["candidate_generation"];
+  if(!candidate_value->is_null()) {
+    if(!candidate_value->is_string()) return {};
+    candidate.emplace(candidate_value->get<std::string>());
     if(!l3_inventory::detail::generation_name(*candidate) || *candidate == source) return {};
   }
   if((*state == State::Creating) == candidate.has_value()) return {};
-  auto const& patch = (*row)["patch"];
-  if(!patch.is_object() || (!patch.empty() && !cfg::decode(patch.dump()))) return {};
-  if(patch.empty() && (*row)["config_before_digest"] != (*row)["config_target_digest"]) return {};
-  auto const& target = (*row)["target_identity"];
-  if(!target.is_object()) return {};
+  auto const* patch = &(*row)["patch"];
+  if(!patch->is_object() || (!patch->empty() && !cfg::decode(patch->dump()))) return {};
+  if(patch->empty() && (*row)["config_before_digest"] != (*row)["config_target_digest"]) return {};
+  auto const* target = &(*row)["target_identity"];
+  if(!target->is_object()) return {};
   for(auto key : {"provider_id", "model_name", "text_processing_version", "configuration_fingerprint"})
     if(!text(target, key)) return {};
-  auto revision = target.find("model_revision");
-  if(revision == target.end() || (!revision->is_null() && !revision->is_string())) return {};
+  auto revision = target->find("model_revision");
+  if(revision == target->end() || (!revision->is_null() && !revision->is_string())) return {};
   if(row->contains("remote_only") && !(*row)["remote_only"].is_boolean()) return {};
   for(auto key : {"model_digest", "error", "verification", "config_after_digest"})
-    if(!optional_text(*row, key)) return {};
-  if(row->contains("model_digest") && !text(*row, "model_digest")) return {};
+    if(!optional_text(&*row, key)) return {};
+  if(row->contains("model_digest") && !text(&*row, "model_digest")) return {};
   if(row->contains("inventory") && !(*row)["inventory"].is_object()) return {};
   if(*state >= State::Publishing && (!row->contains("verification") || (*row)["verification"] != verified)) return {};
   if(*state == State::Completed && (!row->contains("config_after_digest") || (*row)["config_after_digest"] != (*row)["config_target_digest"])) return {};
-  return Record{std::move(*row), *state, std::move(run), std::move(source), std::move(candidate), *refreshed};
+  Record record{{}, *state, transfer::move(run), transfer::move(source), transfer::move(candidate), *refreshed};
+  wire_json::replace(&record.value, std::get<Json>(transfer::move(parsed)));
+  return record;
 }
-inline bool equivalent_field(Json const& a, Json const& b, std::string const& key) {
-  auto left = a.find(key), right = b.find(key);
-  return left == a.end() ? right == b.end() : right != b.end() && *left == *right;
+inline bool equivalent_field(Json const* a, Json const* b, std::string_view key) {
+  auto left = a->find(key), right = b->find(key);
+  return left == a->end() ? right == b->end() : right != b->end() && *left == *right;
 }
-inline bool allowed(Record const& prior, Record const& next, Event event) {
-  auto destination = transition(prior.state, event);
-  if(!destination || *destination != next.state || prior.run != next.run || prior.source != next.source) return false;
+inline bool allowed(Record const* prior, Record const* next, Event event) {
+  auto destination = transition(prior->state, event);
+  if(!destination || *destination != next->state || prior->run != next->run || prior->source != next->source) return false;
   if(event == Event::Candidate) {
-    if(prior.candidate || !next.candidate) return false;
-  } else if(prior.candidate != next.candidate) return false;
+    if(prior->candidate || !next->candidate) return false;
+  } else if(prior->candidate != next->candidate) return false;
   if(event == Event::Pin &&
-     (prior.value.contains("model_digest") || !next.value.contains("model_digest") || next.refreshed || next.value.contains("inventory")))
+     (prior->value.contains("model_digest") || !next->value.contains("model_digest") || next->refreshed || next->value.contains("inventory")))
     return false;
-  if(event == Event::Progress && next.refreshed < prior.refreshed) return false;
-  if(event == Event::Note && prior.value.value("remote_only", false) && !next.value.value("remote_only", false)) return false;
+  if(event == Event::Progress && next->refreshed < prior->refreshed) return false;
+  if(event == Event::Note && prior->value.value("remote_only", false) && !next->value.value("remote_only", false)) return false;
   auto mutable_field = [event](std::string_view key) {
     if(key == "stage") return true;
     switch(event) {
@@ -131,10 +136,10 @@ inline bool allowed(Record const& prior, Record const& next, Event event) {
       return false;
     }
   };
-  for(auto it = prior.value.begin(); it != prior.value.end(); ++it)
-    if(!mutable_field(it.key()) && !equivalent_field(prior.value, next.value, it.key())) return false;
-  for(auto it = next.value.begin(); it != next.value.end(); ++it)
-    if(!mutable_field(it.key()) && !equivalent_field(prior.value, next.value, it.key())) return false;
+  for(auto it = prior->value.begin(); it != prior->value.end(); ++it)
+    if(!mutable_field(it.key()) && !equivalent_field(&prior->value, &next->value, it.key())) return false;
+  for(auto it = next->value.begin(); it != next->value.end(); ++it)
+    if(!mutable_field(it.key()) && !equivalent_field(&prior->value, &next->value, it.key())) return false;
   return true;
 }
 inline constexpr char head_name[] = "embedding-migration.json";
@@ -150,15 +155,15 @@ inline std::variant<File, Receipt> read_file(int directory, std::string name) {
   auto stamp = p::fingerprint(descriptor.get(), 0);
   if(!stamp.failure.ok() || stamp.value.size > limit) return Receipt{Stage::read, stamp.failure.ok() ? EFBIG : stamp.failure.system};
   std::string bytes(stamp.value.size, '\0');
-  auto raw = std::span(reinterpret_cast<unsigned char*>(bytes.data()), bytes.size());
-  if(!p::read_all(descriptor.get(), raw)) return Receipt{Stage::read, errno};
+  auto raw = std::as_writable_bytes(std::span(bytes));
+  if(!p::read_bytes(descriptor.get(), raw)) return Receipt{Stage::read, errno};
   auto after = p::fingerprint(descriptor.get(), 0);
   if(!after.failure.ok() || after.value != stamp.value || !l3_inventory::detail::same_entry(directory, name.c_str(), descriptor.get()))
     return Receipt{Stage::stale, ESTALE};
   if(auto error = descriptor.close()) return Receipt{Stage::cleanup, error};
   auto token = cfg::digest(bytes);
   if(!token) return Receipt{Stage::read};
-  return File{std::move(bytes), std::move(*token), true};
+  return File{transfer::move(bytes), *transfer::move(token), true};
 }
 inline p::Failure write_file(int directory, std::string name, std::string_view bytes, bool exclusive) {
   if(bytes.size() > 16 * 1024 * 1024) return {p::Code::overflow};
@@ -168,14 +173,14 @@ inline p::Failure write_file(int directory, std::string name, std::string_view b
   auto output_name = exclusive ? name : temporary;
   p::Descriptor output(::openat(directory, output_name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return p::io_failure();
-  p::Failure failure;
-  auto raw = std::span(reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size());
-  if(!p::write_all(output.get(), raw, 0) || ::fsync(output.get()) != 0) failure = p::io_failure();
-  if(auto error = output.close(); error && failure.ok()) failure = p::io_failure(error);
-  if(failure.ok() && !exclusive && ::renameat(directory, temporary.c_str(), directory, name.c_str()) != 0) failure = p::io_failure();
-  if(!failure.ok()) {
-    if(::unlinkat(directory, output_name.c_str(), 0) != 0) failure.cleanup = errno;
-    return failure;
+  std::optional<p::Failure> failure;
+  auto raw = std::as_bytes(std::span(bytes));
+  if(!p::write_bytes(output.get(), raw, 0) || ::fsync(output.get()) != 0) failure.emplace(p::io_failure());
+  if(auto error = output.close(); error && !failure) failure.emplace(p::io_failure(error));
+  if(!failure && !exclusive && ::renameat(directory, temporary.c_str(), directory, name.c_str()) != 0) failure.emplace(p::io_failure());
+  if(failure) {
+    if(::unlinkat(directory, output_name.c_str(), 0) != 0) failure->cleanup = errno;
+    return *failure;
   }
   if(::fsync(directory) != 0) return {p::Code::uncertain, errno, p::Extent::unknown};
   return {p::Code::ok, 0, p::Extent::committed};
@@ -203,35 +208,35 @@ inline bool current_is(std::string root, int memory_dir, std::string expected, s
   if(!candidate.failure.ok() || !candidate.value.valid()) return false;
   return l3_inventory::detail::regular(candidate.value.get(), "memory.sqlite3").valid();
 }
-inline Receipt reconcile(int directory, std::string name, File const& head) {
+inline Receipt reconcile(int directory, std::string name, std::string_view token, std::string_view bytes) {
   auto mirror = read_file(directory, name);
   if(auto* error = std::get_if<Receipt>(&mirror)) {
     error->stage = Stage::archive;
-    return *error;
+    return std::get<Receipt>(transfer::move(mirror));
   }
-  if(auto& existing = std::get<File>(mirror); existing.present && existing.token == head.token)
+  if(auto* existing = &std::get<File>(mirror); existing->present && existing->token == token)
     return ::fsync(directory) == 0 ? Receipt{} : Receipt{Stage::archive, errno};
-  auto result = write_file(directory, std::move(name), head.bytes, false);
+  auto result = write_file(directory, transfer::move(name), bytes, false);
   return result.ok() ? Receipt{} : failed(Stage::archive, result);
 }
-inline Receipt check_backup(int directory, Record const& record) {
-  auto opened = read_file(directory, record.run + ".config-before.toml");
+inline Receipt check_backup(int directory, Record const* record) {
+  auto opened = read_file(directory, record->run + ".config-before.toml");
   if(auto* error = std::get_if<Receipt>(&opened)) {
     error->stage = Stage::backup;
-    return *error;
+    return std::get<Receipt>(transfer::move(opened));
   }
-  auto& file = std::get<File>(opened);
-  if(!file.present || file.token != record.value["config_before_digest"].get_ref<std::string const&>()) return {Stage::backup};
+  auto* file = &std::get<File>(opened);
+  if(!file->present || file->token != *record->value["config_before_digest"].get_ptr<std::string const*>()) return {Stage::backup};
   return {};
 }
-inline Receipt check_mirror(int directory, Record const& record, File const& head) {
-  auto opened = read_file(directory, record.run + ".json");
+inline Receipt check_mirror(int directory, Record const* record, std::string_view token) {
+  auto opened = read_file(directory, record->run + ".json");
   if(auto* error = std::get_if<Receipt>(&opened)) {
     error->stage = Stage::archive;
-    return *error;
+    return std::get<Receipt>(transfer::move(opened));
   }
-  auto& file = std::get<File>(opened);
-  if(!file.present || file.token != head.token) return {Stage::archive};
+  auto* file = &std::get<File>(opened);
+  if(!file->present || file->token != token) return {Stage::archive};
   return {};
 }
 inline Receipt run(std::string root, Operation op, std::string expected, std::string proposed) {
@@ -241,33 +246,33 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
   auto memory = p::open_child(directory.get(), "memory", false);
   if(!memory.failure.ok() || !memory.value.valid()) return failed(Stage::directory, memory.failure);
   auto loaded = read_file(memory.value.get(), head_name);
-  if(auto* error = std::get_if<Receipt>(&loaded)) return *error;
-  auto head = std::get<File>(std::move(loaded));
+  if(std::holds_alternative<Receipt>(loaded)) return std::get<Receipt>(transfer::move(loaded));
+  auto head = std::get<File>(transfer::move(loaded));
   auto prior = head.present ? decode(head.bytes) : std::optional<Record>{};
   if(head.present && !prior) return {Stage::record};
   if(op == Operation::read && expected.empty() && proposed.empty())
-    return {Stage::complete, 0, 0, p::Extent::not_applied, std::move(head.token), std::move(head.bytes)};
+    return {Stage::complete, 0, 0, p::Extent::not_applied, std::exchange(head.token, {}), std::exchange(head.bytes, {})};
   if(op == Operation::recover) {
     if(!expected.empty() || !proposed.empty()) return {Stage::input};
     if(!prior) return {};
     auto archive = p::open_child(memory.value.get(), archive_name, false);
     if(!archive.failure.ok() || !archive.value.valid()) return failed(Stage::directory, archive.failure);
-    if(auto backup = check_backup(archive.value.get(), *prior); backup.stage != Stage::complete) return backup;
+    if(auto backup = check_backup(archive.value.get(), &*prior); backup.stage != Stage::complete) return backup;
     // A previous rename could have returned an unknown directory-sync
     // extent. Re-establish durable head and mirror before effects resume.
     if(::fsync(memory.value.get()) != 0) return {Stage::head, errno, 0, p::Extent::unknown};
-    auto repaired = reconcile(archive.value.get(), prior->run + ".json", head);
+    auto repaired = reconcile(archive.value.get(), prior->run + ".json", head.token, head.bytes);
     if(repaired.stage != Stage::complete) return repaired;
-    return {Stage::complete, 0, 0, p::Extent::not_applied, std::move(head.token), std::move(head.bytes)};
+    return {Stage::complete, 0, 0, p::Extent::not_applied, std::exchange(head.token, {}), std::exchange(head.bytes, {})};
   }
   if(op < Operation::start || expected != head.token) return {Stage::stale};
-  auto next = decode(std::move(proposed));
+  auto next = decode(transfer::move(proposed));
   if(!next) return {Stage::record};
   auto archive = p::open_child(memory.value.get(), archive_name, op == Operation::start);
   if(!archive.failure.ok() || !archive.value.valid()) return failed(Stage::directory, archive.failure);
   if(prior) {
-    if(auto backup = check_backup(archive.value.get(), *prior); backup.stage != Stage::complete) return backup;
-    if(auto mirror = check_mirror(archive.value.get(), *prior, head); mirror.stage != Stage::complete) return mirror;
+    if(auto backup = check_backup(archive.value.get(), &*prior); backup.stage != Stage::complete) return backup;
+    if(auto mirror = check_mirror(archive.value.get(), &*prior, head.token); mirror.stage != Stage::complete) return mirror;
   }
   if(op == Operation::start) {
     if((prior && (prior->state != State::Completed || prior->run == next->run)) || next->state != State::Creating || next->refreshed ||
@@ -279,21 +284,21 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
     auto* config = std::get_if<cfg::Source>(&source);
     if(!config) return {Stage::backup};
     auto hash = cfg::digest(config->text);
-    if(!hash || *hash != next->value["config_before_digest"].get_ref<std::string const&>() || !cfg::unchanged(directory.get(), &*config))
+    if(!hash || *hash != *next->value["config_before_digest"].get_ptr<std::string const*>() || !cfg::unchanged(directory.get(), &*config))
       return {Stage::evidence};
     if(!next->value["patch"].empty()) {
       auto edits = cfg::decode(next->value["patch"].dump());
       if(!edits) return {Stage::record};
-      auto plan = cfg::prepare(config->text, std::move(*edits));
+      auto plan = cfg::prepare(config->text, *transfer::move(edits));
       auto* prepared = std::get_if<cfg::Prepared>(&plan);
-      if(!prepared || prepared->target != next->value["config_target_digest"].get_ref<std::string const&>()) return {Stage::evidence};
+      if(!prepared || prepared->target != *next->value["config_target_digest"].get_ptr<std::string const*>()) return {Stage::evidence};
     }
     auto result = write_file(archive.value.get(), next->run + ".config-before.toml", config->text, true);
     if(!result.ok()) return failed(Stage::backup, result);
   } else {
     if(!prior) return {Stage::transition};
     auto event = static_cast<Event>(static_cast<unsigned>(op) - static_cast<unsigned>(Operation::candidate));
-    if(!allowed(*prior, *next, event)) return {Stage::transition};
+    if(!allowed(&*prior, &*next, event)) return {Stage::transition};
     if(event != Event::Note) {
       bool publication = event == Event::Published || event == Event::Finish;
       auto generation = publication ? next->candidate : std::optional<std::string>(next->source);
@@ -302,7 +307,7 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
         auto source = cfg::read(directory.get());
         auto* config = std::get_if<cfg::Source>(&source);
         auto hash = config ? cfg::digest(config->text) : std::nullopt;
-        if(!hash || *hash != next->value["config_target_digest"].get_ref<std::string const&>() || !cfg::unchanged(directory.get(), &*config))
+        if(!hash || *hash != *next->value["config_target_digest"].get_ptr<std::string const*>() || !cfg::unchanged(directory.get(), &*config))
           return {Stage::evidence};
       }
     }
@@ -310,14 +315,14 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
   File updated{next->value.dump(2) + "\n", {}, true};
   auto token = cfg::digest(updated.bytes);
   if(!token) return {Stage::record};
-  updated.token = std::move(*token);
+  updated.token.assign(*transfer::move(token));
   auto result = write_file(memory.value.get(), head_name, updated.bytes, false);
   if(!result.ok()) return failed(Stage::head, result, result.extent);
-  auto mirror = reconcile(archive.value.get(), next->run + ".json", updated);
+  auto mirror = reconcile(archive.value.get(), next->run + ".json", updated.token, updated.bytes);
   if(mirror.stage != Stage::complete) {
     mirror.extent = p::Extent::committed;
     return mirror;
   }
-  return {Stage::complete, 0, 0, p::Extent::committed, std::move(updated.token), std::move(updated.bytes)};
+  return {Stage::complete, 0, 0, p::Extent::committed, std::exchange(updated.token, {}), std::exchange(updated.bytes, {})};
 }
 }

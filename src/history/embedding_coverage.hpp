@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "l3_inventory.hpp"
 #include "catalogue_metadata.hpp"
 #include <array>
@@ -16,7 +18,7 @@ struct Sample {
 inline std::variant<Sample, int> verify(sqlite3* db, metadata::Profile expected) {
   auto space = metadata::detail::statement(db, "SELECT dimension FROM memory_embedding_space WHERE singleton=1");
   if(auto* error = std::get_if<int>(&space)) return *error;
-  auto space_stmt = std::get<sqlite::Statement>(std::move(space));
+  auto space_stmt = std::get<sqlite::Statement>(transfer::move(space));
   auto space_code = sqlite3_step(space_stmt.get());
   if(space_code != SQLITE_ROW) return space_code == SQLITE_DONE ? SQLITE_NOTFOUND : space_code;
   auto space_type = sqlite3_column_type(space_stmt.get(), 0);
@@ -30,7 +32,7 @@ inline std::variant<Sample, int> verify(sqlite3* db, metadata::Profile expected)
   sql += l3::detail::active_condition;
   auto prepared = metadata::detail::statement(db, sql.c_str());
   if(auto* error = std::get_if<int>(&prepared)) return *error;
-  auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+  auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
   std::optional<std::uint64_t> dimension;
   int code;
   while((code = sqlite3_step(stmt.get())) == SQLITE_ROW) {
@@ -51,14 +53,14 @@ inline std::variant<Sample, int> verify(sqlite3* db, metadata::Profile expected)
     auto* vector = std::get_if<Json>(&parsed);
     if(!vector || !vector->is_array() || vector->size() != static_cast<std::uint64_t>(declared)) return SQLITE_CONSTRAINT;
     bool nonzero = false;
-    for(auto const& item : *vector) {
-      if(!item.is_number()) return SQLITE_CONSTRAINT;
-      auto number = item.get<double>();
+    for(auto item = (*vector).cbegin(); item != (*vector).cend(); ++item) {
+      if(!item->is_number()) return SQLITE_CONSTRAINT;
+      auto number = item->get<double>();
       if(!std::isfinite(number)) return SQLITE_CONSTRAINT;
       nonzero |= number != 0.0;
     }
     if(!nonzero || (dimension && *dimension != static_cast<std::uint64_t>(declared))) return SQLITE_CONSTRAINT;
-    dimension = static_cast<std::uint64_t>(declared);
+    dimension.emplace(static_cast<std::uint64_t>(declared));
   }
   if(code != SQLITE_DONE) return code;
   stmt.reset();
@@ -69,22 +71,22 @@ inline std::variant<Sample, int> verify(sqlite3* db, metadata::Profile expected)
       "SELECT 1 FROM memory_document_projection d LEFT JOIN memory_embeddings e ON e.embedding_id=d.document_id||':primary' AND e.document_id=d.document_id "
       "WHERE e.embedding_id IS NULL LIMIT 1");
   if(auto* error = std::get_if<int>(&missing)) return *error;
-  stmt = std::get<sqlite::Statement>(std::move(missing));
-  code = sqlite3_step(stmt.get());
+  auto missing_statement = std::get<sqlite::Statement>(transfer::move(missing));
+  code = sqlite3_step(missing_statement.get());
   if(code != SQLITE_DONE) return code == SQLITE_ROW ? SQLITE_CONSTRAINT : code;
-  stmt.reset();
+  missing_statement.reset();
   auto sample =
       metadata::detail::statement(db, "SELECT document_id,search_text,(SELECT count(*) FROM memory_embeddings) FROM memory_document_projection LIMIT 1");
   if(auto* error = std::get_if<int>(&sample)) return *error;
-  stmt = std::get<sqlite::Statement>(std::move(sample));
-  code = sqlite3_step(stmt.get());
+  auto sample_statement = std::get<sqlite::Statement>(transfer::move(sample));
+  code = sqlite3_step(sample_statement.get());
   if(code == SQLITE_DONE) return Sample{};
   if(code != SQLITE_ROW) return code;
-  auto document = sqlite::column_text(stmt.get(), 0), text = sqlite::column_text(stmt.get(), 1);
-  auto limit = sqlite3_column_int64(stmt.get(), 2);
-  if(!document.valid || !document.value || !text.valid || !text.value || sqlite3_column_type(stmt.get(), 2) != SQLITE_INTEGER || limit < 0)
+  auto document = sqlite::column_text(sample_statement.get(), 0), text = sqlite::column_text(sample_statement.get(), 1);
+  auto limit = sqlite3_column_int64(sample_statement.get(), 2);
+  if(!document.valid || !document.value || !text.valid || !text.value || sqlite3_column_type(sample_statement.get(), 2) != SQLITE_INTEGER || limit < 0)
     return SQLITE_CORRUPT;
-  if((code = sqlite3_step(stmt.get())) != SQLITE_DONE) return code;
-  return Sample{std::move(*document.value), std::move(*text.value), static_cast<std::uint64_t>(std::max<std::int64_t>(1, limit))};
+  if((code = sqlite3_step(sample_statement.get())) != SQLITE_DONE) return code;
+  return Sample{std::exchange(*document.value, {}), std::exchange(*text.value, {}), static_cast<std::uint64_t>(std::max<std::int64_t>(1, limit))};
 }
 }
