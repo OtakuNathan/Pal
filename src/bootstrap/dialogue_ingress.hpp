@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <algorithm>
@@ -35,7 +36,7 @@ class DialogueIngress final {
   int fd_ = -1, flags_ = -1;
   bool file_ = false, poll_initialized_ = false, poll_joined_ = false, file_pending_ = false, stopped_ = false;
   bool close_ok_ = true;
-  std::function<void()> close_wake_;
+  std::optional<std::function<void()>> close_wake_;
   uv_poll_t poll_{};
   uv_fs_t read_{};
   static constexpr std::size_t chunk_size = 8192;
@@ -91,7 +92,7 @@ class DialogueIngress final {
     if(!room()) pause();
   }
   void notify_close() noexcept {
-    if(phase_.state() == S::Closing && close_ready() && close_wake_) close_wake_();
+    if(phase_.state() == S::Closing && close_ready() && close_wake_) (*close_wake_)();
   }
   void issue_file() noexcept {
     if(file_pending_ || phase_.state() != S::Reading) return;
@@ -307,7 +308,7 @@ public:
   // schedules observation; it must not destroy the ingress inline.
   void begin_close(std::function<void()> wake = {}) noexcept {
     if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
-    close_wake_.swap(wake);
+    if(wake) close_wake_.emplace(transfer::move(wake));
     move_phase<E::Close>();
     stop_poll();
     if(poll_initialized_)
@@ -330,7 +331,7 @@ public:
       fd_ = -1;
     }
     move_phase<E::Joined>();
-    std::function<void()>{}.swap(close_wake_);
+    close_wake_.reset();
     return close_ok_;
   }
   // Standalone cold adapters may drive their own loop. A Resident's
