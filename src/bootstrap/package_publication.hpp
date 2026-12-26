@@ -45,6 +45,7 @@ class Flow final {
   lane::Slot<Work::Result> slot_;
   lane::Port<Work::Result> port_ = lease::access::make_ro(std::as_const(slot_));
   struct Attempt {
+    Attempt() : owner{} {}
     pub::Owner owner;
     std::string job;
     pub::Membership prior{};

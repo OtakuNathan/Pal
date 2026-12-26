@@ -50,6 +50,7 @@ class Service final {
   Access access_{lease::access::make_rw(*this)};
   lease::access::shared_access<Access const> port_ = lease::access::make_ro(std::as_const(access_));
   struct Attempt {
+    Attempt() : owner{} {}
     job::Owner owner;
     std::string id;
     Done reply;

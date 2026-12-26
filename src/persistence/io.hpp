@@ -258,14 +258,14 @@ template <class Sync = HeadSync> inline Outcome<Published> publish(int dir, Key 
   auto packed = seal(key, generation, std::move(record));
   if(!packed.failure.ok()) return {packed.failure};
   auto offset = rebase ? 0 : old->extent;
-  if(packed.value.bytes.size() > max_extent - offset) return {{Code::overflow}};
+  if(offset > max_extent || packed.value.bytes.size() > max_extent - offset) return {{Code::overflow}};
   auto name = log_name(generation);
   Descriptor output(::openat(dir, name.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (rebase ? O_CREAT | O_EXCL : 0), 0600));
   if(!output.valid()) return {io_failure()};
   Failure failure;
   auto before = fingerprint(output.get(), offset);
   if(!before.failure.ok()) failure = before.failure;
-  if(failure.ok() && before.value.size != offset && ::ftruncate(output.get(), offset) != 0) failure = io_failure();
+  if(failure.ok() && before.value.size != offset && ::ftruncate(output.get(), static_cast<off_t>(offset)) != 0) failure = io_failure();
   if(failure.ok() && (!write_all(output.get(), packed.value.bytes, offset) || ::fsync(output.get()) != 0)) failure = io_failure();
   auto extent = offset + packed.value.bytes.size();
   auto after = fingerprint(output.get(), extent);

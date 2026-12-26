@@ -45,6 +45,7 @@ struct NativeToolExecutionHost::Management {
     std::string community_version{};
   };
   struct Transaction {
+    Transaction() : batch{}, management{}, retirement{}, attachment{} {}
     std::string id, target;
     Finish finish;
     pb::Owner batch;

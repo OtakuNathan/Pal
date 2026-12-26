@@ -371,7 +371,7 @@ inline void changes(Json const& old, Json const& current, Path& path, Json& resu
   if(old == current) return;
   if(old.is_array() && current.is_array() && old.size() < current.size() && std::equal(old.begin(), old.end(), current.begin())) {
     Json tail = Json::array();
-    for(auto it = current.begin() + old.size(); it != current.end(); ++it) tail.push_back(*it);
+    for(auto i = old.size(); i < current.size(); ++i) tail.push_back(current[i]);
     result.push_back(Json::array({static_cast<unsigned>(DeltaKind::append), path, std::move(tail)}));
     return;
   }

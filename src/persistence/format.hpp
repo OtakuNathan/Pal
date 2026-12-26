@@ -19,6 +19,10 @@ using Bytes = std::vector<unsigned char>;
 using Hash = std::array<unsigned char, 32>;
 constexpr std::size_t head_size = 120, record_header_size = 104, tag_size = 16;
 constexpr std::uint64_t max_record = 256ull * 1024 * 1024, max_extent = 8ull * 1024 * 1024 * 1024;
+// OpenSSL's update APIs take signed int byte counts. Dynamic lengths are
+// checked against max_record before conversion in both seal and open_record.
+static_assert(max_record <= std::numeric_limits<int>::max());
+static_assert(record_header_size <= std::numeric_limits<int>::max());
 constexpr std::string_view head_magic = "PALJNL2H", record_magic = "PALJNL2R";
 enum class Code { ok, invalid, authentication, io, busy, stale, legacy_present, overflow, unavailable, uncertain, cleanup };
 enum class Extent { not_applied, committed, unknown };
@@ -63,7 +67,7 @@ inline void append(Bytes& data, std::span<unsigned char const> bytes) { data.ins
 inline Bytes prefix(std::string_view magic) { return Bytes(magic.begin(), magic.end()); }
 inline Hash slice_hash(std::span<unsigned char const> input, std::size_t offset) {
   Hash value{};
-  std::copy_n(input.begin() + offset, value.size(), value.begin());
+  std::copy_n(input.subspan(offset).begin(), value.size(), value.begin());
   return value;
 }
 inline std::string hex(Hash value) {
@@ -90,7 +94,8 @@ inline Outcome<Hash> sha256(std::span<unsigned char const> bytes) noexcept {
 inline Outcome<Hash> hmac256(Hash const& key, std::span<unsigned char const> data) noexcept {
   Hash result{};
   unsigned int size = 0;
-  if(!HMAC(EVP_sha256(), key.data(), key.size(), data.data(), data.size(), result.data(), &size) || size != result.size()) return {{Code::unavailable}};
+  if(!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data.data(), data.size(), result.data(), &size) || size != result.size())
+    return {{Code::unavailable}};
   return {{}, result};
 }
 inline bool equal_hash(Hash const& a, Hash const& b) noexcept { return CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0; }
@@ -168,15 +173,16 @@ inline Outcome<PackedRecord> seal(Key const& master, Hash generation, Record rec
   append(out, record.prior);
   Cipher ctx(EVP_CIPHER_CTX_new());
   int count = 0, tail = 0;
-  bool initialized = ctx && EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, derived.value.data(), salt.value.data()) == 1;
+  bool initialized =
+      out.size() == record_header_size && ctx && EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, derived.value.data(), salt.value.data()) == 1;
   OPENSSL_cleanse(derived.value.data(), derived.value.size());
   if(!initialized || EVP_EncryptUpdate(ctx.get(), nullptr, &count, generation.data(), generation.size()) != 1 ||
-     EVP_EncryptUpdate(ctx.get(), nullptr, &count, out.data(), out.size()) != 1)
+     EVP_EncryptUpdate(ctx.get(), nullptr, &count, out.data(), record_header_size) != 1)
     return {{Code::unavailable}};
   auto plain_size = record.payload.size();
   out.resize(record_header_size + plain_size + tag_size);
-  if(EVP_EncryptUpdate(ctx.get(), out.data() + record_header_size, &count, record.payload.data(), plain_size) != 1 || count != static_cast<int>(plain_size) ||
-     EVP_EncryptFinal_ex(ctx.get(), out.data() + record_header_size + count, &tail) != 1 || tail != 0 ||
+  if(EVP_EncryptUpdate(ctx.get(), out.data() + record_header_size, &count, record.payload.data(), static_cast<int>(plain_size)) != 1 ||
+     count != static_cast<int>(plain_size) || EVP_EncryptFinal_ex(ctx.get(), out.data() + record_header_size + count, &tail) != 1 || tail != 0 ||
      EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, tag_size, out.data() + record_header_size + plain_size) != 1)
     return {{Code::unavailable}};
   auto digest = sha256(out);
@@ -205,7 +211,7 @@ inline Outcome<OpenRecord> open_record(Key const& master, Hash generation, std::
      EVP_DecryptUpdate(ctx.get(), nullptr, &count, data.data(), record_header_size) != 1)
     return {{Code::unavailable}};
   Bytes plain(size);
-  if(EVP_DecryptUpdate(ctx.get(), plain.data(), &count, data.data() + record_header_size, size) != 1 || count != static_cast<int>(size) ||
+  if(EVP_DecryptUpdate(ctx.get(), plain.data(), &count, data.data() + record_header_size, static_cast<int>(size)) != 1 || count != static_cast<int>(size) ||
      EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, tag_size, const_cast<unsigned char*>(data.data() + record_header_size + size)) != 1 ||
      EVP_DecryptFinal_ex(ctx.get(), plain.data() + count, &tail) != 1 || tail != 0) {
     OPENSSL_cleanse(plain.data(), plain.size());
