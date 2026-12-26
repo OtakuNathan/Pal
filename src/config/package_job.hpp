@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "package_inventory.hpp"
 #include "pal_native/json_values.hpp"
 #include <cmath>
@@ -30,16 +33,19 @@ struct Begin {
   double started;
 };
 enum class Publication { absent, uncertain, durable };
-struct Write {
-  std::string id;
-  unsigned revision;
-  std::string previous, content;
-};
 struct Stored {
   std::string id;
   unsigned revision;
   Publication publication;
   std::optional<Failure> error{};
+};
+struct Write {
+  std::string id;
+  unsigned revision;
+  std::string previous, content;
+  [[nodiscard]] Stored failed(std::string diagnostic, int system, Publication visibility = Publication::absent) const {
+    return {id, revision, visibility, Failure{transfer::move(diagnostic), system}};
+  }
 };
 [[nodiscard]] Stored persist(std::string root, Write request);
 struct Launch {
@@ -95,23 +101,22 @@ class Owner final {
     return false;
   }
   Step write() {
-    pending_ = record_.dump();
+    pending_.assign(record_.dump());
     return {Write{id_, ++revision_, committed_, pending_}};
   }
   Step terminal() {
-    auto result = std::move(*joined_);
-    joined_.reset();
+    auto result = *std::exchange(joined_, std::nullopt);
     record_.erase("next_step");
-    record_["finished_at"] = result.finished;
+    wire_json::put(&record_, "finished_at", result.finished);
     if(auto* failed = std::get_if<Failure>(&result.result)) {
-      record_["status"] = "failed";
-      record_["error"] = std::move(failed->diagnostic);
-      if(failed->system) record_["system"] = failed->system;
+      wire_json::put(&record_, "status", "failed");
+      wire_json::put(&record_, "error", std::exchange(failed->diagnostic, {}));
+      if(failed->system) wire_json::put(&record_, "system", failed->system);
     } else {
-      record_["status"] = "ready";
-      record_["result"] = std::get<Json>(std::move(result.result));
+      wire_json::put(&record_, "status", "ready");
+      wire_json::put(&record_, "result", std::get<Json>(transfer::move(result).result));
     }
-    record_["notification"] = !background_ ? "not_needed" : notify_ ? "pending" : "unavailable";
+    wire_json::put(&record_, "notification", !background_ ? "not_needed" : notify_ ? "pending" : "unavailable");
     return write();
   }
 
@@ -124,21 +129,23 @@ public:
   [[nodiscard]] Step begin(Begin request) {
     if(!job_id(request.id) || !std::isfinite(request.started) || request.started < 0 || request.wait_ms > 5000) return {Rejected::invalid};
     if(!advance(E::Open)) return {Rejected::stale};
-    id_ = std::move(request.id);
-    operation_.emplace(std::move(request.operation));
+    id_.assign(std::exchange(request.id, {}));
     notify_ = request.notify;
     wait_ms_ = request.wait_ms;
+    auto started = request.started;
+    operation_.emplace(transfer::move(request).operation);
     auto name = std::holds_alternative<Install>(*operation_) ? "install" : std::holds_alternative<Prepare>(*operation_) ? "prepare" : "uninstall";
-    record_ = {{"job_id", id_}, {"operation", name}, {"started_at", request.started}, {"status", "running"}};
+    wire_json::replace(&record_, {{"job_id", id_}, {"operation", name}, {"started_at", started}, {"status", "running"}});
     return write();
   }
   [[nodiscard]] Step elapsed(Elapsed receipt) {
     if(receipt.id != id_ || !advance(E::Timeout)) return {Rejected::stale};
     background_ = true;
-    record_["notification"] = notify_ ? "scheduled" : "unavailable";
-    record_["next_step"] =
-        notify_ ? "Completion will be delivered to Pal to continue the initiating task when it is idle; do not poll or repeat the operation."
-                : "No completion notice is available; use inspect_package_status with this job_id and a bounded wait_ms. Do not repeat the operation.";
+    wire_json::put(&record_, "notification", notify_ ? "scheduled" : "unavailable");
+    wire_json::put(&record_, "next_step",
+                   notify_
+                       ? "Completion will be delivered to Pal to continue the initiating task when it is idle; do not poll or repeat the operation."
+                       : "No completion notice is available; use inspect_package_status with this job_id and a bounded wait_ms. Do not repeat the operation.");
     return write();
   }
   [[nodiscard]] Step completed(Completed receipt) {
@@ -148,7 +155,7 @@ public:
     if(auto* failure = std::get_if<Failure>(&receipt.result); failure && (failure->diagnostic.empty() || !ir::valid_utf8(failure->diagnostic)))
       return {Rejected::invalid};
     if(!advance(E::Complete)) return {Rejected::stale};
-    joined_.emplace(std::move(receipt));
+    joined_.emplace(transfer::move(receipt));
     if(phase_ == S::Joined) return {Pending{}};
     return terminal();
   }
@@ -156,8 +163,8 @@ public:
     if(receipt.id != id_) return {Rejected::stale};
     if(receipt.error && (receipt.error->diagnostic.empty() || !ir::valid_utf8(receipt.error->diagnostic))) return {Rejected::invalid};
     if(!advance(E::Receipt)) return {Rejected::stale};
-    record_["notification"] = receipt.error ? "failed" : "queued";
-    if(receipt.error) record_["notification_error"] = std::move(receipt.error->diagnostic);
+    wire_json::put(&record_, "notification", receipt.error ? "failed" : "queued");
+    if(receipt.error) wire_json::put(&record_, "notification_error", std::exchange(receipt.error->diagnostic, {}));
     return write();
   }
   [[nodiscard]] Step stored(Stored receipt) {
@@ -167,20 +174,21 @@ public:
     const bool handoff = phase_ == S::Handoff || phase_ == S::Joined;
     E event = !ok ? E::Fail : phase_ == S::Opening ? E::Launch : handoff ? E::Published : phase_ == S::Saving && background_ && notify_ ? E::Notify : E::Finish;
     if(!advance(event)) return {Rejected::stale};
-    if(receipt.publication != Publication::absent) committed_ = std::move(pending_);
-    pending_.clear();
-    Step step{Pending{}};
-    if(handoff && ok) step.handle = record_;
-    if(phase_ == S::Executing) {
-      step.action = Launch{id_, std::move(*operation_), wait_ms_};
-      operation_.reset();
-    } else if(phase_ == S::Saving) step.action = terminal().action;
-    else if(phase_ == S::Notifying) step.action = Notify{id_, record_};
-    else if(phase_ == S::Done && !ok) step.action = Unconfirmed{};
-    else if(phase_ == S::Done) step.action = Closed{std::move(record_)};
-    step.publication = receipt.publication;
-    step.storage_error = std::move(receipt.error);
-    return step;
+    if(receipt.publication != Publication::absent) committed_.assign(std::exchange(pending_, {}));
+    else pending_.clear();
+    // Capture the durable running image before terminal() changes it.
+    std::optional<Json> handle;
+    if(handoff && ok) handle.emplace(record_);
+    auto action = [this, ok]() -> Action {
+      if(phase_ == S::Executing) return Launch{id_, *std::exchange(operation_, std::nullopt), wait_ms_};
+      if(phase_ == S::Saving) return terminal().action;
+      if(phase_ == S::Notifying) return Notify{id_, record_};
+      if(phase_ == S::Done && !ok) return Unconfirmed{};
+      if(phase_ == S::Done) return Closed{std::exchange(record_, {})};
+      return Pending{};
+    };
+    auto publication = receipt.publication;
+    return {action(), transfer::move(handle), transfer::move(receipt).error, publication};
   }
 };
 }
