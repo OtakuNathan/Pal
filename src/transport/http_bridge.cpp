@@ -99,7 +99,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
       result.emplace(std::move(value));
       pull.advance<PullEvent::Publish>();
     }
-    void resume(Observation&& v) noexcept override {
+    void resume(Observation v) noexcept override {
       if(!lower_credit || !borrowed() || lifecycle.state() != ExchangeState::Active || result) std::terminate();
       if(cancellation.state() != Cancel::None && !terminal(v)) pull.advance<PullEvent::Suppress>();
       else publish(std::move(v));
@@ -209,7 +209,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         // binds its cancellation capability before the first pull.
         if(!x.waiter()) continue;
         if(!p.native) {
-          auto initialized = Pool::create(*loop, max_exchanges, p.ca, p.proxy);
+          auto initialized = Pool::create(loop, max_exchanges, p.ca, p.proxy);
           if(!initialized) {
             settle(x, Failure{initialized.status.code == PoolInitCode::invalid_capacity ? FailureKind::invalid_request : FailureKind::unavailable,
                               SubmissionExtent::not_connected, initialized.status.system});
@@ -238,7 +238,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         x.cancellation.advance<CancelEvent::Send>();
       }
       if(!x.borrowed() && !x.result && (x.waiter() || x.cancellation.state() != Cancel::None)) {
-        auto a = p.native->next(*x.native, ReceiverPin::retain_intrusive(x));
+        auto a = p.native->next(*x.native, ReceiverPin::retain_intrusive(&x));
         if(a == NextAdmission::queued) x.pull.advance<PullEvent::Borrow>();
         else if(a == NextAdmission::unknown) settle(x, Failure{FailureKind::internal, SubmissionExtent::unknown});
         else std::terminate(); // physical owner and credit are exclusive here

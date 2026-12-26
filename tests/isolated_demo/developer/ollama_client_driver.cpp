@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
   if(argc != 3) return 1;
   uv_loop_t loop{};
   if(uv_loop_init(&loop)) return 2;
-  auto initialized = h::Pool::create(loop, 1, {}, h::ProxyPolicy::direct);
+  auto initialized = h::Pool::create(&loop, 1, {}, h::ProxyPolicy::direct);
   if(!initialized) return 3;
   std::string mode = argv[2];
   Batch batch{{argv[1], "bge-m3", "5m", 3000}, "pin", {"中文", "two"}, 2};

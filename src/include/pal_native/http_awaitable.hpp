@@ -15,7 +15,7 @@ struct NextFailure {
   std::exception_ptr exception;
   explicit NextFailure(NextAdmission value) noexcept : kind(Kind::admission), admission(value) {}
   explicit NextFailure(Kind value) noexcept : kind(value) {}
-  explicit NextFailure(std::exception_ptr value) noexcept : kind(Kind::unexpected), exception(std::move(value)) {}
+  explicit NextFailure(std::exception_ptr value) noexcept : kind(Kind::unexpected), exception(transfer::move(value)) {}
 };
 }
 namespace flux_foundry {
@@ -37,16 +37,16 @@ class NextAwaitable final : public flux_foundry::fast_awaitable_base<NextAwaitab
 
 public:
   using async_result_type = flux_foundry::result_t<Observation, NextFailure>;
-  explicit NextAwaitable(flux_foundry::result_t<Pull, NextFailure>&& in) noexcept : pull_(in.has_value() ? in.value() : Pull{nullptr, RequestId{0}}) {}
+  explicit NextAwaitable(flux_foundry::result_t<Pull, NextFailure> in) noexcept : pull_(in.has_value() ? in.value() : Pull{nullptr, RequestId{0}}) {}
   bool available() noexcept { return pull_.pool != nullptr; }
   int submit() noexcept {
     // The same-loop pool owner outlives its issued receiver. The adapter
     // needs the local ABI address only for the synchronous admission, not
     // while the FF continuation is suspended.
     auto admitted = std::exchange(pull_, Pull{nullptr, RequestId{0}});
-    return static_cast<int>(admitted.pool ? admitted.pool->next(admitted.id, ReceiverPin::retain_intrusive(*this)) : NextAdmission::unknown);
+    return static_cast<int>(admitted.pool ? admitted.pool->next(admitted.id, ReceiverPin::retain_intrusive(this)) : NextAdmission::unknown);
   }
   NextFailure make_submit_error(int code) const noexcept { return NextFailure(static_cast<NextAdmission>(code)); }
-  void resume(Observation&& value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, std::move(value))); }
+  void resume(Observation value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
 };
 }

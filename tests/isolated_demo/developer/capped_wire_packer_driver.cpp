@@ -15,7 +15,7 @@ namespace ir = n::ir;
 namespace pal::native_v1::http {
 UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
   if(!utf8::valid_utf8(bytes)) return {};
-  return UploadChunk(std::make_shared<const std::string>(std::move(bytes)), true);
+  return UploadChunk(pal::native_v1::transfer::move(bytes), true);
 }
 }
 
@@ -34,9 +34,9 @@ struct Storage final : m::WireStorage {
     ++calls;
     if(refuse_at && calls == *refuse_at) return {};
     limit = std::max(limit, n);
-    std::shared_ptr<char[]> bytes(new(std::nothrow) char[n]);
+    auto bytes = pal::native_v1::storage::try_array<char>(n);
     check(bool(bytes));
-    return std::make_unique<http::UploadArena>(std::move(bytes), n);
+    return pal::native_v1::storage::try_owner<http::UploadArena>(pal::native_v1::transfer::move(bytes), n);
   }
 };
 using Chunks = std::vector<http::UploadChunk>;

@@ -12,23 +12,20 @@ struct SocketCommand {
 };
 class SocketAwaitable final : public flux_foundry::fast_awaitable_base<SocketAwaitable, ws::Result, ws::WaitFailure>, public ws::Receiver {
   using Base = flux_foundry::fast_awaitable_base<SocketAwaitable, ws::Result, ws::WaitFailure>;
-  std::optional<SocketCommand> command_;
+  flux_foundry::inplace_t<SocketCommand> command_;
 
 public:
   using async_result_type = flux_foundry::result_t<ws::Result, ws::WaitFailure>;
-  explicit SocketAwaitable(flux_foundry::result_t<SocketCommand, ws::WaitFailure>&& input) noexcept {
-    if(input.has_value()) command_.emplace(std::move(input).value());
+  explicit SocketAwaitable(flux_foundry::result_t<SocketCommand, ws::WaitFailure> input) noexcept {
+    if(input.has_value()) command_.emplace(transfer::move(input).value());
   }
-  bool available() noexcept { return command_.has_value(); }
+  bool available() noexcept { return bool(command_); }
   int submit() noexcept {
     if(!command_) return static_cast<int>(ws::Admission::closed);
-    auto command = std::move(*command_);
-    command_.reset();
-    return static_cast<int>(command.socket.write([this, action = std::move(command.action)](auto& socket) mutable noexcept {
-      return socket.submit(std::move(action), ws::ReceiverPin::retain_intrusive(*this));
-    }));
+    auto command = command_.steal();
+    return static_cast<int>(command.socket->submit(std::exchange(command.action, ws::Action{ws::Open{}}), ws::ReceiverPin::retain_intrusive(this)));
   }
   ws::WaitFailure make_submit_error(int code) const noexcept { return ws::WaitFailure(static_cast<ws::Admission>(code)); }
-  void resume(ws::Result&& value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, std::move(value))); }
+  void resume(ws::Result value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
 };
 }

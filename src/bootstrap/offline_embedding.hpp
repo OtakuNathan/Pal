@@ -29,7 +29,7 @@ template <class Start> inline Delivery drive(Start start) noexcept {
   Delivery delivery;
   uv_loop_t loop{};
   if(uv_loop_init(&loop)) return {};
-  auto owner = http::Pool::create(loop, 1, {}, http::ProxyPolicy::direct);
+  auto owner = http::Pool::create(&loop, 1, {}, http::ProxyPolicy::direct);
   if(owner) {
     start(lease::access::make_rw(*owner.pool), std::make_unique<Receiver>(lease::access::make_rw(delivery)));
     uv_run(&loop, UV_RUN_DEFAULT);

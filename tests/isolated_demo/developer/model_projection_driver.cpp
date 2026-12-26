@@ -81,7 +81,7 @@ struct HostHttp final : m::HttpIo {
   bool chunked = false, capture_prefix = false;
   ir::Json prefix_chunks = ir::Json::array();
   explicit HostHttp(uv_loop_t& loop, std::shared_ptr<Storage> s) : storage(std::move(s)) {
-    auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
+    auto created = http::Pool::create(&loop, 8, {}, http::ProxyPolicy::direct);
     check(bool(created));
     pool = std::move(created.pool);
   }

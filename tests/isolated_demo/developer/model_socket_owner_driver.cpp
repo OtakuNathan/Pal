@@ -17,7 +17,7 @@ void check(bool value, std::source_location loc = std::source_location::current(
 }
 struct Receipt final : ws::Receiver {
   std::optional<ws::Result> value;
-  void resume(ws::Result&& result) noexcept override {
+  void resume(ws::Result result) noexcept override {
     check(!value);
     value.emplace(std::move(result));
   }
@@ -58,7 +58,9 @@ int main(int argc, char** argv) {
   check(std::get<ws::InitFailure>(refused).code == ws::InitCode::capacity);
   std::thread wrong([&] {
     check(std::get<ws::InitFailure>(factory.stage(cfg)).code == ws::InitCode::wrong_owner);
-    check(socket->submit(ws::Probe{}, ws::ReceiverPin(std::make_shared<Receipt>())) == ws::Admission::closed);
+    check(socket->submit(ws::Probe{}, ws::ReceiverPin::callback([target = std::make_shared<Receipt>()](auto reply) noexcept {
+                           target->resume(std::move(reply));
+                         })) == ws::Admission::closed);
   });
   wrong.join();
   if(!no_network) {
@@ -68,7 +70,8 @@ int main(int argc, char** argv) {
     check(std::get<ws::Message>(response).bytes == "world");
   }
   auto pending = std::make_shared<Receipt>();
-  check(socket->submit(no_network ? ws::Action(ws::Open{}) : ws::Action(ws::Receive{3000}), ws::ReceiverPin(pending)) == ws::Admission::queued);
+  check(socket->submit(no_network ? ws::Action(ws::Open{}) : ws::Action(ws::Receive{3000}),
+                       ws::ReceiverPin::callback([target = pending](auto reply) noexcept { target->resume(std::move(reply)); })) == ws::Admission::queued);
   if(!no_network) {
     socket->shutdown();
     socket->shutdown();
@@ -76,10 +79,14 @@ int main(int argc, char** argv) {
     check(std::holds_alternative<std::unique_ptr<m::SocketIo>>(another));
     auto second = std::move(std::get<0>(another));
     pool->shutdown();
-    check(second->submit(ws::Open{}, ws::ReceiverPin(std::make_shared<Receipt>())) == ws::Admission::closed);
+    check(second->submit(ws::Open{}, ws::ReceiverPin::callback([target = std::make_shared<Receipt>()](auto reply) noexcept {
+                           target->resume(std::move(reply));
+                         })) == ws::Admission::closed);
   } else pool->shutdown();
   check(std::holds_alternative<ws::Cancelled>(join(&loop, pending)));
-  check(socket->submit(ws::Probe{}, ws::ReceiverPin(std::make_shared<Receipt>())) == ws::Admission::closed);
+  check(socket->submit(ws::Probe{}, ws::ReceiverPin::callback([target = std::make_shared<Receipt>()](auto reply) noexcept {
+                         target->resume(std::move(reply));
+                       })) == ws::Admission::closed);
   refused = factory.stage(cfg);
   check(std::get<ws::InitFailure>(refused).code == ws::InitCode::closed);
   socket.reset();

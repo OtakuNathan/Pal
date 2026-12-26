@@ -55,7 +55,7 @@ namespace pal::native_v1::http {
 // Use the resident sealing contract with the driver's own allocation owners.
 UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
   if(!utf8::valid_utf8(bytes)) return {};
-  return UploadChunk(std::make_shared<const std::string>(std::move(bytes)), true);
+  return UploadChunk(pal::native_v1::transfer::move(bytes), true);
 }
 }
 struct FixtureWireStorage final : m::WireStorage {
@@ -64,9 +64,9 @@ struct FixtureWireStorage final : m::WireStorage {
   std::unique_ptr<http::UploadArena> reserve_upload(std::size_t size) override {
     ++arenas;
     max_arena = std::max(max_arena, size);
-    std::shared_ptr<char[]> bytes(new(std::nothrow) char[size]);
+    auto bytes = pal::native_v1::storage::try_array<char>(size);
     check(bool(bytes));
-    return std::make_unique<http::UploadArena>(std::move(bytes), size);
+    return pal::native_v1::storage::try_owner<http::UploadArena>(pal::native_v1::transfer::move(bytes), size);
   }
 };
 

@@ -28,14 +28,16 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
   std::string body;
   bool attach(uv_loop_s& loop) noexcept override {
     try {
-      auto initialized = h::Pool::create(loop, 2, std::nullopt, h::ProxyPolicy::direct);
+      auto initialized = h::Pool::create(&loop, 2, std::nullopt, h::ProxyPolicy::direct);
       if(!initialized) return false;
       pool = std::move(initialized.pool);
       h::Request r{"POST", url, {{"X-Arbitrary", "one"}, {"X-Arbitrary", "two"}}, std::string("\0\xff\x80", 3)};
       auto result = pool->submit(std::move(r));
       if(!std::holds_alternative<h::RequestId>(result)) return false;
       id = std::get<h::RequestId>(result);
-      if(pool->next(id, h::ReceiverPin(shared_from_this())) != h::NextAdmission::queued) return false;
+      if(pool->next(id, h::ReceiverPin::callback([target = shared_from_this()](auto reply) noexcept { target->resume(std::move(reply)); })) !=
+         h::NextAdmission::queued)
+        return false;
       {
         std::lock_guard lock(mutex);
         attached = true;
@@ -45,7 +47,7 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
     } catch(...) { return false; }
   }
   void shutdown() noexcept override { pool.reset(); }
-  void resume(h::Observation&& value) noexcept override {
+  void resume(h::Observation value) noexcept override {
     if(auto* c = std::get_if<h::Chunk>(&value)) body += c->bytes;
     if(std::holds_alternative<h::End>(value) || std::holds_alternative<h::Cancelled>(value) || std::holds_alternative<h::Failure>(value)) {
       std::lock_guard lock(mutex);
@@ -55,7 +57,9 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
       cv.notify_all();
       return;
     }
-    if(pool) check(pool->next(id, h::ReceiverPin(shared_from_this())) == h::NextAdmission::queued);
+    if(pool)
+      check(pool->next(id, h::ReceiverPin::callback([target = shared_from_this()](auto reply) noexcept { target->resume(std::move(reply)); })) ==
+            h::NextAdmission::queued);
   }
 };
 int main(int argc, char** argv) {

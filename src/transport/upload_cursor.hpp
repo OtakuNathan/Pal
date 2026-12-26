@@ -17,17 +17,17 @@ class UploadCursor {
   UploadCode code_ = UploadCode::ok;
 
 public:
-  explicit UploadCursor(ChunkBody body) noexcept : chunks_(std::move(body.chunks)) {
-    for(auto const& chunk : chunks_) {
-      if(!chunk) {
+  explicit UploadCursor(ChunkBody body) noexcept : chunks_(transfer::move(body).chunks) {
+    for(auto chunk = chunks_.begin(); chunk != chunks_.end(); ++chunk) {
+      if(!*chunk) {
         code_ = UploadCode::unsealed;
         return;
       }
-      if(chunk.bytes().size() > std::numeric_limits<std::size_t>::max() - total_) {
+      if(chunk->bytes().size() > std::numeric_limits<std::size_t>::max() - total_) {
         code_ = UploadCode::overflow;
         return;
       }
-      total_ += chunk.bytes().size();
+      total_ += chunk->bytes().size();
     }
   }
   UploadCursor(UploadCursor const&) = delete;
@@ -41,7 +41,7 @@ public:
     while(index_ < chunks_.size()) {
       auto bytes = chunks_[index_].bytes();
       if(offset_ == bytes.size()) {
-        chunks_[index_++] = {};
+        chunks_[index_++].reset();
         offset_ = 0;
         continue;
       }

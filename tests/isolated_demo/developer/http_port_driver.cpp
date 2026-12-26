@@ -97,7 +97,7 @@ struct Consumer final : Receiver {
     static constexpr auto blueprint = make_blueprint<Pull, NextFailure>() | pal::native_v1::ff_static::await_inline<NextAwaitable>() | end();
     make_runner_view(blueprint, PullCompletion{this})(Pull{&pool, id});
   }
-  void resume(Observation&& o) noexcept override {
+  void resume(Observation o) noexcept override {
     if(auto* h = std::get_if<Head>(&o)) {
       status = h->status;
       if(mode == "idle_pause") {
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
   check(uv_loop_init(&loop) == 0);
   if(std::string_view(argv[2]) == "socket_refused") {
     // A path that cannot be dialed refuses the pool itself: no pool exists to fall back with.
-    auto refused = Pool::create(loop, 2, std::nullopt, ProxyPolicy::direct, socket);
+    auto refused = Pool::create(&loop, 2, std::nullopt, ProxyPolicy::direct, socket);
     check(!refused && refused.status.code == PoolInitCode::socket && !refused.pool);
     check(uv_loop_close(&loop) == 0);
     std::cout << "passed\n";
@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
   }
   {
     flux_foundry::uv_executor ff(&loop, 32);
-    auto created = Pool::create(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct, socket);
+    auto created = Pool::create(&loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt, ProxyPolicy::direct, socket);
     check(bool(created));
     auto pool = std::move(created.pool);
     auto consumer = std::make_shared<Consumer>(*pool, ff, loop, argv[2]);
@@ -222,7 +222,7 @@ int main(int argc, char** argv) {
       check(std::holds_alternative<RequestId>(a));
       c.id = std::get<RequestId>(a);
       c.pull();
-      check(pool->next(c.id, ReceiverPin(consumer)) == NextAdmission::busy);
+      check(pool->next(c.id, ReceiverPin::callback([target = consumer](auto reply) noexcept { target->resume(std::move(reply)); })) == NextAdmission::busy);
       if(c.mode != "reuse" && c.mode != "upload_reuse") {
         pool->retire();
         Request refused{"GET", argv[1], {}, {}};

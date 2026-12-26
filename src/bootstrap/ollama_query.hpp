@@ -126,7 +126,7 @@ inline auto plan_for(ReviewEmbeddingConfiguration settings) noexcept {
 inline void start(uv_loop_s& loop, ReviewEmbeddingConfiguration settings, std::string text, std::unique_ptr<Reply> reply) noexcept {
   auto plan = plan_for(std::move(settings));
   if(!std::holds_alternative<o::Routes>(plan)) return reply->finish({});
-  auto initialized = http::Pool::create(loop, 1, {}, http::ProxyPolicy::direct);
+  auto initialized = http::Pool::create(&loop, 1, {}, http::ProxyPolicy::direct);
   if(!initialized) return reply->finish({});
   auto access = lease::access::make_rw(*initialized.pool);
   next(std::move(access), {std::move(initialized.pool), std::move(reply), std::get<o::Routes>(std::move(plan)), std::move(text)});

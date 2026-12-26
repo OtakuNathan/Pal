@@ -1,6 +1,7 @@
 #pragma once
+#include "pal_native/receiver_pin.hpp"
 #include "pal_native/http.hpp"
-#include <thread>
+#include "pal_native/thread_affinity.hpp"
 
 namespace pal::native_v1::ws {
 
@@ -60,46 +61,8 @@ struct Failure {
 struct Cancelled {};
 using Result = std::variant<Opened, Sent, Message, Available, Closed, Rejected, Failure, Cancelled>;
 enum class Admission { queued, busy, closed, invalid };
-struct Receiver {
-  virtual void resume(Result&&) noexcept = 0;
-  virtual ~Receiver() = default;
-};
-// A receipt owns its receiver until the one joined delivery. FF awaitables
-// retain their intrusive frame; other callers may supply a genuine owner pin.
-class ReceiverPin {
-  using Intrusive = std::unique_ptr<Receiver, void (*)(Receiver*) noexcept>;
-  std::variant<std::monostate, std::shared_ptr<Receiver>, Intrusive> value_;
-  explicit ReceiverPin(Intrusive value) noexcept : value_(std::move(value)) {}
-  Receiver* address() const noexcept {
-    if(auto* shared = std::get_if<std::shared_ptr<Receiver>>(&value_)) return shared->get();
-    if(auto* intrusive = std::get_if<Intrusive>(&value_)) return intrusive->get();
-    return nullptr;
-  }
-
-public:
-  ReceiverPin() noexcept = default;
-  explicit ReceiverPin(std::shared_ptr<Receiver> value) noexcept : value_(std::move(value)) {}
-  ReceiverPin(ReceiverPin&&) noexcept = default;
-  ReceiverPin& operator=(ReceiverPin&&) noexcept = default;
-  ReceiverPin(ReceiverPin const&) = delete;
-  ReceiverPin& operator=(ReceiverPin const&) = delete;
-  explicit operator bool() const noexcept { return address() != nullptr; }
-  template <class T>
-    requires(std::derived_from<T, Receiver> &&
-             requires(T& value) {
-               { value.retain() } noexcept;
-               { value.release() } noexcept;
-             })
-  static ReceiverPin retain_intrusive(T& receiver) noexcept {
-    receiver.retain();
-    return ReceiverPin(Intrusive(&receiver, [](Receiver* value) noexcept { static_cast<T*>(value)->release(); }));
-  }
-  void resume(Result value) && noexcept {
-    auto keep = std::move(*this);
-    if(!keep) std::terminate();
-    keep.address()->resume(std::move(value));
-  }
-};
+using Receiver = transport_detail::Receiver<Result>;
+using ReceiverPin = transport_detail::ReceiverPin<Result>;
 enum class InitCode { curl_global, backend, wake, timer, deadline, allocation, closed, capacity, wrong_owner };
 struct InitFailure {
   InitCode code;
@@ -111,30 +74,38 @@ struct InitFailure {
 // libuv handle close callbacks own their storage until the loop drains.
 class Connection final {
   struct State;
-  explicit Connection(std::unique_ptr<State>) noexcept;
-  std::unique_ptr<State> state_;
+  // Only the owner lane can touch active. Revocation removes the
+  // connection from the slot before the last libuv close retires it.
+  // An already issued port can keep an empty slot but never resurrect it.
+  struct Slot {
+    const ThreadAffinity owner{};
+    std::unique_ptr<State> active;
+    Slot() noexcept;
+    ~Slot() noexcept;
+  };
+  using Ticket = flux_foundry::lite_ptr<Slot>;
+  Ticket slot_;
+  struct Key {};
 
 public:
-  // A non-reusable value capability can be staged in an FF frame. It
-  // resolves only on the owning lane; destruction revokes admission.
+  explicit Connection(Key) noexcept;
   class Port {
     friend class Connection;
-    std::uint64_t identity_ = 0;
-    std::thread::id owner_{};
-    explicit Port(std::uint64_t identity, std::thread::id owner) noexcept : identity_(identity), owner_(owner) {}
+    Ticket slot_;
+    explicit Port(Ticket slot) noexcept : slot_(transfer::move(slot)) {}
 
   public:
     Port() noexcept = default;
-    explicit operator bool() const noexcept { return identity_ != 0; }
+    explicit operator bool() const noexcept { return bool(slot_); }
     Admission submit(Action, ReceiverPin) const noexcept;
   };
   using Creation = std::variant<std::unique_ptr<Connection>, InitFailure>;
-  [[nodiscard]] static Creation create(uv_loop_s&, Connect) noexcept;
+  [[nodiscard]] static Creation create(uv_loop_s*, Connect) noexcept;
   ~Connection();
   Connection(Connection const&) = delete;
   Connection& operator=(Connection const&) = delete;
   Port port() const noexcept;
-  Admission submit(Action action, ReceiverPin pin) noexcept { return port().submit(std::move(action), std::move(pin)); }
+  Admission submit(Action action, ReceiverPin pin) noexcept { return port().submit(transfer::move(action), transfer::move(pin)); }
   void shutdown() noexcept;
 };
 }

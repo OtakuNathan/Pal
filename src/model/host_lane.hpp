@@ -518,9 +518,9 @@ public:
   http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
   std::unique_ptr<http::UploadArena> reserve_upload(std::size_t capacity) override {
     if(!capacity) return {};
-    std::shared_ptr<char[]> bytes(new(std::nothrow) char[capacity]);
+    auto bytes = pal::native_v1::storage::try_array<char>(capacity);
     if(!bytes) return {};
-    return std::make_unique<http::UploadArena>(std::move(bytes), capacity);
+    return pal::native_v1::storage::try_owner<http::UploadArena>(pal::native_v1::transfer::move(bytes), capacity);
   }
 };
 class ModelHostState {
@@ -1497,7 +1497,7 @@ public:
     auto transport = std::move(found.value);
     if(!transport) {
       if(pools_.read([](PoolIndex const& index) { return index.size(); }) >= capacity_) return {{RegistryCode::capacity}};
-      auto initialized = http::Pool::create(loop_, capacity_, input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca),
+      auto initialized = http::Pool::create(&loop_, capacity_, input.ca.empty() ? std::nullopt : std::optional<std::string>(input.ca),
                                             input.direct ? http::ProxyPolicy::direct : http::ProxyPolicy::environment, model_entry_socket());
       if(!initialized) return {{RegistryCode::bind_refused}, initialized.status};
       transport = std::make_shared<HostHttp>(std::move(initialized.pool));

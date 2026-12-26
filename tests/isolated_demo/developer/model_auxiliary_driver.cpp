@@ -25,7 +25,7 @@ struct HostHttp final : m::HttpIo {
   std::unique_ptr<http::Pool> pool;
   std::size_t submitted = 0, chunked = 0;
   explicit HostHttp(uv_loop_t& loop) {
-    auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
+    auto created = http::Pool::create(&loop, 8, {}, http::ProxyPolicy::direct);
     check(bool(created));
     pool = std::move(created.pool);
   }

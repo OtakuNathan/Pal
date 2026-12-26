@@ -35,7 +35,7 @@ public:
     return table_.write([config = std::move(config)](auto& table) mutable -> Stage {
       if(!table.loop) return ws::InitFailure{ws::InitCode::closed};
       if(!table.next || table.sockets.size() >= table.capacity) return ws::InitFailure{ws::InitCode::capacity};
-      auto created = ws::Connection::create(*table.loop, std::move(config));
+      auto created = ws::Connection::create(table.loop, std::move(config));
       if(auto* error = std::get_if<ws::InitFailure>(&created)) return *error;
       auto id = table.next++;
       if(!table.sockets.emplace(id, std::move(std::get<0>(created))).second) std::terminate();

@@ -66,7 +66,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
       result.emplace(std::move(value));
       operation.advance<OpEvent::CompleteQueued>();
     }
-    void resume(Result&& value) noexcept override {
+    void resume(Result value) noexcept override {
       if(!lower_credit || operation.state() != OpState::Lower || action || result) std::terminate();
       result.emplace(std::move(value));
       operation.advance<OpEvent::CompleteLower>();
@@ -174,7 +174,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
           e.complete_queued(unavailable());
           continue;
         }
-        auto created = Connection::create(*loop, std::move(*e.config));
+        auto created = Connection::create(loop, std::move(*e.config));
         e.config.reset();
         if(auto* refused = std::get_if<InitFailure>(&created)) {
           e.complete_queued(Failure{http::FailureKind::unavailable, Extent::not_connected, refused->system});
@@ -182,7 +182,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
         }
         e.socket = std::move(std::get<std::unique_ptr<Connection>>(created));
       }
-      auto status = e.socket->submit(std::move(action), ReceiverPin::retain_intrusive(e));
+      auto status = e.socket->submit(std::move(action), ReceiverPin::retain_intrusive(&e));
       if(status == Admission::queued) e.operation.advance<OpEvent::Borrow>();
       else { e.complete_queued(unavailable(http::FailureKind::internal)); }
     }
