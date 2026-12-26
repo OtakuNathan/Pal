@@ -1,3 +1,5 @@
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_retirement.hpp"
 #include "package_files.hpp"
@@ -24,18 +26,17 @@ Error write_entry(int parent, std::string_view name, std::string_view bytes) {
   }
   Descriptor output(::openat(parent, std::string(name).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return Failure{"Package entry staging failed", errno};
-  if(!persistence::write_all(output.get(), {reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size()}, 0) || ::fsync(output.get()))
-    return Failure{"Package entry write failed", errno};
+  if(!persistence::write_text(output.get(), bytes, 0) || ::fsync(output.get())) return Failure{"Package entry write failed", errno};
   if(int rc = output.close()) return Failure{"Package entry close failed", rc};
   if(::fsync(parent)) return Failure{"Package entry directory sync failed", errno};
   return {};
 }
-Error stage(int parent, std::string name, Snapshot const& value, std::stop_token stop) {
+Error stage(int parent, std::string name, Snapshot const* value, std::stop_token stop) {
   Descriptor folder(::openat(parent, name.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
   if(!folder.valid()) return Failure{"Package staging directory unavailable", errno};
-  for(auto const& [path, bytes] : value.files) {
+  for(auto file = value->files.cbegin(); file != value->files.cend(); ++file) {
     if(stop.stop_requested()) return Failure{"Package installation cancelled", ECANCELED};
-    if(auto failure = write_entry(folder.get(), path, bytes)) return failure;
+    if(auto failure = write_entry(folder.get(), file->first, file->second)) return failure;
   }
   if(int rc = folder.close()) return Failure{"Package staging directory close failed", rc};
   return {};
@@ -52,9 +53,9 @@ int publish(int parent, std::string temporary, int destination, std::string targ
 }
 }
 Result admit(std::string root, std::string path, std::stop_token stop) {
-  auto result = archive_file(std::move(path), stop);
+  auto result = archive_file(transfer::move(path), stop);
   if(std::holds_alternative<Failure>(result)) return result;
-  auto& value = std::get<Snapshot>(result);
+  auto* value = &std::get<Snapshot>(result);
   if(root.empty() || root.front() != '/' || root.find('\0') != root.npos) return Failure{"Invalid package root", EINVAL};
   while(root.size() > 1 && root.back() == '/') root.pop_back();
   Descriptor base(::open(root.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY));
@@ -65,31 +66,31 @@ Result admit(std::string root, std::string path, std::stop_token stop) {
   if(!cache.failure.ok()) return Failure{"Package cache unavailable", cache.failure.system};
   auto parent = cache.value.get();
   struct stat info{};
-  bool replace = ::fstatat(parent, value.sha256.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0;
+  bool replace = ::fstatat(parent, value->sha256.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0;
   if(!replace && errno != ENOENT) return Failure{"Package cache stat failed", errno};
   if(replace) {
     if(!S_ISDIR(info.st_mode)) return Failure{"Invalid package cache directory", EINVAL};
     // Do not reuse a self-consistent but different manifest under this digest.
-    auto prior = cached({value.target, root, root + "/packages/artifacts/" + value.sha256, value.sha256, stop});
-    if(auto* existing = std::get_if<Snapshot>(&prior); existing && existing->files == value.files) return result;
+    auto prior = cached({value->target, root, root + "/packages/artifacts/" + value->sha256, value->sha256, stop});
+    if(auto* existing = std::get_if<Snapshot>(&prior); existing && existing->files == value->files) return result;
     if(auto* error = std::get_if<Failure>(&prior); error && error->system != EINVAL && error->system != ENOENT && error->system != EFBIG)
-      return std::move(*error);
+      return std::get<Failure>(transfer::move(prior));
   }
   auto token = persistence::random_hash();
   if(!token.failure.ok()) return Failure{"Package staging name unavailable", EIO};
   auto name = ".unpack-" + persistence::hex(token.value);
   if(::mkdirat(parent, name.c_str(), 0700)) return Failure{"Package cache staging failed", errno};
   auto error = stage(parent, name, value, stop);
-  if(!error && stop.stop_requested()) error = Failure{"Package installation cancelled", ECANCELED};
-  if(!error && publish(parent, name, parent, value.sha256, replace)) error = Failure{"Package cache publication failed", errno};
+  if(!error && stop.stop_requested()) error.emplace(Failure{"Package installation cancelled", ECANCELED});
+  if(!error && publish(parent, name, parent, value->sha256, replace)) error.emplace(Failure{"Package cache publication failed", errno});
   bool visible = !error;
-  if(visible && ::fsync(parent)) error = Failure{"Package cache published but directory sync failed", errno};
+  if(visible && ::fsync(parent)) error.emplace(Failure{"Package cache published but directory sync failed", errno});
   if(!visible || replace) {
     std::error_code ec;
     std::filesystem::remove_all(std::filesystem::path(root) / "packages" / "artifacts" / name, ec);
     if(ec) return Failure{(error ? error->diagnostic + "; " : "Package cache published; ") + "staging cleanup failed", ec.value()};
   }
-  if(error) return std::move(*error);
+  if(error) return *transfer::move(error);
   return result;
 }
 }
@@ -173,7 +174,7 @@ Staged stage_files(Input value, std::stop_token stop) {
   ir::Json receipt = ir::Json::object();
   for(auto key : {"id", "kind", "version", "sha256", "environment"}) {
     if(!value.record.contains(key)) return Failure{"Incomplete package receipt", EINVAL};
-    receipt[key] = value.record[key];
+    wire_json::put(&receipt, key, value.record[key]);
   }
   auto kind = plugin ? "plugin" : "provider";
   if(receipt["kind"] != kind || receipt["id"] != id || ir::validate_wire_json(&receipt)) return Failure{"Invalid package receipt", EINVAL};
@@ -181,8 +182,8 @@ Staged stage_files(Input value, std::stop_token stop) {
   Descriptor base(::open(value.root.c_str(), directory));
   if(!base.valid()) return Failure{"Package root unavailable", errno};
   Files files;
-  files.id = id;
-  files.job = std::move(value.job);
+  files.id.assign(id);
+  files.job.assign(std::exchange(value.job, {}));
   auto descend = [root = base.get()](std::initializer_list<char const*> nodes) {
     auto fd = root;
     Descriptor parent;
@@ -204,7 +205,7 @@ Staged stage_files(Input value, std::stop_token stop) {
   if(!files.prior.valid() && errno != ENOENT) return Failure{"Invalid package target", errno};
   auto token = persistence::random_hash();
   if(!token.failure.ok()) return Failure{"Package staging name unavailable", EIO};
-  files.name = persistence::hex(token.value).substr(0, 32);
+  files.name.assign(persistence::hex(token.value).substr(0, 32));
   int parent = files.archive.get();
   if(::mkdirat(parent, files.name.c_str(), 0700)) return Failure{"Package staging failed", errno};
   files.candidate.reset(Descriptor(::openat(parent, files.name.c_str(), directory)));
@@ -214,18 +215,20 @@ Staged stage_files(Input value, std::stop_token stop) {
     return Failure{"Cannot open package staging directory", rc};
   }
   Error error;
-  for(auto const& [path, bytes] : value.host) {
+  for(auto file = value.host.cbegin(); file != value.host.cend(); ++file) {
     if(stop.stop_requested()) {
-      error = Failure{"Package staging cancelled", ECANCELED};
+      error.emplace(Failure{"Package staging cancelled", ECANCELED});
       break;
     }
-    error = artifact::write_entry(files.candidate.get(), path, bytes);
-    if(error) break;
+    if(auto failed = artifact::write_entry(files.candidate.get(), file->first, file->second)) {
+      error.emplace(*transfer::move(failed));
+      break;
+    }
   }
-  if(!error && ::fsync(parent)) error = Failure{"Package staging sync failed", errno};
+  if(!error && ::fsync(parent)) error.emplace(Failure{"Package staging sync failed", errno});
   if(!error) return files;
   if(auto cleanup = files.discard_candidate()) return Failure{error->diagnostic + "; " + cleanup->diagnostic, cleanup->system};
-  return std::move(*error);
+  return *transfer::move(error);
 }
 }
 

@@ -1,3 +1,5 @@
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_environment.hpp"
 #include "../security/archive_redaction.hpp"
@@ -60,8 +62,12 @@ struct SpawnSettings {
 // observing a live child and signalling the group it leads.
 Failure terminate_and_reap(pid_t child, Failure reason) {
   if(::kill(-child, SIGKILL) && errno != ESRCH) {
-    reason = {reason.diagnostic + "; hook group termination failed", errno};
-    if(::kill(child, SIGKILL) && errno != ESRCH) reason = {reason.diagnostic + "; hook termination failed", errno};
+    reason.system = errno;
+    reason.diagnostic.append("; hook group termination failed");
+    if(::kill(child, SIGKILL) && errno != ESRCH) {
+      reason.system = errno;
+      reason.diagnostic.append("; hook termination failed");
+    }
   }
   // Do not release the installation lock or delete the workspace until
   // waitpid has accounted for the child, even on a signalling error.
@@ -109,7 +115,7 @@ struct Child {
   std::string stage;
   bool hook = false, pip = false;
 };
-std::vector<std::string> child_environment(Child const& child) {
+std::vector<std::string> child_environment(Child const* child) {
 #if defined(__APPLE__)
   auto env = *_NSGetEnviron();
 #else
@@ -123,19 +129,19 @@ std::vector<std::string> child_environment(Child const& child) {
     if(key == "PYTHONPATH" || key == "PYTHONHOME" || key == "__PYVENV_LAUNCHER__" || key == "PYTHONNOUSERSITE" || key == "PYTHONDONTWRITEBYTECODE" ||
        key == "VIRTUAL_ENV")
       continue;
-    if(child.environment && key == "PATH" && item.size() >= 5) {
-      path = item.substr(5);
+    if(child->environment && key == "PATH" && item.size() >= 5) {
+      path.assign(item.substr(5));
       continue;
     }
-    if(child.pip && key.starts_with("PIP_") && key != "PIP_INDEX_URL" && key != "PIP_EXTRA_INDEX_URL" && key != "PIP_CERT" && key != "PIP_TRUSTED_HOST")
+    if(child->pip && key.starts_with("PIP_") && key != "PIP_INDEX_URL" && key != "PIP_EXTRA_INDEX_URL" && key != "PIP_CERT" && key != "PIP_TRUSTED_HOST")
       continue;
     values.emplace_back(item);
   }
-  if(child.environment) {
-    values.push_back("VIRTUAL_ENV=" + child.environment->root);
-    values.push_back("PATH=" + child.environment->root + "/bin" + (path.empty() ? "" : ":" + path));
+  if(child->environment) {
+    values.push_back("VIRTUAL_ENV=" + child->environment->root);
+    values.push_back("PATH=" + child->environment->root + "/bin" + (path.empty() ? "" : ":" + path));
   }
-  if(child.pip) values.emplace_back("PIP_CONFIG_FILE=/dev/null");
+  if(child->pip) values.emplace_back("PIP_CONFIG_FILE=/dev/null");
   values.emplace_back("PYTHONNOUSERSITE=1");
   values.emplace_back("PYTHONDONTWRITEBYTECODE=1");
   return values;
@@ -149,10 +155,10 @@ Outcome invoke(Child child_spec, std::string cwd, std::stop_token stop, unsigned
   SpawnSettings spawn;
   if(auto rc = spawn.setup(cwd, output.get())) return Failure{"Hook process setup failed", rc};
   std::vector<char*> argv, env;
-  for(auto& arg : child_spec.arguments) argv.push_back(arg.data());
+  for(auto arg = child_spec.arguments.begin(); arg != child_spec.arguments.end(); ++arg) argv.push_back(arg->data());
   argv.push_back(nullptr);
-  auto values = child_environment(child_spec);
-  for(auto& value : values) env.push_back(value.data());
+  auto values = child_environment(&child_spec);
+  for(auto value = values.begin(); value != values.end(); ++value) env.push_back(value->data());
   env.push_back(nullptr);
   if(stop.stop_requested()) return Failure{"Package preparation cancelled", ECANCELED};
   pid_t child{};
@@ -161,7 +167,7 @@ Outcome invoke(Child child_spec, std::string cwd, std::stop_token stop, unsigned
   if(auto* failure = std::get_if<Failure>(&joined)) {
     auto detail = diagnostic(output.get());
     if(!detail.empty()) failure->diagnostic += ": " + detail;
-    return std::move(*failure);
+    return std::get<Failure>(transfer::move(joined));
   }
   int status = std::get<int>(joined);
   if(!child_spec.hook) {
@@ -187,8 +193,7 @@ bool leaf(std::string_view name) {
 std::optional<Failure> write_private(int parent, std::string name, std::string_view bytes) {
   Descriptor output(::openat(parent, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return Failure{"Package workspace file unavailable", errno};
-  if(!persistence::write_all(output.get(), {reinterpret_cast<unsigned char const*>(bytes.data()), bytes.size()}, 0) || ::fsync(output.get()))
-    return Failure{"Package workspace file write failed", errno};
+  if(!persistence::write_text(output.get(), bytes, 0) || ::fsync(output.get())) return Failure{"Package workspace file write failed", errno};
   if(auto rc = output.close()) return Failure{"Package workspace file close failed", rc};
   return {};
 }
@@ -210,7 +215,7 @@ Outcome workspace(Work work) {
 Outcome run_hook(Distribution distribution, std::variant<HookRequest, FileHook> operation, std::stop_token stop) {
   if(stop.stop_requested()) return Failure{"Package preparation cancelled", ECANCELED};
   if(!absolute(distribution.python) || !absolute(distribution.source_root)) return Failure{"Invalid hook distribution", EINVAL};
-  return workspace([host = std::move(distribution), op = std::move(operation), stop](std::string path) mutable -> Outcome {
+  return workspace([host = transfer::move(distribution), op = transfer::move(operation), stop](std::string path) mutable -> Outcome {
     Descriptor dir(::open(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if(!dir.valid()) return Failure{"Hook workspace unavailable", errno};
     Json context;
@@ -219,43 +224,35 @@ Outcome run_hook(Distribution distribution, std::variant<HookRequest, FileHook> 
     if(auto* builtin = std::get_if<HookRequest>(&op)) {
       if(!absolute(builtin->root) || builtin->module.empty() || builtin->module.find('\0') != std::string::npos)
         return Failure{"Invalid installation hook parameters", EINVAL};
-      context = {{"runtime_root", builtin->root}};
-      child.stage = builtin->stage;
+      wire_json::replace(&context, {{"runtime_root", builtin->root}});
+      child.stage.assign(builtin->stage);
     } else {
-      auto& file = std::get<FileHook>(op);
-      if(!leaf(file.filename) || !file.context.is_object() || ir::validate_wire_json(&file.context)) return Failure{"Invalid file hook", EINVAL};
-      if(auto error = write_private(dir.get(), file.filename, file.bytes)) return std::move(*error);
-      context = std::move(file.context);
-      child.stage = std::move(file.stage);
-      child.environment = std::move(file.environment);
+      auto* file = &std::get<FileHook>(op);
+      if(!leaf(file->filename) || !file->context.is_object() || ir::validate_wire_json(&file->context)) return Failure{"Invalid file hook", EINVAL};
+      if(auto error = write_private(dir.get(), file->filename, file->bytes)) return *transfer::move(error);
+      wire_json::replace(&context, std::exchange(file->context, {}));
+      child.stage.assign(std::exchange(file->stage, {}));
+      if(file->environment) child.environment.emplace(*std::exchange(file->environment, std::nullopt));
     }
     if(child.stage != "check" && child.stage != "prepare" && child.stage != "verify") return Failure{"Invalid hook stage", EINVAL};
     if(auto failed = storage::publish(dir.get(), "context.json", context.dump(), true)) return failed->failure;
-    child.arguments = {child.environment ? child.environment->python() : host.python,
-                       "-I",
-                       "-B",
-                       host.source_root + "/pal/packages/hook_runner.py",
-                       "--stage",
-                       child.stage,
-                       "--context",
-                       path + "/context.json",
-                       "--result",
-                       path + "/result.json"};
+    child.arguments.assign({child.environment ? child.environment->python() : host.python, "-I", "-B", host.source_root + "/pal/packages/hook_runner.py",
+                            "--stage", child.stage, "--context", path + "/context.json", "--result", path + "/result.json"});
     if(auto* builtin = std::get_if<HookRequest>(&op))
       child.arguments.insert(child.arguments.end(), {"--module", builtin->module, "--source-root", host.source_root});
     else child.arguments.insert(child.arguments.end(), {"--file", path + "/" + std::get<FileHook>(op).filename});
-    return invoke(std::move(child), std::move(path), stop, host.timeout_ms);
+    return invoke(transfer::move(child), transfer::move(path), stop, host.timeout_ms);
   });
 }
 }
-Outcome file_hook(Distribution distribution, FileHook file, std::stop_token stop) { return run_hook(std::move(distribution), std::move(file), stop); }
+Outcome file_hook(Distribution distribution, FileHook file, std::stop_token stop) { return run_hook(transfer::move(distribution), transfer::move(file), stop); }
 std::optional<Failure> install_wheel(Distribution host, BackendWheel wheel, Environment env, std::stop_token stop) {
   if(!absolute(env.root) || !absolute(host.python) || !leaf(wheel.identity.filename) || !wheel.identity.filename.ends_with(".whl"))
     return Failure{"Invalid backend wheel destination", EINVAL};
-  auto result = workspace([host = std::move(host), wheel = std::move(wheel), env, stop](std::string path) -> Outcome {
+  auto result = workspace([host = transfer::move(host), wheel = transfer::move(wheel), env, stop](std::string path) -> Outcome {
     Descriptor dir(::open(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if(!dir.valid()) return Failure{"Backend wheel workspace unavailable", errno};
-    if(auto failure = write_private(dir.get(), wheel.identity.filename, wheel.bytes)) return std::move(*failure);
+    if(auto failure = write_private(dir.get(), wheel.identity.filename, wheel.bytes)) return *transfer::move(failure);
     auto create = invoke({{host.python, "-I", "-B", "-m", "venv", env.root}, {}, "venv", false, true}, path, stop, host.timeout_ms);
     if(std::holds_alternative<Failure>(create)) return create;
     auto install =
@@ -271,11 +268,11 @@ std::optional<Failure> install_wheel(Distribution host, BackendWheel wheel, Envi
     if(stop.stop_requested()) return Failure{"Package preparation cancelled", ECANCELED};
     Descriptor root(::open(env.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if(!root.valid()) return Failure{"Backend environment unavailable", errno};
-    if(auto failure = write_private(root.get(), ".wheel-installed", wheel.identity.sha256)) return std::move(*failure);
+    if(auto failure = write_private(root.get(), ".wheel-installed", wheel.identity.sha256)) return *transfer::move(failure);
     if(::fsync(root.get())) return Failure{"Environment receipt sync failed", errno};
     return Json{{"ok", true}};
   });
-  if(auto* failure = std::get_if<Failure>(&result)) return std::move(*failure);
+  if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
   return {};
 }
 EnvironmentResult reserve_environment(Distribution host, BackendIdentity wheel, std::stop_token stop) {
@@ -285,9 +282,9 @@ EnvironmentResult reserve_environment(Distribution host, BackendIdentity wheel, 
      wheel.sha256.size() != 64 || wheel.sha256.find_first_not_of("0123456789abcdef") != std::string::npos)
     return Failure{"Invalid backend wheel", EINVAL};
   auto version = workspace([host, stop](std::string path) {
-    return invoke({{host.python, "-I", "-S", "--version"}, {}, "Interpreter version"}, std::move(path), stop, host.timeout_ms);
+    return invoke({{host.python, "-I", "-S", "--version"}, {}, "Interpreter version"}, transfer::move(path), stop, host.timeout_ms);
   });
-  if(auto* failure = std::get_if<Failure>(&version)) return std::move(*failure);
+  if(std::holds_alternative<Failure>(version)) return std::get<Failure>(transfer::move(version));
   auto text = std::get<Json>(version).get<std::string>();
   if(!text.starts_with("Python 3.")) return Failure{"Unsupported backend interpreter", EINVAL};
   auto end = text.find('.', 9);
@@ -322,16 +319,17 @@ EnvironmentResult reserve_environment(Distribution host, BackendIdentity wheel, 
 }
 PreparePorts distribution_ports(Distribution distribution) {
   if(!absolute(distribution.source_root) || !absolute(distribution.python)) return {};
-  return {
-      [root = DistributionRoot{distribution.source_root + "/pal/plugins_builtin"}](std::string name) { return distribution_manifest(root, std::move(name)); },
-      [host = std::move(distribution)](HookRequest request) {
-        auto stop = request.stop;
-        return run_hook(host, std::move(request), stop);
-      },
-      [](CachedArtifact request) -> Outcome {
-        auto checked = artifact::cached(std::move(request));
-        if(auto* failure = std::get_if<Failure>(&checked)) return std::move(*failure);
-        return Failure{"Cached package installer unavailable", ENOSYS};
-      }};
+  return {[root = DistributionRoot{distribution.source_root + "/pal/plugins_builtin"}](std::string name) {
+            return distribution_manifest(root, transfer::move(name));
+          },
+          [host = transfer::move(distribution)](HookRequest request) {
+            auto stop = request.stop;
+            return run_hook(host, transfer::move(request), stop);
+          },
+          [](CachedArtifact request) -> Outcome {
+            auto checked = artifact::cached(transfer::move(request));
+            if(std::holds_alternative<Failure>(checked)) return std::get<Failure>(transfer::move(checked));
+            return Failure{"Cached package installer unavailable", ENOSYS};
+          }};
 }
 }
