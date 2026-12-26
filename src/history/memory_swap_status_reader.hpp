@@ -68,13 +68,13 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     bool boolean(bool) override { return true; }
     bool number_integer(number_integer_t) override { return true; }
     bool number_unsigned(number_unsigned_t) override { return true; }
-    bool number_float(number_float_t, string_t const& lexical) override {
+    bool number_float(number_float_t, std::string_view lexical) override {
       refused = lexical.find_first_of(".eE") == lexical.npos;
       return !refused;
     }
-    bool string(string_t&) override { return true; }
+    bool string(string_t) override { return true; }
     bool start_object(std::size_t) override { return true; }
-    bool key(string_t&) override { return true; }
+    bool key(string_t) override { return true; }
     bool end_object() override { return true; }
     bool start_array(std::size_t) override { return true; }
     bool end_array() override { return true; }
@@ -83,7 +83,7 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
       return {};
     }
   } exact;
-  if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(job->original)) || ir::scan_json(job->original, exact))
+  if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(job->original)) || ir::scan_json(job->original, exact.writer()))
     return fail({Stage::swap_job, SQLITE_CORRUPT});
   bool changed = false;
   if(pausing) {

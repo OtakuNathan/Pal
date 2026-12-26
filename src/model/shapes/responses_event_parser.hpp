@@ -348,11 +348,11 @@ public:
   bool boolean(bool value) override { return generic_scalar(value); }
   bool number_integer(number_integer_t value) override { return integer(value); }
   bool number_unsigned(number_unsigned_t value) override { return integer(value); }
-  bool number_float(number_float_t value, string_t const& token) override {
+  bool number_float(number_float_t value, std::string_view token) override {
     if(!std::isfinite(value) || token.find_first_of(".eE") == token.npos) return refuse(schema("JSON number outside native range"));
     return generic_scalar(value);
   }
-  bool string(string_t& value) override {
+  bool string(string_t value) override {
     if(!scalar_root()) return false;
     if(!nested_.empty()) return !nested_.back().value || nested_value(Json(std::move(value)));
     if(field_ == Field::provider_id || field_ == Field::model || field_ == Field::provider || field_ == Field::service_tier) {
@@ -389,7 +389,7 @@ public:
   }
   bool start_object(std::size_t) override { return begin(true); }
   bool start_array(std::size_t) override { return begin(false); }
-  bool key(string_t& value) override {
+  bool key(string_t value) override {
     if(!nested_.empty()) {
       auto& parent = nested_.back();
       if(parent.value) parent.key = std::move(value);
@@ -441,7 +441,7 @@ public:
 };
 inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   Sink sink;
-  if(auto error = ir::scan_json(input, sink, mode)) return *error;
+  if(auto error = ir::scan_json(input, sink.writer(), mode)) return *error;
   return std::move(sink).finish();
 }
 }

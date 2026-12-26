@@ -11,14 +11,17 @@ public:
   using number_integer_t = std::int64_t;
   using number_unsigned_t = std::uint64_t;
   using number_float_t = double;
+  // Exactly one writer for the entire synchronous scan, including the
+  // scalar reference path. The sink owns no parser or transport state.
+  [[nodiscard]] auto writer() & { return lease::access::make_rw(*this); }
   virtual bool null() = 0;
   virtual bool boolean(bool) = 0;
   virtual bool number_integer(number_integer_t) = 0;
   virtual bool number_unsigned(number_unsigned_t) = 0;
-  virtual bool number_float(number_float_t, string_t const& lexical) = 0;
-  virtual bool string(string_t&) = 0;
+  virtual bool number_float(number_float_t, std::string_view lexical) = 0;
+  virtual bool string(string_t) = 0;
   virtual bool start_object(std::size_t) = 0;
-  virtual bool key(string_t&) = 0;
+  virtual bool key(string_t) = 0;
   virtual bool end_object() = 0;
   virtual bool start_array(std::size_t) = 0;
   virtual bool end_array() = 0;
@@ -31,10 +34,10 @@ public:
 // The new scalar and vector classifiers share one bounded JSON grammar.
 enum class JsonScanMode { reference, scalar, scalar_batch, avx2, avx512, automatic, neon };
 [[nodiscard]] bool json_scan_available(JsonScanMode mode) noexcept;
-[[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode);
+[[nodiscard]] Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink, JsonScanMode mode);
 // Explicit scanner selection for canonical DOM differential verification.
 [[nodiscard]] Result<Json> parse_json(std::string_view input, JsonScanMode mode);
-[[nodiscard]] Status scan_json(std::string_view input, JsonTokenSink& sink);
+[[nodiscard]] Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink);
 // Cold configuration only: decoded member names and exact owning JSON
 // value lexemes. Reuses the bounded scanner grammar without converting
 // numbers, so opaque discovery data never enters the wire numeric domain.

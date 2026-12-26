@@ -268,11 +268,11 @@ public:
   bool boolean(bool value) override { return scalar(value, Type::boolean, true); }
   bool number_integer(number_integer_t value) override { return integer(value); }
   bool number_unsigned(number_unsigned_t value) override { return integer(value); }
-  bool number_float(number_float_t value, string_t const& lexical) override {
+  bool number_float(number_float_t value, std::string_view lexical) override {
     if(!std::isfinite(value) || lexical.find_first_of(".eE") == lexical.npos) return refuse(schema("JSON number outside native range"));
     return scalar(value, Type::number, true);
   }
-  bool string(string_t& value) override {
+  bool string(string_t value) override {
     if(!scalar_ok()) return false;
     if(!stack_.empty()) return captured(stack_.back().value ? Json(std::move(value)) : Json{});
     Slot slot;
@@ -287,7 +287,7 @@ public:
   bool start_array(std::size_t) override { return begin(false); }
   bool end_object() override { return end(); }
   bool end_array() override { return end(); }
-  bool key(string_t& value) override {
+  bool key(string_t value) override {
     if(!stack_.empty()) {
       auto& top = stack_.back();
       if(top.value) top.key = std::move(value);
@@ -318,7 +318,7 @@ public:
 };
 template <class Traits> ir::Result<Envelope<Traits>> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   Sink<Traits> sink;
-  if(auto error = ir::scan_json(input, sink, mode)) return *error;
+  if(auto error = ir::scan_json(input, sink.writer(), mode)) return *error;
   return std::move(sink).finish();
 }
 }

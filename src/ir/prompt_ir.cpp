@@ -2,6 +2,7 @@
 #error "Native IR must compile with exceptions disabled"
 #endif
 #include "pal_native/prompt_ir.hpp"
+#include "pal_native/transfer.hpp"
 #include "pal_native/legacy_request_record.hpp"
 #include "pal_native/wire_diagnostics.hpp"
 #include "pal_native/utf8_whitespace.hpp"
@@ -42,25 +43,27 @@ namespace {
 // bounds/duplicate fields with the SAX boolean contract. No throw on input.
 // The common IR library owns exactly one scalar lexer instantiation. The
 // shape compiler and ordinary DOM builder consume the same token contract.
-struct ScalarLexer final : nlohmann::json_sax<Json> {
+struct ScalarLexer final {
+  using string_t = Json::string_t;
+  using number_float_t = Json::number_float_t;
+  using number_integer_t = Json::number_integer_t;
+  using number_unsigned_t = Json::number_unsigned_t;
   lease::access::exclusive_access<JsonTokenSink> sink;
-  explicit ScalarLexer(lease::access::exclusive_access<JsonTokenSink> consumer) : sink(std::move(consumer)) {}
-  bool null() override { return sink->null(); }
-  bool boolean(bool value) override { return sink->boolean(value); }
-  bool number_integer(number_integer_t value) override { return sink->number_integer(value); }
-  bool number_unsigned(number_unsigned_t value) override { return sink->number_unsigned(value); }
-  bool number_float(number_float_t value, string_t const& lexical) override { return sink->number_float(value, lexical); }
-  bool string(string_t& value) override { return sink->string(value); }
-  bool binary(binary_t&) override { return false; }
-  bool start_object(std::size_t size) override { return sink->start_object(size); }
-  bool key(string_t& value) override { return sink->key(value); }
-  bool end_object() override { return sink->end_object(); }
-  bool start_array(std::size_t size) override { return sink->start_array(size); }
-  bool end_array() override { return sink->end_array(); }
-  Status error() const noexcept {
-    return sink.borrow_ro().read([](auto const& value) { return value.error(); });
-  }
-  bool parse_error(std::size_t, std::string const&, nlohmann::detail::exception const&) override { return false; }
+  explicit ScalarLexer(lease::access::exclusive_access<JsonTokenSink> consumer) : sink(transfer::move(consumer)) {}
+  bool null() { return sink->null(); }
+  bool boolean(bool value) { return sink->boolean(value); }
+  bool number_integer(number_integer_t value) { return sink->number_integer(value); }
+  bool number_unsigned(number_unsigned_t value) { return sink->number_unsigned(value); }
+  bool number_float(number_float_t value, std::string_view lexical) { return sink->number_float(value, lexical); }
+  bool string(string_t value) { return sink->string(transfer::move(value)); }
+  bool binary(Json::binary_t) { return false; }
+  bool start_object(std::size_t size) { return sink->start_object(size); }
+  bool key(string_t value) { return sink->key(transfer::move(value)); }
+  bool end_object() { return sink->end_object(); }
+  bool start_array(std::size_t size) { return sink->start_array(size); }
+  bool end_array() { return sink->end_array(); }
+  Status error() const noexcept { return sink.borrow_ro()->error(); }
+  template <class Error> bool parse_error(std::size_t, std::string_view, Error) { return false; }
 };
 struct Builder final : JsonTokenSink {
   Json root;
@@ -107,11 +110,11 @@ struct Builder final : JsonTokenSink {
   bool boolean(bool value) override { return add(value) != nullptr; }
   bool number_integer(number_integer_t value) override { return add(value) != nullptr; }
   bool number_unsigned(number_unsigned_t value) override { return add(value) != nullptr; }
-  bool number_float(number_float_t value, string_t const& token) override {
+  bool number_float(number_float_t value, std::string_view token) override {
     if(!std::isfinite(value) || token.find_first_of(".eE") == token.npos) return reject(ErrorKind::schema, "JSON number outside native range");
     return add(value) != nullptr;
   }
-  bool string(string_t& value) override { return add(std::move(value)) != nullptr; }
+  bool string(string_t value) override { return add(std::move(value)) != nullptr; }
   bool push(Json value) {
     if(stack.size() >= 128 - depth_offset) return reject(ErrorKind::limit, "IR JSON depth limit");
     auto* child = add(std::move(value));
@@ -120,7 +123,7 @@ struct Builder final : JsonTokenSink {
     return true;
   }
   bool start_object(std::size_t) override { return push(Json::object()); }
-  bool key(string_t& value) override {
+  bool key(string_t value) override {
     stack.back().key = std::move(value);
     return true;
   }
@@ -490,19 +493,19 @@ Json encode_policy(Policy const& p) {
           {"reasoning_context", p.reasoning_context ? Json(*name(*p.reasoning_context, ReasoningContext_names)) : Json(nullptr)}};
 }
 } // namespace
-Status scan_json(std::string_view input, JsonTokenSink& sink) {
+Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink) {
   if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
   // The scalar text lexer treats raw NUL as end of input. Refuse a truncated
   // prefix before scanning, including for schema-specific consumers.
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
-  ScalarLexer lexer(lease::access::make_rw(sink));
+  ScalarLexer lexer(transfer::move(sink));
   if(!Json::sax_parse(input.begin(), input.end(), &lexer)) return lexer.error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"});
   return lexer.error();
 }
 
 Result<Json> parse_json(std::string_view input, JsonScanMode mode) {
   Builder builder;
-  if(auto error = scan_json(input, builder, mode)) return *error;
+  if(auto error = scan_json(input, builder.writer(), mode)) return *error;
   if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
   return std::move(builder.root);
 }
@@ -602,7 +605,7 @@ Result<ToolResult> decode_authored_tool_result(AuthoredToolResult input) {
     Builder builder;
     builder.nodes = nodes;
     builder.depth_offset = 1;
-    if(auto error = scan_json(*payload, builder, JsonScanMode::automatic)) return error;
+    if(auto error = scan_json(*payload, builder.writer(), JsonScanMode::automatic)) return error;
     if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
     IR_STATUS(object(builder.root));
     nodes = builder.nodes;
