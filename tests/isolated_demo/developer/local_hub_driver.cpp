@@ -7,6 +7,8 @@
 #include "../../../src/bootstrap/task_event_watch.hpp"
 #ifdef PAL_TEST_RESIDENT_CHANNEL
 #include "../../../src/bootstrap/local_resident_text.hpp"
+#include "../../../src/bootstrap/attachment_file.hpp"
+#include <fcntl.h>
 #endif
 #include <cassert>
 #include <cstdlib>
@@ -154,6 +156,30 @@ void attached_and_retired() {
   assert(!::close(fd));
 }
 #ifdef PAL_TEST_RESIDENT_CHANNEL
+void attachment_receipts() {
+  Root root;
+  using b::TaskAttachment;
+  using b::AttachmentFailure;
+  using b::attachment_file::prepare;
+  const auto file = root.path() + "/readme.MD";
+  const auto link = root.path() + "/file";
+  assert(std::get<AttachmentFailure>(prepare({file})) == AttachmentFailure::missing);
+  assert(std::get<AttachmentFailure>(prepare({root.path()})) == AttachmentFailure::missing);
+  auto fd = ::open(file.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+  assert(fd >= 0);
+  assert(::write(fd, "abc", 3) == 3 && !::close(fd));
+  assert(::symlink(file.c_str(), link.c_str()) == 0);
+  const auto delivered = std::get<TaskAttachment>(prepare({link}));
+  assert(std::filesystem::equivalent(delivered.path, file));
+  assert(delivered.name == "readme.MD" && delivered.mime == "text/markdown");
+  assert(delivered.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  const auto explicit_fields = std::get<TaskAttachment>(prepare({file, "manual.txt", "text/plain", "caption"}));
+  assert(explicit_fields.name == "manual.txt" && explicit_fields.mime == "text/plain" && explicit_fields.caption == "caption");
+  assert(explicit_fields.sha256 == delivered.sha256);
+  assert(!::unlink(file.c_str()));
+  assert(std::get<AttachmentFailure>(prepare({link})) == AttachmentFailure::missing);
+}
+
 void observation_routing() {
   namespace n = pal::native_v1;
   Root root;
@@ -715,6 +741,7 @@ int main() {
   attached_and_retired();
   task_notices();
 #ifdef PAL_TEST_RESIDENT_CHANNEL
+  attachment_receipts();
   observation_routing();
 #endif
   asynchronous_close_and_reuse();
