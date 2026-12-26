@@ -9,6 +9,7 @@ from pal.identity.native_projection import NativeIdentityProjection, PublishCode
 from pal.identity.prompt import IdentityPromptFragmentProvider
 from pal.identity.service import IdentityService
 from pal.shared.prompting import PromptAssemblyContext
+from tests.native_identity_fixture import resident_fragments
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
@@ -44,7 +45,7 @@ def test_native_identity_projection_and_prompt_parity(native_module, monkeypatch
     assert native.get_persona() == portable.get_persona()
     assert native.get_preferences() == portable.get_preferences()
     assert native._persona_projection is None and native._preferences_projection is None
-    initial = expected.build_prompt_fragments(context)
+    initial = resident_fragments(expected.build_prompt_fragments(context))
     assert actual.build_prompt_fragments(context) == initial
 
     repository.persona.display_name = "Pending name"
@@ -52,8 +53,8 @@ def test_native_identity_projection_and_prompt_parity(native_module, monkeypatch
     repository.preferences.style_preference = "Pending style"
     assert actual.build_prompt_fragments(context) == initial
     assert portable.refresh_projection() == native.refresh_projection()
-    pinned = expected.build_prompt_fragments(context)
-    candidate = expected.build_prompt_fragments(refresh_context)
+    pinned = resident_fragments(expected.build_prompt_fragments(context))
+    candidate = resident_fragments(expected.build_prompt_fragments(refresh_context))
     assert pinned[0] == initial[0] and "Pending language" in pinned[1].content
     assert "Pending name" in candidate[0].content
     # The candidate is detached: asking for a compact refresh does not
@@ -75,8 +76,8 @@ def test_native_identity_projection_and_prompt_parity(native_module, monkeypatch
     for persona, preferences in ((None, repository.preferences), (repository.persona, None), (None, None)):
         repository.persona, repository.preferences = persona, preferences
         assert portable.refresh_projection() == native.refresh_projection()
-        assert actual.build_prompt_fragments(context) == expected.build_prompt_fragments(context)
-        assert actual.build_prompt_fragments(refresh_context) == expected.build_prompt_fragments(refresh_context)
+        assert actual.build_prompt_fragments(context) == resident_fragments(expected.build_prompt_fragments(context))
+        assert actual.build_prompt_fragments(refresh_context) == resident_fragments(expected.build_prompt_fragments(refresh_context))
     assert owner.ready()
 
 
@@ -88,7 +89,11 @@ def test_native_identity_publication_refusal_preserves_current_projection(native
     duplicate = (initial[0], ("default", None, None, (("a", "1", "1"), ("a", "2", "2"))))
     assert binding.publish(duplicate) == PublishCode.DUPLICATE_PREFERENCE
     assert binding.read() == initial
-    assert binding.prompt(("", True)) == ("Name: Name\nCore policy:\n- truth", "Language: zh\nUser preferences:\n- a: 1")
+    published = binding.prompt(("", True))
+    assert published == (
+        "You are Name, a persistent personal AI assistant.\n\n- truth",
+        "Language: zh\n\nUser preferences:\n- a: 1",
+    )
     invalid = native_module.IdentityProjection(2)
     assert invalid.publish(initial) == PublishCode.UNSUPPORTED_VERSION
     assert not invalid.ready()
