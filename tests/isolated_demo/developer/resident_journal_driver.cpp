@@ -193,7 +193,7 @@ void shell_delta_contract() {
   (*memory_payload(&shell))["turn_records"] = Json::object();
   auto operations = delta(&old, &shell, DeltaScope::history_shell);
   check(operations.size() == 2 && operations == delta(&old, &expected));
-  check(!shell_touches_records_ancestor(operations));
+  check(!shell_touches_records_ancestor(&operations));
   check(pal::native_v1::persistence::apply(&old, std::move(operations)) && old == expected);
   check(delta(&old, &shell).size() == 1);
 }

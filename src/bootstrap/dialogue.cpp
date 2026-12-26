@@ -1,3 +1,4 @@
+#include "pal_native/transfer.hpp"
 #include "../execution/tool_activity.hpp"
 #include "dialogue.hpp"
 #include "passive_prompt.hpp"
@@ -1886,7 +1887,7 @@ class DialogueOwner::Impl {
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return finish_compact(false, fault(DialogueCode::module_state, std::move(*failed)));
       auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
       current.cleanup_candidate = std::move(result.modules);
-      cleanup = std::move(result.plan);
+      cleanup.emplace(transfer::move(result).plan);
     }
     auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state, std::move(cleanup)); });
     auto operation = storage_operation<E::ReconcileCompact>(DialogueOperation::compact_reconcile, receipt);
@@ -1918,7 +1919,7 @@ class DialogueOwner::Impl {
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return restore_fault(fault(DialogueCode::module_state, std::move(*failed)));
       auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
       candidate = std::move(result.modules);
-      cleanup = std::move(result.plan);
+      cleanup.emplace(transfer::move(result).plan);
     }
     auto receipt = memory_->write([&](ColdMemory& state) { return journal_->begin_archive_reconcile(state, std::move(cleanup)); });
     auto operation = storage_operation<E::ReconcileRestored>(DialogueOperation::restore_reconcile, receipt);
@@ -2390,7 +2391,7 @@ public:
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
       cleaned = std::move(result.modules);
-      cleanup = std::move(result.plan);
+      cleanup.emplace(transfer::move(result).plan);
     }
     auto offered = memory_->write([&](ColdMemory& state) {
       return journal_->begin_reset(state, std::move(input.operation), std::move(input.timezone), std::move(contributions), std::move(proof),

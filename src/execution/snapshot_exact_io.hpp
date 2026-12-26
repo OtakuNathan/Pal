@@ -28,11 +28,11 @@ inline files::Outcome<files::Descriptor> open_directory(std::string path) {
     // Transfer ownership without allowing an implicit descriptor copy.
     files::Descriptor next(child);
     if(auto error = current->close()) return {files::system_failure(files::FileStage::close_directory, error)};
-    current.emplace(std::move(next));
+    current.emplace(transfer::move(next));
     if(end == std::string::npos) break;
     begin = end + 1;
   }
-  return {{}, std::move(*current)};
+  return {{}, *transfer::move(current)};
 }
 
 inline Receipt retire(std::string runtime_root, Ref ref) {
@@ -43,7 +43,7 @@ inline Receipt retire(std::string runtime_root, Ref ref) {
     return {{FileCode::invalid, FileStage::identity}};
   auto opened = open_directory(runtime_root);
   if(!opened.failure.ok()) return {opened.failure};
-  auto root = std::move(opened.value);
+  auto root = transfer::move(opened).value;
   auto sync = [](int fd, bool removed = false) -> Receipt {
     if(::fsync(fd) != 0) return {files::system_failure(FileStage::sync_directory), removed};
     return {{}, removed};
@@ -86,7 +86,7 @@ inline Receipt retire(std::string runtime_root, Ref ref) {
   if(::unlinkat(directory.get(), name.c_str(), 0) != 0) return {files::system_failure(FileStage::unlink)};
   auto receipt = sync(directory.get(), true);
   if(auto error = file.close()) {
-    if(receipt.failure.ok()) receipt.failure = files::system_failure(FileStage::close_file, error);
+    if(receipt.failure.ok()) return {files::system_failure(FileStage::close_file, error), receipt.removed};
     else receipt.failure.cleanup_error = error;
   }
   return receipt;

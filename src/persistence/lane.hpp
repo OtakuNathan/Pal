@@ -216,7 +216,7 @@ public:
   // fall back to the ordinary joined save as backpressure.
   [[nodiscard]] Failure submit_round_queued(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata) noexcept {
     if(!init_.ok() || !async_ || !archive_async_ || !round_queue_) return {Code::unavailable};
-    auto* query = std::get_if<SnapshotShellQuery>(&shell.value);
+    auto* query = std::get_if<SnapshotShellQuery>(&shell);
     if(!query || !query->identity.sequence) return {Code::invalid};
     if(round_queue_->failed.load(std::memory_order_acquire)) return {Code::busy};
     bool const first = !round_queue_->active.load(std::memory_order_acquire);
@@ -234,7 +234,7 @@ public:
     Task task{[this, shell = std::move(shell), history = std::move(history), metadata = std::move(metadata)]() mutable noexcept {
       auto& queue = *round_queue_;
       if(queue.first_error.ok()) {
-        std::get<SnapshotShellQuery>(shell.value).identity.sequence = queue.sequence + 1;
+        std::get<SnapshotShellQuery>(shell).identity.sequence = queue.sequence + 1;
         auto reply = cell_->write([&](Journal& journal) { return journal.save_history(std::move(shell), std::move(history), false, std::move(metadata)); });
         if(reply.failure.ok()) queue.sequence = reply.sequence;
         else {
@@ -292,7 +292,7 @@ public:
           [this, shell = std::move(shell), history = std::move(history), metadata = std::move(metadata), rebase, commit](Journal& journal) mutable {
             auto& queue = *round_queue_;
             if(!queue.first_error.ok()) return Reply{queue.first_error};
-            std::get<SnapshotShellQuery>(shell.value).identity.sequence = queue.sequence + 1;
+            std::get<SnapshotShellQuery>(shell).identity.sequence = queue.sequence + 1;
             auto ids = commit ? metadata.background_ids : std::vector<std::string>{};
             auto reply = journal.save_history(std::move(shell), std::move(history), rebase, std::move(metadata));
             if(reply.failure.ok() && !ids.empty()) reply.inbox = commit(archive_root_, std::move(ids));

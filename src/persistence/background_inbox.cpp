@@ -1,5 +1,6 @@
 #include "pal_native/interop/sqlite/transient.hpp"
 #include "background_inbox.hpp"
+#include "pal_native/transfer.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include <sqlite3.h>
@@ -40,7 +41,7 @@ struct Db {
         status.system = errno;
         return false;
       }
-      dir = root + "/data";
+      dir.assign(root + "/data");
     } else if(st.st_uid != ::geteuid() || (st.st_mode & 0077)) {
       status.system = EACCES;
       return false;
@@ -112,14 +113,14 @@ struct Db {
       body.append(payload, begin + 1, end - begin - 1);
     }
     body += ", \"delivery_status\": " + ir::Json(delivery).dump() + "}";
-    return Item{std::move(id), std::move(body)};
+    return Item{transfer::move(id), transfer::move(body)};
   }
 };
 }
 Pending read(std::string root) noexcept {
   Db db;
-  Pending result;
-  if(db.open(std::move(root), false) && db.prepare("SELECT workflow_id,payload,delivery_status FROM results WHERE consumed=0 ORDER BY rowid")) {
+  std::vector<Item> items;
+  if(db.open(transfer::move(root), false) && db.prepare("SELECT workflow_id,payload,delivery_status FROM results WHERE consumed=0 ORDER BY rowid")) {
     while(true) {
       int rc = sqlite3_step(db.stmt);
       if(rc == SQLITE_DONE) break;
@@ -132,22 +133,22 @@ Pending read(std::string root) noexcept {
         db.check(SQLITE_MISMATCH);
         break;
       }
-      result.items.emplace_back(std::move(*value));
+      items.emplace_back(*transfer::move(value));
     }
   }
-  result.status = db.close();
-  if(!result.status.ok()) result.items.clear();
-  return result;
+  auto status = db.close();
+  if(!status.ok()) items.clear();
+  return {status, transfer::move(items)};
 }
 Acknowledgement acknowledge(std::string root, std::vector<std::string> ids) noexcept {
   if(ids.empty()) return {};
   Db db;
   // An explicit result read may precede publication. Python's publisher
   // fills this consumed placeholder without re-enqueuing it.
-  if(db.open(std::move(root), true) &&
+  if(db.open(transfer::move(root), true) &&
      db.prepare(
          "INSERT INTO results(workflow_id,payload,delivery_status,consumed) VALUES(?,'{}','not_requested',1) ON CONFLICT(workflow_id) DO UPDATE SET consumed=1")) {
-    for(auto const& id : ids) {
+    for(std::string_view id : ids) {
       if(id.empty() || !utf8::valid_utf8(id) || id.find('\0') != id.npos) {
         db.check(SQLITE_MISMATCH);
         break;
@@ -165,6 +166,6 @@ Acknowledgement acknowledge(std::string root, std::vector<std::string> ids) noex
       if(!db.check(sqlite3_reset(db.stmt))) break;
     }
   }
-  return {db.close(), std::move(ids)};
+  return {db.close(), transfer::move(ids)};
 }
 }
