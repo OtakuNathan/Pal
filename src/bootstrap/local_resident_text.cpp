@@ -2039,10 +2039,10 @@ public:
   LocalResidentChannelReport report() const { return report_; }
 };
 void LocalResidentTextChannel::wake_observations() const noexcept { impl_->wake_observations(); }
-int LocalResidentTextChannel::bind_tool_observations(std::unique_ptr<TaskEventSource> source) noexcept {
+int LocalResidentTextChannel::bind_tool_observations(std::unique_ptr<TaskEventSource> source) const noexcept {
   return impl_->bind_tool_observations(transfer::move(source));
 }
-void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) {
+void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) const {
   impl_->bind_observations(transfer::move(offer), transfer::move(source));
 }
 std::optional<ObservationOpening> LocalResidentTextChannel::take_observation(BackgroundInput input) noexcept {
@@ -2054,7 +2054,7 @@ bool LocalResidentTextChannel::start(uv_loop_s* loop, std::string root, channel:
                                      HumanLoopIngress ingress, LocalCataloguePort catalogue, LocalReviewPort review, LocalControlResolver classify,
                                      LocalHumanBoundary retire_advice, LocalStatusPort status, LocalSidePort side_port,
                                      LocalConfigurationPort configuration_port, LocalTurnSettlementRender terminal_render, ExternalChannelFactory factory,
-                                     LocalCacheReminderPort cache, LocalPanelResolver panel, LocalPanelView view) noexcept {
+                                     LocalCacheReminderPort cache, LocalPanelResolver panel, LocalPanelView view) const noexcept {
   return loop && impl_->start(&*loop, transfer::move(root), transfer::move(configured), transfer::move(directory), transfer::move(ingress),
                               transfer::move(catalogue), transfer::move(review), transfer::move(classify), transfer::move(retire_advice),
                               transfer::move(status), transfer::move(side_port), transfer::move(configuration_port), transfer::move(terminal_render),
@@ -2069,7 +2069,7 @@ LocalDeliveryCode LocalResidentTextChannel::send_attachment(std::string turn, st
 channel::MessageAdmission LocalResidentTextChannel::send_message(channel::ActiveMessage msg) const { return impl_->send_message(transfer::move(msg)); }
 channel::HubObservation LocalResidentTextChannel::channel_inventory(std::string detail) const { return impl_->channel_inventory(transfer::move(detail)); }
 channel::TaskDestinations LocalResidentTextChannel::task_destinations() const noexcept { return impl_->task_destinations(); }
-void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) { impl_->bind_plugin_control(transfer::move(port)); }
+void LocalResidentTextChannel::bind_plugin_control(LocalPluginControl port) const { impl_->bind_plugin_control(transfer::move(port)); }
 void LocalResidentTextChannel::change_endpoint(std::string name, ToolPluginAction action, PluginChangeDone finish) const {
   impl_->change_endpoint(transfer::move(name), action, transfer::move(finish));
 }

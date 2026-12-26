@@ -366,7 +366,7 @@ class DialogueTextEffects::Impl {
   uv_loop_t* loop_ = nullptr;
   std::optional<ThreadAffinity> owner_thread_;
   std::unique_ptr<DialogueOwner> owner_;
-  std::unique_ptr<DialogueTextSink> sink_;
+  Output output_;
   std::unique_ptr<ToolExecutionPort> tool_port_;
   TurnFailureObserver failure_observer_;
   CoreEvents events_;
@@ -485,7 +485,7 @@ class DialogueTextEffects::Impl {
     auto request = std::get<Request<Op>>(std::exchange(pending_, {}).value());
     request.finish(transfer::move(value));
   }
-  void diagnose(DialogueFault const* value) { sink_->diagnose(diagnostic(value)); }
+  void diagnose(DialogueFault const* value) { output_.sink->diagnose(diagnostic(value)); }
   Point point(DialoguePersistencePoint value) {
     if(auto* fault = std::get_if<DialogueFault>(&value)) {
       diagnose(fault);
@@ -513,7 +513,7 @@ class DialogueTextEffects::Impl {
     end_event(kind == ExitKind::interrupted                                                                                                    ? "interrupted"
               : kind == ExitKind::completed && !diagnostic && !(terminal && (terminal->failure || terminal->cleanup || terminal->persistence)) ? "success"
                                                                                                                                                : "failed");
-    if(active_) sink_->settled({active_->binding, active_->message, kind, memory, checkpoint, transfer::move(diagnostic), transfer::move(terminal)});
+    if(active_) output_.sink->settled({active_->binding, active_->message, kind, memory, checkpoint, transfer::move(diagnostic), transfer::move(terminal)});
   }
   void fault_pending(Fault value) {
     if(group_) return abort_group(transfer::move(value));
@@ -695,7 +695,7 @@ class DialogueTextEffects::Impl {
       std::string body;
       for(auto part = side_->batch->response->message.parts.begin(); part != side_->batch->response->message.parts.end(); ++part)
         if(auto* text = std::get_if<ir::Text>(&*part)) body += text->text;
-      if(!body.empty() && !sink_->finish_tool_message({side_->binding, side_->message, transfer::move(body)}))
+      if(!body.empty() && !output_.sink->finish_tool_message({side_->binding, side_->message, transfer::move(body)}))
         return close_side_batch(Fault{FaultKind::outbox_rejected, Extent::not_applied, "side tool message presentation rejected"});
       if(side_->tool_scope.empty()) {
         auto scope = "btw:" + side_->message;
@@ -707,7 +707,7 @@ class DialogueTextEffects::Impl {
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(!side_) return;
       if(wait->delta) {
-        if(!side_->private_output) sink_->preview({side_->binding, side_->message, std::exchange(wait->delta->text, {})});
+        if(!side_->private_output) output_.sink->preview({side_->binding, side_->message, std::exchange(wait->delta->text, {})});
         wait->delta.reset();
       }
       side_wait_.emplace(std::get<DialogueWait>(transfer::move(step)));
@@ -769,7 +769,7 @@ class DialogueTextEffects::Impl {
   }
   Fault report_failure(DialogueTextDiagnostic report, Extent effect) {
     Fault error{report.kind, effect, report.diagnostic};
-    sink_->diagnose(transfer::move(report));
+    output_.sink->diagnose(transfer::move(report));
     return error;
   }
   template <class T> Fault boundary_failure(T const* value, Extent effect) {
@@ -881,9 +881,9 @@ class DialogueTextEffects::Impl {
     for(auto part = accepted.source.response->message.parts.begin(); part != accepted.source.response->message.parts.end(); ++part)
       if(auto* text = std::get_if<ir::Text>(&*part)) body += text->text;
     if(body.size() != accepted.source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native accepted text extent changed"});
-    else if(!closing->prompt_debug) complete<Reply>(sink_->enqueue({active_->binding, active_->message, transfer::move(body)}));
+    else if(!closing->prompt_debug) complete<Reply>(output_.sink->enqueue({active_->binding, active_->message, transfer::move(body)}));
     else {
-      auto delivered = sink_->enqueue({active_->binding, active_->message, body});
+      auto delivered = output_.sink->enqueue({active_->binding, active_->message, body});
       if(std::holds_alternative<DeliveryRejected>(delivered)) complete<Reply>(transfer::move(delivered));
       else start_reply_debug(closing->ticket, active_->lease.turn_id, transfer::move(body), transfer::move(delivered));
     }
@@ -893,7 +893,7 @@ class DialogueTextEffects::Impl {
     std::uint64_t reserve = 0;
     if(!manual && active_->round_index && active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
       RoundPreview probe;
-      sink_->interject(active_->binding, active_->message, lease::access::make_rw(*static_cast<HumanInterjection*>(&probe)));
+      output_.sink->interject(active_->binding, active_->message, lease::access::make_rw(*static_cast<HumanInterjection*>(&probe)));
       auto estimate = model::budget::token_count(probe.size, probe.size.chars != 0);
       if(probe.invalid || std::holds_alternative<ir::Error>(estimate))
         return fault_pending({FaultKind::schema, Extent::not_applied, "invalid pending input budget"});
@@ -904,7 +904,7 @@ class DialogueTextEffects::Impl {
   }
   std::optional<Fault> admit_fence_input(DialogueTicket ticket, InputAllowance allowance) {
     RoundInput input(lease::access::make_rw(*owner_), ticket, active_->message + "-interject-" + std::to_string(active_->round_index) + "-", allowance);
-    sink_->interject(active_->binding, active_->message, lease::access::make_rw(*static_cast<HumanInterjection*>(&input)));
+    output_.sink->interject(active_->binding, active_->message, lease::access::make_rw(*static_cast<HumanInterjection*>(&input)));
     for(auto id : transfer::Drain{std::exchange(input.admissions, {})}) input_admitted(transfer::move(id));
     if(input.evidence) diagnose(&*input.evidence);
     return transfer::move(input).refusal;
@@ -913,7 +913,7 @@ class DialogueTextEffects::Impl {
     auto observed = extent(value.report.extent);
     const bool installed = value.report.installed;
     if(!value.report.cancelled || value.report.installed || value.report.extent != model::Extent::not_submitted)
-      sink_->compact_settled(active_->binding, active_->message, std::exchange(value.report, {}));
+      output_.sink->compact_settled(active_->binding, active_->message, std::exchange(value.report, {}));
     if(auto* opened = std::get_if<DialogueOpened>(&value.next)) {
       active_->boundary.emplace<DialogueOpened>(*opened);
       if(!installed) return complete<Compact>(Compact::Result{CompactionUnchanged{}});
@@ -943,7 +943,7 @@ class DialogueTextEffects::Impl {
   void consume(DialogueStep step) {
     if(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->delta && active_ && pending_ && std::holds_alternative<Request<Generate>>(*pending_)) {
-        sink_->preview({active_->binding, active_->message, std::exchange(wait->delta->text, {})});
+        output_.sink->preview({active_->binding, active_->message, std::exchange(wait->delta->text, {})});
         wait->delta.reset();
       }
       return watch(std::get<DialogueWait>(transfer::move(step)));
@@ -996,8 +996,8 @@ class DialogueTextEffects::Impl {
           auto ticket = std::get<Request<Compact>>(*pending_).ticket;
           compact_stage_receipt_.emplace(std::get<DialogueActiveCompact>(transfer::move(step)));
           auto proposal = std::exchange(compact_stage_receipt_->report.proposal, {}).value();
-          auto admitted =
-              sink_->stage_compact_proposal(active_->binding, active_->message, transfer::move(proposal), [this, ticket] { finish_compact_stage(ticket); });
+          auto admitted = output_.sink->stage_compact_proposal(active_->binding, active_->message, transfer::move(proposal),
+                                                               [this, ticket] { finish_compact_stage(ticket); });
           if(admitted == Enqueue::queued) return;
           return finish_compact_stage(ticket);
         }
@@ -1005,14 +1005,14 @@ class DialogueTextEffects::Impl {
       }
       // Pre-submission refusal may arrive before a compact run exists.
       // Settle that request now, so idle dispatch cannot resubmit it.
-      if(sink_->compact_pending(active_->binding, active_->message)) {
+      if(output_.sink->compact_pending(active_->binding, active_->message)) {
         DialogueCompactReport report;
         if(auto* fault = std::get_if<DialogueFault>(&step)) report.failure.emplace(*fault);
         if(auto* close = std::get_if<DialogueCloseReady>(&step); close && !close->cancelled)
           if(close->failure) report.failure.emplace(*close->failure);
         if(auto* turn = std::get_if<DialogueTurn>(&step); turn && !turn->cancelled)
           if(turn->failure) report.failure.emplace(*turn->failure);
-        if(report.failure) sink_->compact_settled(active_->binding, active_->message, transfer::move(report));
+        if(report.failure) output_.sink->compact_settled(active_->binding, active_->message, transfer::move(report));
       }
       return fail_step<Compact>(transfer::move(step), Extent::not_applied);
     }
@@ -1122,7 +1122,7 @@ class DialogueTextEffects::Impl {
       if(body != history::HumanBodyCode::ok) {
         const bool unsupported = body == history::HumanBodyCode::requires_artifact_exposure;
         auto diagnostic = unsupported ? "Native human body requires artifact exposure." : "Invalid native human semantic body.";
-        sink_->diagnose({DialogueCode::invalid, unsupported ? FaultKind::unsupported : FaultKind::schema, diagnostic});
+        output_.sink->diagnose({DialogueCode::invalid, unsupported ? FaultKind::unsupported : FaultKind::schema, diagnostic});
         return complete<Open>(Fault{unsupported ? FaultKind::unsupported : FaultKind::schema, Extent::not_applied, diagnostic});
       }
     }
@@ -1132,7 +1132,7 @@ class DialogueTextEffects::Impl {
   void begin_observation(BackgroundInput input, Lease lease) {
     if(!input.reference || input.turn_id != lease.turn_id || lease.kind != TurnKind::background)
       return opening_result(Fault{FaultKind::schema, Extent::not_applied, "invalid native observation identity"});
-    auto opening = sink_->take_observation(transfer::move(input));
+    auto opening = output_.sink->take_observation(transfer::move(input));
     if(!opening) return opening_result(Fault{FaultKind::stale, Extent::not_applied, "unavailable native observation"});
     if(opening->binding.empty() || (opening->route && opening->route->scope.empty()) || opening->text.empty() || !ir::valid_utf8(opening->text))
       return opening_result(Fault{FaultKind::schema, Extent::not_applied, "invalid native observation"});
@@ -1144,7 +1144,7 @@ class DialogueTextEffects::Impl {
     auto lease = active_->lease;
     if(!recipe_) {
       auto diagnostic = selection_absent_ ? "No active model. Select one with /model." : "Native selected model recipe unavailable.";
-      sink_->diagnose({DialogueCode::settings_unobserved, FaultKind::unavailable, diagnostic});
+      output_.sink->diagnose({DialogueCode::settings_unobserved, FaultKind::unavailable, diagnostic});
       return opening_result(Fault{FaultKind::unavailable, Extent::not_applied, diagnostic});
     }
     auto now = dialogue_timestamp();
@@ -1163,7 +1163,7 @@ class DialogueTextEffects::Impl {
     bool tools_enabled = mounted || recipe_->tools_enabled;
     if(mounted) surface.policy.tool_choice.assign(tool_port_->tool_choice());
     auto opening = observation ? OpeningContext{std::exchange(observation->route, {}), {}, std::exchange(observation->destinations, {})}
-                               : sink_->take_opening_context(active_->binding, active_->message);
+                               : output_.sink->take_opening_context(active_->binding, active_->message);
     if(opening.route) active_->opening_route.emplace(*opening.route);
     wire_json::replace(&turn_event_, route_event(lease.turn_id, opening.route.value_or(channel::UserRoute{})));
     wire_json::put(&turn_event_, "round", 0);
@@ -1234,13 +1234,13 @@ class DialogueTextEffects::Impl {
     wire_json::put(&turn_event_, "tool_count", ++active_->observed_calls);
     wire_json::put(&slot->event, "tool_count", active_->observed_calls);
     wire_json::put(&slot->event, "round", active_->round_index + 1);
-    slot->show = active_->lease.kind == TurnKind::chat && sink_->tool_activity(active_->binding, active_->message);
+    slot->show = active_->lease.kind == TurnKind::chat && output_.sink->tool_activity(active_->binding, active_->message);
     if(slot->show) {
       channel::ToolEcho started{channel::EchoCode::ready};
       started.round = active_->round_index + 1;
       started.tool_name.assign(slot->event["component"].get<std::string>());
       wire_json::replace(&started.activity, execution::activity_start(call->name, lease::access::make_ro(call->arguments), active_->observed_calls));
-      sink_->tool_echo(active_->binding, active_->message, transfer::move(started));
+      output_.sink->tool_echo(active_->binding, active_->message, transfer::move(started));
     }
     events_.fire("turn.tool_call_before", slot->event, events_.observed() && position.index == 0 ? observed_model() : nullptr);
   }
@@ -1517,7 +1517,7 @@ class DialogueTextEffects::Impl {
         if(group_) {
           echo.elapsed_ms = group_->slots[active->batch->recorded - group_->first].elapsed / 1000000;
         } else echo.elapsed_ms = (uv_hrtime() - active->tool_started_ns) / 1000000;
-        sink_->tool_echo(active->binding, active->message, transfer::move(echo));
+        output_.sink->tool_echo(active->binding, active->message, transfer::move(echo));
       }
       active_->boundary.emplace<DialogueToolRecorded>(std::get<DialogueToolRecorded>(transfer::move(step)));
       ++active_->batch->recorded;
@@ -1590,13 +1590,14 @@ public:
     last_sequence_ = 0;
     loop_ = loop;
     lease::access::make_rw(owner_).assign(transfer::move(owner));
-    lease::access::make_rw(sink_).assign(transfer::move(sink));
+    lease::access::make_rw(output_.sink).assign(transfer::move(sink));
     catalogue_generation_ = generation;
     selection_absent_ = !recipe;
     if(recipe) recipe_.emplace(transfer::move(recipe).value());
     else recipe_.reset();
     return true;
   }
+  auto output() const { return lease::access::make_ro(output_); }
   struct RefreshReceiver {
     using value_type = RefreshSourceAwaitable::async_result_type;
     Impl* owner;
@@ -1879,22 +1880,23 @@ public:
     return side_wait_ && !owner_->stop(side_wait_->ticket);
   }
   bool maintenance_notice(channel::UserRoute route, std::function<void(bool)> done) noexcept {
-    return on_owner() && sink_ && !active_ && !pending_ && !side_ && !catalogue_done_ && sink_->maintenance_notice(transfer::move(route), transfer::move(done));
+    return on_owner() && output_.sink && !active_ && !pending_ && !side_ && !catalogue_done_ &&
+           output_.sink->maintenance_notice(transfer::move(route), transfer::move(done));
   }
   CacheNoticeSubmission cache_notice(channel::UserRoute route, CacheNoticeProjection value, std::function<void(bool)> done) noexcept {
-    if(!on_owner() || !sink_ || !done) return CacheNoticeSubmission::absent;
+    if(!on_owner() || !output_.sink || !done) return CacheNoticeSubmission::absent;
     if(std::holds_alternative<CacheNoticeCard>(value) && (active_ || pending_ || side_ || catalogue_done_)) return CacheNoticeSubmission::absent;
     // Withdrawal is a physical retirement obligation, even during a new turn.
-    return sink_->cache_notice(transfer::move(route), transfer::move(value), transfer::move(done));
+    return output_.sink->cache_notice(transfer::move(route), transfer::move(value), transfer::move(done));
   }
   CacheNoticeSubmission cache_hot_result(channel::UserRoute route, CacheHotResult value, std::optional<CompactProposalDraft> proposal,
                                          std::function<void(bool)> done) noexcept {
-    if(!on_owner() || !sink_ || !done || active_ || pending_ || side_ || catalogue_done_) return CacheNoticeSubmission::absent;
-    return sink_->cache_hot_result(transfer::move(route), transfer::move(value), transfer::move(proposal), transfer::move(done));
+    if(!on_owner() || !output_.sink || !done || active_ || pending_ || side_ || catalogue_done_) return CacheNoticeSubmission::absent;
+    return output_.sink->cache_hot_result(transfer::move(route), transfer::move(value), transfer::move(proposal), transfer::move(done));
   }
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
-    sink_->quiesce();
+    output_.sink->quiesce();
     auto after = [this, held = ff_static::pending(transfer::move(joined))]() mutable {
       if(tool_port_) tool_port_->quiesce(held.steal());
       else held.steal()();
@@ -1928,13 +1930,13 @@ public:
     } else if(std::holds_alternative<Request<CloseTurn>>(*pending_)) {
       // A failed or interrupted model round can have a committed Compact
       // proposal too. Retry its staged owner data before final closure.
-      auto admitted = active_ ? sink_->retry_compact_proposals(active_->binding, active_->message,
-                                                               [this, ticket = std::get<Request<CloseTurn>>(*pending_).ticket] {
-                                                                 if(pending_) {
-                                                                   auto* work = std::get_if<Request<CloseTurn>>(&*pending_);
-                                                                   if(work && same(&work->ticket, &ticket)) continue_close();
-                                                                 }
-                                                               })
+      auto admitted = active_ ? output_.sink->retry_compact_proposals(active_->binding, active_->message,
+                                                                      [this, ticket = std::get<Request<CloseTurn>>(*pending_).ticket] {
+                                                                        if(pending_) {
+                                                                          auto* work = std::get_if<Request<CloseTurn>>(&*pending_);
+                                                                          if(work && same(&work->ticket, &ticket)) continue_close();
+                                                                        }
+                                                                      })
                               : Enqueue::invalid;
       if(admitted != Enqueue::queued) continue_close();
     } else if(!active_) fault_pending({FaultKind::stale, Extent::not_applied, "no native record"});
@@ -1944,7 +1946,8 @@ public:
         preflight_fence(opened->ticket, finalizing, false);
       } else if(auto* prepared = std::get_if<DialoguePrepared>(&active_->boundary)) consume(owner_->preflight(prepared->ticket, finalizing));
       else if(auto* settled = std::get_if<DialogueCloseReady>(&active_->boundary); settled && settled->batch_round && settled->round_point) {
-        const bool manual = active_->lease.kind == TurnKind::chat && !active_->stop_latched && sink_->compact_pending(active_->binding, active_->message);
+        const bool manual =
+            active_->lease.kind == TurnKind::chat && !active_->stop_latched && output_.sink->compact_pending(active_->binding, active_->message);
         ++active_->round_index;
         preflight_fence(settled->ticket, finalizing, manual);
       } else fault_pending({FaultKind::stale, Extent::not_applied, "no exact native opening or sealed batch"});
@@ -2009,7 +2012,7 @@ public:
           if(auto* segment = std::get_if<ir::Text>(&*part)) body += segment->text;
         active_->batch->mid_text.reset();
         if(body.size() != text->source.bytes) fault_pending({FaultKind::schema, Extent::not_applied, "native mid-text extent changed"});
-        else if(!sink_->finish_tool_message({active_->binding, active_->message, transfer::move(body)}))
+        else if(!output_.sink->finish_tool_message({active_->binding, active_->message, transfer::move(body)}))
           fault_pending({FaultKind::outbox_rejected, Extent::not_applied, "native tool message presentation rejected"});
         else complete<PresentUpdate>(UpdatePresented{});
       }
@@ -2047,7 +2050,7 @@ public:
         fault_pending({FaultKind::stale, Extent::not_applied, "no exact sealed native answer"});
       else {
         auto ticket = std::get<Request<Reply>>(*pending_).ticket;
-        auto admitted = sink_->retry_compact_proposals(active_->binding, active_->message, [this, ticket] { deliver_sealed_reply(ticket); });
+        auto admitted = output_.sink->retry_compact_proposals(active_->binding, active_->message, [this, ticket] { deliver_sealed_reply(ticket); });
         if(admitted != Enqueue::queued) deliver_sealed_reply(ticket);
       }
     } else fault_pending({FaultKind::unsupported, Extent::not_applied, "human text owner does not accept this effect"});
@@ -2098,7 +2101,7 @@ public:
     std::optional<DialogueTextDiagnostic> detached;
     if(receipt.failure) {
       detached.emplace(diagnostic(&*receipt.failure));
-      sink_->diagnose(*detached);
+      output_.sink->diagnose(*detached);
       // The actual detached evidence survives SO retirement; do not
       // export a model-owned diagnostic frame pin in the close receipt.
       receipt.failure.emplace(DialogueFault{receipt.failure->code});
@@ -2106,7 +2109,7 @@ public:
     tool_port_.reset();
     recipe_.reset();
     owner_.reset();
-    return {transfer::move(receipt), std::exchange(sink_, {}), transfer::move(detached), unresolved_control_};
+    return {transfer::move(receipt), std::exchange(output_.sink, {}), transfer::move(detached), unresolved_control_};
   }
 };
 DialogueTextEffects::DialogueTextEffects() : impl_(std::make_unique<Impl>()) {}
@@ -2120,6 +2123,7 @@ bool DialogueTextEffects::attach(uv_loop_s* loop, std::unique_ptr<DialogueOwner>
                                  std::unique_ptr<DialogueTextSink> sink) noexcept {
   return impl_->attach(loop, transfer::move(owner), generation, transfer::move(recipe), transfer::move(sink));
 }
+lease::access::shared_access<DialogueTextEffects::Output const> DialogueTextEffects::output() const { return impl_->output(); }
 Enqueue DialogueTextEffects::catalogue(ResidentControlWork input, CatalogueControlDone done) noexcept {
   return impl_->catalogue(transfer::move(input), transfer::move(done));
 }

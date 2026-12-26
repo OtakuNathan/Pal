@@ -1,4 +1,7 @@
 #pragma once
+#include <lease/lease.hpp>
+#include <concepts>
+#include "../include/pal_native/transfer.hpp"
 #include "human_interjection.hpp"
 #include "dialogue.hpp"
 #include "tool_execution_port.hpp"
@@ -216,6 +219,12 @@ struct DialogueTextDetach {
   std::optional<DialogueCode> unresolved_control;
 };
 class DialogueTextEffects final : public EffectPort {
+  struct Output {
+    std::unique_ptr<DialogueTextSink> sink;
+    template <class Sink> auto command_port() const { return lease::access::make_ro(*static_cast<Sink const*>(sink.get())); }
+  };
+  [[nodiscard]] lease::access::shared_access<Output const> output() const;
+
   class Impl;
   std::unique_ptr<Impl> impl_;
 
@@ -226,6 +235,15 @@ public:
   [[nodiscard]] bool attach(uv_loop_s*, std::unique_ptr<DialogueOwner>, DialogueTextRecipe, std::unique_ptr<DialogueTextSink>) noexcept;
   [[nodiscard]] bool attach(uv_loop_s*, std::unique_ptr<DialogueOwner>, std::uint64_t catalogue_generation, std::optional<DialogueTextRecipe>,
                             std::unique_ptr<DialogueTextSink>) noexcept;
+  // The owner adopts the exact instance before publishing a single read
+  // lineage. Stop all consumers before retiring the detached sink.
+  template <std::derived_from<DialogueTextSink> Sink>
+  [[nodiscard]] std::optional<lease::access::shared_access<Sink const>> attach_sink(uv_loop_s* loop, std::unique_ptr<DialogueOwner> owner,
+                                                                                    std::uint64_t generation, std::optional<DialogueTextRecipe> recipe,
+                                                                                    std::unique_ptr<Sink> sink) noexcept {
+    if(!attach(loop, transfer::move(owner), generation, transfer::move(recipe), transfer::move(sink))) return {};
+    return output()->command_port<Sink>();
+  }
   [[nodiscard]] Enqueue catalogue(ResidentControlWork, CatalogueControlDone) noexcept;
   [[nodiscard]] Enqueue cancel_paid(model::PaidHeartbeatCancel, std::function<void(std::optional<model::PaidHeartbeatCancelReceipt>)>) noexcept;
   [[nodiscard]] DialogueHotCancel cancel_hot_compact(model::budget::PaidHotCompact) noexcept;

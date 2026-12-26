@@ -104,9 +104,9 @@ class LocalResidentTextChannel final : public DialogueTextSink {
   std::unique_ptr<Impl> impl_;
 
 public:
-  [[nodiscard]] int bind_tool_observations(std::unique_ptr<TaskEventSource>) noexcept;
+  [[nodiscard]] int bind_tool_observations(std::unique_ptr<TaskEventSource>) const noexcept;
   void wake_observations() const noexcept;
-  void bind_observations(BackgroundIngress, LocalObservationSource);
+  void bind_observations(BackgroundIngress, LocalObservationSource) const;
   std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
@@ -114,14 +114,14 @@ public:
   [[nodiscard]] bool start(uv_loop_s*, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
                            LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
                            LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {},
-                           LocalPanelView = {}) noexcept;
+                           LocalPanelView = {}) const noexcept;
   // A null source requests withdrawal at the route publication boundary.
   void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
   [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment) const;
   [[nodiscard]] channel::MessageAdmission send_message(channel::ActiveMessage) const;
   [[nodiscard]] channel::HubObservation channel_inventory(std::string detail = {}) const;
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
-  void bind_plugin_control(LocalPluginControl);
+  void bind_plugin_control(LocalPluginControl) const;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
   [[nodiscard]] std::string auth_fields(std::string) const;
   void change_endpoint(std::string, ToolPluginAction, PluginChangeDone) const;
