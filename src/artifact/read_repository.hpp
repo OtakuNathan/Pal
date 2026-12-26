@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <array>
 #include <cstdint>
@@ -24,64 +26,64 @@ inline constexpr char hot_columns[] = "hot_id,artifact_id,scope_key,last_accesse
 struct Select {
   std::string sql;
   std::vector<std::string> parameters;
-  std::vector<bool> integers;
+  std::vector<std::uint8_t> integers;
 };
 inline Select selection(Query query, std::string a, std::string b) {
   Select value;
-  auto add = [&](std::string predicate, std::string field) {
-    value.sql += value.parameters.empty() && value.sql.find(" WHERE ") == std::string::npos ? " WHERE " : " AND ";
-    value.sql += std::move(predicate);
-    value.parameters.emplace_back(std::move(field));
+  auto add = [out = &value](std::string predicate, std::string field) {
+    out->sql += out->parameters.empty() && out->sql.find(" WHERE ") == std::string::npos ? " WHERE " : " AND ";
+    out->sql += predicate;
+    out->parameters.emplace_back(transfer::move(field));
   };
   switch(query) {
   case Query::record:
   case Query::records:
   case Query::pending_cleanup:
   case Query::missing_hot:
-    value.sql = std::string("SELECT ") + record_columns + " FROM artifact_records";
+    value.sql.assign(std::string("SELECT ") + record_columns + " FROM artifact_records");
     value.integers.resize(18);
     value.integers[8] = value.integers[11] = true;
-    if(query == Query::record) add("artifact_id=?", std::move(a));
+    if(query == Query::record) add("artifact_id=?", transfer::move(a));
     else {
       if(query == Query::pending_cleanup) value.sql += " WHERE status='retiring'";
       if(query == Query::missing_hot)
         value.sql +=
             " WHERE status NOT IN ('retiring','retired') AND NOT EXISTS (SELECT 1 FROM artifact_hot_states AS h WHERE h.artifact_id=artifact_records.artifact_id AND h.scope_key=artifact_records.scope_key)";
-      if(!a.empty()) add("scope_key=?", std::move(a));
-      if(query == Query::records && !b.empty()) add("turn_id=?", std::move(b));
+      if(!a.empty()) add("scope_key=?", transfer::move(a));
+      if(query == Query::records && !b.empty()) add("turn_id=?", transfer::move(b));
       if(query == Query::records) value.sql += " ORDER BY created_at DESC,artifact_id";
     }
     break;
   case Query::representation:
   case Query::representations:
-    value.sql = std::string("SELECT ") + representation_columns + " FROM artifact_representations";
+    value.sql.assign(std::string("SELECT ") + representation_columns + " FROM artifact_representations");
     value.integers.resize(13);
     value.integers[6] = true;
-    add(query == Query::representation ? "representation_id=?" : "artifact_id=?", std::move(a));
+    add(query == Query::representation ? "representation_id=?" : "artifact_id=?", transfer::move(a));
     if(query == Query::representations) {
-      if(!b.empty()) add("representation_kind=?", std::move(b));
+      if(!b.empty()) add("representation_kind=?", transfer::move(b));
       value.sql += " ORDER BY representation_kind,representation_id";
     }
     break;
   case Query::hot:
   case Query::hot_states:
   case Query::expired:
-    value.sql = std::string("SELECT ") + hot_columns + " FROM artifact_hot_states";
+    value.sql.assign(std::string("SELECT ") + hot_columns + " FROM artifact_hot_states");
     value.integers.resize(7);
     value.integers[6] = true;
-    if(query == Query::hot) add("hot_id=?", std::move(a));
+    if(query == Query::hot) add("hot_id=?", transfer::move(a));
     else {
-      if(query == Query::expired) add("expires_at<=?", std::move(b));
-      if(!a.empty()) add("scope_key=?", std::move(a));
+      if(query == Query::expired) add("expires_at<=?", transfer::move(b));
+      if(!a.empty()) add("scope_key=?", transfer::move(a));
       if(query == Query::hot_states) value.sql += " ORDER BY last_accessed_at DESC,artifact_id";
     }
     break;
   case Query::counts:
     // One SQLite statement means both counts observe one snapshot.
-    value.sql = "SELECT status,count(*),0 FROM artifact_records WHERE scope_key=? GROUP BY status "
-                "UNION ALL SELECT '',count(*),1 FROM artifact_hot_states WHERE scope_key=?";
-    value.parameters = {a, std::move(a)};
-    value.integers = {false, true, true};
+    value.sql.assign("SELECT status,count(*),0 FROM artifact_records WHERE scope_key=? GROUP BY status "
+                     "UNION ALL SELECT '',count(*),1 FROM artifact_hot_states WHERE scope_key=?");
+    value.parameters.assign(2, a);
+    value.integers.assign({false, true, true});
     break;
   }
   return value;
@@ -122,41 +124,37 @@ class Owner final {
         } else {
           auto text = sqlite::column_text(raw, column);
           if(!text.valid || !text.value) return {Code::schema, SQLITE_MISMATCH};
-          row.emplace_back(std::move(*text.value));
+          row.emplace_back(std::exchange(*text.value, {}));
         }
       }
-      result.rows.emplace_back(std::move(row));
+      result.rows.emplace_back(transfer::move(row));
     }
     if(code != SQLITE_DONE) return {Code::storage, code};
     if((code = sqlite3_finalize(statement.release())) != SQLITE_OK) return {Code::storage, code};
     return result;
   }
 
-public:
-  explicit Owner(unsigned version, std::string path) : path_(std::move(path)) {
-    if(version != contract_version || path_.empty() || path_.find('\0') != path_.npos) return;
+  Receipt check(unsigned version) const {
+    if(version != contract_version || path_.empty() || path_.find('\0') != path_.npos) return {Code::invalid};
     auto opened = open();
-    if(auto* failure = std::get_if<Receipt>(&opened)) {
-      ready_ = std::move(*failure);
-      return;
-    }
-    auto& db = std::get<sqlite::Database>(opened);
+    if(std::holds_alternative<Receipt>(opened)) return std::get<Receipt>(transfer::move(opened));
+    auto* db = &std::get<sqlite::Database>(opened);
     for(auto query : {Query::records, Query::representations, Query::hot_states}) {
-      auto result = read(db.get(), selection(query, "", ""), true);
-      if(result.code != Code::ok) {
-        ready_ = std::move(result);
-        return;
-      }
+      auto result = read(db->get(), selection(query, "", ""), true);
+      if(result.code != Code::ok) return result;
     }
-    ready_ = {};
+    return {};
   }
+
+public:
+  explicit Owner(unsigned version, std::string path) : path_(transfer::move(path)), ready_(check(version)) {}
   Receipt status() const { return ready_; }
   Receipt query(unsigned operation, std::string a, std::string b) const {
     if(ready_.code != Code::ok) return ready_;
     if(operation > static_cast<unsigned>(Query::counts)) return {Code::invalid};
     auto opened = open();
-    if(auto* failure = std::get_if<Receipt>(&opened)) return std::move(*failure);
-    return read(std::get<sqlite::Database>(opened).get(), selection(static_cast<Query>(operation), std::move(a), std::move(b)));
+    if(std::holds_alternative<Receipt>(opened)) return std::get<Receipt>(transfer::move(opened));
+    return read(std::get<sqlite::Database>(opened).get(), selection(static_cast<Query>(operation), transfer::move(a), transfer::move(b)));
   }
 };
 }
