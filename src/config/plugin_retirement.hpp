@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/read_range.hpp"
+#include "../include/pal_native/transfer.hpp"
+#include <lease/lease.hpp>
 #include "plugin_attach.hpp"
 #define SM_DEF "plugin_retirement_phase.inc"
 #include "jacquard/machine.hpp"
@@ -72,105 +75,112 @@ class Owner final {
     S phase = S::Start;
     Step pending{};
     std::string diagnostic{};
+    Step advance(E event, Action action, Status status = Status::ok, Result result = Result::none, std::string detail = {},
+                 std::vector<std::string> errors = {}) {
+      auto updated_phase = target(phase, event);
+      if(!updated_phase) return {Code::invalid};
+      if(pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
+      Step updated{Code::ok,
+                   pending.ticket,
+                   pending.sequence + 1,
+                   action,
+                   action == Action::done ? std::string{} : id,
+                   status,
+                   {member, membership, result, transfer::move(errors)},
+                   transfer::move(detail)};
+      phase = *updated_phase;
+      lease::access::make_rw(pending).assign(transfer::move(updated));
+      return pending;
+    }
+    Step finish(Status status, Result result = Result::operation, std::string detail = {}) {
+      return advance(E::Finish, Action::done, status, result, transfer::move(detail));
+    }
+    Step propagate(std::string detail) { return finish(Status::error, Result::propagate, transfer::move(detail)); }
+    Step settle(Settle value) {
+      if(pending.sequence != value.sequence || pending.action != value.action || pending.target != value.target || phase == S::Done) return {Code::stale};
+      if(pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
+      if(value.action == Action::cleanup) {
+        if(auto* errors = std::get_if<Errors>(&value.payload)) {
+          if(errors->values.empty()) return advance(E::Finalize, Action::finalize);
+          diagnostic.assign(plugin_attach::join(errors->values, fresh ? "; " : "\n"));
+          if(member == Member::generation)
+            return advance(E::Retain, Action::retain_failure, Status::ok, Result::none, {}, std::get<Errors>(transfer::move(value).payload).values);
+          return advance(E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, diagnostic);
+        }
+      }
+      if(!std::holds_alternative<plugin_attach::CallbackReceipt>(value.payload)) return {Code::invalid};
+      auto action = value.action;
+      auto receipt = std::get<plugin_attach::CallbackReceipt>(transfer::move(value).payload);
+      bool ok = receipt.status == Status::ok;
+      switch(action) {
+      case Action::preflight:
+      case Action::withdraw:
+        if(!ok) {
+          diagnostic.assign(transfer::move(receipt).detail);
+          return advance(E::Resume, Action::resume);
+        }
+        return action == Action::preflight ? advance(E::Withdraw, Action::withdraw) : advance(E::Commit, Action::commit);
+      case Action::resume:
+        return ok ? advance(E::AttachedError, Action::publish_attached_error, Status::ok, Result::none, diagnostic) : propagate(transfer::move(receipt).detail);
+      case Action::commit:
+        return ok ? advance(E::MarkDetached, Action::mark_detached) : propagate(transfer::move(receipt).detail);
+      case Action::mark_detached:
+        if(!ok) return propagate(transfer::move(receipt).detail);
+        return member == Member::vacant ? finish(Status::ok) : advance(E::Cleanup, Action::cleanup);
+      case Action::cleanup:
+        if(!ok) return propagate(transfer::move(receipt).detail);
+        return {Code::invalid};
+      case Action::retain_failure:
+        return ok ? advance(E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, diagnostic) : propagate(transfer::move(receipt).detail);
+      case Action::publish_attached_error:
+      case Action::publish_cleanup_failed:
+        return ok ? finish(Status::error) : propagate(transfer::move(receipt).detail);
+      case Action::finalize:
+        if(ok) return finish(Status::ok);
+        if(fresh) return advance(E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, transfer::move(receipt).detail);
+        return propagate(transfer::move(receipt).detail);
+      case Action::done:
+        return {Code::stale};
+      }
+      return {Code::invalid};
+    }
   };
   std::map<std::uint64_t, Attempt> attempts_;
   std::uint64_t next_ = 1;
-  static Step advance(Attempt& a, E event, Action action, Status status = Status::ok, Result result = Result::none, std::string diagnostic = {},
-                      std::vector<std::string> errors = {}) {
-    auto phase = target(a.phase, event);
-    if(!phase) return {Code::invalid};
-    if(a.pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
-    a.phase = *phase;
-    a.pending = {Code::ok,
-                 a.pending.ticket,
-                 a.pending.sequence + 1,
-                 action,
-                 action == Action::done ? std::string{} : a.id,
-                 status,
-                 {a.member, a.membership, result, std::move(errors)},
-                 std::move(diagnostic)};
-    return a.pending;
-  }
-  static Step finish(Attempt& a, Status status, Result result = Result::operation, std::string diagnostic = {}) {
-    return advance(a, E::Finish, Action::done, status, result, std::move(diagnostic));
-  }
-  static Step propagate(Attempt& a, std::string diagnostic) { return finish(a, Status::error, Result::propagate, std::move(diagnostic)); }
 
 public:
   [[nodiscard]] Step begin(Begin value) {
     if(!value.correlation || static_cast<unsigned>(value.member) > 2 || (value.member == Member::vacant) != (!value.membership) ||
-       (value.cleanup_started && value.member != Member::generation) || std::ranges::any_of(attempts_, [&](auto const& row) {
-         return row.second.correlation == value.correlation || row.second.id == value.id || (value.membership && row.second.membership == value.membership);
+       (value.cleanup_started && value.member != Member::generation) || read_range::any(attempts_.begin(), attempts_.end(), [input = &value](auto const* row) {
+         return row->second.correlation == input->correlation || row->second.id == input->id ||
+                (input->membership && row->second.membership == input->membership);
        }))
       return {Code::invalid};
     if(value.member == Member::generation && !value.record) return {Code::invalid};
     if(next_ == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
     auto ticket = next_++;
-    Attempt a{value.correlation, std::move(value.id), value.member, value.membership, value.member == Member::generation && !value.cleanup_started};
+    bool record = value.record;
+    auto member = value.member;
+    auto membership = value.membership;
+    bool fresh = member == Member::generation && !value.cleanup_started;
+    Attempt a{value.correlation, transfer::move(value).id, member, membership, fresh};
     a.pending.ticket = ticket;
-    auto found = attempts_.emplace(ticket, std::move(a)).first;
-    auto& current = found->second;
-    if(value.member == Member::vacant) return value.record ? advance(current, E::MarkDetached, Action::mark_detached) : finish(current, Status::not_found);
-    if(current.fresh) return advance(current, E::Check, Action::preflight);
-    return advance(current, E::Cleanup, Action::cleanup);
+    auto found = attempts_.emplace(ticket, transfer::move(a)).first;
+    if(member == Member::vacant) return record ? found->second.advance(E::MarkDetached, Action::mark_detached) : found->second.finish(Status::not_found);
+    if(found->second.fresh) return found->second.advance(E::Check, Action::preflight);
+    return found->second.advance(E::Cleanup, Action::cleanup);
   }
   [[nodiscard]] Step settle(Settle value) {
     auto found = attempts_.find(value.ticket);
     if(found == attempts_.end()) return {Code::stale};
-    auto& a = found->second;
-    if(a.pending.sequence != value.sequence || a.pending.action != value.action || a.pending.target != value.target || a.phase == S::Done) return {Code::stale};
-    if(a.pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
-    if(value.action == Action::cleanup) {
-      if(auto* errors = std::get_if<Errors>(&value.payload)) {
-        if(errors->values.empty()) return advance(a, E::Finalize, Action::finalize);
-        a.diagnostic = plugin_attach::join(errors->values, a.fresh ? "; " : "\n");
-        if(a.member == Member::generation) return advance(a, E::Retain, Action::retain_failure, Status::ok, Result::none, {}, std::move(errors->values));
-        return advance(a, E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, a.diagnostic);
-      }
-    }
-    auto* receipt = std::get_if<plugin_attach::CallbackReceipt>(&value.payload);
-    if(!receipt) return {Code::invalid};
-    bool ok = receipt->status == Status::ok;
-    switch(value.action) {
-    case Action::preflight:
-    case Action::withdraw:
-      if(!ok) {
-        a.diagnostic = std::move(receipt->detail);
-        return advance(a, E::Resume, Action::resume);
-      }
-      return value.action == Action::preflight ? advance(a, E::Withdraw, Action::withdraw) : advance(a, E::Commit, Action::commit);
-    case Action::resume:
-      return ok ? advance(a, E::AttachedError, Action::publish_attached_error, Status::ok, Result::none, a.diagnostic)
-                : propagate(a, std::move(receipt->detail));
-    case Action::commit:
-      return ok ? advance(a, E::MarkDetached, Action::mark_detached) : propagate(a, std::move(receipt->detail));
-    case Action::mark_detached:
-      if(!ok) return propagate(a, std::move(receipt->detail));
-      return a.member == Member::vacant ? finish(a, Status::ok) : advance(a, E::Cleanup, Action::cleanup);
-    case Action::cleanup:
-      if(!ok) return propagate(a, std::move(receipt->detail));
-      return {Code::invalid};
-    case Action::retain_failure:
-      return ok ? advance(a, E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, a.diagnostic)
-                : propagate(a, std::move(receipt->detail));
-    case Action::publish_attached_error:
-    case Action::publish_cleanup_failed:
-      return ok ? finish(a, Status::error) : propagate(a, std::move(receipt->detail));
-    case Action::finalize:
-      if(ok) return finish(a, Status::ok);
-      if(a.fresh) return advance(a, E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, std::move(receipt->detail));
-      return propagate(a, std::move(receipt->detail));
-    case Action::done:
-      return {Code::stale};
-    }
-    return {Code::invalid};
+    return found->second.settle(transfer::move(value));
   }
   [[nodiscard]] Step observe(std::uint64_t ticket) const {
     auto found = attempts_.find(ticket);
     return found == attempts_.end() ? Step{Code::stale} : found->second.pending;
   }
   [[nodiscard]] Step lookup(std::uint64_t correlation) const {
-    auto found = std::ranges::find_if(attempts_, [&](auto const& row) { return row.second.correlation == correlation; });
+    auto found = read_range::first(attempts_.begin(), attempts_.end(), [correlation](auto const* row) { return row->second.correlation == correlation; });
     return found == attempts_.end() ? Step{Code::stale} : found->second.pending;
   }
   [[nodiscard]] Code close(std::uint64_t ticket) {

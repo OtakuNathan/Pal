@@ -1,4 +1,8 @@
 #pragma once
+#include "../include/pal_native/read_range.hpp"
+#include "../include/pal_native/transfer.hpp"
+#include <span>
+#include <lease/lease.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -66,10 +70,10 @@ inline constexpr std::optional<State> target(State from, Event event) noexcept {
     if(edges[i].from == from && edges[i].event == event) return edges[i].to;
   return {};
 }
-inline std::string join(std::vector<std::string> values, std::string_view separator) {
+inline std::string join(std::span<std::string const> values, std::string_view separator) {
   std::string result;
   bool first = true;
-  for(auto& value : values) {
+  for(std::string_view value : values) {
     if(!first) result += separator;
     first = false;
     result += value;
@@ -90,126 +94,127 @@ class Owner final {
     std::string diagnostic{};
     std::vector<std::string> dependencies{}, restores{}, errors{};
     std::size_t dependency = 0, restore = 0;
+    Step observation() const { return {Code::ok, ticket, sequence, action, current, status, update, diagnostic}; }
+    Step step(Event event, Action action, std::string current, Status status = Status::ok, Update update = Update::none, std::string diagnostic = {}) {
+      if(sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
+      auto next = target(phase, event);
+      if(!next) return {Code::invalid};
+      phase = *next;
+      this->action = action;
+      this->current.assign(transfer::move(current));
+      this->status = status;
+      this->update = update;
+      this->diagnostic.assign(transfer::move(diagnostic));
+      ++sequence;
+      return observation();
+    }
+    Step finish(Status status, Update update = Update::none, std::string diagnostic = {}) {
+      return step(Event::Finish, Action::done, {}, status, update, transfer::move(diagnostic));
+    }
+    Step next_dependency() {
+      if(dependency < dependencies.size()) return step(Event::Dependency, Action::probe_dependency, dependencies[dependency]);
+      return step(Event::CheckBlockers, Action::blockers, id);
+    }
+    Step next_restore() {
+      if(restore < restores.size()) return step(Event::ProbeRestore, Action::probe_restore, restores[restore]);
+      if(errors.empty()) return finish(Status::ok);
+      return finish(Status::error, Update::attached, "Dependent restoration failed:\n" + join(errors, "\n"));
+    }
+    Step settle(Settle value) {
+      if(sequence != value.sequence || action != value.action || current != value.target || phase == State::Done) return {Code::stale};
+      if(sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
+      switch(value.action) {
+      case Action::probe_dependency:
+        if(auto* facts = std::get_if<DependencyFacts>(&value.payload)) {
+          if(!facts->exists || !facts->enabled) return finish(Status::error, Update::load_failed, "dependency disabled or missing: " + current);
+          if(facts->rollback || !facts->generation) return step(Event::AttachDependency, Action::attach_dependency, current);
+          ++dependency;
+          return next_dependency();
+        }
+        break;
+      case Action::attach_dependency:
+        if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
+          if(receipt->status != Status::ok) return finish(receipt->status, Update::load_failed, "dependency failed: " + current + ": " + receipt->detail);
+          ++dependency;
+          return next_dependency();
+        }
+        break;
+      case Action::blockers:
+        if(auto* names = std::get_if<Names>(&value.payload)) {
+          if(!names->values.empty()) return finish(Status::error, Update::load_failed, "blocked by: " + join(names->values, ", "));
+          return step(Event::AttachSelf, Action::attach_self, id);
+        }
+        break;
+      case Action::attach_self:
+        if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
+          if(receipt->status != Status::ok) return finish(receipt->status);
+          return step(Event::ListRestore, Action::list_restore, id);
+        }
+        break;
+      case Action::list_restore:
+        if(std::holds_alternative<Names>(value.payload)) {
+          lease::access::make_rw(restores).assign(std::get<Names>(transfer::move(value).payload).values);
+          return next_restore();
+        }
+        break;
+      case Action::probe_restore:
+        if(auto* facts = std::get_if<RestoreFacts>(&value.payload)) {
+          if(facts->exists && facts->enabled) return step(Event::Clear, Action::clear_suspension, current);
+          ++restore;
+          return next_restore();
+        }
+        break;
+      case Action::clear_suspension:
+        if(auto* cleared = std::get_if<Cleared>(&value.payload)) {
+          if(cleared->ready) return step(Event::Restore, Action::attach_restore, current);
+          ++restore;
+          return next_restore();
+        }
+        break;
+      case Action::attach_restore:
+        if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
+          if(receipt->status != Status::ok) errors.push_back(current + ": " + receipt->detail);
+          ++restore;
+          return next_restore();
+        }
+        break;
+      case Action::done:
+        break;
+      }
+      return {Code::invalid};
+    }
   };
   std::map<std::uint64_t, Attempt> active_;
   std::uint64_t next_ = 1;
-  static Step observation(Attempt const& a) { return {Code::ok, a.ticket, a.sequence, a.action, a.current, a.status, a.update, a.diagnostic}; }
-  static Step step(Attempt& a, Event event, Action action, std::string current, Status status = Status::ok, Update update = Update::none,
-                   std::string diagnostic = {}) {
-    if(a.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
-    auto next = target(a.phase, event);
-    if(!next) return {Code::invalid};
-    a.phase = *next;
-    a.action = action;
-    a.current = std::move(current);
-    a.status = status;
-    a.update = update;
-    a.diagnostic = std::move(diagnostic);
-    ++a.sequence;
-    return observation(a);
-  }
-  static Step finish(Attempt& a, Status status, Update update = Update::none, std::string diagnostic = {}) {
-    return step(a, Event::Finish, Action::done, {}, status, update, std::move(diagnostic));
-  }
-  static Step next_dependency(Attempt& a) {
-    if(a.dependency < a.dependencies.size()) return step(a, Event::Dependency, Action::probe_dependency, a.dependencies[a.dependency]);
-    return step(a, Event::CheckBlockers, Action::blockers, a.id);
-  }
-  static Step next_restore(Attempt& a) {
-    if(a.restore < a.restores.size()) return step(a, Event::ProbeRestore, Action::probe_restore, a.restores[a.restore]);
-    if(a.errors.empty()) return finish(a, Status::ok);
-    return finish(a, Status::error, Update::attached, "Dependent restoration failed:\n" + join(std::move(a.errors), "\n"));
-  }
 
 public:
   [[nodiscard]] Step begin(Begin value) {
     if(!value.correlation || (value.manifest && value.id.empty()) || value.id.find('\0') != value.id.npos) return {Code::invalid};
-    if(std::ranges::any_of(active_, [&](auto const& row) { return row.second.correlation == value.correlation; })) return {Code::invalid};
+    if(read_range::any(active_.begin(), active_.end(), [correlation = value.correlation](auto const* row) { return row->second.correlation == correlation; }))
+      return {Code::invalid};
     if(value.rollback) return {Code::ok, 0, 0, Action::done, {}, Status::error};
     if(value.removal) return {Code::ok, 0, 0, Action::done, {}, Status::error, Update::load_failed, "plugin uninstall is pending or completed"};
-    if(std::ranges::any_of(active_, [&](auto const& row) { return row.second.id == value.id; }))
+    if(read_range::any(active_.begin(), active_.end(), [id = std::string_view(value.id)](auto const* row) { return row->second.id == id; }))
       return {Code::ok, 0, 0, Action::done, {}, Status::error, Update::load_failed, "plugin dependency cycle at " + value.id};
     if(!value.manifest) return {Code::ok, 0, 0, Action::done, {}, Status::not_found};
     if(next_ == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
     auto ticket = next_++;
-    Attempt a{ticket, 0, value.correlation, std::move(value.id)};
-    a.dependencies = std::move(value.dependencies);
-    auto found = active_.emplace(ticket, std::move(a)).first;
-    return next_dependency(found->second);
+    Attempt a{.ticket = ticket, .correlation = value.correlation, .id = std::exchange(value.id, {}), .dependencies = transfer::move(value).dependencies};
+    auto found = active_.emplace(ticket, transfer::move(a)).first;
+    return found->second.next_dependency();
   }
   [[nodiscard]] Step settle(Settle value) {
     auto found = active_.find(value.ticket);
     if(found == active_.end()) return {Code::stale};
-    auto& a = found->second;
-    if(a.sequence != value.sequence || a.action != value.action || a.current != value.target || a.phase == State::Done) return {Code::stale};
-    if(a.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
-    switch(value.action) {
-    case Action::probe_dependency:
-      if(auto* facts = std::get_if<DependencyFacts>(&value.payload)) {
-        if(!facts->exists || !facts->enabled) return finish(a, Status::error, Update::load_failed, "dependency disabled or missing: " + a.current);
-        if(facts->rollback || !facts->generation) return step(a, Event::AttachDependency, Action::attach_dependency, a.current);
-        ++a.dependency;
-        return next_dependency(a);
-      }
-      break;
-    case Action::attach_dependency:
-      if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
-        if(receipt->status != Status::ok) return finish(a, receipt->status, Update::load_failed, "dependency failed: " + a.current + ": " + receipt->detail);
-        ++a.dependency;
-        return next_dependency(a);
-      }
-      break;
-    case Action::blockers:
-      if(auto* names = std::get_if<Names>(&value.payload)) {
-        if(!names->values.empty()) return finish(a, Status::error, Update::load_failed, "blocked by: " + join(std::move(names->values), ", "));
-        return step(a, Event::AttachSelf, Action::attach_self, a.id);
-      }
-      break;
-    case Action::attach_self:
-      if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
-        if(receipt->status != Status::ok) return finish(a, receipt->status);
-        return step(a, Event::ListRestore, Action::list_restore, a.id);
-      }
-      break;
-    case Action::list_restore:
-      if(auto* names = std::get_if<Names>(&value.payload)) {
-        a.restores = std::move(names->values);
-        return next_restore(a);
-      }
-      break;
-    case Action::probe_restore:
-      if(auto* facts = std::get_if<RestoreFacts>(&value.payload)) {
-        if(facts->exists && facts->enabled) return step(a, Event::Clear, Action::clear_suspension, a.current);
-        ++a.restore;
-        return next_restore(a);
-      }
-      break;
-    case Action::clear_suspension:
-      if(auto* cleared = std::get_if<Cleared>(&value.payload)) {
-        if(cleared->ready) return step(a, Event::Restore, Action::attach_restore, a.current);
-        ++a.restore;
-        return next_restore(a);
-      }
-      break;
-    case Action::attach_restore:
-      if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
-        if(receipt->status != Status::ok) a.errors.push_back(a.current + ": " + receipt->detail);
-        ++a.restore;
-        return next_restore(a);
-      }
-      break;
-    case Action::done:
-      break;
-    }
-    return {Code::invalid};
+    return found->second.settle(transfer::move(value));
   }
   [[nodiscard]] Step observe(std::uint64_t ticket) const {
     auto found = active_.find(ticket);
-    return found == active_.end() ? Step{Code::stale} : observation(found->second);
+    return found == active_.end() ? Step{Code::stale} : found->second.observation();
   }
   [[nodiscard]] Step lookup(std::uint64_t correlation) const {
-    auto found = std::ranges::find_if(active_, [&](auto const& row) { return row.second.correlation == correlation; });
-    return found == active_.end() ? Step{Code::stale} : observation(found->second);
+    auto found = read_range::first(active_.begin(), active_.end(), [correlation](auto const* row) { return row->second.correlation == correlation; });
+    return found == active_.end() ? Step{Code::stale} : found->second.observation();
   }
   [[nodiscard]] Code close(std::uint64_t ticket) {
     auto found = active_.find(ticket);
