@@ -26,9 +26,9 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
   std::unique_ptr<h::Pool> pool;
   h::RequestId id{0};
   std::string body;
-  bool attach(uv_loop_s& loop) noexcept override {
+  bool attach(uv_loop_s* loop) noexcept override {
     try {
-      auto initialized = h::Pool::create(&loop, 2, std::nullopt, h::ProxyPolicy::direct);
+      auto initialized = h::Pool::create(loop, 2, std::nullopt, h::ProxyPolicy::direct);
       if(!initialized) return false;
       pool = std::move(initialized.pool);
       h::Request r{"POST", url, {{"X-Arbitrary", "one"}, {"X-Arbitrary", "two"}}, std::string("\0\xff\x80", 3)};

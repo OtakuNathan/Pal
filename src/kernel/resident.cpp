@@ -2424,7 +2424,7 @@ private:
     }
     deadline_timer_.data = this;
     timer_initialized_ = true;
-    if(loop_service_ && !loop_service_->attach(loop_, human_loop_ingress(), [this](BackgroundOffer offer) {
+    if(loop_service_ && !loop_service_->attach(&loop_, human_loop_ingress(), [this](BackgroundOffer offer) {
          if(active_owner_ != this) return Enqueue::closed;
          return post(Event(std::move(offer)));
        })) {

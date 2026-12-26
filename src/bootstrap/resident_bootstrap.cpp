@@ -1571,8 +1571,8 @@ public:
   // The Resident ABI borrows this exact stable port until stop_and_join.
   EffectPort& effect_port() noexcept { return effects_; }
   bool report(Json value) { return output_ && output_(std::move(value)); }
-  bool attach(uv_loop_s&) noexcept override { return false; }
-  bool attach(uv_loop_s& loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept override {
+  bool attach(uv_loop_s*) noexcept override { return false; }
+  bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept override {
     // Cold startup only: the same existing native host composition and
     // its actual identity/settings/checkpoint joins. No independent turn
     // consumer survives this startup scope.
@@ -1580,7 +1580,7 @@ public:
     // arriving during attach is delivered when this loop starts pumping.
     stop_ = ingress.stop;
     for(std::size_t i = 0; i < signals_.size(); ++i) {
-      auto status = uv_signal_init(&loop, &signals_[i]);
+      auto status = uv_signal_init(loop, &signals_[i]);
       if(status) return false;
       signal_initialized_[i] = true;
       signals_[i].data = this;
@@ -1801,7 +1801,7 @@ public:
     std::unique_ptr<TaskEventSource> events, observations;
     auto sink = std::make_unique<LocalResidentTextChannel>();
     auto* socket = sink.get(); // synchronous startup-only borrow
-    if(!effects_.attach(loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
+    if(!effects_.attach(*loop, std::move(transferred->owner), transferred->generation, std::move(transferred->recipe), std::move(sink))) {
       dialogue_ = {false, DialogueFault{DialogueCode::invariant}};
       return false;
     }
@@ -2009,7 +2009,7 @@ public:
           tool_options.native_tools.push_back(failure_observation::declaration([port = callback_] { return port->failures(); }, tool_options.snapshot_root));
         tool_retirement_ = std::move(scope.retirement);
       }
-      auto created_tools = NativeToolExecutionHost::create(&loop, std::move(tool_options));
+      auto created_tools = NativeToolExecutionHost::create(loop, std::move(tool_options));
       if(auto* err = std::get_if<ToolHostError>(&created_tools)) {
         report({{"event", "error"}, {"stage", "native_tool_host"}, {"code", static_cast<int>(err->code)}, {"diagnostic", err->diagnostic}});
         return false;
@@ -2077,9 +2077,9 @@ public:
           make_registered_channel_factory(std::move(language_->registrations), lease::access::make_rw(*language_->ports), std::move(*menu));
       if(!external_factory_.port) return false;
     }
-    configuration_loop_ = &loop;
+    configuration_loop_ = loop;
     swap_background_ = std::make_unique<swap_work::Background>(
-        loop, root_, [this] { finish_deferred_close(); },
+        *loop, root_, [this] { finish_deferred_close(); },
         [this](memory::l3_inventory::SwapWorkerFault fault) {
           report({{"event", "memory_swap_worker_failed"},
                   {"stage", fault.stage},
@@ -2124,7 +2124,7 @@ public:
                                           }};
     }
     generation_background_ = std::make_unique<swap_work::GenerationBackground>(
-        loop, root_, ingress.claim_memory, ingress.release_memory,
+        *loop, root_, ingress.claim_memory, ingress.release_memory,
         [this] {
           return !side_active_ && !review_active_ && !continuation_ && !configuration_done_ && (!cache_owner_ || !cache_owner_->observing()) &&
                  resident_view_ && resident_view_().serving && !resident_view_().quiescing;
@@ -2147,7 +2147,7 @@ public:
     if(!generation_background_->valid()) return false;
     channel_directory_.emplace();
     if(!socket->start(
-           loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
+           *loop, root_, std::move(declarations), lease::access::make_rw(*channel_directory_), std::move(ingress),
            [this](HumanLine line, LocalCatalogueDone done) { return catalogue(std::move(line), std::move(done)); },
            [this](ReviewRequest request, channel::UserRoute route, LocalReviewDone done) {
              return review(std::move(request), std::move(route), std::move(done));

@@ -283,7 +283,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
             std::function<b::NativeToolHostOptions(std::thread::id)> fn)
         : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), shape(std::move(s)), build_options(std::move(fn)) {}
 
-    bool attach(uv_loop_s& loop) noexcept override {
+    bool attach(uv_loop_s* loop) noexcept override {
       auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
       check(key.failure.ok() && key.key);
       auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(shape), 4);
@@ -309,8 +309,8 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
           5000,
           "UTC",
           false};
-      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
-      auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, build_options(std::this_thread::get_id())));
+      check(port.attach(*loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
+      auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(loop, build_options(std::this_thread::get_id())));
       check(host->has_tools());
       check(port.bind_tool_port(std::move(host)));
       return true;

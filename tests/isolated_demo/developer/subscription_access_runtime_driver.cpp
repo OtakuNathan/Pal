@@ -28,6 +28,7 @@ class FakeHttp final : public m::HttpIo {
   struct Pending {
     uv_timer_t timer{};
     http::ReceiverPin receiver;
+    explicit Pending(http::ReceiverPin pin) noexcept : receiver(std::move(pin)) {}
     http::Observation observation;
   };
 
@@ -58,8 +59,7 @@ public:
     auto observation = std::move(found->second.front());
     found->second.pop_front();
     if(found->second.empty()) replies_.erase(found);
-    auto pending = std::make_unique<Pending>();
-    pending->receiver = std::move(pin);
+    auto pending = std::make_unique<Pending>(std::move(pin));
     pending->observation = std::move(observation);
     check(uv_timer_init(loop_, &pending->timer) == 0);
     pending->timer.data = pending.get();

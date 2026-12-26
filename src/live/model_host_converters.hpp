@@ -556,7 +556,7 @@ inline ir::Json provider_evidence(m::ProviderResponseEvidence const& value) {
   if(value.returned_model) result["returned_model"] = *value.returned_model;
   if(value.actual_provider) result["actual_provider"] = *value.actual_provider;
   if(value.service_tier) result["service_tier"] = *value.service_tier;
-  if(value.usage) result["usage"] = ir::encode_usage_facts(*value.usage);
+  if(value.usage) result["usage"] = ir::encode_usage_facts(&*value.usage);
   return result;
 }
 inline PyObject* failure(py_backend::context_t& ctx, m::Failure const& value) {
@@ -2346,7 +2346,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
             py_backend::object_ref identity(history_py_detail::checked(call), py_backend::ref_policy::owned);
             py_backend::object_ref linked(Py_NewRef(Py_None), py_backend::ref_policy::owned);
             if(value.linked_call) {
-              auto* prior = std::get_if<ir::ToolCall>(&*value.linked_call);
+              auto* prior = std::get_if<ir::ToolCall>(value.linked_call.get());
               if(!prior || !item.tool_call_id || prior->call_id != *item.tool_call_id)
                 return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid linked preview call")));
               ir::Json encoded = {{"call_id", prior->call_id}, {"name", prior->name}, {"arguments", prior->arguments}};
@@ -2360,7 +2360,7 @@ template <> struct py_backend::converter<::pal::native_v1::model::HostObservatio
           } else if constexpr(std::is_same_v<T, m::Completed>) {
             if(!item.response) return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted)));
             if(item.replay != m::ReplayProof::exact || !item.response->message.replay) {
-              auto encoded = ir::encode_response(*item.response);
+              auto encoded = ir::encode_response(item.response.get());
               if(auto* error = std::get_if<ir::Error>(&encoded)) return tagged(7, failure(ctx, encode_failure(*error)));
               auto& facts = std::get<ir::Json>(encoded);
               if(!item.evidence.empty()) facts["provider_evidence"] = provider_evidence(item.evidence);
@@ -2486,7 +2486,7 @@ template <> struct py_backend::converter<pal_live::PresentationPoll> {
     else if(auto* item = std::get_if<m::ItemCommitted>(&host->value)) {
       kind = Kind::committed;
       if(item->kind == m::ItemKind::tool_call) {
-        auto* call = host->linked_call ? std::get_if<ir::ToolCall>(&*host->linked_call) : nullptr;
+        auto* call = host->linked_call ? std::get_if<ir::ToolCall>(host->linked_call.get()) : nullptr;
         if(!call || !item->tool_call_id || call->call_id != *item->tool_call_id)
           return tagged(7, failure(ctx, m::host_failure(m::FailureKind::protocol, m::Extent::submitted, "invalid linked presentation call")));
       }

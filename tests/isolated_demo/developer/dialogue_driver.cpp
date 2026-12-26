@@ -2906,7 +2906,7 @@ int main(int argc, char** argv) {
       b::DialogueClose closure;
       Service(b::DialogueTextEffects& effect, Results& output, std::string directory, m::MountInput provider)
           : port(effect), results(output), root(std::move(directory)), mount(std::move(provider)) {}
-      bool attach(uv_loop_s& loop) noexcept override {
+      bool attach(uv_loop_s* loop) noexcept override {
         auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
@@ -2921,7 +2921,7 @@ int main(int argc, char** argv) {
         auto cold = sample.contributions;
         auto warm = sample.contributions;
         for(auto& contribution : warm) contribution.text.reset();
-        return port.attach(loop, std::move(owner),
+        return port.attach(*loop, std::move(owner),
                            {std::move(sample.policy), std::move(sample.surface), sample.limits, std::move(cold), std::move(warm), sample.timeout_ms, false},
                            std::make_unique<Sink>(results, root));
       }

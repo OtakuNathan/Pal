@@ -31,7 +31,7 @@ inline ::pal::native_v1::history::TableRead read_selected_message(::pal::native_
   using namespace ::pal::native_v1::history;
   if(pin.owner != std::this_thread::get_id()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
   if(!pin.value || position.value >= pin.value->messages->size()) return {{TableCode::invalid, "invalid selected message position"}, {}};
-  auto encoded = ::pal::native_v1::ir::encode_message((*pin.value->messages)[position.value]);
+  auto encoded = ::pal::native_v1::ir::encode_message(&(*pin.value->messages)[position.value]);
   if(auto* e = std::get_if<::pal::native_v1::ir::Error>(&encoded)) return {table_error(*e), {}};
   return {{}, std::get<::pal::native_v1::ir::Json>(encoded).dump()};
 }
@@ -45,7 +45,7 @@ inline ::pal::native_v1::history::TableRead read_control_seed(::pal::native_v1::
   auto* identity = std::get_if<std::string>(&message.owner.conversation.continuity_id);
   if(!identity || identity->empty() || (message.semantic_kind != "conversation_continuity" && message.role != ir::Role::user))
     return {{TableCode::invalid, "invalid detached control continuity"}, {}};
-  auto encoded = ir::encode_message(value->front());
+  auto encoded = ir::encode_message(&value->front());
   if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
   return {{}, std::get<ir::Json>(encoded).dump()};
 }
@@ -57,7 +57,7 @@ inline ::pal::native_v1::history::TableRead read_submission(::pal::native_v1::hi
   auto values = ir::Json::array();
   for(auto const& span : pin.value->spans)
     for(std::size_t i = 0; i < span.size(); ++i) {
-      auto encoded = ir::encode_message(span.at(i));
+      auto encoded = ir::encode_message(&span.at(i));
       if(auto* error = std::get_if<ir::Error>(&encoded)) return {table_error(*error), {}};
       values.push_back(std::move(std::get<ir::Json>(encoded)));
     }

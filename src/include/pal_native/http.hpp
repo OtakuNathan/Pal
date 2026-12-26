@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/http_header.hpp"
 #include "pal_native/receiver_pin.hpp"
 
 #include "pal_native/upload.hpp"
@@ -17,10 +18,6 @@ namespace pal::native_v1::http {
 
 // HTTP framing only. No endpoint identity, credentials, model schema or
 // provider-specific interpretation belongs to this interface.
-struct Header {
-  std::string name, value;
-  friend bool operator==(Header, Header) = default;
-};
 enum class Framing { bytes, auto_sse };
 enum class TimeoutMode { total, network_inactivity };
 enum class ProxyPolicy { environment, direct };

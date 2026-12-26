@@ -1,6 +1,7 @@
 #pragma once
 
 #include "effects.hpp"
+#include "transfer.hpp"
 #include "owner_work.hpp"
 #include "control_work.hpp"
 #include <memory>
@@ -328,10 +329,10 @@ struct HumanLoopIngress {
 using BackgroundIngress = std::function<Enqueue(BackgroundOffer)>;
 class LoopService {
 public:
-  virtual bool attach(uv_loop_s&) noexcept = 0;
-  virtual bool attach(uv_loop_s& loop, HumanLoopIngress) noexcept { return attach(loop); }
+  virtual bool attach(uv_loop_s*) noexcept = 0;
+  virtual bool attach(uv_loop_s* loop, HumanLoopIngress) noexcept { return attach(loop); }
   virtual void shutdown() noexcept = 0;
-  virtual bool attach(uv_loop_s& loop, HumanLoopIngress human, BackgroundIngress) noexcept { return attach(loop, std::move(human)); }
+  virtual bool attach(uv_loop_s* loop, HumanLoopIngress human, BackgroundIngress) noexcept { return attach(loop, transfer::move(human)); }
   virtual ~LoopService() = default;
 };
 

@@ -419,7 +419,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
         : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), tools_enabled(t), tool_fn(std::move(fn)), delay_ms(d),
           hold_tools(hold), raw_port(rp) {}
 
-    bool attach(uv_loop_s& loop) noexcept override {
+    bool attach(uv_loop_s* loop) noexcept override {
       auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
       check(key.failure.ok() && key.key);
       auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
@@ -447,9 +447,9 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
           false,
           tools_enabled ? make_echo_tools() : ir::ToolBatch{},
           tools_enabled};
-      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<TestSink>(out)));
+      check(port.attach(*loop, std::move(owner), std::move(recipe), std::make_unique<TestSink>(out)));
       if(tools_enabled) {
-        auto tp = std::make_unique<FixtureToolPort>(&loop, make_echo_tools(), tool_fn, delay_ms, hold_tools);
+        auto tp = std::make_unique<FixtureToolPort>(loop, make_echo_tools(), tool_fn, delay_ms, hold_tools);
         raw_port = tp.get();
         check(port.bind_tool_port(std::move(tp)));
       }

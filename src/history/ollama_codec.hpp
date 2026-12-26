@@ -1,7 +1,7 @@
 #pragma once
 
 #include "../detail/json.hpp"
-#include "pal_native/http.hpp"
+#include "pal_native/http_header.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include <algorithm>
 #include <limits>
@@ -39,11 +39,17 @@ using Vectors = std::vector<std::vector<double>>;
 
 // Only configured, URL-policy checked endpoints reach the codec. A digest
 // pin belongs to the generation, never to the HTTP pool.
-inline Result<http::Request> request(Endpoint endpoint, std::optional<std::vector<std::string>> inputs) noexcept {
+struct WireRequest {
+  std::string method, url;
+  std::vector<http::Header> headers;
+  std::optional<std::string> body;
+  std::uint32_t timeout_ms{};
+};
+inline Result<WireRequest> request(Endpoint endpoint, std::optional<std::vector<std::string>> inputs) noexcept {
   while(endpoint.base_url.ends_with('/')) endpoint.base_url.pop_back();
   if(endpoint.base_url.empty() || endpoint.model.empty() || !utf8::valid_utf8(endpoint.model) || !utf8::valid_utf8(endpoint.keep_alive) || !endpoint.timeout_ms)
     return Failure{Error::invalid_configuration};
-  http::Request output;
+  WireRequest output;
   output.method = inputs ? "POST" : "GET";
   output.url = std::move(endpoint.base_url) + (inputs ? "/api/embed" : "/api/tags");
   output.timeout_ms = std::max(1000u, endpoint.timeout_ms);

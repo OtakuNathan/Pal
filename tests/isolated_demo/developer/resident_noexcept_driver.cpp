@@ -55,7 +55,7 @@ struct TraceSink final : Observer {
 };
 struct BadService final : LoopService {
   bool attached = false, closed = false;
-  bool attach(uv_loop_s&) noexcept override {
+  bool attach(uv_loop_s*) noexcept override {
     attached = true;
     return false;
   }
@@ -118,8 +118,8 @@ void check_stop_during_view_publication() {
   struct ShutdownOrder final : LoopService {
     uv_loop_t* loop{};
     bool open_timer = false, stopped = false;
-    bool attach(uv_loop_t& owner) noexcept override {
-      loop = &owner;
+    bool attach(uv_loop_t* owner) noexcept override {
+      loop = owner;
       return true;
     }
     void shutdown() noexcept override {

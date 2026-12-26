@@ -41,7 +41,7 @@ struct TimerService final : p::LoopService {
   std::optional<b::Observation> observed;
   std::atomic<bool> due_seen{false}, joined_seen{false};
   static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-  bool attach(uv_loop_s&) noexcept override {
+  bool attach(uv_loop_s*) noexcept override {
     auto current = now();
     auto value = plan();
     value.notice_at = current;

@@ -418,7 +418,7 @@ namespace {
 struct TransportServices final : LoopService {
   http::Bridge http;
   ws::Bridge websocket;
-  bool attach(uv_loop_s& loop) noexcept override { return http.attach(loop) && websocket.attach(loop); }
+  bool attach(uv_loop_s* loop) noexcept override { return http.attach(loop) && websocket.attach(loop); }
   void shutdown() noexcept override {
     websocket.shutdown();
     http.shutdown();
