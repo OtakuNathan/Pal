@@ -11,6 +11,28 @@ struct Decref {
   void operator()(PyObject* value) const noexcept { Py_DECREF(value); }
 };
 using Object = std::unique_ptr<PyObject, Decref>;
+// CPython borrows the method descriptor for the lifetime of the function.
+// Give it stable image storage. PyCFunction_New retains self on success;
+// a creation error unwinds the capsule or the original native owner.
+class Callback final {
+  PyMethodDef method_;
+
+public:
+  constexpr Callback(char const* name, PyCFunction call, int flags) : method_{name, call, flags, nullptr} {}
+  Callback(Callback const&) = delete;
+  Callback& operator=(Callback const&) = delete;
+  template <class T> Object bind(std::unique_ptr<T> owner, const char* label, PyCapsule_Destructor release) noexcept {
+    if(!owner) return Object(PyErr_NoMemory());
+    auto* raw = owner.release();
+    auto* capsule = PyCapsule_New(raw, label, release);
+    if(!capsule) {
+      std::unique_ptr<T> reclaim(raw);
+      return {};
+    }
+    Object retained(capsule);
+    return Object(PyCFunction_New(&method_, capsule));
+  }
+};
 // An empty Py_BuildValue format supplies an owned None on all supported CPython versions.
 inline Object none() noexcept { return Object(Py_BuildValue("")); }
 // Allocate the Python-owned byte string once, filling it before publication.

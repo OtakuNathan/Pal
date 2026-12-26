@@ -11,24 +11,7 @@ namespace {
 using namespace pal::native_v1::dreaming;
 using portal::image::Object;
 namespace transfer = pal::native_v1::transfer;
-class Callback final {
-  PyMethodDef method_;
-
-public:
-  constexpr Callback(char const* name, PyCFunction call, int flags) : method_{name, call, flags, nullptr} {}
-  Callback(Callback const&) = delete;
-  Callback& operator=(Callback const&) = delete;
-  template <class T> Object bind(std::unique_ptr<T> owner, const char* label, PyCapsule_Destructor release) noexcept {
-    auto* raw = owner.release();
-    auto* capsule = PyCapsule_New(raw, label, release);
-    if(!capsule) {
-      std::unique_ptr<T> reclaim(raw);
-      return {};
-    }
-    Object retained(capsule);
-    return Object(PyCFunction_New(&method_, capsule));
-  }
-};
+using portal::image::Callback;
 constexpr auto tag = "pal.dreaming.v4";
 PyObject* reply_text(std::string_view text) noexcept {
   if(text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {

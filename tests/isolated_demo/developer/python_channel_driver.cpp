@@ -271,6 +271,47 @@ int swap_worker(std::string root, std::string id, std::string mode) {
 void require(bool condition) {
   if(!condition) std::abort();
 }
+// Drive the real Portal adapter under one isolated CPython interpreter. The
+// fixture retains a callback after completion and calls it again on close.
+int queue_receipts(std::string root) {
+  namespace transfer = pal::native_v1::transfer;
+  struct Facts {
+    unsigned completions{}, destructions{};
+    std::string text;
+  };
+  struct Control final : b::FacetReplyPort<std::string> {
+    lease::access::exclusive_access<Facts> facts;
+    explicit Control(decltype(facts) slot) : facts(transfer::move(slot)) {}
+    void finish(std::string value) noexcept override {
+      ++facts->completions;
+      facts->text.assign(transfer::move(value));
+    }
+    ~Control() override { ++facts->destructions; }
+  };
+  require(PyRun_SimpleString("from tests.isolated_demo.developer import python_queue_receipt_fixture as fixture\nfixture.install()") == 0);
+  auto ports = b::make_python_language_ports({});
+  require(bool(ports));
+  auto detached = ports->create("fixture", "detached");
+  require(detached && std::get<b::QueueRead>(detached->take_input()) == b::QueueRead::failed &&
+          std::get<b::QueueRead>(detached->take_receipt()) == b::QueueRead::failed && detached->submit({}) == b::LocalDeliveryCode::io && detached->close());
+  b::ToolFacetMount mount;
+  mount.services.candidates.push_back({"base", "1.0.0"});
+  mount.services.candidates.push_back({"extension", "2.0.0", true, {"base"}, true, false, true});
+  Facts first, malformed, later;
+  auto scope = ports->create_tool_facet(root, transfer::move(mount));
+  require(scope.facet && scope.retirement && !scope.events && !scope.observations);
+  scope.facet->start_control(7, "twice", std::make_unique<Control>(lease::access::make_rw(first)));
+  require(first.completions == 1 && first.destructions == 1 && first.text == "original");
+  scope.facet->start_control(7, "malformed", std::make_unique<Control>(lease::access::make_rw(malformed)));
+  require(malformed.completions == 0 && malformed.destructions == 1);
+  scope.facet->start_control(7, "later", std::make_unique<Control>(lease::access::make_rw(later)));
+  require(scope.facet->lifecycle(b::ToolFacetLifecycleKind::begin_turn, "turn", {}, {{{"endpoint", "channel", "reply", "scope"}}}));
+  scope.facet.reset();
+  require(scope.retirement->close());
+  require(later.completions == 1 && later.destructions == 1 && later.text == "settled");
+  require(PyRun_SimpleString("fixture.verify()") == 0);
+  return 0;
+}
 int tool_bindings(std::string root) {
   namespace n = pal::native_v1;
   auto ports = b::make_python_language_ports({});
@@ -488,6 +529,12 @@ int main(int argc, char** argv) {
   if(PyStatus_Exception(status)) return 2;
   if(argc == 3 && std::string_view(argv[1]) == "--channel-generations") {
     auto code = channel_generations(argv[2]);
+    auto final = Py_FinalizeEx();
+    return code || final ? 1 : 0;
+  }
+  if(argc == 3 && std::string_view(argv[1]) == "--queue-receipts") {
+    int code = 0;
+    for(unsigned i = 0; i < 32 && !code; ++i) code = queue_receipts(argv[2]);
     auto final = Py_FinalizeEx();
     return code || final ? 1 : 0;
   }

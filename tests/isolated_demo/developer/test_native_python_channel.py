@@ -908,6 +908,14 @@ def test_native_physical_cache_notice_port_exact_detached_route(tmp_path):
     ]
 
 
+def test_native_python_queue_receipts_are_single_use_under_reentry_and_close(tmp_path):
+    completed = subprocess.run(
+        [_build() / "native_python_channel_driver", "--queue-receipts", tmp_path],
+        capture_output=True, text=True, env=_edge_environment(), timeout=20,
+    )
+    assert completed.returncode == 0, (completed.stdout, completed.stderr)
+
+
 def test_checklist_routes_withdraw_and_rebind_through_portal(tmp_path):
     root = tmp_path / "runtime"
     (root / "config").mkdir(parents=True)

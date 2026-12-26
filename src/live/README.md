@@ -108,9 +108,22 @@ owns the receiver and translates failed conversions into Python errors.
 The optional mixed regression extension uses `mixed_receipt_converters.hpp`
 to expose the same receipts through its existing Python backend.
 
-For imports, `bootstrap/python_import.hpp` invokes the selected Portal contract
-while the caller owns the GIL. A missing result retains the Python error for
-the boundary to consume. Check both conversion failures and Python exceptions
+The physical queue binds each free function in
+`bootstrap/human_queue_import.def` to a typed `CheckedPython::Binding<Symbol>`.
+The binding owns one callable and accepts values. Portal resolves the symbol
+and selects the overload from the declared signatures. Adding an import needs
+a declaration and converters for its value types. A call frame holds all
+converted arguments through vectorcall and receipt conversion. The caller
+holds the GIL for the whole operation, including destruction of the frame.
+
+A Python completion function owns its native reply port through a capsule.
+The first attempt consumes the port before conversion, including on a
+malformed receipt. A second call returns false. A retained function cannot
+settle a later call. Failure to obtain a receipt is handled by the original
+reply owner. The queue driver exercises duplicate, malformed and delayed
+callbacks across repeated mounts with `--queue-receipts`.
+
+A missing result retains the Python error for the boundary to consume. Check both conversion failures and Python exceptions
 before interpreting any result as a valid empty queue or successful receipt.
 Resolve required hooks before opening a provider. Release Python references
 before retiring the interpreter on its owner thread.
