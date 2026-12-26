@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../include/pal_native/transfer.hpp"
 #include "dsml.hpp"
 
 namespace pal::native_v1::model::deepseek {
@@ -135,11 +136,11 @@ inline ir::Result<Envelope> parse_envelope(std::string text, bool preserve_nativ
   auto suffix = strip(body.substr(close + calls_close.size()));
   if(!suffix.empty() && suffix != "<｜end▁of▁sentence｜>") return grammar_error("DeepSeek content after tool envelope");
   if(!preserve_native && body.find(calls_open) != std::string_view::npos) return grammar_error("DeepSeek nested tool envelope");
-  if(preserve_native) return Envelope{std::move(prefix), {}};
+  if(preserve_native) return Envelope{transfer::move(prefix), {}};
   auto calls = invokes(body.substr(0, close));
-  if(auto* error = std::get_if<ir::Error>(&calls)) return *error;
+  if(std::holds_alternative<ir::Error>(calls)) return std::get<ir::Error>(calls);
   if(std::get<0>(calls).empty()) return grammar_error("DeepSeek empty tool envelope");
-  return Envelope{std::move(prefix), std::move(std::get<0>(calls))};
+  return Envelope{transfer::move(prefix), std::get<0>(transfer::move(calls))};
 }
 struct BodyPrefix {
   std::string reasoning, text;

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../include/pal_native/transfer.hpp"
 #include "output_recovery.hpp"
 #if defined(PAL_NATIVE_REQUIRE_MODEL_LANE_NOEXCEPT) && defined(__cpp_exceptions)
 #error "Native shape must compile with exceptions disabled"
@@ -153,7 +154,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         if(it.key() == "count_input" && supports_count && it->is_boolean()) policy.count = it->get<bool>();
         else if(it.key() == "compact" && supports_compact && it->is_boolean()) policy.compact = it->get<bool>();
         else if(it.key() == "replay_bindings" || it.key() == "replay_aliases") {
-          if(!replay_binding_option(config, it.key(), *it)) return {};
+          if(!replay_binding_option(&config, it.key(), &*it)) return {};
         } else if constexpr(requires { Converter::validate_model_option(it.key(), *it); }) {
           if(!Converter::validate_model_option(it.key(), *it)) return {};
         } else return {};
@@ -309,7 +310,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(cmd.response_message_id.empty() || !cmd.timeout_ms) return complete<GenerateResult>(done, invalid_shape_request("invalid generation admission"));
       if(config.wire_policy && (*config.wire_policy)->requires_completed_event() && !cmd.streaming)
         return complete<GenerateResult>(done, unsupported_request("model requires a completed streaming event"));
-      if(auto failed = validate_basic(config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
+      if(auto failed = validate_basic(&config, cmd.request, features)) return complete<GenerateResult>(done, std::move(*failed));
       if(!next_id || streams.size() + auxiliaries.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       ShapeResult<http::Request> prepared;
       GenerationEvidence evidence;
@@ -350,7 +351,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           if(!wire_storage)
             return complete<GenerateResult>(done, failure(FailureKind::unsupported, Extent::not_submitted, "frozen projection requires resident wire storage"));
           prepared = projection.encode(
-              config, wire_input, cmd.streaming, *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+              config, wire_input, cmd.streaming, *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); },
               &evidence, contiguous);
         } else if constexpr(requires { Converter::encode(config, *cmd.request.get(), cmd.streaming, evidence); })
           prepared = Converter::encode(config, *cmd.request.get(), cmd.streaming, evidence);
@@ -511,7 +512,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           else if(*s.status < 200 || *s.status >= 300) {
             auto f = failure(FailureKind::provider, Extent::submitted);
             f.http_status = s.status;
-            attach_provider_detail(f, ir::parse_json(s.body));
+            attach_provider_detail(&f, ir::parse_json(s.body));
             result = std::move(f);
           } else if(s.framing == http::ReceivedFraming::sse) {
             if(!s.decoder) result = failure(FailureKind::protocol, Extent::submitted);
@@ -526,7 +527,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
           else if(*s.status < 200 || *s.status >= 300) {
             auto f = failure(FailureKind::provider, Extent::submitted);
             f.http_status = s.status;
-            attach_provider_detail(f, ir::parse_json(event->data));
+            attach_provider_detail(&f, ir::parse_json(event->data));
             stage(std::move(f));
           } else {
             auto decoded = adapt_batch(s, s.decoder->feed(config, *event));
@@ -774,21 +775,21 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       else {
         if(!policy.compact) return failure(FailureKind::unsupported);
         if(!cmd.timeout_ms || !cmd.target_input_tokens) return invalid_shape_request("invalid compact admission");
-        if(auto error = validate_basic(config, cmd.request, features)) return std::move(*error);
+        if(auto error = validate_basic(&config, cmd.request, features)) return std::move(*error);
         if(cmd.request->has_prefix() && !cmd.full_projection) return unsupported_request("compact requires exact full projection");
         ShapeResult<http::Request> prepared;
         std::uint64_t marker_count = 0;
         if(cmd.request->has_prefix() && wire_storage) {
           if constexpr(requires { Converter::compact_projection_purpose(config); }) {
             prepared = compact_projection.encode_with(
-                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); },
                 [&](EndpointConfig const& c, typename Converter::ProjectionState& current, ir::Json& root) {
                   return Converter::prepare_compact_http(c, *cmd.request.get(), current, root, marker_count);
                 },
                 true, Converter::compact_projection_purpose(config));
           } else
             prepared = compact_projection.encode_with(
-                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); },
                 Converter::prepare_compact_http, true);
         } else if constexpr(requires { Converter::encode_compact(config, *cmd.request.get(), marker_count); })
           prepared = Converter::encode_compact(config, *cmd.request.get(), marker_count);
@@ -812,7 +813,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       else {
         if(!policy.count) return failure(FailureKind::unsupported);
         if(!cmd.timeout_ms) return invalid_shape_request("invalid count timeout");
-        if(auto error = validate_basic(config, cmd.request, features)) return std::move(*error);
+        if(auto error = validate_basic(&config, cmd.request, features)) return std::move(*error);
         if(cmd.request->has_prefix() && !cmd.full_projection) return unsupported_request("count requires exact full projection");
         ShapeResult<http::Request> prepared;
         if constexpr(requires(EndpointConfig const& c, ir::Json& root) { Converter::prepare_count_http(c, root, cmd.mode); }) {
@@ -831,7 +832,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               }
             }
             prepared = cache->encode_with(
-                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); },
                 [mode = cmd.mode](EndpointConfig const& c, ir::Json& root) { return Converter::prepare_count_http(c, root, mode); }, omit, purpose, use);
             if(use == ProjectionUse::inspect && std::holds_alternative<http::Request>(prepared)) raw_count_projection.reset();
           } else prepared = Converter::encode_count(config, *cmd.request.get(), cmd.mode);
@@ -877,7 +878,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
       if(cmd.kind == AuxKind::describe_compact) {
         if constexpr(requires { Converter::describe_compact(config, *cmd.request.get()); }) {
           if(!policy.compact) return complete<AuxPrepareResult>(done, failure(FailureKind::unsupported));
-          if(auto error = validate_basic(config, cmd.request, features)) return complete<AuxPrepareResult>(done, std::move(*error));
+          if(auto error = validate_basic(&config, cmd.request, features)) return complete<AuxPrepareResult>(done, std::move(*error));
           if(cmd.request->has_prefix() && !cmd.full_projection)
             return complete<AuxPrepareResult>(done, unsupported_request("compact evidence requires exact projection"));
           auto evidence = [&]() -> DescribeCompactResult {
@@ -886,7 +887,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
                 auto purpose = ProjectionPurpose::ordinary;
                 if constexpr(requires { Converter::count_projection_purpose(config); }) purpose = Converter::count_projection_purpose(config);
                 return compact_projection.template project<CompactionEvidence>(
-                    config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); },
+                    config, *cmd.request.get(), *wire_storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); },
                     true, ProjectionUse::inspect,
                     [&](typename Converter::ProjectionState const& state, ir::Json const&) {
                       return Converter::describe_projection(*cmd.request.get(), state);

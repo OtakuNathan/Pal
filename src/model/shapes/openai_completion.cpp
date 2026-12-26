@@ -205,7 +205,7 @@ struct CompletionConverter {
   }
   static ShapeStatus append_instructions(EndpointConfig const& config, WireArray& head, std::string const& instructions) {
     if(instructions.empty()) return {};
-    if(!root_instructions_enabled(config)) return unsupported_request("completion request instructions policy");
+    if(!root_instructions_enabled(&config)) return unsupported_request("completion request instructions policy");
     if(head.empty()) {
       head.tail.push_back({{"role", "system"}, {"content", instructions}});
       return {};
@@ -325,8 +325,8 @@ struct CompletionConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("missing chat audit storage");
       value = cache.template project<GenerationEvidence>(
-          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
-          finish);
+          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); }, false,
+          ProjectionUse::encode, finish);
     } else {
       auto state = AuditConverter::projection_state(request, false);
       if(auto error = AuditConverter::append_projection(config, state, ir::MessageRange(request.messages))) return error;

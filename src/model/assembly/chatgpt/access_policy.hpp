@@ -1,4 +1,6 @@
 #pragma once
+#include "../../../include/pal_native/json_write.hpp"
+#include "../../../include/pal_native/transfer.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "../../../security/fernet.hpp"
 #include <charconv>
@@ -23,26 +25,30 @@ inline bool terminal_refresh(std::string_view code) noexcept {
   return code == "invalid_grant" || code == "invalid_refresh_token" || code == "token_expired" || code == "refresh_token_expired" ||
          code == "refresh_token_invalidated" || code == "refresh_token_reused";
 }
-inline bool nonempty(ir::Json const& record, std::string_view key) {
-  auto found = record.find(key);
-  return found != record.end() && found->is_string() && !found->get_ref<std::string const&>().empty();
+template <class T>
+concept RecordRead = std::same_as<T, ir::Json const*> || std::same_as<T, ir::Json*> || std::same_as<T, lease::access::shared_access<ir::Json const>>;
+inline bool nonempty(RecordRead auto record, std::string_view key) {
+  auto found = record->find(key);
+  return found != record->end() && found->is_string() && !found->template get_ref<std::string const&>().empty();
 }
-inline bool equals(ir::Json const& record, std::string_view key, std::string_view value) {
-  auto found = record.find(key);
-  return found != record.end() && found->is_string() && *found == value;
+inline bool equals(RecordRead auto record, std::string_view key, std::string_view value) {
+  auto found = record->find(key);
+  return found != record->end() && found->is_string() && *found == value;
 }
-inline bool flag(ir::Json const& record, std::string_view key) {
-  auto found = record.find(key);
-  return found != record.end() && found->is_boolean() && found->get<bool>();
+inline bool flag(RecordRead auto record, std::string_view key) {
+  auto found = record->find(key);
+  return found != record->end() && found->is_boolean() && found->template get<bool>();
 }
-inline bool valid_flag(ir::Json const& record, std::string_view key) {
-  auto found = record.find(key);
-  return found == record.end() || found->is_boolean();
+inline bool valid_flag(RecordRead auto record, std::string_view key) {
+  auto found = record->find(key);
+  return found == record->end() || found->is_boolean();
 }
-inline bool permit(ir::Json const& record) {
-  auto scopes = record.find("scopes");
-  if(scopes == record.end() || !scopes->is_array()) return false;
-  return std::ranges::any_of(*scopes, [](ir::Json const& value) { return value.is_string() && value == direct_scope; });
+inline bool permit(RecordRead auto record) {
+  auto scopes = record->find("scopes");
+  if(scopes == record->end() || !scopes->is_array()) return false;
+  for(auto it = scopes->begin(); it != scopes->end(); ++it)
+    if(it->is_string() && *it == direct_scope) return true;
+  return false;
 }
 inline bool ascii_space(char c) noexcept { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
 inline std::optional<double> numeric(std::string_view raw) {
@@ -56,17 +62,17 @@ inline std::optional<double> numeric(std::string_view raw) {
   if(parsed.ec != std::errc{} || parsed.ptr != raw.data() + raw.size() || !std::isfinite(result)) return {};
   return result;
 }
-inline std::optional<double> number(ir::Json const& value) {
-  if(value.is_number()) {
-    auto result = value.get<double>();
+inline std::optional<double> number(ir::Json const* value) {
+  if(value->is_number()) {
+    auto result = value->get<double>();
     if(std::isfinite(result)) return result;
   }
-  if(value.is_string()) return numeric(value.get_ref<std::string const&>());
+  if(value->is_string()) return numeric(value->get_ref<std::string const&>());
   return {};
 }
-inline std::optional<double> number_at(ir::Json const& value, std::string_view key, double fallback) {
-  auto found = value.find(key);
-  return found == value.end() ? std::optional<double>(fallback) : number(*found);
+inline std::optional<double> number_at(RecordRead auto value, std::string_view key, double fallback) {
+  auto found = value->find(key);
+  return found == value->end() ? std::optional<double>(fallback) : number(&*found);
 }
 // Provider earliest-refresh timestamps are numeric epochs or ISO-8601
 // timestamps. The server's explicit timezone is required; no locale or
@@ -107,31 +113,29 @@ inline std::optional<double> iso_epoch(std::string_view raw) {
   auto zone = *zone_hour * 3600 + *zone_minute * 60;
   return raw[at] == '+' ? result - zone : result + zone;
 }
-inline std::optional<double> refresh_epoch(ir::Json const& tokens) {
-  auto found = tokens.find("earliest_refresh_at");
-  if(found == tokens.end() || found->is_null()) return 0.;
-  if(auto parsed = number(*found)) return parsed;
+inline std::optional<double> refresh_epoch(ir::Json const* tokens) {
+  auto found = tokens->find("earliest_refresh_at");
+  if(found == tokens->end() || found->is_null()) return 0.;
+  if(auto parsed = number(&*found)) return parsed;
   if(found->is_string()) return iso_epoch(found->get_ref<std::string const&>());
   return {};
 }
 inline AccessDecision assess(lease::access::shared_access<ir::Json const> record, std::string account, double now, bool allow_paused = false,
                              bool may_refresh = true) {
-  return record.read([account = std::move(account), now, allow_paused, may_refresh](ir::Json const& value) -> AccessDecision {
-    if(!value.is_object() || !equals(value, "auth_provider", profile) || !equals(value, "issuer", issuer) || !equals(value, "client_id", account) ||
-       account.empty() || !nonempty(value, "subject") || !nonempty(value, "refresh_token") || !nonempty(value, "access_token") ||
-       !valid_flag(value, "needs_reauthorization") || !valid_flag(value, "usage_paused") || flag(value, "needs_reauthorization"))
-      return AccessError{"reauthorization_required"};
-    if(flag(value, "usage_paused") && !allow_paused) return AccessError{std::string(quota_code)};
-    if(!permit(value)) return AccessError{"plan_permission_missing"};
-    auto expires = number_at(value, "expires_at", 0), earliest = number_at(value, "earliest_refresh_at", 0);
-    if(!expires || !earliest || !std::isfinite(now)) return AccessError{"reauthorization_required"};
-    if(may_refresh && now >= *expires - 120 && now >= *earliest) return RefreshNeeded{};
-    if(now >= *expires) return AccessError{"token_not_refreshable"};
-    return AccessGranted{value["access_token"].get<std::string>()};
-  });
+  if(!record->is_object() || !equals(record, "auth_provider", profile) || !equals(record, "issuer", issuer) || !equals(record, "client_id", account) ||
+     account.empty() || !nonempty(record, "subject") || !nonempty(record, "refresh_token") || !nonempty(record, "access_token") ||
+     !valid_flag(record, "needs_reauthorization") || !valid_flag(record, "usage_paused") || flag(record, "needs_reauthorization"))
+    return AccessError{"reauthorization_required"};
+  if(flag(record, "usage_paused") && !allow_paused) return AccessError{std::string(quota_code)};
+  if(!permit(record)) return AccessError{"plan_permission_missing"};
+  auto expires = number_at(record, "expires_at", 0), earliest = number_at(record, "earliest_refresh_at", 0);
+  if(!expires || !earliest || !std::isfinite(now)) return AccessError{"reauthorization_required"};
+  if(may_refresh && now >= *expires - 120 && now >= *earliest) return RefreshNeeded{};
+  if(now >= *expires) return AccessError{"token_not_refreshable"};
+  return AccessGranted{record->at("access_token").get<std::string>()};
 }
 inline std::string form_component(std::string value) {
-  security::fernet::Cleansed input(std::move(value));
+  security::fernet::Cleansed input(transfer::move(value));
   constexpr char hex[] = "0123456789ABCDEF";
   std::string output;
   for(char raw_byte : input.value) {
@@ -147,36 +151,34 @@ inline std::string form_component(std::string value) {
   return output;
 }
 inline std::variant<std::string, AccessError> refresh_body(lease::access::shared_access<ir::Json const> record) {
-  return record.read([](ir::Json const& value) -> std::variant<std::string, AccessError> {
-    if(!value.is_object() || !nonempty(value, "client_id") || !nonempty(value, "refresh_token")) return AccessError{"reauthorization_required"};
-    return "grant_type=refresh_token&client_id=" + form_component(value["client_id"].get<std::string>()) +
-           "&refresh_token=" + form_component(value["refresh_token"].get<std::string>()) + "&resource=" + form_component(std::string(api_url));
-  });
+  if(!record->is_object() || !nonempty(record, "client_id") || !nonempty(record, "refresh_token")) return AccessError{"reauthorization_required"};
+  return "grant_type=refresh_token&client_id=" + form_component(record->at("client_id").get<std::string>()) +
+         "&refresh_token=" + form_component(record->at("refresh_token").get<std::string>()) + "&resource=" + form_component(std::string(api_url));
 }
 inline ir::Json clear_tokens(ir::Json record) {
   for(auto key : {"access_token", "refresh_token", "id_token"}) {
     if(auto found = record.find(key); found != record.end() && found->is_string()) {
-      auto& secret = found->get_ref<std::string&>();
-      if(!secret.empty()) OPENSSL_cleanse(secret.data(), secret.size());
+      auto* secret = &found->get_ref<std::string&>();
+      if(!secret->empty()) OPENSSL_cleanse(secret->data(), secret->size());
     }
     record.erase(key);
   }
-  record["needs_reauthorization"] = true;
+  wire_json::put(&record, "needs_reauthorization", true);
   return record;
 }
 inline ir::Json change_pause(ir::Json record, bool paused) {
-  if(record.is_object() && !record.empty()) record["usage_paused"] = paused;
+  if(record.is_object() && !record.empty()) wire_json::put(&record, "usage_paused", paused);
   return record;
 }
 inline std::variant<ir::Json, AccessError> apply_tokens(ir::Json record, ir::Json tokens, double now) {
-  if(!record.is_object() || !tokens.is_object() || !nonempty(tokens, "access_token") || !nonempty(tokens, "refresh_token"))
+  if(!record.is_object() || !tokens.is_object() || !nonempty(&tokens, "access_token") || !nonempty(&tokens, "refresh_token"))
     return AccessError{"invalid_token_response"};
-  auto lifetime = number_at(tokens, "expires_in", 3600), earliest = refresh_epoch(tokens);
+  auto lifetime = number_at(&tokens, "expires_in", 3600), earliest = refresh_epoch(&tokens);
   if(!lifetime || !earliest || !std::isfinite(now + *lifetime)) return AccessError{"invalid_token_response"};
   std::optional<ir::Json> scopes;
   if(auto found = tokens.find("scope"); found != tokens.end()) {
     if(!found->is_string()) return AccessError{"invalid_token_response"};
-    scopes = ir::Json::array();
+    scopes.emplace(ir::Json::array());
     auto text = std::string_view(found->get_ref<std::string const&>());
     while(!text.empty()) {
       while(!text.empty() && ascii_space(text.front())) text.remove_prefix(1);
@@ -193,17 +195,17 @@ inline std::variant<ir::Json, AccessError> apply_tokens(ir::Json record, ir::Jso
     if(!existing->is_string()) return AccessError{"invalid_token_response"};
   }
   for(auto key : {"access_token", "refresh_token", "id_token"}) {
-    if(!nonempty(tokens, key)) continue;
+    if(!nonempty(&tokens, key)) continue;
     if(auto old = record.find(key); old != record.end() && old->is_string()) {
-      auto& secret = old->get_ref<std::string&>();
-      if(!secret.empty()) OPENSSL_cleanse(secret.data(), secret.size());
+      auto* secret = &old->get_ref<std::string&>();
+      if(!secret->empty()) OPENSSL_cleanse(secret->data(), secret->size());
     }
-    record[key] = std::move(tokens[key]);
+    wire_json::put(&record, key, std::exchange(tokens[key], {}));
   }
-  record["expires_at"] = now + *lifetime;
-  record["earliest_refresh_at"] = *earliest;
-  if(scopes) record["scopes"] = std::move(*scopes);
-  record["needs_reauthorization"] = false;
+  wire_json::put(&record, "expires_at", now + *lifetime);
+  wire_json::put(&record, "earliest_refresh_at", *earliest);
+  if(scopes) wire_json::put(&record, "scopes", *transfer::move(scopes));
+  wire_json::put(&record, "needs_reauthorization", false);
   return record;
 }
 }

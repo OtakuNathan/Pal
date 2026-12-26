@@ -527,17 +527,17 @@ ShapeResult<ir::Json> compose_projection_with(EndpointConfig const& config, ir::
   for(auto left = request.left; left; left = left->read([](ir::FrozenLeftData const& data) { return data.parent; })) chain.push_back(left);
   for(auto it = chain.rbegin(); it != chain.rend(); ++it) {
     auto batch = (*it)->read([](ir::FrozenLeftData const& data) { return data.segment; });
-    if(auto error = validate_messages(config, ir::MessageRange(batch), Converter::features)) return std::move(*error);
+    if(auto error = validate_messages(&config, ir::MessageRange(batch), Converter::features)) return std::move(*error);
     if(auto error = Converter::append_projection(config, state, ir::MessageRange(batch))) return std::move(*error);
   }
   if(request.frozen_input)
     for(auto const& slice : request.frozen_input->slices()) {
-      if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
+      if(auto error = validate_messages(&config, slice.messages(), Converter::features)) return std::move(*error);
       if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
     }
   if(request.active_input)
     for(auto const& slice : request.active_input->slices()) {
-      if(auto error = validate_messages(config, slice.messages(), Converter::features)) return std::move(*error);
+      if(auto error = validate_messages(&config, slice.messages(), Converter::features)) return std::move(*error);
       if(auto error = Converter::append_projection(config, state, slice.messages())) return std::move(*error);
     }
   if(auto error = Converter::append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);

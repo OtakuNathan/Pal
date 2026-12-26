@@ -341,7 +341,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     template <class Done> portal::async_submission execute(Generate cmd, Done done) {
       if(cmd.response_message_id.empty() || !cmd.timeout_ms || !cmd.streaming || cmd.cache_scope || cmd.expected_wire)
         return complete<GenerateResult>(done, invalid_shape_request("invalid socket generation admission"));
-      if(auto failed = validate_basic(config, cmd.request, Converter::features)) return complete<GenerateResult>(done, std::move(*failed));
+      if(auto failed = validate_basic(&config, cmd.request, Converter::features)) return complete<GenerateResult>(done, std::move(*failed));
       if(!next_id || streams.size() >= 8) return complete<GenerateResult>(done, failure(FailureKind::unavailable));
       std::optional<lease::access::shared_access<ContinuationPolicy const>> policy;
       if(parents) policy.emplace(lease::access::make_ro(static_cast<ContinuationPolicy const&>(*parents)));

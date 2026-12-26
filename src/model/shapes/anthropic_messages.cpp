@@ -221,7 +221,7 @@ struct AnthropicConverter {
       }
       auto effort_update = m.read_effort(ShapeStatus{}, [&](ir::EffortUpdate const* marker) -> ShapeStatus {
         auto levels = config.model_options.find("thinking_levels");
-        if(!model_boolean(config, "effort_updates") || !valid_effort(ir::Json(marker->effort)) || !effort_binding(config, *marker) ||
+        if(!model_boolean(config, "effort_updates") || !valid_effort(ir::Json(marker->effort)) || !effort_binding(&config, &*marker) ||
            (levels != config.model_options.end() && std::find(levels->begin(), levels->end(), marker->effort) == levels->end()))
           return unsupported_request("Messages effort update policy");
         if(!marker->route_origin.empty()) {
@@ -297,7 +297,7 @@ struct AnthropicConverter {
     ir::Json body = {
         {"model", config.model_id}, {"messages", economic ? ir::Json::array() : std::move(state.messages.tail)}, {"max_tokens", r.policy.max_output_tokens}};
     if(!r.request_instructions.empty()) {
-      if(!root_instructions_enabled(config)) return unsupported_request("messages request instructions policy");
+      if(!root_instructions_enabled(&config)) return unsupported_request("messages request instructions policy");
       state.system.tail.push_back({{"type", "text"}, {"text", r.request_instructions}});
     }
     if(!state.system.empty()) body["system"] = economic ? ir::Json::array() : std::move(state.system.tail);
@@ -496,8 +496,8 @@ struct AnthropicConverter {
       if(!owner.diagnostics) owner.diagnostics.reset(new(std::nothrow) ProjectionCache<DiagnosticConverter>());
       if(!owner.diagnostics) return failure(FailureKind::unavailable);
       return owner.diagnostics->template project<ir::WireDescriptionRef>(
-          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
-          finish);
+          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); }, false,
+          ProjectionUse::encode, finish);
     }
     auto state = DiagnosticConverter::projection_state(request, false, ProjectionPurpose::ordinary);
     if(auto error = DiagnosticConverter::append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
@@ -596,8 +596,8 @@ struct AnthropicConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("Anthropic frozen economic storage missing");
       result = projection.template project<http::Request>(
-          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(config, segment, features); }, false, ProjectionUse::encode,
-          finish, ProjectionPurpose::anthropic_economic);
+          config, request, *storage.get(), [&](ir::MessageRange segment) { return validate_messages(&config, segment, features); }, false,
+          ProjectionUse::encode, finish, ProjectionPurpose::anthropic_economic);
     } else {
       auto state = projection_state(request, false, ProjectionPurpose::anthropic_economic);
       if(auto error = append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);

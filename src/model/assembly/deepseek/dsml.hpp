@@ -1,4 +1,7 @@
 #pragma once
+#include "../../../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../../../include/pal_native/transfer.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <algorithm>
 #include <array>
@@ -76,10 +79,10 @@ inline std::optional<Tag> tag_at(std::string_view source, std::size_t at) noexce
   at = skip_space(source, at);
   constexpr std::array names{std::pair{std::string_view("tool_calls"), TagKind::calls}, std::pair{std::string_view("invoke"), TagKind::invoke},
                              std::pair{std::string_view("parameter"), TagKind::parameter}};
-  for(auto [name, kind] : names)
-    if(matches_ascii(source, at, name)) {
-      auto end = at + name.size();
-      if(end == source.size() || space_size(source, end) || !word_byte(source[end])) return Tag{kind, close, end};
+  for(auto item : names)
+    if(matches_ascii(source, at, item.first)) {
+      auto end = at + item.first.size();
+      if(end == source.size() || space_size(source, end) || !word_byte(source[end])) return Tag{item.second, close, end};
     }
   return {};
 }
@@ -163,10 +166,10 @@ inline ir::Result<ir::Json> parameters(std::string_view body) {
     if(!string_value && !cursor.consume("false\">")) return grammar_error("DeepSeek malformed parameter string flag");
     auto raw = cursor.through(param_close);
     if(!raw || args.contains(*name)) return grammar_error("DeepSeek repeated or unclosed parameter");
-    if(string_value) args[*name] = std::string(*raw);
+    if(string_value) wire_json::put(&args, *name, std::string(*raw));
     else {
       auto parsed = ir::parse_json(*raw);
-      if(auto* value = std::get_if<ir::Json>(&parsed)) args[*name] = std::move(*value);
+      if(std::holds_alternative<ir::Json>(parsed)) wire_json::put(&args, *name, std::get<ir::Json>(transfer::move(parsed)));
       else return grammar_error("DeepSeek parameter is not valid JSON");
     }
     cursor.whitespace();
@@ -188,8 +191,8 @@ inline ir::Result<std::vector<Invocation>> invokes(std::string_view body) {
     auto content = cursor.through(invoke_close);
     if(!content) return grammar_error("DeepSeek unclosed invoke");
     auto args = parameters(*content);
-    if(auto* error = std::get_if<ir::Error>(&args)) return *error;
-    calls.push_back({std::move(*name), std::move(std::get<0>(args))});
+    if(std::holds_alternative<ir::Error>(args)) return std::get<ir::Error>(args);
+    calls.push_back({*transfer::move(name), std::get<0>(transfer::move(args))});
     cursor.whitespace();
   }
   return calls;
@@ -200,7 +203,7 @@ inline ir::Result<ir::Json> normalize_input(std::string name, ir::Json input) {
   if(!input.is_string()) return grammar_error("DeepSeek invalid tool input");
   auto raw = input.get<std::string>();
   auto parsed = ir::parse_json(raw.empty() ? "{}" : raw);
-  if(auto* value = std::get_if<ir::Json>(&parsed); value && value->is_object()) return std::move(*value);
+  if(auto* value = std::get_if<ir::Json>(&parsed); value && value->is_object()) return std::get<ir::Json>(transfer::move(parsed));
   auto canonical = canonicalize(std::string(strip(raw)));
   std::string_view text(canonical);
   if(text.starts_with(param_open)) return parameters(text);
@@ -210,9 +213,9 @@ inline ir::Result<ir::Json> normalize_input(std::string name, ir::Json input) {
     text.remove_suffix(calls_close.size());
   } else if(!text.starts_with(invoke_open)) return grammar_error("DeepSeek tool input is not object or DSML");
   auto decoded = invokes(text);
-  if(auto* error = std::get_if<ir::Error>(&decoded)) return *error;
-  auto calls = std::move(std::get<0>(decoded));
+  if(std::holds_alternative<ir::Error>(decoded)) return std::get<ir::Error>(decoded);
+  auto calls = std::get<0>(transfer::move(decoded));
   if(calls.size() != 1 || calls[0].name != name) return grammar_error("DeepSeek native input name mismatch");
-  return std::move(calls[0].arguments);
+  return std::exchange(calls[0].arguments, {});
 }
 }

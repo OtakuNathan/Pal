@@ -508,7 +508,7 @@ public:
     if(auto error = report_wire(wire)) {
       if(wire.kind == anthropic_wire::Kind::error) {
         auto rejected = failure(FailureKind::provider, Extent::submitted);
-        attach_provider_detail(rejected, ir::parse_json(event.data));
+        attach_provider_detail(&rejected, ir::parse_json(event.data));
         return failed(std::move(rejected), error);
       }
       return failed(ir_protocol_failure(*error));

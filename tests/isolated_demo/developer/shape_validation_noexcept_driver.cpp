@@ -1445,7 +1445,7 @@ int main(int argc, char** argv) {
     auto refusal = std::move(writer).finish();
     check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable && storage.calls == 2);
   }
-  auto absent = s::validate_basic(config, {});
+  auto absent = s::validate_basic(&config, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);
   ir::Message msg;
   msg.role = ir::Role::user;
@@ -1457,10 +1457,10 @@ int main(int argc, char** argv) {
   request.messages = std::move(std::get<ir::MessageBatch>(messages));
   request.policy.max_output_tokens = 1;
   auto valid = ir::NativeValues::seal_request(request);
-  check(std::holds_alternative<ir::RequestRef>(valid) && !s::validate_basic(config, std::get<ir::RequestRef>(valid)));
+  check(std::holds_alternative<ir::RequestRef>(valid) && !s::validate_basic(&config, std::get<ir::RequestRef>(valid)));
   request.request_instructions = "unsupported root instructions";
   auto invalid = ir::NativeValues::seal_request(std::move(request));
-  auto refused = s::validate_basic(config, std::get<ir::RequestRef>(invalid));
+  auto refused = s::validate_basic(&config, std::get<ir::RequestRef>(invalid));
   check(refused && refused->kind == m::FailureKind::unsupported && refused->extent == m::Extent::not_submitted);
   for(auto value : {ir::Json::object(), ir::Json{{"input_tokens", -1}}, ir::Json{{"input_tokens", 1.5}}}) {
     auto result = decode(std::move(value));

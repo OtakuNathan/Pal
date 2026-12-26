@@ -1,3 +1,4 @@
+#include "../../include/pal_native/transfer.hpp"
 #include "image_wire.hpp"
 #include "replay_repair.hpp"
 #include "cache_affinity.hpp"
@@ -163,7 +164,7 @@ struct ResponsesConverter {
     if(!exchange || !exchange->latest || !plain_input(config)) return 0;
     auto const& last = *exchange->latest;
     if(last.contract != closed_contract || last.endpoint == config.endpoint_id || last.thinking != request.policy.thinking_level ||
-       !replay_binding(config, shape, last.endpoint, last.model) || last.ranges.size() <= local)
+       !replay_binding(&config, shape, last.endpoint, last.model) || last.ranges.size() <= local)
       return 0;
     auto slices = request.frozen_input->slices();
     if(last.ranges.size() > slices.size() ||
@@ -354,7 +355,7 @@ struct ResponsesConverter {
     return {};
   }
   static ShapeStatus append_user_effort(EndpointConfig const& config, ProjectionState& state, ir::EffortUpdate const& marker, bool has_content) {
-    if(!enabled(config, "effort_updates") || !declared(config, ir::Json(marker.effort)) || !effort_binding(config, marker))
+    if(!enabled(config, "effort_updates") || !declared(config, ir::Json(marker.effort)) || !effort_binding(&config, &marker))
       return unsupported_request("responses effort update policy");
     if(!marker.route_origin.empty()) {
       auto actual = config.model_options.find("native_origin");
@@ -887,7 +888,7 @@ struct ResponsesConverter {
     if(request.has_prefix()) {
       if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
       return projection.template project<http::Request>(
-          config, request, *storage.get(), [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          config, request, *storage.get(), [&](ir::MessageRange batch) { return validate_messages(&config, ir::MessageRange(batch), features); }, false,
           ProjectionUse::encode, finish, ProjectionPurpose::ordinary, context.purpose == GenerationPurpose::conversation);
     }
     auto state = projection_state(request, false, ProjectionPurpose::ordinary);
@@ -1004,7 +1005,7 @@ struct ResponsesConverter {
     };
     if(request.has_prefix())
       return cache.template project<PreparedSocketGeneration>(
-          config, request, storage, [&](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
+          config, request, storage, [&](ir::MessageRange batch) { return validate_messages(&config, ir::MessageRange(batch), features); }, false,
           ProjectionUse::encode, finish);
     auto state = projection_state(request, false, ProjectionPurpose::ordinary);
     if(auto error = append_projection(config, state, ir::MessageRange(request.messages))) return std::move(*error);
