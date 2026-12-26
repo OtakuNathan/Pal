@@ -3421,7 +3421,7 @@ public:
     if(message->role != ir::Role::tool || message->parts.size() != 1) return false;
     auto* result = std::get_if<ir::ToolResult>(&message->parts.front());
     if(!result || result->call_id != call_id) return false;
-    visit(*result);
+    visit(lease::access::make_ro(*result));
     return true;
   }
   [[nodiscard]] TableBoundaryRead read_boundary(std::string_view id, TableNumber token, TableNumber count, bool prefix) const {

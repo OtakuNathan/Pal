@@ -1,3 +1,4 @@
+#include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "pal_native/transfer.hpp"
 #include "../execution/tool_activity.hpp"
@@ -2884,12 +2885,16 @@ public:
     if(!on_owner() || !exact_completion(receipt.ticket, S::ToolBatch) || receipt.ticket.operation != DialogueOperation::record_tool)
       return {channel::EchoCode::stale};
     return memory_->read([&](ColdMemory const& memory) {
-      channel::ToolEcho value{channel::EchoCode::stale};
-      memory.records->visit_tool_result(turn_->input.turn, turn_->active, receipt.position, call_id, [&](ir::ToolResult const& result) {
-        value = channel::capture_echo(result, tag, round);
-        if(activity_id) value.activity = execution::activity_finish(activity_id, alias.empty() ? std::string_view(result.name) : alias, result);
-      });
-      return value;
+      std::optional<channel::ToolEcho> value;
+      memory.records->visit_tool_result(
+          turn_->input.turn, turn_->active, receipt.position, call_id,
+          [slot = &value, tag, round, activity_id, alias](lease::access::shared_access<ir::ToolResult const> result) {
+            slot->emplace(channel::capture_echo(result, tag, round));
+            if(activity_id)
+              wire_json::replace(&(*slot)->activity, execution::activity_finish(activity_id, alias.empty() ? std::string_view(result->name) : alias, result));
+          });
+      if(!value) return channel::ToolEcho{channel::EchoCode::stale};
+      return transfer::move(value).value();
     });
   }
   DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,

@@ -1228,7 +1228,7 @@ class DialogueTextEffects::Impl {
       channel::ToolEcho started{channel::EchoCode::ready};
       started.round = active_->round_index + 1;
       started.tool_name = slot.event["component"].get<std::string>();
-      started.activity = execution::activity_start(call, active_->observed_calls);
+      started.activity = execution::activity_start(call.name, lease::access::make_ro(call.arguments), active_->observed_calls);
       sink_->tool_echo(active_->binding, active_->message, std::move(started));
     }
     events_.fire("turn.tool_call_before", slot.event, events_.observed() && position.index == 0 ? observed_model() : nullptr);
