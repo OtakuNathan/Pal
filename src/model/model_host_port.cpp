@@ -1,3 +1,5 @@
+#include "../include/pal_native/transfer.hpp"
+#include "../include/pal_native/storage/owner.hpp"
 #include "pal_native/model_host_port.hpp"
 #include "host_lane.hpp"
 #include <new>
@@ -11,7 +13,7 @@ public:
   ModelHostLane lane;
   explicit Impl(unsigned capacity) : lane(capacity) {}
 };
-ModelHostPort::ModelHostPort(unsigned capacity) noexcept : impl_(new(std::nothrow) Impl(capacity)) {}
+ModelHostPort::ModelHostPort(unsigned capacity) noexcept : impl_(storage::try_owner<Impl>(capacity)) {}
 ModelHostPort::~ModelHostPort() = default;
 HostInit ModelHostPort::status() const noexcept { return impl_ ? impl_->lane.status() : HostInit{HostInitCode::executor, UV_ENOMEM}; }
 RegistryJoin ModelHostPort::shutdown() noexcept { return impl_ ? impl_->lane.shutdown() : RegistryJoin{{RegistryCode::closed}}; }
@@ -64,7 +66,7 @@ template <class T> T no_lane() noexcept {
 }
 }
 #define PAL_HOST_CALL(Name, Result, Argument)                                                                                                                  \
-  Result ModelHostPort::Name(Argument value) noexcept { return impl_ ? impl_->lane.Name(std::move(value)) : no_lane<Result>(); }
+  Result ModelHostPort::Name(Argument value) noexcept { return impl_ ? impl_->lane.Name(transfer::move(value)) : no_lane<Result>(); }
 #include "pal_native/model_host_port.def"
 #undef PAL_HOST_CALL
 }

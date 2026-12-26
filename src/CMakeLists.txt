@@ -1592,7 +1592,7 @@ if(PAL_NATIVE_BUILD_IR)
         target_include_directories(native_model_observation_noexcept_driver PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/model
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_model_observation_noexcept_driver PRIVATE nlohmann_json::nlohmann_json pthread)
+        target_link_libraries(native_model_observation_noexcept_driver PRIVATE nlohmann_json::nlohmann_json ${PAL_NATIVE_LIBUV_LIBRARY} pthread)
         target_compile_options(native_model_observation_noexcept_driver PRIVATE -fno-exceptions)
         target_compile_definitions(native_model_observation_noexcept_driver PRIVATE JSON_NOEXCEPTION)
         if(PAL_NATIVE_LEASE_CHECKING)

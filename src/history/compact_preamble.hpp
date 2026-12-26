@@ -30,28 +30,28 @@ template <class Decimal> std::optional<std::pair<std::size_t, std::size_t>> reti
 
 // Inputs are the shape's validated logical preambles. Select only complete
 // equivalent successors; a substantive edit keeps the original coverage.
-template <class Decimal> bool covers_successor(ir::Json const& source, ir::Json const& successor, Decimal decimal) {
-  if(&source == &successor || source == successor) return true;
+template <class Decimal> bool covers_successor(ir::Json const* source, ir::Json const* successor, Decimal decimal) {
+  if(source == successor || *source == *successor) return true;
   std::size_t next = 0;
-  for(auto const& item : source) {
-    auto content = item.find("content");
-    if(item.value("role", std::string_view{}) == "developer" && content != item.end() && content->is_array() && content->size() == 1) {
-      auto const& block = content->front();
-      auto value = block.find("text");
-      if(block.is_object() && block.value("type", std::string_view{}) == "input_text" && value != block.end() && value->is_string()) {
-        auto const& text = value->get_ref<std::string const&>();
-        if(auto cut = retired_date(text, decimal)) {
-          if(cut->second == text.size()) continue;
-          if(next == successor.size()) return false;
-          auto normalized = item;
+  for(auto item = (*source).cbegin(); item != (*source).cend(); ++item) {
+    auto content = item->find("content");
+    if(item->value("role", std::string_view{}) == "developer" && content != item->end() && content->is_array() && content->size() == 1) {
+      auto const* block = &content->front();
+      auto value = block->find("text");
+      if(block->is_object() && block->value("type", std::string_view{}) == "input_text" && value != block->end() && value->is_string()) {
+        auto const* text = &value->get_ref<std::string const&>();
+        if(auto cut = retired_date(*text, decimal)) {
+          if(cut->second == text->size()) continue;
+          if(next == successor->size()) return false;
+          auto normalized = *item;
           normalized["content"][0]["text"].get_ref<std::string&>().erase(cut->first, cut->second);
-          if(normalized != successor[next++]) return false;
+          if(normalized != (*successor)[next++]) return false;
           continue;
         }
       }
     }
-    if(next == successor.size() || item != successor[next++]) return false;
+    if(next == successor->size() || *item != (*successor)[next++]) return false;
   }
-  return next == successor.size();
+  return next == successor->size();
 }
 }

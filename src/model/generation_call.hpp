@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "retry_policy.hpp"
 #define SM_DEF "generation_call_phase.inc"
@@ -8,17 +9,13 @@
 
 namespace pal::native_v1::model::generation_call {
 struct Machine final : jacquard::ModelGenerationCallPhase::Machine<Machine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Machine::validate_rulebook());
 struct BudgetMachine final : jacquard::ModelGenerationBudgetPhase::Machine<BudgetMachine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, BudgetMachine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(BudgetMachine::validate_rulebook());
 struct BudgetGate {
@@ -36,8 +33,8 @@ struct BudgetGate {
   }
   bool prepare(ir::RequestRef request, budget::RecoveryFactsRef exact, bool count, std::optional<budget::Admission> admission) noexcept {
     if(!unprepared() || !request || !exact) return false;
-    measured = std::move(request);
-    facts = std::move(exact);
+    std::exchange(measured, transfer::move(request));
+    std::exchange(facts, transfer::move(exact));
     return count ? phase.dispatch<BudgetMachine::Event::Probe>() : verdict(admission);
   }
   bool claim_count(ir::RequestRef exact) noexcept { return measured && measured == exact && phase.dispatch<BudgetMachine::Event::StartCount>(); }

@@ -1127,26 +1127,26 @@ int main(int argc, char** argv) {
     evidence.markers->points.push_back(point);
     a::Book book;
     auto read = [&](bool confirmed = false, a::Tick at = 101) { return book.select({"pal:resident", "endpoint", confirmed}, at); };
-    auto first = book.prepared(1, candidate("first"), evidence, 100);
+    auto first = book.prepared(1, candidate("first"), &evidence, 100);
     check(bool(first));
     auto selected = read();
     auto* material = std::get_if<a::Selection>(&selected);
     check(material && material->prefix->count == 1 && material->message_id == "L" && material->compact_scope_safe && !material->read_confirmed);
     book.observe(*first, {100, true}, 101); // own write cannot confirm
     check(std::holds_alternative<std::monostate>(read(true)));
-    check(!book.prepared(2, candidate("side", true), evidence, 102));
-    auto later = book.prepared(3, candidate("later"), evidence, 103);
-    check(bool(later) && !book.prepared(2, candidate("stale"), evidence, 104));
+    check(!book.prepared(2, candidate("side", true), &evidence, 102));
+    auto later = book.prepared(3, candidate("later"), &evidence, 103);
+    check(bool(later) && !book.prepared(2, candidate("stale"), &evidence, 104));
     book.observe(*later, {100, false}, 105); // missing provider field is not a read
     check(std::holds_alternative<std::monostate>(read(true, 106)));
-    later = book.prepared(4, candidate("later"), evidence, 107);
+    later = book.prepared(4, candidate("later"), &evidence, 107);
     book.observe(*later, {100, true}, 108);
     selected = read(true, 109);
     material = std::get_if<a::Selection>(&selected);
     check(material && material->read_confirmed && material->shell.find("first") != std::string::npos);
     book.renew(3, 1000000); // stale stream cannot renew
     check(std::holds_alternative<std::monostate>(read(false, 1800101)));
-    later = book.prepared(5, candidate("new"), evidence, 1800102);
+    later = book.prepared(5, candidate("new"), &evidence, 1800102);
     check(bool(later));
     book.renew(5, 2000000);
     check(std::holds_alternative<a::Selection>(read(false, 3800000)));

@@ -27,11 +27,12 @@ def main() -> int:
     if hashlib.sha256(jar.read_bytes()).hexdigest() != expected:
         parser.error("TLC jar does not match the approved project pin")
 
-    def check(module: str) -> None:
+    def check(module: str, *dependencies: str) -> None:
+        support = [arg for name in dependencies for arg in ("--support-module", SPEC / f"{name}.tla")]
         subprocess.run(
             [sys.executable, tool, "check", "--module", SPEC / f"{module}.tla",
              "--jar", jar, "--output", output / module, "--workers", "1",
-             "--heap", "128m", "--timeout", "60"], check=True,
+             "--heap", "128m", "--timeout", "60", *support], check=True,
         )
 
     with tempfile.TemporaryDirectory(prefix="pal-atomic-tlc-") as work:
@@ -51,6 +52,7 @@ def main() -> int:
     # individual credits and keep immutable data pinned while reading.
     check("BlockingReplyOwnership")
     check("PublishedSlotSafety")
+    check("SerialNumberOrdering", "SerialNumber")
     return 0
 
 

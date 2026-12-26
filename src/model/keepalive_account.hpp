@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/keepalive_account_values.hpp"
 #include <algorithm>
 #include <cmath>
@@ -12,10 +13,8 @@
 
 namespace pal::native_v1::model::keepalive {
 struct AccountMachine final : jacquard::ModelKeepaliveAccountPhase::Machine<AccountMachine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, AccountMachine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(AccountMachine::validate_rulebook());
 inline bool complete(Usage usage) noexcept { return usage.final && usage.partition && usage.output_reported && !usage.anomaly; }
@@ -68,7 +67,7 @@ class Book {
       return value;
     }
     bool valid_compact(double now) const noexcept { return state() == State::Claimed && renewals && now < expires; }
-    bool match(Command const& command) const noexcept { return (!command.id || command.id == id) && command.epoch == epoch && command.binding == binding; }
+    bool match(Command const* command) const noexcept { return (!command->id || command->id == id) && command->epoch == epoch && command->binding == binding; }
     bool settle(Command command, bool current) {
       if(state() != (current ? State::Renewing : State::Detached)) return false;
       auto previous = spent;
@@ -85,7 +84,7 @@ class Book {
       }
       if(!command.rejection.empty() || !command.accepted || !complete(usage) || usage.written || usage.cached < target || usage.output > terms.output_limit ||
          (!provider.empty() && command.provider != provider) || command.started + static_cast<double>(terms.ttl) <= command.now) {
-        stopped = command.rejection.empty() ? "renewal_not_confirmed" : std::move(command.rejection);
+        stopped.assign(command.rejection.empty() ? "renewal_not_confirmed" : std::exchange(command.rejection, {}));
         advance<Event::Fail>();
         return false;
       }
@@ -104,7 +103,7 @@ class Book {
       if(detached_.size() >= 64) return false;
       current_->advance<Event::Detach>();
       auto id = current_->id;
-      detached_.try_emplace(id, std::move(*current_));
+      detached_.try_emplace(id, *std::exchange(current_, std::nullopt));
     }
     current_.reset();
     return true;
@@ -136,9 +135,9 @@ public:
       if(!valid_terms(terms)) return error(Code::invalid);
       current_.emplace(Account{{},
                                next_++,
-                               std::move(command.epoch),
-                               std::move(command.binding),
-                               std::move(command.provider),
+                               std::exchange(command.epoch, {}),
+                               std::exchange(command.binding, {}),
+                               std::exchange(command.provider, {}),
                                terms,
                                target,
                                command.usage.uncached,
@@ -152,46 +151,46 @@ public:
     }
     if(command.action == Action::settle) {
       if(!command.id || command.started > command.now) return error(Code::invalid);
-      if(current_ && current_->id == command.id && current_->match(command)) {
+      if(current_ && current_->id == command.id && current_->match(&command)) {
         if(current_->state() != State::Renewing) return error(Code::invalid);
         auto now = command.now;
-        auto renewed = current_->settle(std::move(command), true);
+        auto renewed = current_->settle(transfer::move(command), true);
         return current_->receipt(now, renewed);
       }
       auto old = detached_.find(command.id);
-      if(old == detached_.end() || !old->second.match(command)) return error(Code::invalid);
+      if(old == detached_.end() || !old->second.match(&command)) return error(Code::invalid);
       auto now = command.now;
-      old->second.settle(std::move(command), false);
+      old->second.settle(transfer::move(command), false);
       auto value = old->second.receipt(now);
       detached_.erase(old);
       return value;
     }
     if(!current_) return {};
-    auto& a = *current_;
+    auto* a = &*current_;
     if(command.action == Action::snapshot || command.action == Action::retire) {
-      if(!command.binding.empty() && command.binding != a.binding) return {};
-      return a.receipt(command.now, true);
+      if(!command.binding.empty() && command.binding != a->binding) return {};
+      return a->receipt(command.now, true);
     }
-    if(!a.match(command)) return {};
+    if(!a->match(&command)) return {};
     switch(command.action) {
     case Action::begin:
-      if(a.decision(command.now) != Decision::heartbeat) return a.receipt(command.now);
-      a.advance<Event::Begin>();
-      ++a.attempts;
-      return a.receipt(command.now, true);
+      if(a->decision(command.now) != Decision::heartbeat) return a->receipt(command.now);
+      a->advance<Event::Begin>();
+      ++a->attempts;
+      return a->receipt(command.now, true);
     case Action::current:
-      return a.receipt(command.now, a.state() == State::Renewing && command.now < a.expires);
+      return a->receipt(command.now, a->state() == State::Renewing && command.now < a->expires);
     case Action::claim:
-      if(a.decision(command.now) != Decision::compact) return a.receipt(command.now);
-      a.advance<Event::Claim>();
-      return a.receipt(command.now, true);
+      if(a->decision(command.now) != Decision::compact) return a->receipt(command.now);
+      a->advance<Event::Claim>();
+      return a->receipt(command.now, true);
     case Action::valid:
-      return a.receipt(command.now, a.valid_compact(command.now));
+      return a->receipt(command.now, a->valid_compact(command.now));
     case Action::consume:
-      if(!a.valid_compact(command.now)) return a.receipt(command.now);
-      a.advance<Event::Consume>();
+      if(!a->valid_compact(command.now)) return a->receipt(command.now);
+      a->advance<Event::Consume>();
       {
-        auto result = a.receipt(command.now, true);
+        auto result = a->receipt(command.now, true);
         current_.reset();
         return result;
       }

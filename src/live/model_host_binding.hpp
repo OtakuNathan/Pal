@@ -131,7 +131,7 @@ struct CompactPrefixView {
 inline std::string read_compact_prefix(CompactPrefixView prefix) { return prefix.value->dump(); }
 inline bool select_compact_prefix(CompactPrefixView source, CompactPrefixView successor) {
   auto decimal = [](std::uint32_t cp) { return Py_UNICODE_ISDECIMAL(cp); };
-  return ::pal::native_v1::history::compact_preamble::covers_successor(*source.value, *successor.value, decimal);
+  return ::pal::native_v1::history::compact_preamble::covers_successor(&*source.value, &*successor.value, decimal);
 }
 using CompactMarkerFacts = ::pal::native_v1::model::compact::MarkerFacts;
 using CompactMarkerPin = ::pal::native_v1::model::replay::CompactMarkerPin;

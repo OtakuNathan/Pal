@@ -195,7 +195,7 @@ public:
       return rows;
     };
     auto observed = capture();
-    if(auto* failed = std::get_if<Reply>(&observed)) return refuse(std::get<Reply>(transfer::move(observed)));
+    if(std::holds_alternative<Reply>(observed)) return refuse(std::get<Reply>(transfer::move(observed)));
     auto initial = std::get<std::vector<Expectation>>(transfer::move(observed));
     if(!writing) {
       auto settled = finish_transaction();
@@ -208,7 +208,7 @@ public:
       if(!result) return refuse(transfer::move(result));
     }
     auto updated = capture();
-    if(auto* failed = std::get_if<Reply>(&updated)) return refuse(std::get<Reply>(transfer::move(updated)));
+    if(std::holds_alternative<Reply>(updated)) return refuse(std::get<Reply>(transfer::move(updated)));
     auto current = std::get<std::vector<Expectation>>(transfer::move(updated));
     auto settled = finish_transaction();
     if(!settled) return {transfer::move(settled)};

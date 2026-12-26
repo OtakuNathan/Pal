@@ -251,7 +251,7 @@ class DialogueTextEffects::Impl {
     void measure(ir::Message message) noexcept {
       auto measured = model::budget::measure_message(ir::MessageView(lease::access::make_ro(std::as_const(message))));
       auto* value = std::get_if<model::budget::Size>(&measured);
-      if(!value || model::budget::sum(size, *value)) invalid = true;
+      if(!value || model::budget::sum(&size, *value)) invalid = true;
     }
     bool observe(std::string body, std::optional<ir::SnapshotRef>) noexcept override {
       allowance.observation = body.size();

@@ -39,9 +39,9 @@ int main() {
   auto substituted = std::get<ir::ActiveInput>(ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(ir::MessageSlice::select(right, 0, 1))}));
   m::CountProjection layout;
   layout.active_input = active;
-  check(m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}, active));
-  check(!m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}, substituted));
-  check(!m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}));
+  check(m::valid_measured_prefix(&layout, true, active));
+  check(!m::valid_measured_prefix(&layout, true, substituted));
+  check(!m::valid_measured_prefix(&layout, true));
   auto conflicting = std::get<ir::ActiveInput>(ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(ir::MessageSlice::select(next, 0, 1))}));
   auto bad_active = owner.read([key, append, right, conflicting](m::LeftTable const& table) mutable {
     return table.resolve({key, append.token}, std::move(right), std::move(conflicting));

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "recovery_policy.hpp"
 #include "pal_native/model_types.hpp"
 #include <limits>
@@ -7,10 +8,8 @@
 
 namespace pal::native_v1::model::recovery {
 struct Machine final : jacquard::ModelRecoveryTransactionPhase::Machine<Machine> {
-  struct Rules {
-    template <State F, Event E, State T> constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept { return true; }
-  };
-  using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+  using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Machine::validate_rulebook());
 
@@ -57,36 +56,42 @@ class Transaction {
     return step();
   }
   bool exact(std::uint64_t ticket) const noexcept { return ticket == ticket_; }
-  static bool valid(lease::access::shared_access<RecoveryFragment const> value) noexcept {
-    return value.read([](RecoveryFragment const& fragment) {
-      if(!fragment.response || fragment.attempt_ids.empty()) return false;
-      for(auto at = fragment.attempt_ids.begin(); at != fragment.attempt_ids.end(); ++at)
-        if(at->empty() || std::find(fragment.attempt_ids.begin(), at, *at) != at) return false;
-      return true;
-    });
+  using FragmentView = lease::access::shared_access<RecoveryFragment const>;
+  static bool valid(FragmentView value) noexcept {
+    if(!value->response || value->attempt_ids.empty()) return false;
+    for(std::size_t i = 0; i < value->attempt_ids.size(); ++i) {
+      if(value->attempt_ids[i].empty()) return false;
+      for(std::size_t j = 0; j < i; ++j)
+        if(value->attempt_ids[i] == value->attempt_ids[j]) return false;
+    }
+    return true;
   }
-  bool fresh(lease::access::shared_access<RecoveryFragment const> value) const noexcept {
-    return value.read([this](RecoveryFragment const& fragment) {
-      auto duplicate = [&](RecoveryFragment const& prior) {
-        return prior.response == fragment.response || std::any_of(prior.attempt_ids.begin(), prior.attempt_ids.end(), [&](auto const& id) {
-                 return std::find(fragment.attempt_ids.begin(), fragment.attempt_ids.end(), id) != fragment.attempt_ids.end();
-               });
-      };
-      return !duplicate(current_) && !std::any_of(retained_.begin(), retained_.end(), duplicate) &&
-             !std::any_of(discarded_.begin(), discarded_.end(), duplicate);
-    });
+  static bool duplicate(RecoveryFragment const* prior, FragmentView value) noexcept {
+    if(prior->response == value->response) return true;
+    for(auto id = prior->attempt_ids.cbegin(); id != prior->attempt_ids.cend(); ++id)
+      for(std::size_t i = 0; i < value->attempt_ids.size(); ++i)
+        if(value->attempt_ids[i] == *id) return true;
+    return false;
+  }
+  bool fresh(FragmentView value) const noexcept {
+    if(duplicate(&current_, value)) return false;
+    for(auto item = retained_.cbegin(); item != retained_.cend(); ++item)
+      if(duplicate(&*item, value)) return false;
+    for(auto item = discarded_.cbegin(); item != discarded_.cend(); ++item)
+      if(duplicate(&*item, value)) return false;
+    return true;
   }
   bool valid_fresh(lease::access::shared_access<RecoveryFragment const> value) const noexcept {
     // One root for both predicates; full-expression temporaries would
     // otherwise retain two independent lineages over the same fragment.
-    return valid(value) && fresh(std::move(value));
+    return valid(value) && fresh(transfer::move(value));
   }
-  static bool committed(ir::ResponseRef value) noexcept { return recovery_policy::response_committed_tools(std::move(value)); }
+  static bool committed(ir::ResponseRef value) noexcept { return recovery_policy::response_committed_tools(transfer::move(value)); }
   Step invalid() const noexcept { return {Action::invalid, ticket_, continuations_, policy_.upper}; }
 
 public:
   Transaction(recovery_policy::Input policy, RecoveryFragment first, bool allow_discarded_retry)
-      : policy_(recovery_policy::compile(policy)), current_(std::move(first)) {
+      : policy_(recovery_policy::compile(policy)), current_(transfer::move(first)) {
     // Reserve enough exact tickets for all permitted effects without
     // unsigned wrap or a later ambiguous admission receipt.
     if(!valid(lease::access::make_ro(std::as_const(current_))) || current_.response->finish_reason != ir::Finish::length ||
@@ -128,7 +133,7 @@ public:
     if(!exact(ticket) || !valid_fresh(lease::access::make_ro(std::as_const(value))) ||
        (phase_.state() != State::AwaitingEscalation && phase_.state() != State::AwaitingContinuation))
       return invalid();
-    current_ = std::move(value);
+    std::exchange(current_, transfer::move(value));
     bool keep = committed(current_.response);
     if(!keep && current_.response->finish_reason == ir::Finish::length) return advance<Event::Truncated>(Action::sanitize_fragment);
     retained_.push_back(current_);
@@ -140,7 +145,7 @@ public:
        value.response->message.message_id != current_.response->message.message_id || value.response->finish_reason != ir::Finish::length ||
        value.attempt_ids != current_.attempt_ids)
       return invalid();
-    current_ = std::move(value);
+    std::exchange(current_, transfer::move(value));
     if(phase_.state() == State::SanitizingOnly) return advance<Event::SanitizedOnly>(Action::complete);
     retained_.push_back(current_);
     if(continuations_ < policy_.continuations) return advance<Event::OfferContinuation>(Action::probe_continuation);
@@ -156,14 +161,14 @@ public:
     if(!exact(ticket) || !valid(lease::access::make_ro(std::as_const(value))) || phase_.state() != State::Merging || retained_.empty() ||
        value.response->message.message_id != retained_.front().response->message.message_id)
       return invalid();
-    current_ = std::move(value);
+    std::exchange(current_, transfer::move(value));
     retained_.clear();
     discarded_.clear();
     return advance<Event::Merged>(Action::complete);
   }
   Step abort(std::uint64_t ticket) noexcept {
     if(!exact(ticket) || phase_.state() == State::Completed || phase_.state() == State::Aborted) return invalid();
-    current_ = {};
+    std::exchange(current_, {});
     retained_.clear();
     discarded_.clear();
     return advance<Event::Abort>(Action::aborted);

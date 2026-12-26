@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_host_values.hpp"
 #include <cerrno>
 #include <cstdlib>
@@ -21,7 +23,7 @@ inline PromptDebugCode append(std::string text) {
   if(directory.starts_with("~/")) {
     auto home = std::getenv("HOME");
     if(!home || !*home) return refused();
-    directory = std::string(home) + directory.substr(1);
+    directory.assign(std::string(home) + directory.substr(1));
   }
   if(directory.empty() || directory.front() != '/') return refused();
   if(::mkdir(directory.c_str(), 0700) && errno != EEXIST) return refused();
@@ -54,53 +56,53 @@ inline PromptDebugCode request(ir::RequestRef value, std::string id) {
     std::fputs("native prompt debug semantic encoding failed\n", stderr);
     return PromptDebugCode::encoding_failed;
   }
-  auto body = std::get<ir::Json>(std::move(encoded));
-  for(auto& message : body["messages"]) {
-    message.erase("metadata");
-    message.erase("replay");
-    for(auto& part : message["parts"]) {
-      if(part["kind"] == "image") part.erase("source");
-    }
+  auto body = std::get<ir::Json>(transfer::move(encoded));
+  auto* messages = &body["messages"];
+  for(auto message = messages->begin(); message != messages->end(); ++message) {
+    message->erase("metadata");
+    message->erase("replay");
+    auto* parts = &(*message)["parts"];
+    for(auto part = parts->begin(); part != parts->end(); ++part)
+      if((*part)["kind"] == "image") part->erase("source");
   }
   body.erase("metadata");
-  body["response_id"] = std::move(id);
+  wire_json::put(&body, "response_id", transfer::move(id));
   return append("=== PAL PROMPT DEBUG ===\n" + body.dump() + "\n=== END PAL PROMPT DEBUG ===\n");
 }
 // Local egress acceptance is not a physical transport or human-read receipt.
 enum class ReplyAcceptance { outbox, stream };
 inline PromptDebugCode reply(std::string turn, std::string text, ReplyAcceptance acceptance) {
-  ir::Json body{{"turn_id", std::move(turn)},
-                {"text", std::move(text)},
+  ir::Json body{{"turn_id", transfer::move(turn)},
+                {"text", transfer::move(text)},
                 {"delivery", acceptance == ReplyAcceptance::outbox ? "local_outbox_accepted" : "local_stream_accepted"}};
   return append("=== PAL REPLY ===\n" + body.dump() + "\n=== END PAL REPLY ===\n");
 }
 inline PromptDebugCode opaque_outcome(OpaqueDebugOutcome value, Extent extent, std::string id) {
   // Opaque output, marker, diagnostics and replay data never enter this record.
-  std::string_view outcome = "unavailable";
-  switch(value) {
-  case OpaqueDebugOutcome::proposal:
-    outcome = "proposal";
-    break;
-  case OpaqueDebugOutcome::refused:
-    outcome = "refused";
-    break;
-  case OpaqueDebugOutcome::cancelled:
-    outcome = "cancelled";
-    break;
-  case OpaqueDebugOutcome::unavailable:
-    break;
-  }
-  ir::Json body{{"response_id", std::move(id)}, {"submission_extent", static_cast<int>(extent)}, {"opaque_outcome", outcome}};
+  auto outcome = [value]() -> std::string_view {
+    switch(value) {
+    case OpaqueDebugOutcome::proposal:
+      return "proposal";
+    case OpaqueDebugOutcome::refused:
+      return "refused";
+    case OpaqueDebugOutcome::cancelled:
+      return "cancelled";
+    case OpaqueDebugOutcome::unavailable:
+      break;
+    }
+    return "unavailable";
+  }();
+  ir::Json body{{"response_id", transfer::move(id)}, {"submission_extent", static_cast<int>(extent)}, {"opaque_outcome", outcome}};
   return append("=== PAL LLM OUTCOME ===\n" + body.dump() + "\n=== END PAL LLM OUTCOME ===\n");
 }
 inline PromptDebugCode outcome(ir::ResponseRef value, Extent extent, std::string id) {
-  ir::Json body{{"response_id", std::move(id)}, {"submission_extent", static_cast<int>(extent)}};
+  ir::Json body{{"response_id", transfer::move(id)}, {"submission_extent", static_cast<int>(extent)}};
   if(value) {
-    body["finish_reason"] = static_cast<int>(value->finish_reason);
+    wire_json::put(&body, "finish_reason", static_cast<int>(value->finish_reason));
     std::string text;
-    for(auto const& part : value->message.parts)
-      if(auto* content = std::get_if<ir::Text>(&part)) text += content->text;
-    body["text"] = std::move(text);
+    for(auto part = value->message.parts.cbegin(); part != value->message.parts.cend(); ++part)
+      if(auto* content = std::get_if<ir::Text>(&*part)) text += content->text;
+    wire_json::put(&body, "text", transfer::move(text));
   }
   return append("=== PAL LLM OUTCOME ===\n" + body.dump() + "\n=== END PAL LLM OUTCOME ===\n");
 }

@@ -1,5 +1,6 @@
 #include "recovery_grant.hpp"
 #include "recovery_binding.hpp"
+#include <algorithm>
 #include <barrier>
 #include <cstdlib>
 #include <iostream>
@@ -7,7 +8,28 @@
 #include <vector>
 namespace m = pal::native_v1::model;
 namespace ir = pal::native_v1::ir;
+static void concurrent_owner_ids() {
+  constexpr std::size_t producers = 8, each = 2048;
+  std::vector<std::uint64_t> all(producers * each);
+  std::barrier start(static_cast<std::ptrdiff_t>(producers));
+  {
+    std::vector<std::jthread> workers;
+    for(std::size_t i = 0; i < producers; ++i)
+      workers.emplace_back([i, &start, &all] {
+        start.arrive_and_wait();
+        for(std::size_t n = 0; n < each; ++n) {
+          auto id = m::RecoveryOwnerId::mint();
+          if(!id || !id->value() || (n && all[i * each + n - 1] >= id->value())) std::abort();
+          all[i * each + n] = id->value();
+        }
+      });
+  }
+  std::sort(all.begin(), all.end());
+  for(std::size_t i = 1; i < all.size(); ++i)
+    if(all[i] != all[i - 1] + 1) std::abort();
+}
 int main() {
+  concurrent_owner_ids();
   auto owner = m::RecoveryOwnerId::mint();
   if(!owner) return 1;
   auto binding = m::RecoveryBindingRef::make(*owner, m::BoundService{}, std::string("loopback"), m::Generate{}, ir::ResponseRef{});

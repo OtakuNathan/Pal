@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_usage_values.hpp"
 #include "pal_native/text_trim.hpp"
 #include <algorithm>
@@ -13,35 +14,35 @@
 
 namespace pal::native_v1::model::usage {
 namespace detail {
-template <class T> bool add(T& target, T value) noexcept {
+template <class T> bool add(T* target, T value) noexcept {
   if constexpr(std::is_unsigned_v<T>) {
-    if(value > std::numeric_limits<T>::max() - target) return false;
+    if(value > std::numeric_limits<T>::max() - *target) return false;
   } else {
-    if((value > 0 && target > std::numeric_limits<T>::max() - value) || (value < 0 && target < std::numeric_limits<T>::min() - value)) return false;
+    if((value > 0 && *target > std::numeric_limits<T>::max() - value) || (value < 0 && *target < std::numeric_limits<T>::min() - value)) return false;
   }
-  target += value;
+  *target += value;
   return true;
 }
-inline bool known(Facts const& value, std::string_view field) {
-  if(std::find(value.fields.begin(), value.fields.end(), field) != value.fields.end()) return true;
-  if(!value.reported || !value.legacy_unknown || !value.fields.empty()) return false;
-  if(field == "input_tokens") return value.input != 0;
-  if(field == "output_tokens") return value.output != 0;
-  if(field == "cached_input_tokens") return value.cached != 0;
-  if(field == "cache_write_input_tokens") return value.written != 0;
-  if(field == "reasoning_tokens") return value.reasoning != 0;
-  if(field == "cost") return value.cost != 0;
+inline bool known(Facts const* value, std::string_view field) {
+  if(std::find(value->fields.begin(), value->fields.end(), field) != value->fields.end()) return true;
+  if(!value->reported || !value->legacy_unknown || !value->fields.empty()) return false;
+  if(field == "input_tokens") return value->input != 0;
+  if(field == "output_tokens") return value->output != 0;
+  if(field == "cached_input_tokens") return value->cached != 0;
+  if(field == "cache_write_input_tokens") return value->written != 0;
+  if(field == "reasoning_tokens") return value->reasoning != 0;
+  if(field == "cost") return value->cost != 0;
   return false;
 }
-inline bool partition(Facts const& value) {
+inline bool partition(Facts const* value) {
   return known(value, "input_tokens") && known(value, "cached_input_tokens") && known(value, "cache_write_input_tokens");
 }
 inline std::optional<Facts> sum(Facts left, Facts right) {
   // Match the legacy aggregation of separately reported attempts: field
   // presence is the intersection, not an inference from a numeric zero.
   Facts output = left;
-  if(!add(output.input, right.input) || !add(output.uncached, right.uncached) || !add(output.cached, right.cached) || !add(output.written, right.written) ||
-     !add(output.output, right.output) || !add(output.reasoning, right.reasoning))
+  if(!add(&output.input, right.input) || !add(&output.uncached, right.uncached) || !add(&output.cached, right.cached) || !add(&output.written, right.written) ||
+     !add(&output.output, right.output) || !add(&output.reasoning, right.reasoning))
     return {};
   output.cost = left.cost + right.cost;
   if(!std::isfinite(output.cost)) return {};
@@ -50,10 +51,10 @@ inline std::optional<Facts> sum(Facts left, Facts right) {
   output.legacy_unknown = false;
   output.fields.clear();
   for(auto field : {"input_tokens", "output_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_tokens", "cost"})
-    if(known(left, field) && known(right, field)) output.fields.emplace_back(field);
-  if(left.anomaly.empty()) output.anomaly = std::move(right.anomaly);
+    if(known(&left, field) && known(&right, field)) output.fields.emplace_back(field);
+  if(left.anomaly.empty()) output.anomaly.assign(std::exchange(right.anomaly, {}));
   else if(!right.anomaly.empty() && left.anomaly != right.anomaly)
-    output.anomaly = left.anomaly < right.anomaly ? left.anomaly + "," + right.anomaly : right.anomaly + "," + left.anomaly;
+    output.anomaly.assign(left.anomaly < right.anomaly ? left.anomaly + "," + right.anomaly : right.anomaly + "," + left.anomaly);
   return output;
 }
 inline std::uint64_t nonnegative(std::int64_t value) noexcept { return value > 0 ? static_cast<std::uint64_t>(value) : 0; }
@@ -68,36 +69,36 @@ struct Bucket {
   }
   bool add_attempt(Facts value) {
     if(!std::isfinite(value.cost)) return false;
-    auto cost_known = known(value, "cost"), partition_known = partition(value);
-    if(accounted == 0) usage = std::move(value);
+    auto cost_known = known(&value, "cost"), partition_known = partition(&value);
+    if(accounted == 0) std::exchange(usage, transfer::move(value));
     else {
-      auto combined = sum(usage, std::move(value));
+      auto combined = sum(usage, transfer::move(value));
       if(!combined) return false;
-      usage = std::move(*combined);
+      std::exchange(usage, *transfer::move(combined));
     }
-    return add(accounted, std::uint64_t{1}) && add(cost_unknown, static_cast<std::uint64_t>(!cost_known)) &&
-           add(partition_unknown, static_cast<std::uint64_t>(!partition_known));
+    return add(&accounted, std::uint64_t{1}) && add(&cost_unknown, static_cast<std::uint64_t>(!cost_known)) &&
+           add(&partition_unknown, static_cast<std::uint64_t>(!partition_known));
   }
   bool success(Facts value, std::uint64_t count, bool already_accounted) {
-    if(!std::isfinite(value.cost) || !add(successes, std::uint64_t{1})) return false;
-    if(!already_accounted && (!add(responses, count) || !add_attempt(value))) return false;
-    if(!add(reported, static_cast<std::uint64_t>(value.reported)) ||
-       !add(reasoning_reported, static_cast<std::uint64_t>(value.reported && value.reasoning_reported)) ||
-       !add(hits, static_cast<std::uint64_t>(value.cached > 0)))
+    if(!std::isfinite(value.cost) || !add(&successes, std::uint64_t{1})) return false;
+    if(!already_accounted && (!add(&responses, count) || !add_attempt(value))) return false;
+    if(!add(&reported, static_cast<std::uint64_t>(value.reported)) ||
+       !add(&reasoning_reported, static_cast<std::uint64_t>(value.reported && value.reasoning_reported)) ||
+       !add(&hits, static_cast<std::uint64_t>(value.cached > 0)))
       return false;
-    latest = std::move(value);
+    std::exchange(latest, transfer::move(value));
     latest_responses = count;
     return sums_valid();
   }
   bool attempt(Facts value, bool success) {
-    return add(success ? responses : failed_attempts, std::uint64_t{1}) && add_attempt(std::move(value)) && sums_valid();
+    return add(&(success ? responses : failed_attempts), std::uint64_t{1}) && add_attempt(transfer::move(value)) && sums_valid();
   }
-  bool fail_request() noexcept { return add(failures, std::uint64_t{1}) && sums_valid(); }
+  bool fail_request() noexcept { return add(&failures, std::uint64_t{1}) && sums_valid(); }
   Report report() const {
     Report out;
-    out.endpoint_id = identity.endpoint;
-    out.model_id = identity.model;
-    out.provider = identity.provider;
+    out.endpoint_id.assign(identity.endpoint);
+    out.model_id.assign(identity.model);
+    out.provider.assign(identity.provider);
     out.request_count = successes + failures;
     out.successful_request_count = successes;
     out.failed_request_count = failures;
@@ -128,9 +129,9 @@ struct Bucket {
     out.reasoning_tokens_reported = usage.reasoning_reported;
     out.cost = std::max(0., usage.cost);
     out.reported = usage.reported;
-    out.reported_fields = usage.fields;
-    out.usage_anomaly = usage.anomaly;
-    out.cache_partition_reported = partition(usage);
+    out.reported_fields.assign(usage.fields.begin(), usage.fields.end());
+    out.usage_anomaly.assign(usage.anomaly);
+    out.cache_partition_reported = partition(&usage);
     out.cache_hit_rate = out.token_cache_ratio = ratio(out.cached_input_tokens, out.input_tokens);
     out.cache_write_ratio = ratio(out.cache_write_input_tokens, out.input_tokens);
     return out;
@@ -149,17 +150,17 @@ class Ledger {
 
   template <class F> Reply endpoint_update(Identity identity, F apply) {
     if(!available_revision()) return {Code::overflow};
-    auto key = text::strip(std::move(identity.endpoint));
-    if(key.empty()) key = "unknown";
-    identity.endpoint = key;
+    auto key = text::strip(std::exchange(identity.endpoint, {}));
+    if(key.empty()) key.assign("unknown");
+    identity.endpoint.assign(key);
     auto prior = endpoints_.find(key);
-    detail::Bucket candidate = prior == endpoints_.end() ? detail::Bucket{std::move(identity)} : prior->second;
+    detail::Bucket candidate = prior == endpoints_.end() ? detail::Bucket{transfer::move(identity)} : prior->second;
     auto total = total_;
     // Both buckets are prepared before committing either. Normal typed
     // refusals cannot leave the endpoint and total counters divergent.
-    if(!apply(candidate) || !apply(total) || !std::isfinite(total.usage.cost + keepalive_.usage.cost)) return {Code::overflow};
-    endpoints_.insert_or_assign(std::move(key), std::move(candidate));
-    total_ = std::move(total);
+    if(!apply(&candidate) || !apply(&total) || !std::isfinite(total.usage.cost + keepalive_.usage.cost)) return {Code::overflow};
+    endpoints_.insert_or_assign(transfer::move(key), transfer::move(candidate));
+    std::exchange(total_, transfer::move(total));
     ++revision_;
     return {Code::ok, true};
   }
@@ -172,30 +173,26 @@ class Ledger {
       auto candidate = keepalive_;
       auto estimated = estimated_ + value.estimated_cost;
       if(!std::isfinite(estimated) || !candidate.attempt(value.value, value.success) ||
-         (value.success ? !candidate.success(std::move(value.value), 1, true) : !candidate.fail_request()) ||
+         (value.success ? !candidate.success(std::exchange(value.value, {}), 1, true) : !candidate.fail_request()) ||
          !std::isfinite(total_.usage.cost + candidate.usage.cost))
         return {Code::overflow};
-      keepalive_ = std::move(candidate);
+      std::exchange(keepalive_, transfer::move(candidate));
       estimated_ = estimated;
       ++revision_;
     } else {
-      auto result = endpoint_update(std::move(value.identity), [facts = std::move(value.value), success = value.success](detail::Bucket& bucket) {
-        return bucket.attempt(facts, success);
-      });
+      auto result = endpoint_update(std::exchange(value.identity, {}), [facts = std::exchange(value.value, {}), success = value.success](
+                                                                           detail::Bucket* bucket) { return bucket->attempt(facts, success); });
       if(result.code != Code::ok) return result;
     }
-    attempts_.emplace(std::move(identity), value.success && !value.keepalive);
+    attempts_.emplace(transfer::move(identity), value.success && !value.keepalive);
     return {Code::ok, true};
   }
   Reply snapshot() const {
     Snapshot value{config_->scope, config_->started_at, total_.report(), keepalive_.report(), estimated_, total_.usage.cost + keepalive_.usage.cost, {},
                    revision_};
     value.by_endpoint.reserve(endpoints_.size());
-    for(auto const& [key, bucket] : endpoints_) {
-      (void)key;
-      value.by_endpoint.push_back(bucket.report());
-    }
-    return {Code::ok, true, std::move(value)};
+    for(auto entry = endpoints_.cbegin(); entry != endpoints_.cend(); ++entry) value.by_endpoint.push_back(entry->second.report());
+    return {Code::ok, true, transfer::move(value)};
   }
 
 public:
@@ -206,28 +203,28 @@ public:
   [[nodiscard]] Reply finish_human(Identity identity, std::optional<Facts> terminal, bool submitted, bool success) {
     if(!config_) return {Code::unavailable};
     if(success && (!terminal || !submitted)) return {Code::invalid};
-    auto result = endpoint_update(std::move(identity), [terminal = std::move(terminal), submitted, success](detail::Bucket& bucket) {
-      if(success) return bucket.success(*terminal, 1, false);
-      if(submitted && !bucket.attempt(terminal.value_or(Facts{}), false)) return false;
-      return bucket.fail_request();
+    auto result = endpoint_update(transfer::move(identity), [terminal = transfer::move(terminal), submitted, success](detail::Bucket* bucket) {
+      if(success) return bucket->success(*terminal, 1, false);
+      if(submitted && !bucket->attempt(terminal.value_or(Facts{}), false)) return false;
+      return bucket->fail_request();
     });
     return result.code == Code::ok && result.accepted ? snapshot() : result;
   }
   // A logical result may aggregate multiple physically accounted responses.
-  // Validate the entire exact receipt set before updating either bucket.
+  // Validate the entire exact receipt set before updating either bucket->
   [[nodiscard]] Reply finish_joined(std::string endpoint, std::string model, Facts value, std::uint64_t count, std::vector<std::string> ids) {
     if(!config_) return {Code::unavailable};
     auto found = endpoints_.find(endpoint);
     if(found == endpoints_.end() || found->second.identity.model != model || count == 0 || count != ids.size()) return {Code::invalid};
     std::set<std::string_view> unique;
-    for(auto const& id : ids) {
-      auto attempt = attempts_.find({endpoint, id});
-      if(id.empty() || !unique.insert(id).second || attempt == attempts_.end() || !attempt->second) return {Code::invalid};
+    for(auto id = ids.cbegin(); id != ids.cend(); ++id) {
+      auto attempt = attempts_.find({endpoint, *id});
+      if(id->empty() || !unique.insert(*id).second || attempt == attempts_.end() || !attempt->second) return {Code::invalid};
     }
     auto result =
-        endpoint_update(found->second.identity, [facts = std::move(value), count](detail::Bucket& bucket) { return bucket.success(facts, count, true); });
+        endpoint_update(found->second.identity, [facts = transfer::move(value), count](detail::Bucket* bucket) { return bucket->success(facts, count, true); });
     if(result.code == Code::ok && result.accepted)
-      for(auto const& id : ids) attempts_.find({endpoint, id})->second = false;
+      for(auto id = ids.cbegin(); id != ids.cend(); ++id) attempts_.find({endpoint, *id})->second = false;
     return result;
   }
   [[nodiscard]] Reply apply(Command command) {
@@ -236,7 +233,7 @@ public:
           using T = decltype(value);
           if constexpr(std::is_same_v<T, Configure>) {
             if(config_ || value.scope.empty() || value.started_at.empty()) return {Code::invalid};
-            config_.emplace(std::move(value));
+            config_.emplace(transfer::move(value));
             revision_ = 1;
             return {Code::ok, true};
           } else {
@@ -244,12 +241,11 @@ public:
             if constexpr(std::is_same_v<T, Success>) {
               if(!std::isfinite(value.value.cost)) return {Code::invalid};
               auto count = static_cast<std::uint64_t>(std::max<std::int64_t>(1, value.provider_responses));
-              return endpoint_update(std::move(value.identity), [facts = std::move(value.value), count, accounted = value.accounted](detail::Bucket& bucket) {
-                return bucket.success(facts, count, accounted);
-              });
-            } else if constexpr(std::is_same_v<T, Attempt>) return attempt(std::move(value));
+              return endpoint_update(std::exchange(value.identity, {}), [facts = std::exchange(value.value, {}), count, accounted = value.accounted](
+                                                                            detail::Bucket* bucket) { return bucket->success(facts, count, accounted); });
+            } else if constexpr(std::is_same_v<T, Attempt>) return attempt(transfer::move(value));
             else if constexpr(std::is_same_v<T, FailedAttempt>)
-              return endpoint_update(std::move(value.identity), [](detail::Bucket& bucket) { return bucket.attempt({}, false); });
+              return endpoint_update(std::exchange(value.identity, {}), [](detail::Bucket* bucket) { return bucket->attempt({}, false); });
             else if constexpr(std::is_same_v<T, FailedRequest>) {
               if(!available_revision()) return {Code::overflow};
               auto total = total_;
@@ -258,15 +254,15 @@ public:
               if(!value.endpoint.empty() && found != endpoints_.end()) {
                 auto candidate = found->second;
                 if(!candidate.fail_request()) return {Code::overflow};
-                found->second = std::move(candidate);
+                std::exchange(found->second, transfer::move(candidate));
               }
-              total_ = std::move(total);
+              std::exchange(total_, transfer::move(total));
               ++revision_;
               return {Code::ok, true};
             } else return snapshot();
           }
         },
-        std::move(command));
+        transfer::move(command));
   }
 };
 }

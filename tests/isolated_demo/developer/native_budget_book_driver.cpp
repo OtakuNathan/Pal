@@ -30,7 +30,7 @@ ir::Request request(std::vector<ir::Message> values, std::vector<ir::ToolDefinit
 }
 std::string encode(ir::Request const& r) { return ir_test::take(ir::encode_request(&r)).dump(); }
 std::string encode(ir::Message const& m) { return ir_test::take(ir::encode_message(&m)).dump(); }
-std::uint64_t expected(ir::Request const& r) { return ir_test::take(b::estimate(r)); }
+std::uint64_t expected(ir::Request const& r) { return ir_test::take(b::estimate(&r)); }
 int main() {
   auto system = text(ir::Role::system, "system", "rules");
   auto expired = text(ir::Role::developer, "expired", "old once", ir::Scope::next_user_message);
@@ -264,10 +264,10 @@ int main() {
     check(aggregate->facts.empty() && aggregate->count() == plain.count);
     b::Sequence combined;
     check(!combined.append(aggregate));
-    check(b::prefix_matches(plain, combined) && b::prefix_matches(combined, plain));
+    check(b::prefix_matches(&plain, &combined) && b::prefix_matches(&combined, &plain));
     for(std::size_t offset = 0; offset <= plain.count; ++offset) {
-      auto a = ir_test::take(b::measure_tail(plain, offset));
-      auto c = ir_test::take(b::measure_tail(combined, offset));
+      auto a = ir_test::take(b::measure_tail(&plain, offset));
+      auto c = ir_test::take(b::measure_tail(&combined, offset));
       check(a.chars == c.chars && a.native_tokens == c.native_tokens && a.image == c.image && a.native_window == c.native_window);
     }
     b::Book compact, old;
