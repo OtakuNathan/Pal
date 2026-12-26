@@ -16,15 +16,16 @@ void check(bool valid, std::source_location source = std::source_location::curre
     std::abort();
   }
 }
+bool same_stamp(Stamp const& a, Stamp const& b) { return a.signature == b.signature && a.fingerprint == b.fingerprint; }
 Verdict reference(std::vector<Stamp> const& history, Policy policy) {
   Verdict v;
-  v.last_repeated = history.size() >= 2 && history[history.size() - 1] == history[history.size() - 2];
+  v.last_repeated = history.size() >= 2 && same_stamp(history[history.size() - 1], history[history.size() - 2]);
   auto build = [&](Kind kind, std::size_t n) {
     v.kind = kind;
     for(auto p = history.end() - n; p != history.end(); ++p) v.matched.push_back(p->signature);
     return v;
   };
-  if(history.size() >= policy.repeat && std::all_of(history.end() - policy.repeat, history.end(), [&](auto const& s) { return s == history.back(); }))
+  if(history.size() >= policy.repeat && std::all_of(history.end() - policy.repeat, history.end(), [&](auto const& s) { return same_stamp(s, history.back()); }))
     return build(Kind::repeat, policy.repeat);
   if(history.size() >= policy.oscillation) {
     const auto start = history.end() - policy.oscillation;
@@ -156,7 +157,7 @@ int main(int argc, char** argv) {
         for(unsigned i = 0; i < count; ++i) batch.push_back({std::to_string(random() % 3), std::to_string(random() % 3)});
         auto& h = records[turn];
         h.insert(h.end(), batch.begin(), batch.end());
-        Verdict expected = batch.empty() ? Verdict{Kind::ok, h.size() >= 2 && h[h.size() - 1] == h[h.size() - 2], {}} : reference(h, policy);
+        Verdict expected = batch.empty() ? Verdict{Kind::ok, h.size() >= 2 && same_stamp(h[h.size() - 1], h[h.size() - 2]), {}} : reference(h, policy);
         auto actual = native.observe({turn, std::move(batch)});
         check(actual.kind == expected.kind && actual.last_repeated == expected.last_repeated && actual.matched == expected.matched);
       }

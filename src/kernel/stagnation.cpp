@@ -1,4 +1,6 @@
+#include "../include/pal_native/transfer.hpp"
 #include "stagnation.hpp"
+#include "../include/pal_native/drain.hpp"
 #include <algorithm>
 #include <utility>
 #include <array>
@@ -32,7 +34,8 @@ std::size_t ascii_stop(std::string_view text, std::size_t cursor) noexcept {
   // Signed comparison includes high-bit bytes. Every load stays inside the
   // string extent; no ISA-dependent read beyond the admitted text.
   while(text.size() - cursor >= 16) {
-    auto v = _mm_loadu_si128(reinterpret_cast<__m128i const*>(text.data() + cursor));
+    __m128i v;
+    std::memcpy(&v, text.data() + cursor, sizeof(v));
     auto reserved = _mm_or_si128(
         _mm_cmpgt_epi8(_mm_set1_epi8(0x20), v),
         _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(0x7f)), _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\\')))));
@@ -78,30 +81,30 @@ class DigestWriter {
   }
   // CPython's ensure_ascii=True also preserves lone surrogate code units.
   // Portal supplies ordinary UTF-8 or its explicit surrogatepass spelling.
-  bool scalar(std::string_view text, std::size_t& cursor, std::uint32_t& value) noexcept {
-    auto first = static_cast<unsigned char>(text[cursor++]);
+  bool scalar(std::string_view text, std::size_t* cursor, std::uint32_t* value) noexcept {
+    auto first = static_cast<unsigned char>(text[(*cursor)++]);
     unsigned count;
     std::uint32_t minimum;
     if(first >= 0xc2 && first <= 0xdf) {
       count = 1;
-      value = first & 0x1f;
+      *value = first & 0x1f;
       minimum = 0x80;
     } else if(first >= 0xe0 && first <= 0xef) {
       count = 2;
-      value = first & 0x0f;
+      *value = first & 0x0f;
       minimum = 0x800;
     } else if(first >= 0xf0 && first <= 0xf4) {
       count = 3;
-      value = first & 7;
+      *value = first & 7;
       minimum = 0x10000;
     } else return false;
-    if(count > text.size() - cursor) return false;
+    if(count > text.size() - *cursor) return false;
     while(count--) {
-      auto next = static_cast<unsigned char>(text[cursor++]);
+      auto next = static_cast<unsigned char>(text[(*cursor)++]);
       if((next & 0xc0) != 0x80) return false;
-      value = (value << 6) | (next & 0x3f);
+      *value = (*value << 6) | (next & 0x3f);
     }
-    return value >= minimum && value <= 0x10ffff;
+    return *value >= minimum && *value <= 0x10ffff;
   }
 
 public:
@@ -111,15 +114,15 @@ public:
     code_ = context_ && EVP_DigestInit_ex(context_, EVP_sha256(), nullptr) == 1 ? DigestCode::ok : DigestCode::unavailable;
   }
   void literal(std::string_view text) noexcept { write(text); }
-  void canonical(CanonicalJson const& value) noexcept {
+  void canonical(CanonicalJson const* value) noexcept {
     if(code_ != DigestCode::ok) return;
     // This is an opaque authored canonical fragment, not a native JSON DOM.
     // Refuse an empty/non-ASCII/control-bearing fragment before observing.
-    if(value.bytes.empty() || !std::all_of(value.bytes.begin(), value.bytes.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; })) {
+    if(value->bytes.empty() || !std::all_of(value->bytes.begin(), value->bytes.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; })) {
       code_ = DigestCode::invalid_canonical;
       return;
     }
-    write(value.bytes);
+    write(value->bytes);
   }
   void quoted(std::string_view text) noexcept {
     write("\"");
@@ -159,7 +162,7 @@ public:
         }
       } else {
         std::uint32_t value;
-        if(!scalar(text, cursor, value)) {
+        if(!scalar(text, &cursor, &value)) {
           code_ = DigestCode::invalid_text;
           return;
         }
@@ -239,48 +242,48 @@ public:
       }
     }
   }
-  void json(ir::Json const& value, std::vector<std::size_t>& key_order, std::size_t depth = 0) noexcept {
+  void json(ir::Json const* value, std::vector<std::size_t>* key_order, std::size_t depth = 0) noexcept {
     if(code_ != DigestCode::ok) return;
     if(depth >= 128) {
       code_ = DigestCode::invalid_canonical;
       return;
     }
-    if(value.is_string()) {
-      quoted(value.get_ref<std::string const&>());
+    if(value->is_string()) {
+      quoted(*value->get_ptr<std::string const*>());
       return;
     }
-    if(value.is_number_unsigned()) {
-      integer(value.get<std::uint64_t>());
+    if(value->is_number_unsigned()) {
+      integer(value->get<std::uint64_t>());
       return;
     }
-    if(value.is_number_integer()) {
-      integer(value.get<std::int64_t>());
+    if(value->is_number_integer()) {
+      integer(value->get<std::int64_t>());
       return;
     }
-    if(value.is_number_float()) {
-      floating(value.get<double>());
+    if(value->is_number_float()) {
+      floating(value->get<double>());
       return;
     }
-    if(value.is_null()) {
+    if(value->is_null()) {
       write("null");
       return;
     }
-    if(value.is_boolean()) {
-      write(value.get<bool>() ? "true" : "false");
+    if(value->is_boolean()) {
+      write(value->get<bool>() ? "true" : "false");
       return;
     }
-    if(value.is_array()) {
+    if(value->is_array()) {
       write("[");
       bool first = true;
-      for(auto const& child : value) {
+      for(auto child = value->cbegin(); child != value->cend(); ++child) {
         if(!first) write(",");
         first = false;
-        json(child, key_order, depth + 1);
+        json(&*child, key_order, depth + 1);
       }
       write("]");
       return;
     }
-    if(!value.is_object()) {
+    if(!value->is_object()) {
       code_ = DigestCode::invalid_canonical;
       return;
     }
@@ -289,104 +292,105 @@ public:
     // Small objects use stack scratch. Large objects share the guard's
     // reusable index buffer; nested objects use disjoint appended spans.
     // Retain only numeric indices, not iterators into an owner or scratch.
-    auto const& object = value.get_ref<ir::Json::object_t const&>();
+    auto const* object = value->get_ptr<ir::Json::object_t const*>();
     std::array<std::size_t, 16> local;
-    const auto offset = key_order.size();
-    const auto size = object.size();
+    const auto offset = key_order->size();
+    const auto size = object->size();
     const auto large = size > local.size();
-    if(large) key_order.resize(offset + size);
-    auto keys = large ? std::span<std::size_t>(key_order).subspan(offset, size) : std::span<std::size_t>(local).first(size);
+    if(large) key_order->resize(offset + size);
+    auto keys = large ? std::span<std::size_t>(*key_order).subspan(offset, size) : std::span<std::size_t>(local).first(size);
     for(std::size_t i = 0; i < size; ++i) keys[i] = i;
-    auto members = object.data();
+    auto members = object->data();
     std::sort(keys.begin(), keys.end(), [members](auto a, auto b) { return members[a].first < members[b].first; });
     for(std::size_t i = 0; i < size && code_ == DigestCode::ok; ++i) {
       if(i) write(",");
       // Descendants may grow key_order and invalidate the sorted span.
       // Reacquire its slot by offset after each synchronous descendant.
-      auto const& entry = members[large ? key_order[offset + i] : local[i]];
-      quoted(entry.first);
+      auto const* entry = &members[large ? (*key_order)[offset + i] : local[i]];
+      quoted(entry->first);
       write(":");
-      json(entry.second, key_order, depth + 1);
+      json(&entry->second, key_order, depth + 1);
     }
-    if(large) key_order.resize(offset);
+    if(large) key_order->resize(offset);
     write("}");
   }
 #endif
-  DigestCode finish(std::string& value) noexcept {
+  DigestCode finish(std::string* value) noexcept {
     flush();
     if(code_ != DigestCode::ok) return code_;
     std::array<unsigned char, EVP_MAX_MD_SIZE> bytes;
     unsigned size = 0;
     if(EVP_DigestFinal_ex(context_, bytes.data(), &size) != 1 || size != 32) return DigestCode::unavailable;
-    value.resize(size * 2);
+    value->resize(size * 2);
     for(unsigned i = 0; i < size; ++i) {
-      value[2 * i] = hex[bytes[i] >> 4];
-      value[2 * i + 1] = hex[bytes[i] & 15];
+      (*value)[2 * i] = hex[bytes[i] >> 4];
+      (*value)[2 * i + 1] = hex[bytes[i] & 15];
     }
     return DigestCode::ok;
   }
 };
-DigestCode write_result(DigestWriter& writer, AuthoredResult const& result, Stamp& stamp) noexcept {
-  writer.begin();
-  if(auto* fields = std::get_if<ResultFields>(&result)) {
-    writer.literal(fields->ok ? "{\"ok\":true,\"structured\":" : "{\"ok\":false,\"structured\":");
-    writer.canonical(fields->structured);
-    writer.literal(",\"text\":");
-    writer.quoted(fields->text);
-    writer.literal("}");
-  } else writer.canonical(std::get<CanonicalJson>(result));
-  return writer.finish(stamp.fingerprint);
+DigestCode write_result(DigestWriter* writer, AuthoredResult const* result, Stamp* stamp) noexcept {
+  writer->begin();
+  if(auto* fields = std::get_if<ResultFields>(result)) {
+    writer->literal(fields->ok ? "{\"ok\":true,\"structured\":" : "{\"ok\":false,\"structured\":");
+    writer->canonical(&fields->structured);
+    writer->literal(",\"text\":");
+    writer->quoted(fields->text);
+    writer->literal("}");
+  } else writer->canonical(&(std::get<CanonicalJson>(*result)));
+  return writer->finish(&stamp->fingerprint);
 }
 template <class Arguments>
-DigestCode make_stamp(EVP_MD_CTX* context, std::string_view name, std::string_view provider, Arguments arguments, AuthoredResult const& result,
-                      Stamp& stamp) noexcept {
+DigestCode make_stamp(EVP_MD_CTX* context, std::string_view name, std::string_view provider, Arguments arguments, AuthoredResult const* result,
+                      Stamp* stamp) noexcept {
   DigestWriter writer(context);
   writer.begin();
   writer.literal("{\"args\":");
-  arguments(writer);
+  arguments(&writer);
   writer.literal(",\"provider_id\":");
   writer.quoted(provider);
   writer.literal(",\"tool_name\":");
   writer.quoted(name);
   writer.literal("}");
-  if(auto code = writer.finish(stamp.signature); code != DigestCode::ok) return code;
-  return write_result(writer, result, stamp);
+  if(auto code = writer.finish(&stamp->signature); code != DigestCode::ok) return code;
+  return write_result(&writer, result, stamp);
 }
 } // namespace
 
-Stamp const& Guard::Window::from_back(std::size_t offset) const noexcept {
-  // Synchronous implementation borrow; never retained across a write.
-  const auto index = next_ >= offset ? next_ - offset : data_.size() - (offset - next_);
-  return data_[index];
+std::size_t Guard::Window::index(std::size_t offset) const noexcept { return next_ >= offset ? next_ - offset : data_.size() - (offset - next_); }
+bool Guard::Window::same(std::size_t left, std::size_t right) const noexcept {
+  auto a = index(left), b = index(right);
+  return data_[a].signature == data_[b].signature && data_[a].fingerprint == data_[b].fingerprint;
+}
+Verdict Guard::Window::matched(Kind kind, std::size_t length) const {
+  Verdict result{kind, last_repeated(), {}};
+  result.matched.reserve(length);
+  for(std::size_t offset = length; offset; --offset) result.matched.push_back(data_[index(offset)].signature);
+  return result;
 }
 void Guard::Window::append(Stamp stamp) noexcept {
   if(data_.size() < max_) {
-    data_.push_back(std::move(stamp));
+    data_.push_back(transfer::move(stamp));
     next_ = data_.size() == max_ ? 0 : data_.size();
   } else {
-    data_[next_] = std::move(stamp);
+    data_[next_].signature.assign(std::exchange(stamp.signature, {}));
+    data_[next_].fingerprint.assign(transfer::move(stamp).fingerprint);
     next_ = next_ + 1 == max_ ? 0 : next_ + 1;
   }
 }
-bool Guard::Window::last_repeated() const noexcept { return data_.size() >= 2 && from_back(1) == from_back(2); }
+bool Guard::Window::last_repeated() const noexcept { return data_.size() >= 2 && same(1, 2); }
 Verdict Guard::Window::evaluate(Policy policy) const noexcept {
   Verdict result;
   result.last_repeated = last_repeated();
-  auto capture = [&](Kind kind, std::size_t length) {
-    result.kind = kind;
-    result.matched.reserve(length);
-    for(std::size_t offset = length; offset; --offset) result.matched.push_back(from_back(offset).signature);
-    return std::move(result);
-  };
   if(data_.size() >= policy.repeat) {
-    bool same = true;
+    bool repeated = true;
     for(std::size_t offset = 2; offset <= policy.repeat; ++offset) {
-      if(from_back(offset) != from_back(1)) {
-        same = false;
+      if(!same(offset, 1)) {
+        repeated = false;
         break;
       }
     }
-    if(same) return capture(Kind::repeat, policy.repeat);
+    if(repeated) return matched(Kind::repeat, policy.repeat);
   }
   if(data_.size() < policy.oscillation) return result;
   const auto n = policy.oscillation;
@@ -395,70 +399,73 @@ Verdict Guard::Window::evaluate(Policy policy) const noexcept {
   // index the missing ABAB positions on a candidate match. Keep that
   // observable refusal explicit rather than reading outside the window.
   if(n < 4) {
-    bool missing_position = n == 2 && from_back(2).signature != from_back(1).signature;
-    if(n == 3) missing_position = from_back(3).signature == from_back(1).signature && from_back(3).signature != from_back(2).signature;
+    bool missing_position = n == 2 && data_[index(2)].signature != data_[index(1)].signature;
+    if(n == 3) missing_position = data_[index(3)].signature == data_[index(1)].signature && data_[index(3)].signature != data_[index(2)].signature;
     if(missing_position) result.kind = Kind::invalid_configuration;
     return result;
   }
   // Preserve the portable predicate, including wider-than-four windows:
   // positions 0/2 and 1/3 match, exactly two distinct signatures over
   // the whole window, and at most two fingerprints.
-  auto const& first = from_back(n);
-  auto const& second = from_back(n - 1);
-  if(first.signature != from_back(n - 2).signature || second.signature != from_back(n - 3).signature) return result;
+  const auto first = index(n);
+  const auto second = index(n - 1);
+  if(data_[first].signature != data_[index(n - 2)].signature || data_[second].signature != data_[index(n - 3)].signature) return result;
   std::size_t second_signature_offset = 0, second_fingerprint_offset = 0;
   for(std::size_t offset = n; offset; --offset) {
-    auto const& stamp = from_back(offset);
-    if(stamp.signature != first.signature) {
+    const auto stamp = index(offset);
+    if(data_[stamp].signature != data_[first].signature) {
       if(!second_signature_offset) second_signature_offset = offset;
-      else if(from_back(second_signature_offset).signature != stamp.signature) return result;
+      else if(data_[index(second_signature_offset)].signature != data_[stamp].signature) return result;
     }
-    if(stamp.fingerprint != first.fingerprint) {
+    if(data_[stamp].fingerprint != data_[first].fingerprint) {
       if(!second_fingerprint_offset) second_fingerprint_offset = offset;
-      else if(from_back(second_fingerprint_offset).fingerprint != stamp.fingerprint) return result;
+      else if(data_[index(second_fingerprint_offset)].fingerprint != data_[stamp].fingerprint) return result;
     }
   }
   if(!second_signature_offset) return result;
-  return capture(Kind::oscillation, n);
+  return matched(Kind::oscillation, n);
 }
 Guard::Guard(Policy policy) noexcept : policy_(policy), capacity_(std::max({policy.repeat, policy.oscillation, std::size_t{2}})) {}
 bool Guard::valid() const noexcept { return policy_.repeat >= 1 && policy_.oscillation >= 1; }
 Verdict Guard::observe(Observation observation) noexcept {
   if(!valid()) return {Kind::invalid_configuration, false, {}};
-  if(observation.stamps.empty()) return {Kind::ok, repeated(std::move(observation.turn)), {}};
-  auto& window = turns_.try_emplace(std::move(observation.turn), capacity_).first->second;
-  for(auto& stamp : observation.stamps) window.append(std::move(stamp));
-  return window.evaluate(policy_);
+  if(observation.stamps.empty()) return {Kind::ok, repeated(transfer::move(observation).turn), {}};
+  auto turn = std::exchange(observation.turn, {});
+  auto window = turns_.try_emplace(transfer::move(turn), capacity_).first;
+  for(auto stamp : transfer::Drain{transfer::move(observation).stamps}) window->second.append(transfer::move(stamp));
+  return window->second.evaluate(policy_);
 }
 AuthoredVerdict Guard::observe_authored(AuthoredObservation observation) noexcept {
   if(!digest_) digest_.reset(EVP_MD_CTX_new());
   Stamp stamp;
   auto code = make_stamp(
-      digest_.get(), observation.tool_name, observation.provider_id, [&](DigestWriter& writer) { writer.canonical(observation.args); }, observation.result,
-      stamp);
-  return publish(std::move(observation.turn), code, std::move(stamp));
+      digest_.get(), observation.tool_name, observation.provider_id, [args = &observation.args](DigestWriter* writer) { writer->canonical(args); },
+      &observation.result, &stamp);
+  return publish(transfer::move(observation).turn, code, transfer::move(stamp));
 }
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
 AuthoredVerdict Guard::observe_accepted(AcceptedObservation observation) noexcept {
   if(!digest_) digest_.reset(EVP_MD_CTX_new());
   Stamp stamp;
-  auto result = ir::visit_response_tool_call(std::move(observation.response), observation.part_index, observation.call_id, [&](ir::ToolCall const* call) {
-    return make_stamp(
-        digest_.get(), call->name, observation.provider_id, [&](DigestWriter& writer) { writer.json(call->arguments, key_order_); }, observation.result, stamp);
-  });
+  auto result = ir::visit_response_tool_call(
+      std::exchange(observation.response, {}), observation.part_index, observation.call_id,
+      [this, provider = std::string_view(observation.provider_id), result = &observation.result, stamp = &stamp](ir::ToolCall const* call) {
+        return make_stamp(
+            digest_.get(), call->name, provider, [this, call](DigestWriter* writer) { writer->json(&call->arguments, &*key_order_); }, result, stamp);
+      });
   // Avoid turning one unusually wide argument tree into unbounded
   // resident high-water storage. Normal large objects reuse the scratch.
-  if(key_order_.capacity() > 16384) std::vector<std::size_t>{}.swap(key_order_);
-  if(auto* code = std::get_if<DigestCode>(&result)) return publish(std::move(observation.turn), *code, std::move(stamp));
+  if(key_order_->capacity() > 16384) key_order_.emplace();
+  if(auto* code = std::get_if<DigestCode>(&result)) return publish(transfer::move(observation).turn, *code, transfer::move(stamp));
   return {DigestCode::invalid_locator, {}};
 }
 #endif
 AuthoredVerdict Guard::publish(std::string turn, DigestCode code, Stamp stamp) noexcept {
   if(code != DigestCode::ok) return {code, {}}; // no window update on digest failure
   if(!valid()) return {DigestCode::ok, {Kind::invalid_configuration, false, {}}};
-  auto& window = turns_.try_emplace(std::move(turn), capacity_).first->second;
-  window.append(std::move(stamp));
-  return {DigestCode::ok, window.evaluate(policy_)};
+  auto window = turns_.try_emplace(transfer::move(turn), capacity_).first;
+  window->second.append(transfer::move(stamp));
+  return {DigestCode::ok, window->second.evaluate(policy_)};
 }
 bool Guard::repeated(std::string turn) const noexcept {
   auto it = turns_.find(turn);
