@@ -30,7 +30,7 @@ retires that signal, and a later seal at the same address cannot match it.
 Use the pin across owners and the shared Lease for batch reads. A local
 projection obtained from `get()` must remain within the pin's lifetime.
 
-IR SO 37, model ABI 106 and host SO 174 require rebuilding the model images
+IR SO 37, model ABI 109 and host SO 177 require rebuilding the model images
 and host together. The wire format, frozen prefix contents and checkpoint
 schema stay unchanged. A reserve hint is capped
 and means expected *messages*, not a context window token/byte guarantee.

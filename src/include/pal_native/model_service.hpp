@@ -45,11 +45,14 @@ public:
   bool quiescent() const noexcept override { return context_->quiescent(); }
 };
 
+// Invocation::Completion can cross the image boundary. Changing its shared
+// delivery slot layout requires a new module ABI even if the .def is stable.
+inline constexpr std::uint32_t module_revision = 109;
 // JSON/Portal exception policy is part of the dynamic-image contract.
 #if defined(JSON_NOEXCEPTION)
-inline constexpr std::uint32_t module_abi = 108 | (1u << 16) | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
+inline constexpr std::uint32_t module_abi = module_revision | (1u << 16) | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
 #else
-inline constexpr std::uint32_t module_abi = 108 | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
+inline constexpr std::uint32_t module_abi = module_revision | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);
 #endif
 struct ModuleV1 {
   std::uint32_t version;

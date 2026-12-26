@@ -363,8 +363,12 @@ and refuses has violated the submission contract.
 blueprint per result type and its built-in inline executor. The converter
 lives in the shape image. Native IO uses `IoPort<HttpIo>`, `IoPort<WebSocketIo>`
 and the corresponding storage and secret interfaces. The registry checks
-module ABI 108 before calling any factory. Rebuild the shapes, assemblies,
-common strategies and host (SONAME 176) together.
+module ABI 109 before calling any factory. The invocation receipt crosses
+the image boundary. ABI 109 stores the outstanding operation directly in
+its single owner slot. ABI 108 used an additional optional wrapper. Mixing
+those layouts can corrupt the callback during completion. Rebuild the shapes,
+assemblies, common strategies and host (SONAME 177) together and use a
+separate build directory for any tests running against the prior images.
 
 `Registry` loads an explicitly supplied, trusted prebuilt image with its
 versioned C factory/destroy descriptor. The host and image require matching
