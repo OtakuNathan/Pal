@@ -470,7 +470,7 @@ class DialogueOwner::Impl {
       return std::pair{table.outcome ? table.table : 0, turn.outcome ? turn.token.value : 0};
     });
     if(!key.first || !key.second) return fault(DialogueCode::reference_owner);
-    if(auto failed = passive_plan_->bind_turn_captures(*passive_modules_, key.first, {turn_->input.turn, key.second, turn_->captures}))
+    if(auto failed = passive_plan_->bind_turn_captures(&*passive_modules_, key.first, {turn_->input.turn, key.second, turn_->captures}))
       return fault(DialogueCode::module_state, std::move(*failed));
     return {};
   }
@@ -1823,7 +1823,7 @@ class DialogueOwner::Impl {
     std::optional<LogicalRetirementProof> proof;
     std::optional<SnapshotCompactProof> snapshots;
     if(current.retirement) {
-      if(!current.retirement->matches_source(std::get<PassiveContributions>(modules)))
+      if(!current.retirement->matches_source(&(std::get<PassiveContributions>(modules))))
         return finish_compact(false, fault(DialogueCode::storage, MemoryCheckpointAdmission{MemoryCheckpointCode::reference_owner}));
       modules = std::move(current.retirement->contributions);
       proof = std::move(current.retirement->proof);
@@ -1885,7 +1885,7 @@ class DialogueOwner::Impl {
     if(!available_ticket()) return finish_compact(false, fault(DialogueCode::exhausted));
     std::optional<p::snapshot_retirement::Plan> cleanup;
     if(passive_modules_ && passive_modules_->pending_snapshot_retirements()) {
-      auto prepared = passive_plan_->prepare_snapshot_cleanup(*passive_modules_);
+      auto prepared = passive_plan_->prepare_snapshot_cleanup(&*passive_modules_);
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return finish_compact(false, fault(DialogueCode::module_state, std::move(*failed)));
       auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
       current.cleanup_candidate = std::move(result.modules);
@@ -1917,7 +1917,7 @@ class DialogueOwner::Impl {
     std::optional<p::snapshot_retirement::Plan> cleanup;
     if(!passive_modules_ || !passive_plan_ || cleanup_candidate_) return restore_fault(fault(DialogueCode::invariant));
     if(passive_modules_->pending_snapshot_retirements()) {
-      auto prepared = passive_plan_->prepare_snapshot_cleanup(*passive_modules_);
+      auto prepared = passive_plan_->prepare_snapshot_cleanup(&*passive_modules_);
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return restore_fault(fault(DialogueCode::module_state, std::move(*failed)));
       auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
       candidate = std::move(result.modules);
@@ -2367,7 +2367,7 @@ public:
     std::optional<SnapshotResetProof> snapshot_proof;
     auto cut = std::get<h::LogicalResultCut>(std::move(plan));
     if(passive_modules_->has_snapshot_records()) {
-      auto prepared = passive_plan_->prepare_snapshot_reset(*passive_modules_, std::move(cut));
+      auto prepared = passive_plan_->prepare_snapshot_reset(&*passive_modules_, std::move(cut));
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       auto result = std::get<PassiveSnapshotResetCandidate>(std::move(prepared));
       fresh = std::move(result.modules);
@@ -2375,7 +2375,7 @@ public:
       proof = std::move(result.logical);
       snapshot_proof = std::move(result.snapshots);
     } else if(!cut.before.empty()) {
-      auto prepared = passive_plan_->prepare_result_retirement(*passive_modules_, std::move(cut));
+      auto prepared = passive_plan_->prepare_result_retirement(&*passive_modules_, std::move(cut));
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       auto result = std::get<PassiveRetirementCandidate>(std::move(prepared));
       fresh = std::move(result.modules);
@@ -2392,7 +2392,7 @@ public:
     std::unique_ptr<PassiveCheckpointModules> cleaned;
     std::optional<p::snapshot_retirement::Plan> cleanup;
     if(fresh->pending_snapshot_retirements()) {
-      auto prepared = passive_plan_->prepare_snapshot_cleanup(*fresh);
+      auto prepared = passive_plan_->prepare_snapshot_cleanup(&*fresh);
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       auto result = std::get<PassiveSnapshotCleanupCandidate>(std::move(prepared));
       cleaned = std::move(result.modules);
@@ -2537,14 +2537,14 @@ public:
       if(!passive_plan_) return fault(DialogueCode::invariant);
       auto facts = memory_->read([&](ColdMemory const& state) { return snapshot_compact_cut(&state, result_cut); });
       if(auto* failed = std::get_if<h::TableOutcome>(&facts)) return history_fault(std::move(*failed));
-      auto prepared = passive_plan_->prepare_snapshot_compact(*passive_modules_, std::move(cut), std::get<SnapshotCompactCut>(std::move(facts)));
+      auto prepared = passive_plan_->prepare_snapshot_compact(&*passive_modules_, std::move(cut), std::get<SnapshotCompactCut>(std::move(facts)));
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       retirement = std::get<PassiveRetirementCandidate>(std::move(prepared));
       proof = retirement->proof;
       snapshots = retirement->snapshots;
     } else if(!cut.before.empty()) {
       if(!passive_plan_ || !passive_modules_) return fault(DialogueCode::invariant);
-      auto prepared = passive_plan_->prepare_result_retirement(*passive_modules_, std::move(cut));
+      auto prepared = passive_plan_->prepare_result_retirement(&*passive_modules_, std::move(cut));
       if(auto* failed = std::get_if<PassiveModuleFault>(&prepared)) return fault(DialogueCode::module_state, std::move(*failed));
       retirement = std::get<PassiveRetirementCandidate>(std::move(prepared));
       proof = retirement->proof;

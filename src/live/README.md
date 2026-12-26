@@ -268,7 +268,10 @@ scores and evidence; no callback or sidecar payload is transferred.
 `scripts/export_file_core.py`. The Shell standalone Worker compiles these
 same Portal members, reducer and Lease cells on its own FF lane. This shares
 file-grant policy without embedding a resident or sharing cross-process
-addresses. Numeric codes 8/9/10 add allocation failure, indeterminate accepted
+addresses. Standalone builds include the exported `native/include` and
+`native/detail/atomic` directories alongside the execution headers. The
+export contains the same transfer utility for ordinary toolchains and
+the optional Limited C++ build. Numeric codes 8/9/10 add allocation failure, indeterminate accepted
 work and unavailable infrastructure; existing codes 0–7 are unchanged.
 The standalone lane can quarantine accepted STL failures. This does not
 make all linked resident code exception-free or migrate Python file I/O.

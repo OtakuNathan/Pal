@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
 #include "../persistence/journal.hpp"
 #include "logical_retirement_contract.hpp"
 #include "snapshot_custody.hpp"
@@ -40,6 +41,7 @@ class PassiveCheckpointModules final {
   class Impl;
   std::unique_ptr<Impl> impl_;
   explicit PassiveCheckpointModules(std::unique_ptr<Impl>);
+  friend std::unique_ptr<PassiveCheckpointModules> storage::try_owner<PassiveCheckpointModules, std::unique_ptr<Impl>>(std::unique_ptr<Impl>) noexcept;
   friend class PassiveCheckpointPlan;
 
 public:
@@ -62,10 +64,11 @@ struct PassiveRetirementCandidate {
   std::optional<SnapshotCompactProof> snapshots{};
   // The candidate is cold and detached. Refuse publication if any live
   // passive contribution changed during the asynchronous Compact.
-  [[nodiscard]] bool matches_source(PassiveContributions const& live) const noexcept {
-    if(source.size() != live.size()) return false;
+  [[nodiscard]] bool matches_source(PassiveContributions const* live) const noexcept {
+    if(source.size() != live->size()) return false;
     for(std::size_t i = 0; i < source.size(); ++i)
-      if(source[i].module_id != live[i].module_id || source[i].schema_version != live[i].schema_version || source[i].payload.bytes != live[i].payload.bytes)
+      if(source[i].module_id != (*live)[i].module_id || source[i].schema_version != (*live)[i].schema_version ||
+         source[i].payload.bytes != (*live)[i].payload.bytes)
         return false;
     return true;
   }
@@ -84,9 +87,11 @@ struct PassiveSnapshotCleanupCandidate {
 // refused, rather than treating the recovered shell as a module owner.
 // Memory is independently prepared/captured by the Memory checkpoint port.
 class PassiveCheckpointPlan final {
+  struct Detached;
   class Impl;
   std::unique_ptr<Impl> impl_;
   explicit PassiveCheckpointPlan(std::unique_ptr<Impl>);
+  friend std::unique_ptr<PassiveCheckpointPlan> storage::try_owner<PassiveCheckpointPlan, std::unique_ptr<Impl>>(std::unique_ptr<Impl>) noexcept;
 
 public:
   ~PassiveCheckpointPlan();
@@ -100,13 +105,13 @@ public:
                                                                                   std::vector<SnapshotHistoryRecord> history = {}, std::uint64_t table = 0);
   // Bind only receipts from the current tool producer. The checkpoint
   // inventory subsequently proves exact agreement with published L1.
-  [[nodiscard]] std::optional<PassiveModuleFault> bind_turn_captures(PassiveCheckpointModules&, std::uint64_t table, SnapshotHistoryRecord);
+  [[nodiscard]] std::optional<PassiveModuleFault> bind_turn_captures(PassiveCheckpointModules*, std::uint64_t table, SnapshotHistoryRecord);
   // Prepare an isolated successor via the generated module restore
   // transaction; never mutate the live logical owner while a Compact is
   // being assessed or submitted. Reset prepares a fresh graph.
-  [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_result_retirement(PassiveCheckpointModules&, history::LogicalResultCut);
-  [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_snapshot_compact(PassiveCheckpointModules&, history::LogicalResultCut, SnapshotCompactCut);
-  [[nodiscard]] PassiveOutcome<PassiveSnapshotResetCandidate> prepare_snapshot_reset(PassiveCheckpointModules&, history::LogicalResultCut);
-  [[nodiscard]] PassiveOutcome<PassiveSnapshotCleanupCandidate> prepare_snapshot_cleanup(PassiveCheckpointModules&);
+  [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_result_retirement(PassiveCheckpointModules*, history::LogicalResultCut);
+  [[nodiscard]] PassiveOutcome<PassiveRetirementCandidate> prepare_snapshot_compact(PassiveCheckpointModules*, history::LogicalResultCut, SnapshotCompactCut);
+  [[nodiscard]] PassiveOutcome<PassiveSnapshotResetCandidate> prepare_snapshot_reset(PassiveCheckpointModules*, history::LogicalResultCut);
+  [[nodiscard]] PassiveOutcome<PassiveSnapshotCleanupCandidate> prepare_snapshot_cleanup(PassiveCheckpointModules*);
 };
 }

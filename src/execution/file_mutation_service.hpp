@@ -114,7 +114,7 @@ inline logical::Status authorize(logical::Store const& store, Context& value) {
     return {previous.code, false};
   }
   value.grant = std::move(selected.value);
-  q.text.full = value.grant->empty_file || logical::complete(value.grant->covered, value.grant->total_lines);
+  q.text.full = value.grant->empty_file || logical::complete(&value.grant->covered, value.grant->total_lines);
   if(q.text.mode == 0 && !q.text.full) {
     fail(value, Failure::partial);
     return {logical::Code::ok, false};

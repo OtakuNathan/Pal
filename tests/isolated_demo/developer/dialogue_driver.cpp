@@ -2313,17 +2313,17 @@ void passive_snapshot_custody() {
     auto first = reference('a'), second = reference('b');
     {
       auto active = take<std::unique_ptr<b::PassiveCheckpointModules>>(plan->restore({}, false));
-      check(!plan->bind_turn_captures(*active, 123, {"active", 10, {first}}));
-      check(!plan->bind_turn_captures(*active, 123, {"active", 10, {first}}));
-      check(plan->bind_turn_captures(*active, 123, {"active", 10, {first, second}}).has_value());
-      check(!plan->bind_turn_captures(*active, 123, {"active", 11, {first, second}}));
-      check(plan->bind_turn_captures(*active, 123, {"active", 9, {first, second}}).has_value());
-      check(plan->bind_turn_captures(*active, 123, {"active", 12, {second}}).has_value());
-      check(plan->bind_turn_captures(*active, 123, {"other", 12, {first}}).has_value());
-      check(plan->bind_turn_captures(*active, 124, {"active", 12, {first, second}}).has_value());
+      check(!plan->bind_turn_captures(&*active, 123, {"active", 10, {first}}));
+      check(!plan->bind_turn_captures(&*active, 123, {"active", 10, {first}}));
+      check(plan->bind_turn_captures(&*active, 123, {"active", 10, {first, second}}).has_value());
+      check(!plan->bind_turn_captures(&*active, 123, {"active", 11, {first, second}}));
+      check(plan->bind_turn_captures(&*active, 123, {"active", 9, {first, second}}).has_value());
+      check(plan->bind_turn_captures(&*active, 123, {"active", 12, {second}}).has_value());
+      check(plan->bind_turn_captures(&*active, 123, {"other", 12, {first}}).has_value());
+      check(plan->bind_turn_captures(&*active, 124, {"active", 12, {first, second}}).has_value());
       auto changed = second;
       changed.digest = std::string(64, 'f');
-      check(plan->bind_turn_captures(*active, 123, {"active", 12, {first, changed}}).has_value());
+      check(plan->bind_turn_captures(&*active, 123, {"active", 12, {first, changed}}).has_value());
       auto after = take<b::PassiveCheckpointCapture>(active->capture_checkpoint());
       auto expected = ir::Json::array({ir::Json(b::snapshot_row(&first)), ir::Json(b::snapshot_row(&second))});
       auto active_keys = std::vector<h::TurnKey>{{"active", 11}};
@@ -2381,12 +2381,12 @@ void passive_snapshot_custody() {
     b::SnapshotCompactCut physical_cut{1,
                                        {123, {{"turn-one", 1}, {"turn-two", 2}}, {{first.snapshot_id, first}, {second.snapshot_id, second}}},
                                        {123, {{"turn-two", 2}}, {{second.snapshot_id, second}}}};
-    auto physical = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(*reset_source, compact_cut, physical_cut));
+    auto physical = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(&*reset_source, compact_cut, physical_cut));
     check(physical.snapshots && physical.snapshots->matches(&physical_cut) && physical.snapshots->matches_contributions(&physical.contributions));
     auto bad_cut = physical_cut;
     ++bad_cut.after.turns["turn-two"];
     check(!physical.snapshots->matches(&bad_cut));
-    check(take<b::PassiveModuleFault>(plan->prepare_snapshot_compact(*reset_source, compact_cut, bad_cut)).stage == b::PassiveStage::prepare);
+    check(take<b::PassiveModuleFault>(plan->prepare_snapshot_compact(&*reset_source, compact_cut, bad_cut)).stage == b::PassiveStage::prepare);
     check(!physical.snapshots->matches_contributions(&changed));
     check(physical.modules->pending_snapshot_retirements() == 1 && reset_source->pending_snapshot_retirements() == 0);
     auto survivor = physical.snapshots->retained();
@@ -2396,15 +2396,15 @@ void passive_snapshot_custody() {
     auto physical_state = p::decode_value(physical.contributions[1].payload.bytes);
     check(physical_state.failure.ok() && physical_state.value["result_snapshots"]["refs"].size() == 3 &&
           physical_state.value["result_snapshots"]["pending_retirements"] == p::Json::array({first.snapshot_id}));
-    check(physical.matches_source(live_before));
+    check(physical.matches_source(&live_before));
     auto shared_source =
         take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {first, second}}}));
     auto shared_cut = physical_cut;
     shared_cut.after.references.emplace(first.snapshot_id, first);
-    auto shared = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(*shared_source, compact_cut, shared_cut));
+    auto shared = take<b::PassiveRetirementCandidate>(plan->prepare_snapshot_compact(&*shared_source, compact_cut, shared_cut));
     check(shared.modules->pending_snapshot_retirements() == 0 && shared.snapshots->matches(&shared_cut));
     h::LogicalResultCut cut{123, 17, {}, {"old-result"}, {"old-result"}};
-    auto reset = take<b::PassiveSnapshotResetCandidate>(plan->prepare_snapshot_reset(*reset_source, cut));
+    auto reset = take<b::PassiveSnapshotResetCandidate>(plan->prepare_snapshot_reset(&*reset_source, cut));
     check(reset.logical.matches(&cut) && reset.logical.matches_contributions(&reset.contributions));
     check(reset.snapshots.pending() == 2 && reset.snapshots.matches(&refs, &reset.contributions, 123, &keys));
     check(!reset.snapshots.matches(&missing, &reset.contributions, 123, &keys));
@@ -2422,7 +2422,7 @@ void passive_snapshot_custody() {
     modules["execution"]["payload"] = next.value;
     auto debt = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
     check(debt->pending_snapshot_retirements() == 2);
-    auto prepared_cleanup = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*debt));
+    auto prepared_cleanup = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(&*debt));
     check(prepared_cleanup.plan.count() == 2 && prepared_cleanup.modules->pending_snapshot_retirements() == 0);
     auto command = std::move(prepared_cleanup.plan).consume();
     check(command.retired.size() == 2 && command.retired[0].snapshot_id == first.snapshot_id && command.retired[1].snapshot_id == second.snapshot_id);
@@ -2431,11 +2431,11 @@ void passive_snapshot_custody() {
     check(predecessor.failure.ok() && predecessor.value == next.value && successor.failure.ok());
     check(successor.value["result_snapshots"] == p::Json{{"refs", p::Json::array({b::snapshot_row(&unrelated)})}});
     check(debt->pending_snapshot_retirements() == 2);
-    check(take<b::PassiveModuleFault>(plan->prepare_snapshot_cleanup(*prepared_cleanup.modules)).stage == b::PassiveStage::prepare);
+    check(take<b::PassiveModuleFault>(plan->prepare_snapshot_cleanup(&*prepared_cleanup.modules)).stage == b::PassiveStage::prepare);
     // A prior debt may coexist with a current History reference after
     // restore. The detached acknowledgement must retain exact ownership.
     auto with_history = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({unrelated}, {{"new-turn", 4, {unrelated}}}));
-    auto preserved = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*with_history));
+    auto preserved = take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(&*with_history));
     auto preserved_capture = take<b::PassiveCheckpointCapture>(preserved.modules->capture_checkpoint());
     auto preserved_rows = ir::Json::array({b::snapshot_row(&unrelated)});
     auto preserved_keys = std::vector<h::TurnKey>{{"new-turn", 4}};
@@ -2464,7 +2464,7 @@ void passive_snapshot_custody() {
     next.value["result_snapshots"]["refs"] = p::Json::array({b::snapshot_row(&first), b::snapshot_row(&second), b::snapshot_row(&unrelated)});
     modules["execution"]["payload"] = next.value;
     auto pending = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
-    auto prepare = [&] { return take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*pending)); };
+    auto prepare = [&] { return take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(&*pending)); };
     p::Json durable{{"schema_version", "1"},
                     {"logical_coroutine_id", "pal:resident"},
                     {"workflow_id", "pal:resident"},
@@ -2624,7 +2624,7 @@ void passive_execution_clock() {
   check(restored_session["file_results"] == session["file_results"]);
 
   h::LogicalResultCut cut{123, 9, 1, {"fixture-result", "retained"}, {"fixture-result"}};
-  auto retirement = take<b::PassiveRetirementCandidate>(plan->prepare_result_retirement(*restored, cut));
+  auto retirement = take<b::PassiveRetirementCandidate>(plan->prepare_result_retirement(&*restored, cut));
   check(retirement.proof.matches(&cut));
   auto wrong = cut;
   ++wrong.epoch;
@@ -2634,7 +2634,7 @@ void passive_execution_clock() {
   modified[1].payload.bytes.clear();
   check(!retirement.proof.matches_contributions(&modified));
   auto live = take<b::PassiveContributions>(restored->capture());
-  check(retirement.matches_source(live));
+  check(retirement.matches_source(&live));
   auto live_state = p::decode_value(live[1].payload.bytes);
   check(live_state.failure.ok() && live_state.value == next.value);
   auto candidate_state = p::decode_value(retirement.contributions[1].payload.bytes);
@@ -2643,7 +2643,8 @@ void passive_execution_clock() {
   retired_expected["logical_execution"]["sessions"]["pal:resident"]["file_results"].erase("fixture-result");
   check(candidate_state.value == retired_expected);
   check(!restored->record_user("turn-four"));
-  check(!retirement.matches_source(take<b::PassiveContributions>(restored->capture())));
+  auto live_after = take<b::PassiveContributions>(restored->capture());
+  check(!retirement.matches_source(&live_after));
 
   auto original = take<b::PassiveContributions>(candidate->capture());
   check(original[1].payload.bytes == captured[1].payload.bytes);

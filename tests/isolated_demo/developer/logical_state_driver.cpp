@@ -56,7 +56,7 @@ int main() {
   part.spans = {{1, 1, 3, 6, 6}};
   check(run([&](Store& s) { return s.record({"lifetime", part}); }).code == Code::ok);
   auto full = run([](Store& s) { return s.file_grant({{"lifetime", "file", "d"}, {}}); });
-  check(full.value && complete(full.value->covered, 1));
+  check(full.value && complete(&full.value->covered, 1));
   auto detached = run([](Store& s) { return s.prepare(s.bundle().value); });
   check(detached.code == Code::ok);
   check(run([](Store& s) { return s.begin({"lifetime", "next", 5}); }).value.turn == 2);
