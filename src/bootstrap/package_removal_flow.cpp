@@ -38,10 +38,10 @@ void Flow::joined(Joined joined) {
     return dispatch(a->owner.receive({*a->pending, transfer::move(failure)}));
   }
   auto result = std::get<Work::Result>(transfer::move(joined));
-  if(auto* receipt = std::get_if<rem::Receipt>(&result)) return dispatch(a->owner.receive(std::get<rem::Receipt>(transfer::move(result))));
+  if(std::holds_alternative<rem::Receipt>(result)) return dispatch(a->owner.receive(std::get<rem::Receipt>(transfer::move(result))));
   auto opened = std::get<rem::Opened>(transfer::move(result));
-  if(auto* failure = std::get_if<pkg::Failure>(&opened)) return complete(std::get<pkg::Failure>(transfer::move(opened)));
-  if(auto* record = std::get_if<ir::Json>(&opened)) return complete(std::get<ir::Json>(transfer::move(opened)));
+  if(std::holds_alternative<pkg::Failure>(opened)) return complete(std::get<pkg::Failure>(transfer::move(opened)));
+  if(std::holds_alternative<ir::Json>(opened)) return complete(std::get<ir::Json>(transfer::move(opened)));
   if(std::holds_alternative<pkg::InstallBusy>(opened)) return complete(pkg::InstallBusy{});
   a->transaction.emplace(std::get<rem::Transaction>(transfer::move(opened)));
   dispatch(a->owner.begin(a->job));

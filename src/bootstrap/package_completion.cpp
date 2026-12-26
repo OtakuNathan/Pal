@@ -24,7 +24,7 @@ Result render(pkg::job::Notify notice, Origin origin) {
   if(!stamp || ir::validate_wire_json(&notice.record)) return pkg::Failure{"invalid package completion record"};
   for(auto key : {"notification", "notification_error", "next_step"}) notice.record.erase(key);
   auto projected = pkg::project_record(std::exchange(notice.record, {}));
-  if(auto* fault = std::get_if<pkg::Failure>(&projected)) return std::get<pkg::Failure>(transfer::move(projected));
+  if(std::holds_alternative<pkg::Failure>(projected)) return std::get<pkg::Failure>(transfer::move(projected));
   nlohmann::json sorted = std::get<ir::Json>(transfer::move(projected));
   ir::Message message;
   message.message_id.assign("package:" + notice.id + ":completed");
@@ -39,7 +39,7 @@ Result render(pkg::job::Notify notice, Origin origin) {
 }
 std::optional<pkg::Failure> Queue::enqueue(pkg::job::Notify notice, Origin origin) {
   auto value = render(transfer::move(notice), transfer::move(origin));
-  if(auto* error = std::get_if<pkg::Failure>(&value)) return std::get<pkg::Failure>(transfer::move(value));
+  if(std::holds_alternative<pkg::Failure>(value)) return std::get<pkg::Failure>(transfer::move(value));
   auto item = std::get<Observation>(transfer::move(value));
   if(early_.contains({item.stamp.job, item.stamp.finished, item.origin.route.scope})) return {};
   for(auto it = pending_.begin(); it != pending_.end(); ++it)

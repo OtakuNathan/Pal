@@ -194,7 +194,6 @@ inline Receipt discover_all(Json input) noexcept {
   }
   for(auto pos = docs.begin(); pos != docs.end(); ++pos) {
     auto const* ref = &pos->first;
-    auto* doc = &pos->second;
     if(changed.contains(*ref)) continue;
     auto* edges = &prior.find(*ref)->second.edges;
     if(affected.contains(*ref) ||

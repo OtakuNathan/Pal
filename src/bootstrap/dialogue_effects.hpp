@@ -106,7 +106,7 @@ public:
   [[nodiscard]] virtual bool finish_tool_message(DialogueTextDelivery) noexcept { return false; }
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}
-  virtual Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept {
+  virtual Enqueue stage_compact_proposal(std::string, std::string, CompactProposalDraft, std::function<void()>) noexcept {
     return Enqueue::invalid;
   }
   virtual Enqueue retry_compact_proposals(std::string, std::string, std::function<void()>) noexcept { return Enqueue::invalid; }

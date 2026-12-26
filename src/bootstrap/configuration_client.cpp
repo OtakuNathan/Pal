@@ -209,7 +209,7 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
   return connection.finish(Response{transfer::move(decoded).value});
 }
 int render_exchange(Reply result, bool json, bool domain_exit = false) {
-  if(auto* failure = std::get_if<Failure>(&result)) return error(std::get<Failure>(transfer::move(result)), json);
+  if(std::holds_alternative<Failure>(result)) return error(std::get<Failure>(transfer::move(result)), json);
   auto response = std::get<Response>(transfer::move(result));
   bool ok = response.body.at("ok") == true;
   if(response.cleanup)
@@ -254,7 +254,7 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json, std
       return error(
           Json{{"status", "error"}, {"error", "Offline identity lease release failed"}, {"package_cleanup", cleanup.package}, {"root_cleanup", cleanup.root}},
           json);
-    if(auto* failure = std::get_if<identity::StorageReply>(&inspected))
+    if(std::holds_alternative<identity::StorageReply>(inspected))
       return identity_error(std::get<identity::StorageReply>(transfer::move(inspected)), json);
     return emit(std::get<std::string>(transfer::move(inspected)), stdout, 0);
   }

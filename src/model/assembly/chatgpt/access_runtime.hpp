@@ -263,7 +263,7 @@ class AccessRun final {
   }
   void refreshed(Pin self, RefreshResult result, shapes::JoinState joined, shapes::ExchangeHead head) noexcept {
     advance<Event::RefreshJoined>();
-    if(auto* failed = std::get_if<Failure>(&result)) {
+    if(std::holds_alternative<Failure>(result)) {
       auto error = refresh_failure(std::get<Failure>(transfer::move(result)), transfer::move(head), joined);
       if(error.invalidate) commit(self, transfer::move(error).failure, clear_tokens(std::exchange(record_, {})));
       else release(self, transfer::move(error).failure);
@@ -329,7 +329,7 @@ class AccessRun final {
     if(phase == State::Acquiring) {
       if(result.has_value()) {
         auto value = transfer::move(result).value();
-        if(auto* opened = std::get_if<security::SecretAcquired>(&value)) {
+        if(std::holds_alternative<security::SecretAcquired>(value)) {
           acquired(self, std::get<security::SecretAcquired>(transfer::move(value)));
           return;
         }
@@ -391,7 +391,7 @@ public:
       auto run = LanePin<AccessRun>::make(
           owner->store_, owner->http_, owner->account_, AccessIntent::resume, [token = transfer::move(token)](AccessReply result) mutable noexcept {
             AccessSelectionResult selection = access_failure("invalid_access_receipt", FailureKind::protocol);
-            if(auto* failure = std::get_if<Failure>(&result)) selection.emplace<Failure>(std::get<Failure>(transfer::move(result)));
+            if(std::holds_alternative<Failure>(result)) selection.emplace<Failure>(std::get<Failure>(transfer::move(result)));
             else if(auto* changed = std::get_if<AccessChanged>(&result))
               selection.emplace<AccessSelectionDisposition>(changed->changed ? AccessSelectionDisposition::rearmed : AccessSelectionDisposition::no_change);
             token.finish(portal::async_result<AccessSelectionResult>(transfer::move(selection)));

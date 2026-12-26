@@ -92,13 +92,13 @@ std::variant<execution::search::Manifest, std::string> parse_search_rank(ir::Jso
   if(!value->is_array() || value->size() != 3) return std::string("search rank manifest must be [generation, policy, records]");
   if(!(*value)[0].is_number_unsigned() || !(*value)[0].get<std::uint64_t>()) return std::string("search rank generation must be a positive integer");
   auto policy = parse_rank_policy(&(*value)[1]);
-  if(auto* err = std::get_if<std::string>(&policy)) return std::get<std::string>(transfer::move(policy));
+  if(std::holds_alternative<std::string>(policy)) return std::get<std::string>(transfer::move(policy));
   if(!(*value)[2].is_array()) return std::string("search rank records must be an array");
   execution::search::Manifest manifest{(*value)[0].get<std::uint64_t>(), std::get<execution::search::Policy>(transfer::move(policy)), {}};
   manifest.records.reserve((*value)[2].size());
   for(auto row = (*value)[2].cbegin(); row != (*value)[2].cend(); ++row) {
     auto record = parse_rank_record(&*row);
-    if(auto* err = std::get_if<std::string>(&record)) return std::get<std::string>(transfer::move(record));
+    if(std::holds_alternative<std::string>(record)) return std::get<std::string>(transfer::move(record));
     manifest.records.push_back(std::get<execution::search::Record>(transfer::move(record)));
   }
   return manifest;
@@ -354,7 +354,7 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
       std::vector<ToolFacetManifest::FollowUp> links;
       for(auto hint = (*hints).cbegin(); hint != (*hints).cend(); ++hint) {
         // Older packages included a signature. Accept its wire shape but never trust it.
-        if(!hint->is_object() || hint->size() != 2 + hint->contains("signature") || (hint->contains("signature") && !(*hint)["signature"].is_string()))
+        if(!hint->is_object() || hint->size() != 2U + hint->contains("signature") || (hint->contains("signature") && !(*hint)["signature"].is_string()))
           return std::string("invalid next-tool hint shape");
         for(auto key : {"name", "use_when"})
           if(!hint->contains(key) || !(*hint)[key].is_string() || (*hint)[key].get_ref<std::string const&>().find_first_not_of(" \t\r\n") == std::string::npos)
@@ -434,7 +434,7 @@ std::variant<DeclaredTools, std::string> parse_tool_facet_manifest(std::string r
   }
   if(doc.contains("search_rank")) {
     auto rank = parse_search_rank(&doc["search_rank"]);
-    if(auto* err = std::get_if<std::string>(&rank)) return std::get<std::string>(transfer::move(rank));
+    if(std::holds_alternative<std::string>(rank)) return std::get<std::string>(transfer::move(rank));
     auto parsed = std::get<execution::search::Manifest>(transfer::move(rank));
     if(parsed.generation != manifest.generation) return std::string("search rank generation does not match the facet generation");
     manifest.search_rank.emplace(transfer::move(parsed));

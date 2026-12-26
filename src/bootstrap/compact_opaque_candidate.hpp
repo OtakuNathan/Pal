@@ -33,7 +33,7 @@ using CompactOpaqueResult = std::variant<CompactOpaqueCandidate, CompactCandidat
   auto canonical = ir::Json{{"shape", replay->shape.value}, {"endpoint", replay->endpoint_id}, {"model", replay->model_id}}.dump();
   canonical += replay->payload.dump();
   auto identity = history::prompt_context::digest("pal.native.compact.opaque.v1:" + transfer::move(canonical));
-  if(auto* value = std::get_if<std::string>(&identity)) return std::get<std::string>(transfer::move(identity));
+  if(std::holds_alternative<std::string>(identity)) return std::get<std::string>(transfer::move(identity));
   return CompactCandidateFailure{checkpoint::Code::capture, "opaque candidate digest unavailable"};
 }
 [[nodiscard]] inline CompactOpaqueResult prepare_compact_opaque(ir::Replay value) {

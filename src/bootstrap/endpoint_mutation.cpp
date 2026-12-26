@@ -90,7 +90,7 @@ int erase_endpoint(std::string root, std::string input) {
     return error("endpoint_migration", static_cast<int>(marker->code), marker->system, s::Extent::not_applied, lease.close());
   auto outcome = e::erase_persisted(database.string(), transfer::move(endpoint));
   auto cleanup = lease.close();
-  if(auto* fault = std::get_if<e::EraseFault>(&outcome)) return erase_error(std::get<e::EraseFault>(transfer::move(outcome)), cleanup);
+  if(std::holds_alternative<e::EraseFault>(outcome)) return erase_error(std::get<e::EraseFault>(transfer::move(outcome)), cleanup);
   auto receipt = std::get<e::EraseReceipt>(transfer::move(outcome));
   if(!cleanup.ok()) return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
   std::string output = "LLM endpoint " + label + " deleted. Stored credential material was preserved.\n";
@@ -406,7 +406,7 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
     return 2;
   }
   auto bundle = read_native_bundle();
-  if(auto* fault = std::get_if<BundleFailure>(&bundle)) return bundle_error("bundle", std::get<BundleFailure>(transfer::move(bundle)), lease.close());
+  if(std::holds_alternative<BundleFailure>(bundle)) return bundle_error("bundle", std::get<BundleFailure>(transfer::move(bundle)), lease.close());
   auto deployment = std::get<BundleInventory>(transfer::move(bundle)).query;
   deployment.default_recovery_attempts = cfg->recovery_attempts;
   auto policy_error = [owner = &lease](model::ColdEndpointPolicyFault fault) {
@@ -439,11 +439,11 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
       row.emplace(*transfer::move(bound));
     }
     auto transition = model::inspect_cold_endpoint_transition(std::exchange(*found, {}), *transfer::move(row), deployment);
-    if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&transition))
+    if(std::holds_alternative<model::ColdEndpointPolicyFault>(transition))
       return policy_error(std::get<model::ColdEndpointPolicyFault>(transfer::move(transition)));
     auto plan = std::get<model::ColdEndpointTransition>(transfer::move(transition));
     auto observed = read_native_bundle();
-    if(auto* fault = std::get_if<BundleFailure>(&observed))
+    if(std::holds_alternative<BundleFailure>(observed))
       return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)), lease.close());
     if(!same_bundle_images(transfer::move(deployment), std::get<BundleInventory>(transfer::move(observed)).query))
       return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
@@ -454,10 +454,10 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
   auto selection_id = row->endpoint_id;
   auto selection_enabled = row->enabled;
   auto candidate = model::inspect_cold_endpoint(*transfer::move(row), deployment);
-  if(auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate))
+  if(std::holds_alternative<model::ColdEndpointPolicyFault>(candidate))
     return policy_error(std::get<model::ColdEndpointPolicyFault>(transfer::move(candidate)));
   auto observed = read_native_bundle();
-  if(auto* fault = std::get_if<BundleFailure>(&observed))
+  if(std::holds_alternative<BundleFailure>(observed))
     return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)), lease.close());
   auto fresh = std::get<BundleInventory>(transfer::move(observed));
   if(!same_bundle_images(transfer::move(deployment), transfer::move(fresh).query)) return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());

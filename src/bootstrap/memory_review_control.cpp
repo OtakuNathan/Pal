@@ -157,7 +157,6 @@ OpenResult open_review(OpenJob job) {
     if(!visible) return uncertain();
     return reply(CommitCode::complete, *transfer::move(visible));
   }
-  auto* target = std::get_if<Json>(&parsed);
   auto route = Json{{"endpoint_id", job.route.endpoint},
                     {"channel_kind", job.route.channel},
                     {"reply_target", std::get<Json>(transfer::move(parsed))},

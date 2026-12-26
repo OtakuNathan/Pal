@@ -602,7 +602,7 @@ Json configuration_response(ConfigurationReply reply) {
                 {"module_code", static_cast<int>(failure->module)},
                 {"port_code", static_cast<int>(failure->port)}}}}}};
 
-  if(auto* identity_value = std::get_if<identity::ServiceReply>(&reply)) return identity_response(std::get<identity::ServiceReply>(transfer::move(reply)));
+  if(std::holds_alternative<identity::ServiceReply>(reply)) return identity_response(std::get<identity::ServiceReply>(transfer::move(reply)));
   if(auto* failure = std::get_if<identity::ReadFailure>(&reply)) {
     Json details{{"transport_code", static_cast<int>(failure->transport.code)},
                  {"system", failure->transport.system},

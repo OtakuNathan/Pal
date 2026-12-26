@@ -305,7 +305,7 @@ class DialogueTextEffects::Impl {
       auto now = dialogue_timestamp();
       if(!now || body.empty() || body.size() > allowance.observation) return false;
       auto outcome = owner->clarify(ticket, {{prefix + "observation", transfer::move(body), *now, true, transfer::move(capture)}}, *now);
-      if(auto* error = std::get_if<DialogueFault>(&outcome)) {
+      if(std::holds_alternative<DialogueFault>(outcome)) {
         evidence.emplace(std::get<DialogueFault>(transfer::move(outcome)));
         return false;
       }
@@ -569,7 +569,7 @@ class DialogueTextEffects::Impl {
   void control_result(CatalogueControlResult outcome) {
     bool failed = std::holds_alternative<Fault>(outcome);
     auto next = catalogue_done_(transfer::move(outcome), owner_->epoch());
-    if(auto* more = std::get_if<ResidentControlWork>(&next)) {
+    if(std::holds_alternative<ResidentControlWork>(next)) {
       if(failed) {
         poisoned_ = true;
         return finish_catalogue({DropDialogueRecipe{}, {}});
@@ -661,7 +661,7 @@ class DialogueTextEffects::Impl {
     ToolCallRequest request{side_->tool_scope, call->call_id, call->name, call->arguments, side_->round, {index, turn->side_calls.size(), side_->sequence++}};
     request.read_only = true;
     auto admitted = tool_port_->submit_call(transfer::move(request), [this](ToolCallOutcome outcome) {
-      if(auto* error = std::get_if<Fault>(&outcome)) return close_side_batch(std::get<Fault>(transfer::move(outcome)));
+      if(std::holds_alternative<Fault>(outcome)) return close_side_batch(std::get<Fault>(transfer::move(outcome)));
       auto* result = std::get_if<ToolCallResult>(&outcome);
       if(!result) return close_side_batch(Fault{FaultKind::schema, Extent::not_applied, "side read cannot delegate a transform"});
       // Only the text belongs to the ephemeral projection. Discard delivery
@@ -1065,8 +1065,8 @@ class DialogueTextEffects::Impl {
       return fail_step<SealRound>(transfer::move(step), Extent::uncertain);
     }
     if(std::holds_alternative<Request<CloseTurn>>(*pending_)) {
-      if(auto* terminal = std::get_if<DialogueTurn>(&step)) return closed(std::get<DialogueTurn>(transfer::move(step)));
-      if(auto* closing = std::get_if<DialogueCloseReady>(&step)) {
+      if(std::holds_alternative<DialogueTurn>(step)) return closed(std::get<DialogueTurn>(transfer::move(step)));
+      if(std::holds_alternative<DialogueCloseReady>(step)) {
         active_->boundary.emplace<DialogueCloseReady>(std::get<DialogueCloseReady>(transfer::move(step)));
         return continue_close();
       }
@@ -1090,7 +1090,7 @@ class DialogueTextEffects::Impl {
       if(auto error = owner_->stop(ticket)) return fault_pending(failure(&*error, Extent::not_applied));
       return consume(owner_->abandon_active_compact(ticket));
     }
-    if(auto* error = std::get_if<DialogueFault>(&value)) return consume(owner_->refuse_active_compact(ticket, std::get<DialogueFault>(transfer::move(value))));
+    if(std::holds_alternative<DialogueFault>(value)) return consume(owner_->refuse_active_compact(ticket, std::get<DialogueFault>(transfer::move(value))));
     auto now = dialogue_timestamp();
     persistence::Hash random{};
     if(!now || RAND_bytes(random.data(), static_cast<int>(random.size())) != 1)
@@ -1383,7 +1383,7 @@ class DialogueTextEffects::Impl {
     auto* work = active_ && pending_ ? std::get_if<Request<Invoke>>(&*pending_) : nullptr;
     if(!work || !same(&work->ticket, &ticket)) return;
     active_->invoking_tool = false;
-    if(auto* error = std::get_if<Fault>(&receipt)) return fault_pending(std::get<Fault>(transfer::move(receipt)));
+    if(std::holds_alternative<Fault>(receipt)) return fault_pending(std::get<Fault>(transfer::move(receipt)));
     ToolTransformResult answer{false, "isolated generation unavailable, not submitted"};
     if(auto* step = std::get_if<DialogueStep>(&receipt)) {
       if(auto* error = std::get_if<DialogueFault>(step)) diagnose(&*error);
@@ -1418,13 +1418,13 @@ class DialogueTextEffects::Impl {
       return;
     }
     active_->invoking_tool = false;
-    if(auto* error = std::get_if<Fault>(&outcome)) return fault_pending(std::get<Fault>(transfer::move(outcome)));
+    if(std::holds_alternative<Fault>(outcome)) return fault_pending(std::get<Fault>(transfer::move(outcome)));
     auto batch_ticket = [this]() -> std::optional<DialogueTicket> {
       if(auto* batch = std::get_if<DialogueAcceptedBatch>(&active_->boundary)) return batch->ticket;
       if(auto* recorded = std::get_if<DialogueToolRecorded>(&active_->boundary)) return recorded->ticket;
       return {};
     }();
-    if(auto* transform = std::get_if<ToolTransform>(&outcome)) {
+    if(std::holds_alternative<ToolTransform>(outcome)) {
       if(!batch_ticket || !active_->batch) return fault_pending({FaultKind::stale, Extent::not_applied, "transform outside native tool batch"});
       if(side_) return resume_transform(ticket, part_index, DialogueStep{DialogueFault{DialogueCode::busy}});
       active_->invoking_tool = true;
@@ -1800,7 +1800,7 @@ public:
     side_.emplace(Side{{},
                        {},
                        [operation, done = transfer::move(done)](DialogueSideReceipt receipt) {
-                         if(auto* fault = std::get_if<Fault>(&receipt)) return done(std::get<Fault>(transfer::move(receipt)));
+                         if(std::holds_alternative<Fault>(receipt)) return done(std::get<Fault>(transfer::move(receipt)));
                          if(auto* step = std::get_if<DialogueStep>(&receipt)) {
                            if(auto* error = std::get_if<DialogueFault>(step)) return done(TextFailure{model::Extent::not_submitted, diagnostic(&*error)});
                            if(std::holds_alternative<DialogueTurn>(*step))
@@ -1828,7 +1828,7 @@ public:
       return Enqueue::queued;
     }
     auto epoch = owner_->side_epoch();
-    if(auto* error = std::get_if<DialogueFault>(&epoch)) {
+    if(std::holds_alternative<DialogueFault>(epoch)) {
       done(DialogueStep{std::get<DialogueFault>(transfer::move(epoch))});
       return Enqueue::queued;
     }

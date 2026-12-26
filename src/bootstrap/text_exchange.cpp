@@ -48,34 +48,34 @@ struct Job {
   std::optional<Settle> settlement;
 };
 struct Reply {
-  // Braced initialization reads the result before returning ownership of the port.
-  std::variant<PluginTextRead, bool> value;
+  using Value = std::variant<PluginTextRead, bool>;
+  Value value;
   std::unique_ptr<PluginTextPort> port;
 };
 // The worker owns only the language port and detached values, never the
 // model binding or loop owner. Both calls return through the same FF join.
 class Transfer final : public flux_foundry::fast_awaitable_base<Transfer, Reply, TextWorkFailure> {
-  std::optional<Job> job_;
-  std::optional<Reply> reply_;
+  flux_foundry::inplace_t<Job> job_;
+  flux_foundry::inplace_t<Reply::Value> reply_;
   uv_work_t work_{};
   static void work(uv_work_t* request) noexcept {
     auto* self = static_cast<Transfer*>(request->data);
-    auto job = std::exchange(self->job_, {}).value();
-    auto port = std::exchange(job.port, {});
-    if(job.settlement) {
-      auto settlement = transfer::move(job).settlement.value();
-      auto ticket = std::exchange(settlement.ticket, {});
-      auto sent = port->settle(transfer::move(ticket), transfer::move(settlement).result);
-      self->reply_.emplace(Reply{sent, transfer::move(port)});
-    } else {
-      self->reply_.emplace(Reply{port->take(), transfer::move(port)});
-    }
+    // The port stays in the awaitable until the loop joins this work.
+    auto* job = &self->job_.get();
+    if(job->settlement) {
+      auto* settlement = &*job->settlement;
+      self->reply_.emplace(job->port->settle(std::exchange(settlement->ticket, {}), std::exchange(settlement->result, {})));
+    } else self->reply_.emplace(job->port->take());
   }
   static void joined(uv_work_t* request, int status) noexcept {
     auto* self = static_cast<Transfer*>(request->data);
-    self->job_.reset();
-    if(status || !self->reply_) return self->resume(async_result_type(flux_foundry::error_tag, TextWorkFailure{status ? status : UV_EIO}));
-    self->resume(async_result_type(flux_foundry::value_tag, std::exchange(self->reply_, {}).value()));
+    if(status || !self->reply_) {
+      self->job_.destroy();
+      return self->resume(async_result_type(flux_foundry::error_tag, TextWorkFailure{status ? status : UV_EIO}));
+    }
+    auto port = std::exchange(self->job_.get().port, {});
+    self->job_.destroy();
+    self->resume(async_result_type(flux_foundry::value_tag, Reply{self->reply_.steal(), transfer::move(port)}));
   }
 
 public:
@@ -86,7 +86,7 @@ public:
   bool available() const noexcept { return job_.has_value(); }
   int submit() noexcept {
     work_.data = this;
-    return uv_queue_work(job_->loop, &work_, work, joined);
+    return uv_queue_work(job_.get().loop, &work_, work, joined);
   }
 };
 // The uv handle owns this allocation from successful attachment through

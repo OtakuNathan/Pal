@@ -87,14 +87,14 @@ struct AnthropicConverter {
   template <class State> static ShapeStatus append_projection(EndpointConfig const* config, State* state, ir::MessageRange batch) {
     auto* messages = &state->messages.tail;
     auto* system = &state->system.tail;
-    auto* audit = [state]() -> anthropic_cache::SpanAudit* {
-      if constexpr(requires { state->economic; }) return state->economic ? &state->economic->audit : nullptr;
+    auto* audit = [](State* projection) -> anthropic_cache::SpanAudit* {
+      if constexpr(requires { projection->economic; }) return projection->economic ? &projection->economic->audit : nullptr;
       return nullptr;
-    }();
-    auto* diagnostics = [state]() -> anthropic_cache::WireDiagnostics* {
-      if constexpr(requires { state->diagnostics; }) return &state->diagnostics;
+    }(state);
+    auto* diagnostics = [](State* projection) -> anthropic_cache::WireDiagnostics* {
+      if constexpr(requires { projection->diagnostics; }) return &projection->diagnostics;
       return nullptr;
-    }();
+    }(state);
     if(audit)
       if(auto error = audit->begin()) return error;
     for(auto m : batch) {

@@ -68,7 +68,7 @@ void Binding::Access::scanned(flow::Change request, flow::ChangedDone done, Scan
 }
 void Binding::scanned(flow::Change request, flow::ChangedDone done, Scan::Result result) {
   if(job_ != request.ticket.job) return done(pkg::Failure{"Package scan lost its reservation", ESTALE});
-  if(auto* failure = std::get_if<pkg::Failure>(&result)) return done(std::get<pkg::Failure>(transfer::move(result)));
+  if(std::holds_alternative<pkg::Failure>(result)) return done(std::get<pkg::Failure>(transfer::move(result)));
   bool restore = request.ticket.effect == E::Restore;
   auto id = request.identity.id;
   bool expect = !restore || request.prior.existed;
@@ -123,7 +123,7 @@ Enqueue Binding::remove(pkg::removal::Ticket ticket, std::string id, package_rem
   }
   if(ticket.effect != r::Effect::Forget) return Enqueue::invalid;
   return ports_.scan(scan_port_, pkg::Kind::plugin, [port = callback_, ticket, id = transfer::move(id), done = transfer::move(done)](Scan::Result result) {
-    if(auto* failure = std::get_if<pkg::Failure>(&result)) return done({ticket, std::get<pkg::Failure>(transfer::move(result))});
+    if(std::holds_alternative<pkg::Failure>(result)) return done({ticket, std::get<pkg::Failure>(transfer::move(result))});
     auto* roster = std::get_if<p::Roster>(&result);
     if(roster)
       for(auto it = roster->rows.begin(); it != roster->rows.end(); ++it)

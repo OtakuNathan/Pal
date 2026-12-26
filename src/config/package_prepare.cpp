@@ -59,7 +59,7 @@ Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
     if(stop.stop_requested()) return journal.failed(stage, cancelled());
     if(auto error = journal.save(stage)) return *transfer::move(error);
     Outcome receipt = manifest.module ? ports.hook({*manifest.module, stage, root, stop}) : Outcome{Json{{"ok", true}, {"skipped", true}}};
-    if(auto* error = std::get_if<Failure>(&receipt)) return journal.failed(stage, std::get<Failure>(transfer::move(receipt)));
+    if(std::holds_alternative<Failure>(receipt)) return journal.failed(stage, std::get<Failure>(transfer::move(receipt)));
     auto result = std::get<Json>(transfer::move(receipt));
     if(!result.is_object() || !result.contains("ok") || !result["ok"].is_boolean() || ir::validate_wire_json(&result))
       return journal.failed(stage, Failure{stage + " failed: invalid installation hook receipt"});

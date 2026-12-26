@@ -306,7 +306,7 @@ std::variant<Declaration, std::string> channel_launch(std::string root, Language
   }
   ToolServiceProviders::Candidate channel{transfer::move(id), transfer::move(version)};
   auto item = LaunchPaths{transfer::move(root), *site, runtime.python_executable}.prepare(transfer::move(channel), transfer::move(settings), true);
-  if(auto* why = std::get_if<std::string>(&item)) return std::get<std::string>(transfer::move(item));
+  if(std::holds_alternative<std::string>(item)) return std::get<std::string>(transfer::move(item));
   return std::get<Provider>(transfer::move(item)).spec;
 }
 Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* owner, bool discovered) noexcept {
@@ -362,7 +362,7 @@ std::variant<Declaration, std::string> tokenizer_launch(std::string root, Langua
   }
   ToolServiceProviders::Candidate tokenizer{"archive_terms", "1"};
   auto plan = LaunchPaths{transfer::move(root), *site, runtime.python_executable}.prepare(transfer::move(tokenizer), transfer::move(policy));
-  if(auto* problem = std::get_if<std::string>(&plan)) return std::get<std::string>(transfer::move(plan));
+  if(std::holds_alternative<std::string>(plan)) return std::get<std::string>(transfer::move(plan));
   auto spec = std::get<Provider>(transfer::move(plan)).spec;
   if(spec.contract.size() != 3 || !spec.contract["tools"].empty()) return "tokenizer cannot declare unrelated capabilities";
   return spec;
@@ -539,7 +539,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
     }
     if(id == "execution") return "reserved provider identity";
     auto value = paths.prepare(*entry, grant);
-    if(auto* error = std::get_if<std::string>(&value)) return std::get<std::string>(transfer::move(value));
+    if(std::holds_alternative<std::string>(value)) return std::get<std::string>(transfer::move(value));
     auto candidate = std::get<Provider>(transfer::move(value));
     if(entry->execution_extension) {
       if(result.extension || !result.grants.contains("execution")) return "execution extension requires a dedicated host slot";
@@ -769,7 +769,7 @@ Compiled compile(Installation const* installation, std::map<std::string, Id> mem
     wire_json::put(&document, "search_rank", transfer::move(rank));
   }
   auto parsed = parse_tool_facet_manifest(document.dump());
-  if(auto* error = std::get_if<std::string>(&parsed)) return std::get<std::string>(transfer::move(parsed));
+  if(std::holds_alternative<std::string>(parsed)) return std::get<std::string>(transfer::move(parsed));
   auto result = std::get<DeclaredTools>(transfer::move(parsed));
   auto* catalogue = &result.manifest.catalog;
   catalogue->vocabulary.insert(installation->vocabulary.begin(), installation->vocabulary.end());

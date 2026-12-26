@@ -82,7 +82,7 @@ struct Attempt {
       if(name != "check" && candidate.environment) operation.environment.emplace(*candidate.environment);
       return file_hook(distribution, transfer::move(operation), stop);
     }();
-    if(auto* failure = std::get_if<Failure>(&result)) return std::get<Failure>(transfer::move(result));
+    if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
     auto payload = std::get<Json>(transfer::move(result));
     if(!payload.is_object() || !payload.contains("ok") || payload["ok"] != true || ir::validate_wire_json(&payload))
       return Failure{name + " failed: invalid installation hook receipt", EINVAL};
@@ -99,7 +99,7 @@ struct Attempt {
   CandidateResult run() {
     if(wheel) {
       auto env = reserve_environment(distribution, wheel->identity, stop);
-      if(auto* failure = std::get_if<Failure>(&env)) return std::get<Failure>(transfer::move(env));
+      if(std::holds_alternative<Failure>(env)) return std::get<Failure>(transfer::move(env));
       candidate.environment.emplace(std::get<Environment>(transfer::move(env)));
       wire_json::put(&candidate.record, "environment", candidate.environment->root);
     }
@@ -182,12 +182,12 @@ Failure reject(Candidate value, persistence::Descriptor records, Failure failure
 namespace {
 Opened stage(Fence fence, std::string job, Candidate candidate, std::stop_token stop) {
   auto files = stage_files({transfer::move(job), candidate.root, candidate.identity, std::exchange(candidate.host, {}), candidate.record}, stop);
-  if(auto* failure = std::get_if<Failure>(&files)) return reject(transfer::move(candidate), fence.records.take(), std::get<Failure>(transfer::move(files)));
+  if(std::holds_alternative<Failure>(files)) return reject(transfer::move(candidate), fence.records.take(), std::get<Failure>(transfer::move(files)));
   return Transaction{transfer::move(fence), std::get<Files>(transfer::move(files)), transfer::move(candidate)};
 }
 Opened legacy_provider(Fence fence, std::string root, std::string path, std::string job, std::stop_token stop) {
   auto result = artifact::provider_wheel(transfer::move(path), stop);
-  if(auto* failure = std::get_if<Failure>(&result)) return std::get<Failure>(transfer::move(result));
+  if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
   auto wheel = std::get<artifact::ProviderWheel>(transfer::move(result));
   Record identity{Kind::provider, wheel.id};
   ir::Json record = {{"kind", "provider"},     {"id", wheel.id},      {"version", wheel.version},
@@ -202,15 +202,15 @@ Opened legacy_provider(Fence fence, std::string root, std::string path, std::str
 Opened open(std::string root, Distribution distribution, job::Launch launch, std::stop_token stop) {
   if(!job_id(launch.id) || root.empty() || root.front() != '/') return Failure{"Invalid package submission", EINVAL};
   auto admission = acquire(root, stop);
-  if(auto* error = std::get_if<Failure>(&admission)) return std::get<Failure>(transfer::move(admission));
+  if(std::holds_alternative<Failure>(admission)) return std::get<Failure>(transfer::move(admission));
   if(std::holds_alternative<InstallBusy>(admission)) return InstallBusy{};
   auto fence = std::get<Fence>(transfer::move(admission));
   auto id = std::exchange(launch.id, {});
   artifact::Result snapshot;
   if(std::holds_alternative<job::Prepare>(launch.operation)) {
     auto result = resolve(fence.records.get(), root, std::get<job::Prepare>(transfer::move(launch).operation), distribution_ports(distribution), stop);
-    if(auto* ready = std::get_if<ir::Json>(&result)) return std::get<ir::Json>(transfer::move(result));
-    if(auto* failure = std::get_if<Failure>(&result)) return std::get<Failure>(transfer::move(result));
+    if(std::holds_alternative<ir::Json>(result)) return std::get<ir::Json>(transfer::move(result));
+    if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
     transfer::install(&snapshot, artifact::cached(std::get<CachedArtifact>(transfer::move(result))));
   } else if(auto* install = std::get_if<job::Install>(&launch.operation)) {
     auto path = std::exchange(install->path, {});
@@ -223,9 +223,9 @@ Opened open(std::string root, Distribution distribution, job::Launch launch, std
     if(!path.ends_with(".palpkg")) return Failure{"Expected a .palpkg or legacy provider .whl", EINVAL};
     transfer::install(&snapshot, artifact::admit(root, transfer::move(path), stop));
   } else return Failure{"Invalid publication operation", EINVAL};
-  if(auto* failure = std::get_if<Failure>(&snapshot)) return std::get<Failure>(transfer::move(snapshot));
+  if(std::holds_alternative<Failure>(snapshot)) return std::get<Failure>(transfer::move(snapshot));
   auto result = prepare_candidate(transfer::move(distribution), root, std::get<artifact::Snapshot>(transfer::move(snapshot)), stop);
-  if(auto* failure = std::get_if<Failure>(&result)) return std::get<Failure>(transfer::move(result));
+  if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
   return stage(transfer::move(fence), transfer::move(id), std::get<Candidate>(transfer::move(result)), stop);
 }
 Receipt Transaction::perform(Ticket ticket, Activation activation, std::stop_token stop) {

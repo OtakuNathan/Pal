@@ -112,7 +112,7 @@ Error check_path(int base, std::string path) {
      std::ranges::find(protected_names, ownership_key(path.substr(5, path.find('/', 5) - 5))) != std::end(protected_names))
     return Failure{"Unsafe plugin data path", EINVAL};
   auto dir = directory(base, path.substr(0, path.rfind('/')));
-  if(auto* error = std::get_if<Failure>(&dir)) return std::get<Failure>(transfer::move(dir));
+  if(std::holds_alternative<Failure>(dir)) return std::get<Failure>(transfer::move(dir));
   auto parent = std::get<Descriptor>(transfer::move(dir));
   if(!parent.valid()) return {};
   struct stat st{};
@@ -168,7 +168,7 @@ Error Transaction::validate_ownership() {
   };
   auto scan = [this, conflict](int folder, bool community_root) -> Error {
     auto names = entries(folder);
-    if(auto* error = std::get_if<Failure>(&names)) return std::get<Failure>(transfer::move(names));
+    if(std::holds_alternative<Failure>(names)) return std::get<Failure>(transfer::move(names));
     for(auto name : transfer::Drain{std::get<std::vector<std::string>>(transfer::move(names))}) {
       if(community_root && name == id) continue;
       struct stat st{};
@@ -178,26 +178,26 @@ Error Transaction::validate_ownership() {
       Descriptor child(::openat(folder, name.c_str(), flags));
       if(!child.valid()) return Failure{"Plugin directory unavailable", errno};
       auto result = manifest(child.get(), {});
-      if(auto* error = std::get_if<Failure>(&result)) return std::get<Failure>(transfer::move(result));
+      if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
       if(auto error = conflict(std::get<Json>(transfer::move(result)))) return Failure{error->diagnostic, error->system};
     }
     return {};
   };
   if(auto error = scan(community.get(), true)) return Failure{error->diagnostic, error->system};
   auto builtins = directory(base.get(), "plugins/_builtin");
-  if(auto* error = std::get_if<Failure>(&builtins)) return std::get<Failure>(transfer::move(builtins));
+  if(std::holds_alternative<Failure>(builtins)) return std::get<Failure>(transfer::move(builtins));
   if(auto error = scan(std::get<Descriptor>(builtins).get(), false)) return Failure{error->diagnostic, error->system};
   Descriptor distribution(::open((source + "/pal/plugins_builtin").c_str(), flags));
   if(!distribution.valid()) return Failure{"Builtin ownership unavailable", errno};
   if(auto error = scan(distribution.get(), false)) return Failure{error->diagnostic, error->system};
   auto names = entries(fence.records.get());
-  if(auto* error = std::get_if<Failure>(&names)) return std::get<Failure>(transfer::move(names));
+  if(std::holds_alternative<Failure>(names)) return std::get<Failure>(transfer::move(names));
   auto env = root + "/packages/environments/plugin/" + id;
   record.erase("retained_environment");
   for(auto name : transfer::Drain{std::get<std::vector<std::string>>(transfer::move(names))}) {
     if(!name.ends_with(".json") || name == "plugin-" + id + ".json") continue;
     auto result = storage::read(fence.records.get(), name);
-    if(auto* error = std::get_if<Failure>(&result)) return std::get<Failure>(transfer::move(result));
+    if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
     auto* item = &std::get<Json>(result);
     if(name.starts_with("plugin-") && (*item)["data_purged"] != true)
       if(auto error = conflict((*item)["data_paths"])) return Failure{error->diagnostic, error->system};
@@ -217,29 +217,29 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
   if(!op || !job_id(launch.id) || !package_id(op->name) || root.empty() || root.front() != '/' || source.empty() || source.front() != '/')
     return Failure{"Invalid plugin removal request", EINVAL};
   auto admission = publication::acquire(root, stop);
-  if(auto* error = std::get_if<Failure>(&admission)) return std::get<Failure>(transfer::move(admission));
+  if(std::holds_alternative<Failure>(admission)) return std::get<Failure>(transfer::move(admission));
   if(std::holds_alternative<InstallBusy>(admission)) return InstallBusy{};
   Transaction tx{.fence = std::get<publication::Fence>(transfer::move(admission)), .root = root, .source = source, .id = op->name, .job = launch.id};
   auto id = tx.id;
   tx.base.reset(Descriptor(::open(root.c_str(), flags)));
   if(!tx.base.valid()) return Failure{"Runtime root unavailable", errno};
   auto builtin = directory(tx.base.get(), "plugins/_builtin/" + id);
-  if(auto* failure = std::get_if<Failure>(&builtin)) return std::get<Failure>(transfer::move(builtin));
+  if(std::holds_alternative<Failure>(builtin)) return std::get<Failure>(transfer::move(builtin));
   struct stat st{};
   if(std::get<Descriptor>(builtin).valid() || !::lstat((source + "/pal/plugins_builtin/" + id + "/plugin.toml").c_str(), &st))
     return Failure{"Built-in plugins cannot be uninstalled; use manage_plugin operation=disable", EINVAL};
   if(errno != ENOENT) return Failure{"Builtin identity unavailable", errno};
   auto community = directory(tx.base.get(), "plugins/community");
-  if(auto* error = std::get_if<Failure>(&community)) return std::get<Failure>(transfer::move(community));
+  if(std::holds_alternative<Failure>(community)) return std::get<Failure>(transfer::move(community));
   tx.community.reset(std::get<Descriptor>(transfer::move(community)));
   if(tx.community.valid()) {
     auto target = directory(tx.community.get(), id);
-    if(auto* error = std::get_if<Failure>(&target)) return std::get<Failure>(transfer::move(target));
+    if(std::holds_alternative<Failure>(target)) return std::get<Failure>(transfer::move(target));
     tx.installed.reset(std::get<Descriptor>(transfer::move(target)));
   }
   if(!tx.installed.valid()) {
     auto channel = directory(tx.base.get(), "channel/providers/" + id);
-    if(auto* error = std::get_if<Failure>(&channel)) return std::get<Failure>(transfer::move(channel));
+    if(std::holds_alternative<Failure>(channel)) return std::get<Failure>(transfer::move(channel));
     if(std::get<Descriptor>(channel).valid()) return Failure{"Provider uninstall is not supported; only community plugins can be uninstalled", EINVAL};
   }
   auto prior = storage::read(tx.fence.records.get(), "plugin-" + id + ".json");
@@ -247,7 +247,7 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
     if(error->system != ENOENT) return std::get<Failure>(transfer::move(prior));
   } else wire_json::replace(&tx.previous, std::get<Json>(transfer::move(prior)));
   auto data = manifest(tx.installed.get(), id);
-  if(auto* error = std::get_if<Failure>(&data)) return std::get<Failure>(transfer::move(data));
+  if(std::holds_alternative<Failure>(data)) return std::get<Failure>(transfer::move(data));
 
   wire_json::replace(&tx.record, tx.previous.is_object() ? tx.previous : Json::object());
   if((tx.record.contains("id") && tx.record["id"] != id) || (tx.record.contains("kind") && tx.record["kind"] != "plugin"))
@@ -281,10 +281,10 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
   if(tx.record["status"] == "uninstalled" && (!purge || (tx.record.contains("data_purged") && tx.record["data_purged"] == true)))
     return std::exchange(tx.previous, {});
   auto archive = directory(tx.base.get(), "packages/previous/plugin/" + id, true);
-  if(auto* failure = std::get_if<Failure>(&archive)) return std::get<Failure>(transfer::move(archive));
+  if(std::holds_alternative<Failure>(archive)) return std::get<Failure>(transfer::move(archive));
   tx.archive.reset(std::get<Descriptor>(transfer::move(archive)));
   auto retired = directory(tx.archive.get(), tx.retired);
-  if(auto* failure = std::get_if<Failure>(&retired)) return std::get<Failure>(transfer::move(retired));
+  if(std::holds_alternative<Failure>(retired)) return std::get<Failure>(transfer::move(retired));
   if(tx.installed.valid() && std::get<Descriptor>(retired).valid())
     return Failure{"Both installed and retired directories exist; refusing to overwrite either", EEXIST};
   wire_json::put(&tx.record, "id", id);
@@ -358,7 +358,7 @@ Receipt Transaction::perform(Ticket ticket, std::optional<Failure> cause, std::s
       if(auto error = save("retiring")) return error;
       for(auto child : {std::string("plugins/community"), "packages/previous/plugin/" + id}) {
         auto current = directory(base.get(), child);
-        if(auto* failed = std::get_if<Failure>(&current)) return std::get<Failure>(transfer::move(current));
+        if(std::holds_alternative<Failure>(current)) return std::get<Failure>(transfer::move(current));
         auto actual = std::get<Descriptor>(transfer::move(current));
         auto expected = child == "plugins/community" ? community.get() : archive.get();
         struct stat a{}, b{};

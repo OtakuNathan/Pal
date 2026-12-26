@@ -1,4 +1,3 @@
-#include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "resident_bootstrap.hpp"
@@ -785,7 +784,7 @@ class CommonTextService final {
     if(configuration_wait_ && configuration_wait_->fd == fd) configuration_wake({*configuration_wait_, status});
   }
   void advance_configuration(ConfigurationStep step) {
-    if(auto* reply = std::get_if<ConfigurationReply>(&step)) return finish_configuration(std::get<ConfigurationReply>(transfer::move(step)));
+    if(std::holds_alternative<ConfigurationReply>(step)) return finish_configuration(std::get<ConfigurationReply>(transfer::move(step)));
     if(auto* wait = std::get_if<ConfigurationReadWait>(&step)) return watch_configuration(*wait);
     auto command = std::get<m::cache_configuration::Command>(transfer::move(step));
     auto admitted = effects_.catalogue(
@@ -1244,7 +1243,7 @@ class CommonTextService final {
       return;
     }
     auto admission = begin_detached_mount(transfer::move(request).provider, transfer::move(anchor));
-    if(auto* refused = std::get_if<ProviderLifecycleReceipt>(&admission)) return lifecycle_reply(std::get<ProviderLifecycleReceipt>(transfer::move(admission)));
+    if(std::holds_alternative<ProviderLifecycleReceipt>(admission)) return lifecycle_reply(std::get<ProviderLifecycleReceipt>(transfer::move(admission)));
     auto admitted = swap_work::submit(swap_lane_->port(), std::get<swap_work::BindReview>(transfer::move(admission)),
                                       [this](swap_work::Receipt receipt) { finish_detached_attach(transfer::move(receipt)); });
     if(admitted != Enqueue::queued) finish_detached_attach({{}, {}, UV_EBUSY});
@@ -1447,7 +1446,7 @@ class CommonTextService final {
   Enqueue cache_hot_compact(m::budget::PaidHotCompact input, cache_paid::Owner::HotDone done) {
     if(!cache_ready() || !done || !host_ || !ticket_ || active_hot_) return Enqueue::full;
     auto step = host_->begin_text_hot_compact(*ticket_, input);
-    if(auto* refused = std::get_if<HumanResidentReply>(&step)) {
+    if(std::holds_alternative<HumanResidentReply>(step)) {
       done(hot_result(std::get<HumanResidentReply>(transfer::move(step))));
       return Enqueue::queued;
     }
@@ -1748,7 +1747,7 @@ public:
     auto startup =
         HumanDialogueHost::open(root_, std::exchange(deployment_, {}), &cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
                                 transfer::move(admitted), transfer::move(owners), [port = callback_] { return port->owner->effects_.tool_guidance(); });
-    if(auto* failure = std::get_if<HumanStartupFailure>(&startup)) {
+    if(std::holds_alternative<HumanStartupFailure>(startup)) {
       (void)startup_error(std::get<HumanStartupFailure>(transfer::move(startup)), output_);
       return false;
     }
@@ -2285,8 +2284,8 @@ public:
            [this](HumanMenuChoice choice, std::uint64_t scope) -> LocalPanelResult {
              auto selected =
                  host_ && ticket_ ? host_->select_text_panel(*ticket_, transfer::move(choice), scope) : HumanPanelSelection{HumanFailed{HumanError::not_ready}};
-             if(auto* plan = std::get_if<HumanControlPlan>(&selected)) return std::get<HumanControlPlan>(transfer::move(selected));
-             if(auto* refused = std::get_if<HumanRefused>(&selected))
+             if(std::holds_alternative<HumanControlPlan>(selected)) return std::get<HumanControlPlan>(transfer::move(selected));
+             if(std::holds_alternative<HumanRefused>(selected))
                return control_frames(HumanResidentReply{std::get<HumanRefused>(transfer::move(selected))}, false, false);
              return control_frames(HumanResidentReply{std::get<HumanFailed>(transfer::move(selected))}, false, false);
            },

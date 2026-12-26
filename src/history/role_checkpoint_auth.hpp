@@ -200,7 +200,7 @@ inline Receipt authenticate_envelope(PublicEnvelope envelope, fern::Key const* k
 }
 inline Receipt authenticate(std::string root, std::string envelope) {
   auto admitted = decode_envelope(envelope);
-  if(auto* failure = std::get_if<Receipt>(&admitted)) return std::get<Receipt>(transfer::move(admitted));
+  if(std::holds_alternative<Receipt>(admitted)) return std::get<Receipt>(transfer::move(admitted));
   auto derived = checkpoint_key(transfer::move(root));
   auto* key = std::get_if<fern::Key>(&derived);
   if(!key) return {Code::authentication};

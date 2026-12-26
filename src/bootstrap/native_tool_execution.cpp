@@ -695,6 +695,7 @@ struct FacetState {
     if(!drained()) return;
     // All physical work and escaped delivery closures have released custody.
     // Destroy the language-owned facet before any waiter may unload its image.
+    // Keep the retiring owner alive through reentrant callbacks, with the drain slot already empty.
     auto departing = std::exchange(drain, {});
     worker.reset();
     facet.reset();

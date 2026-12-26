@@ -136,9 +136,9 @@ inline std::string render(Host host, std::string_view summary, ir::Json const* c
   result += summary;
   constexpr std::array<std::pair<std::string_view, std::string_view>, 4> sections{
       {{"constraints", "Constraints"}, {"state", "State"}, {"decisions", "Decisions"}, {"references", "References"}}};
-  for(auto const section : sections) {
-    auto key = section.first;
-    auto title = section.second;
+  for(auto section = sections.cbegin(); section != sections.cend(); ++section) {
+    auto key = section->first;
+    auto title = section->second;
     auto const* items = &continuity->at(std::string(key));
     if(items->empty()) continue;
     result += "\n\n## ";
@@ -165,7 +165,7 @@ inline Validated validate(std::string raw, std::string policy, std::string kind,
   if(policy != schema || (kind != "pal" && kind != "bunshin")) return refused("unsupported checkpoint contract", Code::capture);
   auto host = kind == "pal" ? Host::pal : Host::bunshin;
   auto parsed = extract(raw);
-  if(auto* error = std::get_if<std::string>(&parsed)) return refused(std::get<std::string>(transfer::move(parsed)));
+  if(std::holds_alternative<std::string>(parsed)) return refused(std::get<std::string>(transfer::move(parsed)));
   auto payload = std::get<ir::Json>(transfer::move(parsed));
   ir::Json candidates = nullptr, retained = ir::Json::array();
   if(accepts_candidates) {

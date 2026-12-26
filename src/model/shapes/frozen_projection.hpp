@@ -713,6 +713,19 @@ template <class Converter> class ProjectionCache {
     if constexpr(requires { Converter::adapt_projection_inspection(state, purpose); }) Converter::adapt_projection_inspection(state, purpose);
   }
 
+  // Only some shapes need cache evidence or wire storage to finish a request.
+  static ShapeStatus finalize(EndpointConfig const* c, ir::Request const* request, State* current, ir::Json* root, EvidenceDraft* evidence, WireStorage* storage) {
+    if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); })
+      return Converter::finalize_projection_generation(c, request, current, root, evidence, storage);
+    else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); })
+      return Converter::finalize_projection_generation(c, request, current, root, evidence);
+    else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); })
+      return Converter::finalize_projection_generation(c, request, current, root);
+    else if constexpr(requires { Converter::finalize_generation(c, request, root); })
+      return Converter::finalize_generation(c, request, root);
+    else return {};
+  }
+
 public:
   // Cross-purpose borrowing is read-only and requires proof on the exact L
   // identity. An incompatible active prefix can be rebuilt without L.
@@ -848,15 +861,7 @@ public:
     return encode_with(
         config, request, storage, transfer::move(validate),
         [streaming, request, evidence, storage](EndpointConfig const* c, State* current, ir::Json* root) -> ShapeResult<http::Request> {
-          if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); }) {
-            if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence, storage)) return *transfer::move(error);
-          } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); }) {
-            if(auto error = Converter::finalize_projection_generation(c, request, current, root, evidence)) return *transfer::move(error);
-          } else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); }) {
-            if(auto error = Converter::finalize_projection_generation(c, request, current, root)) return *transfer::move(error);
-          } else if constexpr(requires { Converter::finalize_generation(c, request, root); }) {
-            if(auto error = Converter::finalize_generation(c, request, root)) return *transfer::move(error);
-          }
+          if(auto error = finalize(c, request, current, root, evidence, storage)) return *transfer::move(error);
           return Converter::prepare_http(c, root, streaming);
         },
         false, ProjectionPurpose::ordinary, ProjectionUse::encode, permit_contiguous);

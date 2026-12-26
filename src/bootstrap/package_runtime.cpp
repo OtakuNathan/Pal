@@ -118,8 +118,8 @@ void Service::submit() {
 }
 void Service::attempted(std::string id, std::uint64_t ticket, pkg::Preparation value) {
   if(!active_ || id != active_->id || !active_->launch || active_->retry || active_->ticket != ticket) return report({"stale package worker receipt"});
-  if(auto* failure = std::get_if<pkg::Failure>(&value)) return complete(transfer::move(id), std::get<pkg::Failure>(transfer::move(value)));
-  if(auto* result = std::get_if<ir::Json>(&value)) return complete(transfer::move(id), std::get<ir::Json>(transfer::move(value)));
+  if(std::holds_alternative<pkg::Failure>(value)) return complete(transfer::move(id), std::get<pkg::Failure>(transfer::move(value)));
+  if(std::holds_alternative<ir::Json>(value)) return complete(transfer::move(id), std::get<ir::Json>(transfer::move(value)));
   if(stopping_) return complete(transfer::move(id), pkg::Failure{"package manager is stopping", ECANCELED});
   // Legacy install_lock retries at 100 ms. Release the worker between
   // attempts. Neither the caller's deadline nor the job identity changes.
@@ -145,9 +145,9 @@ void Service::complete(std::string id, pkg::Outcome value) {
 void Service::dispatch(job::Step step) {
   if(step.storage_error) report(*step.storage_error);
   if(step.handle && active_->reply) std::exchange(active_->reply, {})(std::exchange(*step.handle, {}));
-  if(auto* write = std::get_if<job::Write>(&step.action)) return store(std::get<job::Write>(transfer::move(step).action));
-  if(auto* launch_job = std::get_if<job::Launch>(&step.action)) return launch(std::get<job::Launch>(transfer::move(step).action));
-  if(auto* notice = std::get_if<job::Notify>(&step.action)) {
+  if(std::holds_alternative<job::Write>(step.action)) return store(std::get<job::Write>(transfer::move(step).action));
+  if(std::holds_alternative<job::Launch>(step.action)) return launch(std::get<job::Launch>(transfer::move(step).action));
+  if(std::holds_alternative<job::Notify>(step.action)) {
     auto error = active_->notify(std::get<job::Notify>(transfer::move(step).action));
     auto settled = active_->owner.delivered({active_->id, transfer::move(error)});
     if(std::holds_alternative<job::Rejected>(settled.action))

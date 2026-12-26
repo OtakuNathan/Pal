@@ -65,8 +65,8 @@ public:
   }
   bool ascii_string(std::u32string_view value) noexcept {
     if(!append("\"")) return false;
-    constexpr char hex[] = "0123456789abcdef";
-    auto escape = [this, hex](char32_t code) {
+    auto escape = [this](char32_t code) {
+      constexpr char hex[] = "0123456789abcdef";
       char escaped[] = {'\\', 'u', hex[(code >> 12) & 15], hex[(code >> 8) & 15], hex[(code >> 4) & 15], hex[code & 15]};
       return append(std::string_view(escaped, sizeof(escaped)));
     };

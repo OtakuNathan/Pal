@@ -43,9 +43,9 @@ void Flow::joined(Joined joined) {
     a->transaction.emplace(std::get<pub::Transaction>(std::get<pub::Opened>(transfer::move(result))));
     return dispatch(a->owner.begin(a->job));
   }
-  if(auto* receipt = std::get_if<pub::Receipt>(&result)) return dispatch(a->owner.receive(std::get<pub::Receipt>(transfer::move(result))));
+  if(std::holds_alternative<pub::Receipt>(result)) return dispatch(a->owner.receive(std::get<pub::Receipt>(transfer::move(result))));
   auto outcome = std::get<pkg::Outcome>(transfer::move(result));
-  if(auto* failure = std::get_if<pkg::Failure>(&outcome)) return complete(std::get<pkg::Failure>(transfer::move(outcome)));
+  if(std::holds_alternative<pkg::Failure>(outcome)) return complete(std::get<pkg::Failure>(transfer::move(outcome)));
   complete(std::get<ir::Json>(transfer::move(outcome)));
 }
 void Flow::changed(pub::Ticket ticket, Changed value) {
@@ -53,7 +53,7 @@ void Flow::changed(pub::Ticket ticket, Changed value) {
     return ports_.report({"Stale package owner receipt", ESTALE});
   auto* a = &*active_;
   pub::Receipt receipt{ticket, pub::Success{}};
-  if(auto* failure = std::get_if<pkg::Failure>(&value)) receipt.result.emplace<pkg::Failure>(std::get<pkg::Failure>(transfer::move(value)));
+  if(std::holds_alternative<pkg::Failure>(value)) receipt.result.emplace<pkg::Failure>(std::get<pkg::Failure>(transfer::move(value)));
   else if(ticket.effect == E::Withdraw && std::holds_alternative<pub::Membership>(value)) a->prior.emplace(std::get<pub::Membership>(value));
   else if(ticket.effect == E::Activate && std::holds_alternative<pub::Activation>(value)) a->activation = std::get<pub::Activation>(value);
   else if(!((ticket.effect == E::Restore || ticket.effect == E::Cleanup) && std::holds_alternative<pub::Success>(value)))

@@ -336,7 +336,7 @@ public:
   }
   [[nodiscard]] Status apply(Open value) { return configure(transfer::move(value)); }
   template <std::same_as<Command> Payload> [[nodiscard]] Reply apply(Payload value) {
-    return std::visit([this](auto item) { return apply(transfer::move(item)); }, transfer::move(value));
+    return std::visit([this](auto item) { return this->apply(transfer::move(item)); }, transfer::move(value));
   }
 };
 }

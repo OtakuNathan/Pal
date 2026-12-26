@@ -119,7 +119,7 @@ class AccessService final : public Service {
               return;
             }
             auto result = transfer::move(value).value();
-            if(auto* failure = std::get_if<Failure>(&result)) {
+            if(std::holds_alternative<Failure>(result)) {
               done.finish(portal::async_result<GenerateResult>(GenerateResult(std::get<Failure>(transfer::move(result)))));
               return;
             }

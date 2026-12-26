@@ -40,7 +40,7 @@ namespace portal::pal_live {
   namespace a = ::pal::native_v1::history::role_checkpoint_auth;
   if(!valid_) return {a::Code::invalid_version};
   auto admitted = a::decode_envelope(envelope);
-  if(auto* failure = std::get_if<a::Receipt>(&admitted)) return std::get<a::Receipt>(::pal::native_v1::transfer::move(admitted));
+  if(std::holds_alternative<a::Receipt>(admitted)) return std::get<a::Receipt>(::pal::native_v1::transfer::move(admitted));
   // Header admission is strictly keyless and never releases plaintext.
   return {a::Code::ok};
 }
