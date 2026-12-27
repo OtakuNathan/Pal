@@ -56,12 +56,14 @@ target ownership, exception flags, Lease checks and assertion settings.
 It checks multiplicity so compiling a different source twice cannot replace
 a missing unit.
 
-With the all-target option Pal loads an additional Clang check. It rejects
-discarded results of `std::exchange` (PAL001). Use extraction to take a
-pending value or call a detached callback. A replacement without an old-value
-consumer should construct a new value, fill a vacant slot or use the owning
-type's state transition. The audit exercises both accepted and rejected cases
-before checking the bundle.
+The all-target option requires a Limited C++ checkout with **LCPP019**.
+The SDK checks for discarded `std::exchange` results in the same pass as
+object assignment. Use extraction to take a pending value or call a detached
+callback. For replacement alone, construct a new value, fill a vacant slot
+or use the owning type's state transition. Both the strict build and the
+audit compile [positive and negative examples](../scripts/native/limited_cpp/contract.cpp)
+with Clang's diagnostic verifier. If the expected LCPP019 errors are missing,
+point `PAL_NATIVE_LIMITED_CPP_DIR` at an SDK containing that rule.
 
 The first command compiles each production translation unit in the bundle
 graph even if one of its link dependencies fails. It requires a freshly

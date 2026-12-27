@@ -137,12 +137,22 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
         # Keep the pinned FF dependency outside Pal's numeric diagnostics.
         include_directories(SYSTEM "${PAL_NATIVE_FF_INCLUDE_DIR}")
     endif()
+    set(pal_checked_roots "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
     if(PAL_NATIVE_LIMITED_CPP_ALL)
-        add_subdirectory("../scripts/native/limited_cpp" pal_exchange)
-        set(exchange_stamp "${CMAKE_CURRENT_BINARY_DIR}/pal-exchange.h")
-        add_custom_command(OUTPUT "${exchange_stamp}" COMMAND "${CMAKE_COMMAND}" -E touch "${exchange_stamp}"
-            DEPENDS pal_exchange_check VERBATIM)
-        add_custom_target(pal_exchange_stamp DEPENDS "${exchange_stamp}")
+        # Check actual diagnostics, including LCPP019, before compiling any
+        # strict target. Loading an older lcpp.so alone would silently pass.
+        file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/native/limited_cpp" probe_dir)
+        set(policy_stamp "${CMAKE_CURRENT_BINARY_DIR}/pal-lcpp-policy.stamp")
+        add_custom_command(OUTPUT "${policy_stamp}"
+            COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 -fsyntax-only -fno-exceptions
+                "-fplugin=$<TARGET_FILE:lcpp_plugin>" -Xclang -add-plugin -Xclang lcpp
+                "-fplugin-arg-lcpp-sdk=${PAL_NATIVE_LIMITED_CPP_DIR}/include"
+                "-fplugin-arg-lcpp-roots=${probe_dir}"
+                -Xclang -verify -Xclang -verify-ignore-unexpected=note "${probe_dir}/contract.cpp"
+            COMMAND "${CMAKE_COMMAND}" -E touch "${policy_stamp}"
+            COMMENT "Checking Limited C++ assignment and discarded exchange rules (LCPP005, LCPP019)"
+            DEPENDS lcpp_plugin "${probe_dir}/contract.cpp" VERBATIM)
+        add_custom_target(pal_lcpp_policy DEPENDS "${policy_stamp}")
         # Defer until all targets exist, including the shapes-only configuration.
         function(pal_check_all_native_targets)
             get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
@@ -151,20 +161,13 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 if(kind MATCHES "^(UTILITY|INTERFACE_LIBRARY)$" OR target STREQUAL "pal_native_cctz")
                     continue()
                 endif()
-                add_dependencies("${target}" pal_exchange_stamp)
-                file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../tests" test_root)
-                target_compile_options("${target}" PRIVATE
-                    "$<$<COMPILE_LANGUAGE:CXX>:-include${exchange_stamp}>"
-                    "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -add-plugin -Xclang pal_exchange>"
-                    "$<$<COMPILE_LANGUAGE:CXX>:-fplugin=$<TARGET_FILE:pal_exchange_check>>"
-                    "$<$<COMPILE_LANGUAGE:CXX>:-fplugin-arg-pal_exchange-root=${CMAKE_CURRENT_SOURCE_DIR}>"
-                    "$<$<COMPILE_LANGUAGE:CXX>:-fplugin-arg-pal_exchange-root=${test_root}>")
+                add_dependencies("${target}" pal_lcpp_policy)
                 # These targets already opt in below, including PCRE2's scoped permission.
                 if(target STREQUAL "pal_checked_compact" OR target STREQUAL "pal_native_archive_redaction"
                    OR target STREQUAL "native_identity_projection_driver")
                     continue()
                 endif()
-                limited_cpp_enable("${target}" ROOTS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests"
+                limited_cpp_enable("${target}" ROOTS ${pal_checked_roots}
                     ALLOCATE "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     CONSTRUCT "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     UNSAFE_REINTERPRET
@@ -181,7 +184,7 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
     target_compile_options(pal_checked_compact PRIVATE -fno-exceptions)
     set_target_properties(pal_checked_compact PROPERTIES POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
-    limited_cpp_enable(pal_checked_compact ROOTS "${CMAKE_CURRENT_SOURCE_DIR}")
+    limited_cpp_enable(pal_checked_compact ROOTS ${pal_checked_roots})
     if(PAL_NATIVE_BUILD_TESTS)
         enable_testing()
         add_executable(native_checked_compact ../tests/isolated_demo/developer/checked_compact.cpp)
@@ -235,7 +238,7 @@ if(PAL_NATIVE_BUILD_RESIDENT_OWNER OR PAL_NATIVE_BUILD_LIVE OR
     target_link_libraries(pal_native_archive_redaction PRIVATE nlohmann_json::nlohmann_json ${PAL_NATIVE_PCRE2_LIBRARY})
     target_compile_definitions(pal_native_archive_redaction PRIVATE JSON_NOEXCEPTION)
     if(PAL_NATIVE_LIMITED_CPP_DIR)
-        limited_cpp_enable(pal_native_archive_redaction ROOTS "${CMAKE_CURRENT_SOURCE_DIR}"
+        limited_cpp_enable(pal_native_archive_redaction ROOTS ${pal_checked_roots}
             UNSAFE_REINTERPRET "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/octets")
     endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -610,7 +613,7 @@ if(PAL_NATIVE_BUILD_TESTS)
         target_compile_definitions(native_identity_projection_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
     endif()
     if(PAL_NATIVE_LIMITED_CPP_DIR)
-        limited_cpp_enable(native_identity_projection_driver ROOTS "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
+        limited_cpp_enable(native_identity_projection_driver ROOTS ${pal_checked_roots})
     endif()
     add_test(NAME native_identity_projection_test COMMAND native_identity_projection_driver)
     if(TARGET pal_native_config)
