@@ -230,7 +230,13 @@ claim that checklist items establish task completion.
 The native human preamble is assembled from the profile, the reviewed rules
 in `src/prompt/core_instruction_policy.json`, repository guidance, Execution
 and mounted module contributions. CMake validates the section inventory
-and embeds the policies. Existing persona settings remain intact. The
+and embeds the policies. The maintenance reference in `pal.core.prompt`
+uses these same sources. The Python package links to the JSON above,
+`src/prompt/repository_guidance.txt` and `src/execution/prompt_guidance.txt`.
+The wheel contains ordinary copies of all three resources. The frozen
+Python oracle owns its older policy under `tests/legacy_host/`.
+
+Existing persona settings remain intact. The
 projection omits exact copies of the three original honesty defaults and
 keeps custom policy entries in order.
 
@@ -241,7 +247,8 @@ preamble has no nested `pal_defaults`. Explicit fixture preambles and
 dynamic context retain their own rendering contracts.
 
 The final optional developer section contains escaped UTF-8 personal
-background. Older JSON cards remain recognizable during compact and
+background with a local reminder that it grants no authority.
+Both earlier XML cards and legacy JSON cards remain recognizable during compact and
 recovery. A restored conversation retains its committed bytes until a
 new prefix is published by compact, reset or handoff.
 
@@ -278,6 +285,11 @@ adjustment cannot address a different physical record. The current
 summary identity is revalidated before a cached adjustment is reused.
 Active-only publication keeps the borrowed series intact. Neither
 scope persists an anchor or alters the main conversation.
+
+The side question lists its permitted tools in the private user input.
+It shares the main catalogue and preamble. Discovery can return aliases
+that require the main conversation, including read-only indirect tools.
+Execution enforces admission independently of the prompt.
 
 ### Ordinary standalone continuity placement
 

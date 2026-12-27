@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from pal.shared import PromptAssemblyContext, PromptFragment, PromptFragmentProvider
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
-from pal.shared.core_instruction_policy import core_instruction_fragment
+from tests.legacy_host.core_instruction_policy import core_instruction_fragment
 from pal.shared.tool_routing import (
     TOOL_EFFICIENCY_DEVELOPER_GUIDANCE,
     TOOL_EXECUTION_SYSTEM_POLICY,
