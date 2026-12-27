@@ -10,23 +10,23 @@ namespace pal::native_v1 {
 // are positive and never reused in that session; exhaustion fails closed.
 enum class TurnKind { chat, background };
 struct Lease {
-  std::string turn_id;
-  TurnKind kind;
-  std::uint64_t generation;
+    std::string turn_id;
+    TurnKind kind;
+    std::uint64_t generation;
 };
 struct Ticket {
-  Lease owner;
-  std::uint64_t sequence;
+    Lease owner;
+    std::uint64_t sequence;
 };
 
 struct CallId {
-  std::string value;
+    std::string value;
 };
 
 enum class Persistence { saved, degraded, not_required };
 
 struct Merged {
-  std::size_t acknowledged_prefix;
+    std::size_t acknowledged_prefix;
 }; // ordered, only after append
 
 enum class ToolLoopAdvice : std::uint8_t { continue_loop, finalize };
@@ -35,24 +35,34 @@ enum class ToolLoopAdvice : std::uint8_t { continue_loop, finalize };
 // real paired result, not transport uncertainty. Includes append of that call's
 // actual result to active L1. A returned shell session is a completed call.
 struct RecordedResult {
-  CallId id;
-  bool tool_ok;
-  // Business stop advice cannot abandon an accepted batch; the reducer
-  // drains all remaining members and seals it before interrupting.
-  bool stop_after_batch = false;
-  ToolLoopAdvice advice = ToolLoopAdvice::continue_loop;
+    CallId id;
+    bool tool_ok;
+    // Business stop advice cannot abandon an accepted batch; the reducer
+    // drains all remaining members and seals it before interrupting.
+    bool stop_after_batch = false;
+    ToolLoopAdvice advice = ToolLoopAdvice::continue_loop;
 };
 
 // Reply is terminal only. A matching success binds the local acceptance ID.
 struct OutboxAccepted {
-  std::string reply_id;
+    std::string reply_id;
 };
 struct StreamAccepted {
-  std::string update_id;
+    std::string update_id;
 };
 
 enum class ExitKind { completed, interrupted, aborted };
-enum class FaultKind { schema, stale, unavailable, revoked, cancelled, outbox_rejected, closure_pending, transport, unsupported };
+enum class FaultKind {
+    schema,
+    stale,
+    unavailable,
+    revoked,
+    cancelled,
+    outbox_rejected,
+    closure_pending,
+    transport,
+    unsupported
+};
 // Extent qualifies ONLY the following operation-specific boundary. not_applied
 // rules out crossing it, applied confirms it, uncertain proves neither. It is
 // not a retry decision, a blanket rollback guarantee or proof of later stages.
@@ -70,9 +80,9 @@ enum class FaultKind { schema, stale, unavailable, revoked, cancelled, outbox_re
 // CloseTurn: RAM L1 turn settled (not checkpoint saved); see CloseReceipt.
 enum class Extent { not_applied, applied, uncertain };
 struct Fault {
-  FaultKind kind;
-  Extent extent;
-  std::string diagnostic;
+    FaultKind kind;
+    Extent extent;
+    std::string diagnostic;
 };
 
 // not_attempted is known skipped (e.g. early return on failed memory settlement);
