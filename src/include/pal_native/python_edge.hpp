@@ -9,12 +9,14 @@ namespace pal::native_v1 {
 // The wire corpus stores only inline envelopes. Bind to the production
 // input here, leaving both native attachment handles empty.
 inline UserInput bind_fixture_input(FixtureInput input) {
-  return {std::exchange(input.message_id, {}), std::exchange(input.text, {}), std::exchange(input.binding, {})};
+    return {std::exchange(input.message_id, {}), std::exchange(input.text, {}),
+            std::exchange(input.binding, {})};
 }
 inline std::optional<UserInput> fixture_input(FixtureCorpus const& corpus, std::size_t index) {
-  auto found = read_fixture_input(corpus, index);
-  if(!found) return std::nullopt;
-  return bind_fixture_input(transfer::move(found).value());
+    auto found = read_fixture_input(corpus, index);
+    if (!found)
+        return std::nullopt;
+    return bind_fixture_input(transfer::move(found).value());
 }
 
 // python_boundary_edge owns the production edge: one in-process Portal CPython binding,
@@ -51,23 +53,23 @@ inline std::optional<UserInput> fixture_input(FixtureCorpus const& corpus, std::
 // Record the verified corpus digest with evidence.
 // Restart repairs interrupted context through existing restore; no tool dispatch.
 class PythonEdge : public EffectPort {
-public:
-  static std::unique_ptr<PythonEdge> open(EdgeConfig const&);
-  // Driver forwards every native Observer record once while its Trace is valid.
-  // Bounded, nonblocking on the FF loop; account for any loss as incomplete
-  // evidence. Join producer before closing edge. The Python reference writer
-  // captures equivalent semantic boundaries directly from its own resident.
-  virtual void observe_native(Trace const&) noexcept = 0;
-  virtual bool wait_at(Gate) = 0; // driver thread only, not FF or Python owner
-  virtual void release(Gate) = 0;
-  // After Resident join, release gates, settle local delivery diagnostics
-  // separately, perform clean-shutdown checkpoint, join asyncio worker, release
-  // references under the GIL, then release interpreter resources. Idempotent.
-  // Never manufacture delivered on transport error. Evidence includes canonical
-  // requests, ordered schemas/replay/prefix and cache-routing inputs before I/O,
-  // per-call issue/result records and local vs remote outcomes in evidence_dir.
-  virtual EdgeClose close_and_join() = 0;
-  ~PythonEdge() override = default; // concrete destructor also joins
+  public:
+    static std::unique_ptr<PythonEdge> open(EdgeConfig const&);
+    // Driver forwards every native Observer record once while its Trace is valid.
+    // Bounded, nonblocking on the FF loop; account for any loss as incomplete
+    // evidence. Join producer before closing edge. The Python reference writer
+    // captures equivalent semantic boundaries directly from its own resident.
+    virtual void observe_native(Trace const&) noexcept = 0;
+    virtual bool wait_at(Gate) = 0; // driver thread only, not FF or Python owner
+    virtual void release(Gate) = 0;
+    // After Resident join, release gates, settle local delivery diagnostics
+    // separately, perform clean-shutdown checkpoint, join asyncio worker, release
+    // references under the GIL, then release interpreter resources. Idempotent.
+    // Never manufacture delivered on transport error. Evidence includes canonical
+    // requests, ordered schemas/replay/prefix and cache-routing inputs before I/O,
+    // per-call issue/result records and local vs remote outcomes in evidence_dir.
+    virtual EdgeClose close_and_join() = 0;
+    ~PythonEdge() override = default; // concrete destructor also joins
 };
 
 } // namespace pal::native_v1

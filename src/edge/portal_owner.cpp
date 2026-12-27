@@ -13,16 +13,17 @@ std::unique_ptr<Owner> open_pinned_portal_owner(OwnerConfig config);
 
 std::unique_ptr<Owner> open_portal_owner(OwnerConfig config) {
 #if defined(PAL_NATIVE_PINNED_PORTAL)
-  return open_pinned_portal_owner(std::move(config));
+    return open_pinned_portal_owner(std::move(config));
 #else
-  // No effects, no recovery write and no admission happened before this point, so
-  // the original durable point stays exactly as the caller left it.
-  (void)config;
-  throw std::runtime_error("pinned Portal in-process binding is unavailable: python_boundary_edge needs "
-                           "the Portal local source override (commit 18a6752d07e89c9ef96e1b1076dff4e148371c1f) "
-                           "to build the embedded CPython session; python_edge.hpp forbids a surrogate "
-                           "interpreter ABI, so PythonEdge::open reports the missing dependency instead "
-                           "of opening a fallback session");
+    // No effects, no recovery write and no admission happened before this point, so
+    // the original durable point stays exactly as the caller left it.
+    (void)config;
+    throw std::runtime_error(
+        "pinned Portal in-process binding is unavailable: python_boundary_edge needs "
+        "the Portal local source override (commit 18a6752d07e89c9ef96e1b1076dff4e148371c1f) "
+        "to build the embedded CPython session; python_edge.hpp forbids a surrogate "
+        "interpreter ABI, so PythonEdge::open reports the missing dependency instead "
+        "of opening a fallback session");
 #endif
 }
 

@@ -14,51 +14,52 @@ namespace pal::native_v1 {
 
 struct Idle {};
 struct Running {
-  Lease owner;
+    Lease owner;
 };
 struct Finalizing {
-  Lease owner;
+    Lease owner;
 };
 using Phase = std::variant<Idle, Running, Finalizing>;
 enum class ControlActivity { idle, queued, side_turn, running, finalizing, maintenance, quiescing };
 enum class ControlBusy { none, main_turn, side_turn, queued, maintenance };
 struct ControlFacts {
-  std::size_t active_turns{}, queued_inputs{};
-  bool quiescing{}, memory_maintenance{}, compaction_active{}, background_eligible{true}, effects_drained{true};
-  ControlActivity activity{ControlActivity::idle};
-  ControlBusy busy{ControlBusy::none};
+    std::size_t active_turns{}, queued_inputs{};
+    bool quiescing{}, memory_maintenance{}, compaction_active{}, background_eligible{true},
+        effects_drained{true};
+    ControlActivity activity{ControlActivity::idle};
+    ControlBusy busy{ControlBusy::none};
 };
 struct View {
-  [[nodiscard]] Admission admission(TurnKind) const;
-  Phase phase;
-  std::set<std::string> barriers;
-  std::size_t pending_users = 0;
-  bool other_work = false;
-  std::size_t pending_owner_events = 0;
-  bool owner_work_active = false;
-  bool source_scan_pending = false;
-  std::optional<ControlLease> control_hold = std::nullopt;
-  std::optional<ControlLease> temporary_hold = std::nullopt;
-  std::uint64_t admission_revision = 0;
-  bool serving = true;
-  bool compaction_active = false;
-  bool quiescing = false;
+    [[nodiscard]] Admission admission(TurnKind) const;
+    Phase phase;
+    std::set<std::string> barriers;
+    std::size_t pending_users = 0;
+    bool other_work = false;
+    std::size_t pending_owner_events = 0;
+    bool owner_work_active = false;
+    bool source_scan_pending = false;
+    std::optional<ControlLease> control_hold = std::nullopt;
+    std::optional<ControlLease> temporary_hold = std::nullopt;
+    std::uint64_t admission_revision = 0;
+    bool serving = true;
+    bool compaction_active = false;
+    bool quiescing = false;
 };
 
 struct Interrupt {
-  Lease owner;
+    Lease owner;
 };
 struct Barrier {
-  std::string name;
-  bool enabled;
+    std::string name;
+    bool enabled;
 }; // distinct owners' named holds
 // Startup can arm deadlines and retain ingress without running business
 // handlers before the real module graph and history restore are ready.
 struct SetServing {
-  bool enabled;
+    bool enabled;
 };
 struct TaskFinished {
-  Lease owner;
+    Lease owner;
 }; // native task receipt; not a force-release command
 
 // FF transport acceptance is not the owner-local user admission decision.
@@ -66,13 +67,13 @@ struct TaskFinished {
 // refusal creates no owner receipt or pending user identity.
 enum class AdmissionSubmission { queued, full, closed, invalid };
 struct UserAdmissionReceipt {
-  Enqueue outcome;
+    Enqueue outcome;
 };
 struct TimerAdmissionReceipt {
-  Enqueue outcome;
+    Enqueue outcome;
 };
 struct TimerCancellationReceipt {
-  bool accepted;
+    bool accepted;
 };
 
 // One-shot native deadline ownership. Identities are positive, strictly
@@ -83,13 +84,13 @@ struct TimerCancellationReceipt {
 // scope before starting that callback. Receivers only enqueue notifications.
 enum class TimerDisposition { due, cancelled, shutdown, unavailable };
 struct TimerReceipt {
-  std::uint64_t identity;
-  TimerDisposition disposition;
+    std::uint64_t identity;
+    TimerDisposition disposition;
 };
 struct TimerOffer {
-  std::uint64_t identity;
-  std::uint64_t delay_ms;
-  ReceiptSink<TimerReceipt> receive;
+    std::uint64_t identity;
+    std::uint64_t delay_ms;
+    ReceiptSink<TimerReceipt> receive;
 };
 
 // A background source offers a prepared observation without creating L1 or
@@ -102,41 +103,44 @@ struct TimerOffer {
 // the resident reentrantly; they must be nonthrowing.
 enum class BackgroundUnavailable { closing, generation_exhausted, transition_rejected };
 struct BackgroundAdmitted {
-  Lease owner;
+    Lease owner;
 };
 struct BackgroundRefused {
-  std::variant<Admission, BackgroundUnavailable> reason;
+    std::variant<Admission, BackgroundUnavailable> reason;
 };
 struct BackgroundEnded {
-  Lease owner;
-  ExitKind exit;
-  std::optional<CloseCode> close;
+    Lease owner;
+    ExitKind exit;
+    std::optional<CloseCode> close;
 };
 using BackgroundReceipt = std::variant<BackgroundAdmitted, BackgroundRefused, BackgroundEnded>;
 struct BackgroundOffer {
-  BackgroundInput input;
-  ReceiptSink<BackgroundReceipt> receive;
+    BackgroundInput input;
+    ReceiptSink<BackgroundReceipt> receive;
 };
-using Event = std::variant<UserInput, Interrupt, Barrier, TaskFinished, BackgroundOffer, ControlOffer, SetServing>;
+using Event = std::variant<UserInput, Interrupt, Barrier, TaskFinished, BackgroundOffer,
+                           ControlOffer, SetServing>;
 
 // In-order bounded-cost observer on the resident loop, borrowed through join;
 // no wait or reentrant drive. Evidence is out of band; not L1 or a provider prefix.
 class Observer {
-public:
-  [[nodiscard]] lease::access::exclusive_access<Observer> bind_observer() { return lease::access::make_rw(*this); }
-  virtual void observe(Trace) noexcept = 0;
-  // A new coherent snapshot has been published. An asynchronous owner may
-  // coalesce this notification without polling the reducer.
-  virtual void view_changed() noexcept {}
-  // Owner-loop exit notification. No effects remain in flight; a separate
-  // caller may join the worker without blocking on a business-owner await.
-  virtual void stopped() noexcept {}
-  virtual ~Observer() = default;
+  public:
+    [[nodiscard]] lease::access::exclusive_access<Observer> bind_observer() {
+        return lease::access::make_rw(*this);
+    }
+    virtual void observe(Trace) noexcept = 0;
+    // A new coherent snapshot has been published. An asynchronous owner may
+    // coalesce this notification without polling the reducer.
+    virtual void view_changed() noexcept {}
+    // Owner-loop exit notification. No effects remain in flight; a separate
+    // caller may join the worker without blocking on a business-owner await.
+    virtual void stopped() noexcept {}
+    virtual ~Observer() = default;
 };
 struct Drain {
-  bool clean;
-  std::vector<Fault> unresolved;
-  std::optional<UnconfirmedCloseResidue> terminal_close;
+    bool clean;
+    std::vector<Fault> unresolved;
+    std::optional<UnconfirmedCloseResidue> terminal_close;
 };
 
 // One FF bounded libuv event/effect/completion loop; Jacquard drives the actual
@@ -183,113 +187,128 @@ struct Drain {
 // through this owner-loop capability. It is not a general Event or tool
 // dispatch port. Each closure is valid only until the service joins.
 struct CacheTimerAdmission {
-  Enqueue outcome;
-  std::uint64_t identity = 0;
+    Enqueue outcome;
+    std::uint64_t identity = 0;
 };
 struct HumanLoopIngress {
-  std::function<Enqueue(UserInput)> offer;
-  std::function<std::optional<Lease>()> current;
-  std::function<Enqueue(Lease)> interrupt;
-  std::function<View()> view;
-  std::function<void()> stop;
-  // Narrow loop-owner capability for the actual memory maintenance job.
-  std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)> claim_memory;
-  std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)> release_memory;
-  // Scoped local deadline offers; the resident allocates the identity.
-  std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)> cache_timer;
-  std::function<bool(std::uint64_t)> cancel_cache_timer;
+    std::function<Enqueue(UserInput)> offer;
+    std::function<std::optional<Lease>()> current;
+    std::function<Enqueue(Lease)> interrupt;
+    std::function<View()> view;
+    std::function<void()> stop;
+    // Narrow loop-owner capability for the actual memory maintenance job.
+    std::function<Enqueue(ReceiptSink<ControlClaimReceipt>)> claim_memory;
+    std::function<Enqueue(ControlLease, ReceiptSink<ControlReleaseDisposition>)> release_memory;
+    // Scoped local deadline offers; the resident allocates the identity.
+    std::function<CacheTimerAdmission(std::uint64_t, ReceiptSink<TimerReceipt>)> cache_timer;
+    std::function<bool(std::uint64_t)> cancel_cache_timer;
 };
 // This capability belongs to the loop service, never to a human envelope.
 using BackgroundIngress = std::function<Enqueue(BackgroundOffer)>;
 class LoopService {
-public:
-  [[nodiscard]] lease::access::exclusive_access<LoopService> bind_service() { return lease::access::make_rw(*this); }
-  virtual bool attach(uv_loop_s*) noexcept = 0;
-  virtual bool attach(uv_loop_s* loop, HumanLoopIngress) noexcept { return attach(loop); }
-  virtual void shutdown() noexcept = 0;
-  virtual bool attach(uv_loop_s* loop, HumanLoopIngress human, BackgroundIngress) noexcept { return attach(loop, transfer::move(human)); }
-  virtual ~LoopService() = default;
+  public:
+    [[nodiscard]] lease::access::exclusive_access<LoopService> bind_service() {
+        return lease::access::make_rw(*this);
+    }
+    virtual bool attach(uv_loop_s*) noexcept = 0;
+    virtual bool attach(uv_loop_s* loop, HumanLoopIngress) noexcept {
+        return attach(loop);
+    }
+    virtual void shutdown() noexcept = 0;
+    virtual bool attach(uv_loop_s* loop, HumanLoopIngress human, BackgroundIngress) noexcept {
+        return attach(loop, transfer::move(human));
+    }
+    virtual ~LoopService() = default;
 };
 
-enum class ResidentCreateCode { invalid_limits, allocation, worker_start, loop_init, executor_init, timer_init, service_attach };
+enum class ResidentCreateCode {
+    invalid_limits,
+    allocation,
+    worker_start,
+    loop_init,
+    executor_init,
+    timer_init,
+    service_attach
+};
 struct ResidentCreateFailure {
-  ResidentCreateCode code;
-  int system = 0;
+    ResidentCreateCode code;
+    int system = 0;
 };
 // All access is handed to one serial loop before startup. The winning
 // joiner releases the grants together after the loop and receipt gate drain.
 // The provider objects themselves remain owned by their callers.
 struct ResidentPorts {
-  lease::access::exclusive_access<EffectPort> effects;
-  lease::access::exclusive_access<Observer> observer;
-  std::optional<lease::access::exclusive_access<OwnerWorkPort>> work{};
-  std::optional<lease::access::exclusive_access<LoopService>> service{};
+    lease::access::exclusive_access<EffectPort> effects;
+    lease::access::exclusive_access<Observer> observer;
+    std::optional<lease::access::exclusive_access<OwnerWorkPort>> work{};
+    std::optional<lease::access::exclusive_access<LoopService>> service{};
 };
 class ForegroundPin;
 class Resident final {
-public:
-  using Creation = std::variant<std::unique_ptr<Resident>, ResidentCreateFailure>;
-  // Ports are stable, already-restored owners; they outlive stop_and_join.
-  // No failure publishes an admission-capable resident.
-  [[nodiscard]] static Creation create(Limits, ResidentPorts) noexcept;
-  [[nodiscard]] static Creation create(Limits, ResidentPorts, ForegroundPin) noexcept;
-  // Only the legacy exception-enabled C++ compatibility build exposes this
-  // adapter. The live core and exception-disabled drivers use create().
-  Resident(Limits, ResidentPorts);
-  Resident(Resident const&) = delete;
-  Resident& operator=(Resident const&) = delete;
-  // Thread-safe ingress. queued is not admission. Full/closed/invalid/duplicate
-  // transfers no input. Duplicate means a chat ID is already pending or owns
-  // the live lease. Do not starve completion, cancellation or teardown behind
-  // a full user queue. Bad identity/event ordering is diagnosed on reduction.
-  Enqueue post(Event);
-  AdmissionSubmission post_user_async(UserInput, ReceiptSink<UserAdmissionReceipt>);
-  Enqueue post_registered_user(std::string message_id, std::uint64_t reference);
-  Enqueue post_registered_body(history::RegisteredBody body, std::uint64_t reference);
-  // Producer readiness is a coalesced hint, not an owner scan. Direct
-  // event references reserve the independent owner-event capacity before
-  // crossing into FF; a refused enqueue retains producer ownership.
-  bool notify_sources();
-  Enqueue post_owner_event(OwnerEventRef);
-  // Control claims use the bounded event ingress and get one decision.
-  // Matching release has independent capacity and remains legal while
-  // quiescing. Abandonment is only for a vanished business owner.
-  Enqueue release_control(ControlRelease);
-  bool withdraw_control_claim(std::uint64_t reference);
-  void abandon_control_owner();
-  // Separate bounded deadline slots (queued_events), with cancellation
-  // capacity independent of ordinary ingress. Both operations are safe on
-  // producers; only the FF owner arms/expires native deadlines.
-  Enqueue schedule_timer(TimerOffer);
-  bool cancel_timer(std::uint64_t identity);
-  AdmissionSubmission schedule_timer_async(TimerOffer, ReceiptSink<TimerAdmissionReceipt>);
-  AdmissionSubmission cancel_timer_async(std::uint64_t identity, ReceiptSink<TimerCancellationReceipt>);
-  std::uint64_t admission_revision() const noexcept;
-  ControlFacts control_facts() const noexcept;
-  std::optional<Lease> active_owner() const;
-  std::optional<ControlLease> control_hold() const noexcept;
-  View snapshot() const; // coherent value; never a live view or authority
-  // Quiesce ingress and wake the native loop without waiting for effects.
-  // The business owner must keep servicing outstanding effects until stopped.
-  void request_stop();
-  // Idempotent quiescence. Stop new admission, settle or diagnose owned work,
-  // join all tasks/callbacks and the FF loop while the port is still alive.
-  // Not called on its own loop. Destructor performs the same lifetime join.
-  Drain stop_and_join();
-  ~Resident();
+  public:
+    using Creation = std::variant<std::unique_ptr<Resident>, ResidentCreateFailure>;
+    // Ports are stable, already-restored owners; they outlive stop_and_join.
+    // No failure publishes an admission-capable resident.
+    [[nodiscard]] static Creation create(Limits, ResidentPorts) noexcept;
+    [[nodiscard]] static Creation create(Limits, ResidentPorts, ForegroundPin) noexcept;
+    // Only the legacy exception-enabled C++ compatibility build exposes this
+    // adapter. The live core and exception-disabled drivers use create().
+    Resident(Limits, ResidentPorts);
+    Resident(Resident const&) = delete;
+    Resident& operator=(Resident const&) = delete;
+    // Thread-safe ingress. queued is not admission. Full/closed/invalid/duplicate
+    // transfers no input. Duplicate means a chat ID is already pending or owns
+    // the live lease. Do not starve completion, cancellation or teardown behind
+    // a full user queue. Bad identity/event ordering is diagnosed on reduction.
+    Enqueue post(Event);
+    AdmissionSubmission post_user_async(UserInput, ReceiptSink<UserAdmissionReceipt>);
+    Enqueue post_registered_user(std::string message_id, std::uint64_t reference);
+    Enqueue post_registered_body(history::RegisteredBody body, std::uint64_t reference);
+    // Producer readiness is a coalesced hint, not an owner scan. Direct
+    // event references reserve the independent owner-event capacity before
+    // crossing into FF; a refused enqueue retains producer ownership.
+    bool notify_sources();
+    Enqueue post_owner_event(OwnerEventRef);
+    // Control claims use the bounded event ingress and get one decision.
+    // Matching release has independent capacity and remains legal while
+    // quiescing. Abandonment is only for a vanished business owner.
+    Enqueue release_control(ControlRelease);
+    bool withdraw_control_claim(std::uint64_t reference);
+    void abandon_control_owner();
+    // Separate bounded deadline slots (queued_events), with cancellation
+    // capacity independent of ordinary ingress. Both operations are safe on
+    // producers; only the FF owner arms/expires native deadlines.
+    Enqueue schedule_timer(TimerOffer);
+    bool cancel_timer(std::uint64_t identity);
+    AdmissionSubmission schedule_timer_async(TimerOffer, ReceiptSink<TimerAdmissionReceipt>);
+    AdmissionSubmission cancel_timer_async(std::uint64_t identity,
+                                           ReceiptSink<TimerCancellationReceipt>);
+    std::uint64_t admission_revision() const noexcept;
+    ControlFacts control_facts() const noexcept;
+    std::optional<Lease> active_owner() const;
+    std::optional<ControlLease> control_hold() const noexcept;
+    View snapshot() const; // coherent value; never a live view or authority
+    // Quiesce ingress and wake the native loop without waiting for effects.
+    // The business owner must keep servicing outstanding effects until stopped.
+    void request_stop();
+    // Idempotent quiescence. Stop new admission, settle or diagnose owned work,
+    // join all tasks/callbacks and the FF loop while the port is still alive.
+    // Not called on its own loop. Destructor performs the same lifetime join.
+    Drain stop_and_join();
+    ~Resident();
 
-private:
-  class State;
-  class CreationKey {
-    CreationKey() noexcept = default;
-    friend class Resident;
-  };
+  private:
+    class State;
+    class CreationKey {
+        CreationKey() noexcept = default;
+        friend class Resident;
+    };
 
-public:
-  Resident(CreationKey, std::unique_ptr<State>) noexcept;
+  public:
+    Resident(CreationKey, std::unique_ptr<State>) noexcept;
 
-private:
-  std::unique_ptr<State> state_;
+  private:
+    std::unique_ptr<State> state_;
 };
 
 } // namespace pal::native_v1
