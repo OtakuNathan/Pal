@@ -20,7 +20,7 @@ async def ack():
     actions.append("ack")
 
 
-@service.tool(alias="echo", canonical="fixture.echo", description="Echo text",
+@service.tool(is_parallel_safe=False, alias="echo", canonical="fixture.echo", description="Echo text",
               use_when="Testing a connection", do_not_use_when="Working on actual data",
               input_schema={"type": "object", "properties": {"value": {"type": "string"}},
                             "required": ["value"], "additionalProperties": False})

@@ -124,8 +124,8 @@ struct BodyRead {
 };
 // Allocate the detached value before any FF offer can transfer the input.
 inline PinnedBody pin_interjection_body(std::string event_id, InterjectionMember input) {
-    return {std::make_shared<const ::pal::native_v1::history::RegisteredIngress>(
-        std::move(event_id), std::move(input))};
+    return {RegisteredBody(flux_foundry::in_place, ::pal::native_v1::history::RegisteredIngress{
+                                                       std::move(event_id), std::move(input)})};
 }
 inline BodyRead read_interjection_body(RegisteredBody body) {
     return {std::move(body)};
@@ -1146,8 +1146,7 @@ class RuntimeConfiguration {
         return owner_->read();
     }
 };
-using Foreground = ::pal::native_v1::ForegroundLoop;
-using ForegroundRef = std::shared_ptr<Foreground>;
+using ForegroundRef = ::pal::native_v1::ForegroundPin;
 constexpr char foreground_capsule[] = "pal.resident.foreground.v1";
 struct SessionPlacement {
     bool persistence;
@@ -1545,7 +1544,7 @@ PyObject* release_recovery_binding(PyObject*, PyObject* value) {
     if (PyCapsule_IsValid(value, portal::recovery_binding_name)) {
         auto* pin = portal::recovery_binding(value);
         if (pin) {
-            pin->reset();
+            *pin = {};
             Py_RETURN_TRUE;
         }
     }
@@ -1988,7 +1987,9 @@ template <bool Typed> PyObject* read_response_tool_call(PyObject*, PyObject* arg
 PyObject* make_foreground(PyObject*, PyObject*) {
     using namespace portal::pal_live;
     try {
-        auto handle = std::make_unique<ForegroundRef>(std::make_shared<Foreground>());
+        auto handle = std::make_unique<ForegroundRef>(std::in_place);
+        if (!*handle)
+            return PyErr_NoMemory();
         auto* result = PyCapsule_New(handle.get(), foreground_capsule, [](PyObject* obj) {
             delete static_cast<ForegroundRef*>(PyCapsule_GetPointer(obj, foreground_capsule));
         });
@@ -2080,10 +2081,13 @@ PyMODINIT_FUNC PyInit__pal_native_resident() {
         portal::exports::ModelSelectionCommit::register_all(*state->context, module);
         portal::export_compile_switch_advice(*state->context, module,
                                              ::pal::native_v1::control::switch_advice);
-        portal::export_is_control_candidate(*state->context, module,
-                                            ::pal::native_v1::control::slash_candidate);
-        portal::export_lex_control_text(*state->context, module,
-                                        ::pal::native_v1::control::lex_command);
+        portal::export_is_control_candidate(
+            *state->context, module, +[](std::string text, bool explicit_slash) {
+                return ::pal::native_v1::control::slash_candidate(text, explicit_slash);
+            });
+        portal::export_lex_control_text(
+            *state->context, module,
+            +[](std::string text) { return ::pal::native_v1::control::lex_command(text); });
         portal::export_lex_explicit_control(*state->context, module,
                                             ::pal::native_v1::control::explicit_command);
         portal::export_lex_human_event(*state->context, module,

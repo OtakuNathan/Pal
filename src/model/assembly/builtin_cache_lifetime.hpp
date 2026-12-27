@@ -5,8 +5,8 @@
 
 namespace pal::native_v1::model::assembly {
 inline std::string lower(std::string value) {
-    for (auto& c : value)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (auto c = value.begin(); c != value.end(); ++c)
+        *c = static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
     return value;
 }
 inline std::string trim(std::string value) {
@@ -19,11 +19,11 @@ inline CacheLifetime builtin_cache_lifetime(CacheLifetimeQuery query) noexcept {
     auto provider = lower(trim(query.provider));
     std::optional<std::uint64_t> fallback;
     if (provider == "openai" || provider == "chatgpt" || provider == "openrouter")
-        fallback = 1800;
+        fallback.emplace(1800);
     else if (provider == "anthropic")
-        fallback = 300;
+        fallback.emplace(300);
     else if (provider == "deepseek")
-        fallback = 3600;
+        fallback.emplace(3600);
     auto result = reminder_lifetime(query, fallback);
     if (query.auth != "api_key_ref" || query.transport != "http" || query.requested_ttls.empty())
         return result;
@@ -35,19 +35,19 @@ inline CacheLifetime builtin_cache_lifetime(CacheLifetimeQuery query) noexcept {
     bool messages =
         query.shape == "anthropic_messages" &&
         (query.url == "https://api.anthropic.com" || query.url == "https://openrouter.ai/api");
-    for (auto const& ttl : query.requested_ttls) {
-        if (!(responses && ttl == "30m") && !(messages && (ttl == "5m" || ttl == "1h"))) {
+    for (auto ttl = query.requested_ttls.cbegin(); ttl != query.requested_ttls.cend(); ++ttl) {
+        if (!(responses && *ttl == "30m") && !(messages && (*ttl == "5m" || *ttl == "1h"))) {
             result.paid.reset();
             return result;
         }
-        auto seconds = ttl == "5m" ? 300u : ttl == "1h" ? 3600u : 1800u;
+        auto seconds = *ttl == "5m" ? 300u : *ttl == "1h" ? 3600u : 1800u;
         auto found = std::ranges::find(query.paid_terms, seconds, &keepalive::Terms::ttl);
         if (found == query.paid_terms.end()) {
             result.paid.reset();
             return result;
         }
         if (!result.paid || seconds < result.paid->ttl)
-            result.paid = *found;
+            result.paid.emplace(*found);
     }
     return result;
 }

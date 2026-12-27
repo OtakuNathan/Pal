@@ -995,7 +995,7 @@ class BunshinTransitionKernelTests(unittest.TestCase):
                 self.assertEqual(failed.snapshot.payload["triage_resume_state"], state.value)
                 self.assertEqual(
                     [effect.effect_type for effect in failed.effects],
-                    ["quiesce_role_for_triage"],
+                    ["quiesce_role_for_triage", "notify_triage_required"],
                 )
                 resolved = self.engine.transition(
                     failed.snapshot,

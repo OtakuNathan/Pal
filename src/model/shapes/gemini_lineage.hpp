@@ -1,4 +1,6 @@
 #pragma once
+#include "../../include/pal_native/json_write.hpp"
+#include "../../include/pal_native/transfer.hpp"
 #include "wire_lineage.hpp"
 
 namespace pal::native_v1::model::shapes {
@@ -18,12 +20,13 @@ struct InteractionLineage : WireInputLineage {
         ir::Json system_value;
         if (system_seen) {
             auto digest = system.hex();
-            if (auto* error = std::get_if<Failure>(&digest))
-                return std::move(*error);
-            system_value = std::move(std::get<0>(digest));
+            if (std::holds_alternative<Failure>(digest))
+                return std::get<Failure>(transfer::move(digest));
+            wire_json::replace(&system_value, std::get<0>(transfer::move(digest)));
         }
-        return wire_parent_root(
-            ir::Json::array({std::move(model), std::move(system_value), std::move(tools)}));
+        return WireParentRoot{ir::Json::array({transfer::move(model), transfer::move(system_value),
+                                               transfer::move(tools)})}
+            .digest();
     }
 };
 }

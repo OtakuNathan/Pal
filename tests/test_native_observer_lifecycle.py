@@ -518,12 +518,12 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         os._exit(99)
 
     register(facet.FacetToolDescriptor(
-        alias="good_probe", canonical="good:probe", description="probe",
+        is_parallel_safe=False, alias="good_probe", canonical="good:probe", description="probe",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         mode="indirect", provider_id="community:good", module_id="good",
     ), probe)
     register(facet.FacetToolDescriptor(
-        alias="good_crash", canonical="good:crash", description="crash",
+        is_parallel_safe=False, alias="good_crash", canonical="good:crash", description="crash",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         mode="indirect", provider_id="community:good", module_id="good",
     ), crash)
@@ -614,7 +614,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         return facet.FacetToolOutcome(ok=True, content=name, provider_id="community:probe")
 
     register(facet.FacetToolDescriptor(
-        alias="probe", canonical="probe:run", description="probe",
+        is_parallel_safe=False, alias="probe", canonical="probe:run", description="probe",
         input_schema={"type":"object","properties":{"name":{"type":"string"}},"required":["name"]},
         mode="indirect", provider_id="community:probe", module_id="probe",
     ), probe)

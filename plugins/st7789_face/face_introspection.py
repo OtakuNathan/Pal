@@ -10,6 +10,7 @@ OLED keeps the control/status readout.
 
 from __future__ import annotations
 
+from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 from pal.foundation.diagnostics import exception_reason, diagnostic_reason
 
 import asyncio
@@ -387,7 +388,7 @@ class FaceIntrospectionProvider:
         )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="status",
         aliases=("st7789_face_status",),

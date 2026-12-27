@@ -64,7 +64,7 @@ void typed_shell_contract() {
         {"payload", {{"large", 9223372036854775808ULL}, {"text", "中"}, {"null", nullptr}}}};
     auto query = typed_shell(value);
     auto decoded = decode_history_shell(query);
-    check(decoded.failure.ok() && semantic_equal(decoded.value, value));
+    check(decoded.failure.ok() && semantic_equal(&decoded.value, &value));
     auto duplicate = query;
     duplicate.modules.push_back(duplicate.modules.front());
     check(decode_history_shell(std::move(duplicate)).failure.code == Code::invalid);
@@ -100,12 +100,12 @@ void recovery_view_contract() {
     auto recovery = restore_snapshot(indexed.value, 1, SnapshotReadView::resident_recovery);
     auto normal = restore_snapshot(indexed.value, 1);
     check(recovery.failure.ok() && normal.failure.ok() && indexed.value == before &&
-          semantic_equal(normal.value, value) &&
+          semantic_equal(&normal.value, &value) &&
           normal.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] ==
               value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]);
     turn["state"] = "interrupted";
     turn["metadata"]["interrupt_reason"] = "resident process restart";
-    check(semantic_equal(recovery.value, value));
+    check(semantic_equal(&recovery.value, &value));
 }
 void shell_ancestor_and_root_order_contract() {
     std::array<char, 48> scratch{};
@@ -225,12 +225,12 @@ void shell_delta_contract() {
     expected["modules"]["execution"]["payload"]["turn_records"] = "changed";
     expected["modules"]["execution"]["payload"]["clock"] = 2;
     auto shell = expected;
-    (*memory_payload(shell))["turn_records"] = Json::object();
-    auto operations = delta(old, shell, DeltaScope::history_shell);
-    check(operations.size() == 2 && operations == delta(old, expected));
-    check(!shell_touches_records_ancestor(operations));
-    check(pal::native_v1::persistence::apply(old, std::move(operations)) && old == expected);
-    check(delta(old, shell).size() == 1);
+    (*memory_payload(&shell))["turn_records"] = Json::object();
+    auto operations = delta(&old, &shell, DeltaScope::history_shell);
+    check(operations.size() == 2 && operations == delta(&old, &expected));
+    check(!shell_touches_records_ancestor(&operations));
+    check(pal::native_v1::persistence::apply(&old, std::move(operations)) && old == expected);
+    check(delta(&old, &shell).size() == 1);
 }
 int main() {
     shell_delta_contract();
@@ -258,7 +258,7 @@ int main() {
           recovery_value.value["modules"]["memory"]["payload"]["l1_turns"][0]["state"] ==
               "interrupted");
     auto b_read = decode_value(b.read().snapshot);
-    check(b_read.failure.ok() && semantic_equal(b_read.value, value) &&
+    check(b_read.failure.ok() && semantic_equal(&b_read.value, &value) &&
           b_read.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] ==
               value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"]);
     auto changed = value;
@@ -272,7 +272,8 @@ int main() {
         auto reader = directory(root, false);
         check(reader.failure.ok());
         check(a.save(packed(value), false).failure.code == Code::busy);
-        auto head = read_head(reader.value.get(), Key(key));
+        Key active(key);
+        auto head = read_head(reader.value.get(), &active);
         check(head.failure.ok() && head.value);
         auto name = log_name(head.value->generation);
         std::ifstream encrypted(std::string(root) + "/data/core/" + name, std::ios::binary);
@@ -292,7 +293,8 @@ int main() {
     {
         auto dir = directory(root, true);
         check(dir.failure.ok());
-        auto head = read_head(dir.value.get(), Key(key));
+        Key active(key);
+        auto head = read_head(dir.value.get(), &active);
         check(head.failure.ok() && head.value);
         old_name = log_name(head.value->generation);
         Descriptor out(::openat(dir.value.get(), old_name.c_str(), O_WRONLY | O_APPEND));
@@ -304,7 +306,8 @@ int main() {
     {
         auto dir = directory(root, true);
         check(dir.failure.ok());
-        auto head = read_head(dir.value.get(), Key(key));
+        Key active(key);
+        auto head = read_head(dir.value.get(), &active);
         check(head.failure.ok() && head.value);
         Descriptor out(::openat(dir.value.get(), old_name.c_str(), O_RDWR));
         unsigned char byte = 0;
@@ -356,10 +359,11 @@ int main() {
         auto resumed = owner.save_history(typed_shell(shell), full(key2, turn), false);
         check(resumed.failure.ok() && resumed.sequence == 9);
         auto restored = decode_value(owner.read().snapshot);
-        check(restored.failure.ok() &&
-              semantic_equal(restored.value["modules"]["memory"]["payload"]["l1_turns"][0], turn) &&
-              restored.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] ==
-                  turn["messages"]);
+        check(
+            restored.failure.ok() &&
+            semantic_equal(&restored.value["modules"]["memory"]["payload"]["l1_turns"][0], &turn) &&
+            restored.value["modules"]["memory"]["payload"]["l1_turns"][0]["messages"] ==
+                turn["messages"]);
         // Non-alphabetical wire JSON key order (e.g. replay blocks and tool_use inputs)
         // must survive base writes, partial deltas, key-reordering deltas, and cold reads byte-for-byte.
         auto replay_block =

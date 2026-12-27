@@ -17,6 +17,7 @@ from pal.foundation.service_logging import current_service_log_sink_description
 from pal.foundation.sidecar import dispatch_sidecar_request, pack_sidecar_message, read_sidecar_message
 from pal.foundation.fd_lease import fd_lease_snapshot
 from pydantic import ValidationError
+from pal.bunshin.triage_notice import TRIAGE_PACKET
 from pal.bunshin.workflow_queries import WORKFLOW_QUERIES, apply_workflow_query
 from pal.bunshin.workflow_operations import (
     TASK_DELIVERY_REPLAY_FAILED, WORKFLOW_REQUEST_REJECTED, WORKFLOW_WRITES, apply_workflow_write,
@@ -662,6 +663,13 @@ class BunshinManager:
     def _publish_workflow_event(self, payload: Mapping[str, Any]) -> None:
         workflow_id = str(payload.get("workflow_id") or "").strip()
         event_kind = str(payload.get("event_kind") or "workflow_terminal").strip()
+        if event_kind == TRIAGE_PACKET:
+            self._queue_task_delivery_event(
+                {"event_kind": event_kind, "workflow_id": workflow_id, "payload": dict(payload),
+                 "created_at": str(payload.get("triaged_at") or utc_now())},
+                dedup_key=f"triage:{workflow_id}:{payload['triage_entry_id']}",
+            )
+            return
         if event_kind == "architecture_review_resolved":
             revision_id = str(
                 payload.get("architecture_revision_id") or ""

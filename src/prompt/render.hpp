@@ -1,5 +1,9 @@
 #pragma once
+#include "../include/pal_native/read_range.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "../include/pal_native/utf8_whitespace.hpp"
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,15 +38,27 @@ inline bool defaults(std::string_view id) noexcept {
 }
 // Input bodies/tags are trimmed by the Unicode authoring boundary. Grouping
 // and XML construction are pure native value transforms.
-inline RenderGroups group_blocks(RenderBlocks blocks) {
+inline RenderGroups group_blocks(RenderBlocks blocks, bool resident = false) {
     RenderGroups result;
     result.values.reserve(blocks.values.size());
-    for (auto& block : blocks.values) {
-        auto body = std::move(block.body);
-        if (defaults(block.id))
-            body = "<pal_defaults key=\"" + block.id + "\">\n" + body + "\n</pal_defaults>";
-        if (result.values.empty() || result.values.back().tag != block.tag)
-            result.values.push_back({std::move(block.tag), std::move(body)});
+    for (auto block = blocks.values.begin(); block != blocks.values.end(); ++block) {
+        auto body = std::exchange(block->body, {});
+        if (resident && body.empty())
+            continue;
+        if (!resident && defaults(block->id))
+            body.assign("<pal_defaults key=\"" + block->id + "\">\n" + body + "\n</pal_defaults>");
+        if (resident) {
+            auto existing =
+                read_range::first(result.values.begin(), result.values.end(),
+                                  [block](auto const* g) { return g->tag == block->tag; });
+            if (existing != result.values.end()) {
+                existing->body += "\n\n";
+                existing->body += body;
+                continue;
+            }
+        }
+        if (result.values.empty() || result.values.back().tag != block->tag)
+            result.values.push_back({std::exchange(block->tag, {}), transfer::move(body)});
         else {
             result.values.back().body += "\n\n";
             result.values.back().body += body;
@@ -64,19 +80,19 @@ inline bool valid_tag(std::string_view tag) noexcept {
 inline Rendered render_groups(RenderGroups groups) {
     Rendered result;
     for (std::size_t i = 0; i < groups.values.size(); ++i) {
-        auto const& group = groups.values[i];
-        if (!valid_tag(group.tag))
+        auto const* group = &groups.values[i];
+        if (!valid_tag(group->tag))
             return {RenderCode::invalid_tag, i, {}};
         if (i)
             result.text += "\n\n";
-        if (group.body.empty())
+        if (group->body.empty())
             continue;
         result.text += '<';
-        result.text += group.tag;
+        result.text += group->tag;
         result.text += ">\n";
-        result.text += group.body;
+        result.text += group->body;
         result.text += "\n</";
-        result.text += group.tag;
+        result.text += group->tag;
         result.text += '>';
     }
     return result;
@@ -100,7 +116,7 @@ inline std::string trim_render_text(std::string value) {
         while (scalar > begin && (static_cast<unsigned char>(value[scalar]) & 0xc0) == 0x80)
             --scalar;
         auto next = scalar;
-        if (!utf8::consume_whitespace(value, next))
+        if (!utf8::consume_whitespace(value, &next))
             break;
         end = scalar;
     }
@@ -131,30 +147,30 @@ inline std::string attribute_label(std::string value, std::string fallback) {
     return result;
 }
 inline std::string render_runtime_reminder(std::string body, std::string priority) {
-    body = trim_render_text(std::move(body));
-    if (body.empty())
+    auto trimmed = trim_render_text(transfer::move(body));
+    if (trimmed.empty())
         return {};
-    return "<runtime_reminder priority=\"" + attribute_label(std::move(priority), "high") +
-           "\">\n" + body + "\n</runtime_reminder>";
+    return "<runtime_reminder priority=\"" + attribute_label(transfer::move(priority), "high") +
+           "\">\n" + trimmed + "\n</runtime_reminder>";
 }
 inline ContextTextResult render_context_text(ContextText input) {
     ContextTextResult result;
-    auto kind = trim_render_text(std::move(input.update_kind));
+    auto kind = trim_render_text(std::exchange(input.update_kind, {}));
     if (!kind.empty() && (input.has_body || input.has_parts)) {
-        auto update = trim_render_text(std::move(input.update_body));
+        auto update = trim_render_text(std::exchange(input.update_body, {}));
         if (!update.empty())
             result.parts.push_back("<runtime_context_update kind=\"" +
-                                   attribute_label(std::move(kind), "runtime_context") + "\">\n" +
-                                   update + "\n</runtime_context_update>");
+                                   attribute_label(transfer::move(kind), "runtime_context") +
+                                   "\">\n" + update + "\n</runtime_context_update>");
     }
     if (input.has_body && input.raw) {
-        result.parts.push_back(std::move(input.body));
+        result.parts.push_back(std::exchange(input.body, {}));
     } else if (input.has_body || input.has_parts) {
-        auto content = std::move(input.title);
+        auto content = std::exchange(input.title, {});
         content += input.has_body ? ":\n" : ": attached artifact content is included.";
         if (input.has_body)
             content += input.body;
-        auto body = trim_render_text(std::move(content));
+        auto body = trim_render_text(transfer::move(content));
         if (!body.empty())
             result.parts.push_back("<system-reminder>\n" + body + "\n</system-reminder>");
     }

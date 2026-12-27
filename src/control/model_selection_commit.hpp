@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/switch_advice.hpp"
 #include <cstdint>
 #include <string>
@@ -8,13 +9,8 @@
 namespace pal::native_v1::control {
 struct SelectionCommitMachine final
     : jacquard::ModelSelectionCommitPhase::Machine<SelectionCommitMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, SelectionCommitMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(SelectionCommitMachine::validate_rulebook());
 
@@ -57,7 +53,7 @@ class SelectionCommit final {
 
   public:
     explicit SelectionCommit(SelectionIdentity identity)
-        : identity_(std::move(identity)),
+        : identity_(transfer::move(identity)),
           valid_(!identity_.target.empty() && !identity_.level.empty() &&
                  !identity_.digest.empty()) {}
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <span>
 #include <cstddef>
 #include <string_view>
 
@@ -92,24 +93,21 @@ inline constexpr std::array<CodeText, 3> model_extent_text{{
     {1, "Submission is unconfirmed. Check before retrying."},
     {2, "The request was submitted. Any partial reply is incomplete."},
 }};
-template <std::size_t N>
-[[nodiscard]] constexpr std::string_view code_text(std::array<CodeText, N> const& table,
+[[nodiscard]] constexpr std::string_view code_text(std::span<const CodeText> table,
                                                    int code) noexcept {
-    for (auto const& entry : table)
+    for (auto entry : table)
         if (entry.code == code)
             return entry.text;
     return {};
 }
-template <std::size_t N>
-[[nodiscard]] constexpr bool contiguous_codes(std::array<CodeText, N> const& table) noexcept {
-    for (std::size_t i = 0; i < N; ++i)
+[[nodiscard]] constexpr bool contiguous_codes(std::span<const CodeText> table) noexcept {
+    for (std::size_t i = 0; i < table.size(); ++i)
         if (table[i].code != static_cast<int>(i))
             return false;
     return true;
 }
-template <std::size_t N>
-[[nodiscard]] constexpr bool nonempty_text(std::array<CodeText, N> const& table) noexcept {
-    for (auto const& entry : table)
+[[nodiscard]] constexpr bool nonempty_text(std::span<const CodeText> table) noexcept {
+    for (auto entry : table)
         if (entry.text.empty())
             return false;
     return true;

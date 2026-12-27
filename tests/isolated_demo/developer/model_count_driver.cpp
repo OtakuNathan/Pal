@@ -21,7 +21,7 @@ void check(bool b, std::source_location loc = std::source_location::current()) {
 struct HostHttp final : m::HttpIo {
     std::unique_ptr<http::Pool> pool;
     explicit HostHttp(uv_loop_t& loop) {
-        auto created = http::Pool::create(loop, 12, {}, http::ProxyPolicy::direct);
+        auto created = http::Pool::create(&loop, 12, {}, http::ProxyPolicy::direct);
         check(bool(created));
         pool = std::move(created.pool);
     }
@@ -98,8 +98,8 @@ int main(int argc, char** argv) {
     if (mode == "unprojectable") {
         // A model-output step's provider identity is not representable in
         // this counting API. The count must be refused, not underestimated.
-        auto r = *request;
-        auto messages = *r.messages;
+        auto r = *request.get();
+        auto messages = *r.messages.get();
         for (auto& message : messages)
             if (message.role == ir::Role::assistant) {
                 message.replay = ir::Replay{
@@ -123,14 +123,15 @@ int main(int argc, char** argv) {
     ir::Json result = nullptr;
     {
         flux_foundry::uv_executor ff(&loop, 64);
-        auto first = std::make_shared<HostHttp>(loop), second = std::make_shared<HostHttp>(loop);
+        auto first = flux_foundry::make_lite_ptr<HostHttp>(loop),
+             second = flux_foundry::make_lite_ptr<HostHttp>(loop);
         m::Registry registry;
         if (mode == "bad_option") {
-            check(registry.publish(argv[1], config, {first, nullptr}).code ==
+            check(registry.publish(argv[1], config, {m::IoPort<m::HttpIo>(first)}).code ==
                   m::RegistryCode::bind_refused);
             check(!registry.bind("endpoint") && registry.shutdown());
         } else {
-            check(bool(registry.publish(argv[1], config, {first, nullptr})));
+            check(bool(registry.publish(argv[1], config, {m::IoPort<m::HttpIo>(first)})));
             auto service = registry.bind("endpoint");
             check(bool(service));
             if (mode == "retire") {
@@ -141,7 +142,7 @@ int main(int argc, char** argv) {
                 check(bool(registry.publish(
                     argv[2],
                     {"endpoint", "offline", argv[4], {"openai_completion"}, {}, ir::Json::object()},
-                    {second, nullptr})));
+                    {m::IoPort<m::HttpIo>(second)})));
                 check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
                 expect_stale(loop, std::move(prepared));
                 expect_stale(loop, service.count({request, 3000}));
@@ -170,8 +171,8 @@ int main(int argc, char** argv) {
                 check(
                     std::get<m::Counted>(run(loop, service.count({request, 3000}))).input_tokens ==
                     17);
-                auto changed = *request;
-                auto messages = *changed.messages;
+                auto changed = *request.get();
+                auto messages = *changed.messages.get();
                 auto* tail = std::get_if<ir::Text>(&messages.back().parts.back());
                 check(tail != nullptr);
                 tail->text += " capacity retry";

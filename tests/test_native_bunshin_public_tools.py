@@ -235,7 +235,7 @@ def _verify_primary(service, workflow_id, request_id=None, *, lost=False, file=F
         time.sleep(0.05)
 
 
-def _replay_task_question(root, client, peer, stream, *, before_click=None):
+def _replay_task_question(root, client, peer, stream, *, before_click=None, edited=None):
     from pal.bunshin.role_gateway import RoleAssignmentGateway
     from pal.bunshin.service import BunshinWorkflowService
     from tests.test_bunshin_checkpoint_lifecycle import launch, write_initial, write_parked
@@ -282,6 +282,9 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
     assert card["interaction_kind"] == "bunshin_clarification"
     click = dict(type="interaction_result", interaction_id=card["interaction_id"],
                  button_token=card["buttons"][0][0]["token"])
+    if edited is not None:
+        field = card["inputs"][0]
+        click.update(button_token=field["submit"]["token"], input_values={field["input_id"]: edited})
     if before_click:
         before_click()
     peer.sendall(pack_sidecar_message(dict(click, request_id="choose")))
@@ -291,7 +294,7 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
         assert frames[-1]["type"] != "error", frames
     assert any(f.get("interaction", {}).get("interaction_id") == card["interaction_id"] for f in frames)
     assert repo.interaction_waits.get(wait_id)["answer"]["clarification"]["answers"] == [
-        {"question_id": "scope", "answer": "Public"}]
+        {"question_id": "scope", "answer": edited or "Public"}]
     peer.sendall(pack_sidecar_message(dict(click, request_id="duplicate")))
     assert read_sidecar_message_sync(stream)["type"] == "error"
     if before_click:
@@ -310,7 +313,8 @@ def _replay_task_question(root, client, peer, stream, *, before_click=None):
             time.sleep(.02)
 
 
-def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
+@pytest.mark.parametrize("edited", [None, "Option: Public\nUser changes: only after approval"])
+def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card(edited):
     from pal.bunshin.ipc import BunshinManagerClient
     from tests.native_service_fixture import installed_services
 
@@ -366,7 +370,7 @@ def test_reload_rebinds_notifications_and_refuses_withdrawal_with_open_card():
                         assert '"status":"error"' in receipt and '"generation":3' in receipt, receipt
                         assert client.health_sync()["manager_pid"] == second
 
-                    _replay_task_question(private, client, peer, stream, before_click=busy)
+                    _replay_task_question(private, client, peer, stream, before_click=busy, edited=edited)
                     receipt = turn()
                     assert '"status":"ok"' in receipt, receipt
                     assert client.health_sync()["manager_pid"] != second
@@ -819,7 +823,7 @@ def test_retired_reader_cannot_capture_a_turn_after_reattach(tmp_path, monkeypat
 
     def register(add, root, policy, capture):
         readers.append(capture)
-        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, mode="indirect"), lambda *_: None)
+        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
         return facet.FacetToolSession(events=facet.FacetTaskEvents(42, lambda: 0, lambda *_: 1))
 
     monkeypatch.setattr(native_tools, "register_owned_native_tools", register)
@@ -857,7 +861,7 @@ def test_task_event_binding_survives_route_changes_but_not_descriptor_reuse(tmp_
         return facet.FacetToolSession(events=facet.FacetTaskEvents(42, record, record, record))
 
     def register_other(add, *_):
-        add(facet.FacetToolDescriptor("other", "op_other", "other", {}, mode="indirect"), lambda *_: None)
+        add(facet.FacetToolDescriptor("other", "op_other", "other", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
 
     owner.register_owned_native_tools = register_owner
     ordinary.register_native_tools = register_other
@@ -976,7 +980,7 @@ def test_result_checkpoint_identity_requires_successful_owned_reader(tmp_path, m
         def read(_args, _context):
             body = facet.FacetToolContext("read", "runtime_context", {"background_workflow_id": workflow})
             return facet.FacetToolOutcome(ok, "result", contexts=(body,))
-        add(facet.FacetToolDescriptor(alias, canonical, "read", {}, mode="indirect"), read)
+        add(facet.FacetToolDescriptor(alias, canonical, "read", {}, is_parallel_safe=False, mode="indirect"), read)
 
     monkeypatch.setattr(native_tools, "register_owned_native_tools" if owned else "register_native_tools", register)
     root = str(tmp_path)
@@ -1011,7 +1015,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
             raise BunshinManagerRpcError("private-diagnostic", kind="workflow_request_rejected",
                                          payload={"message": "profile is required", "diagnostic": "private-stack"})
         payload = {"status": "created", "workflow_id": "private-workflow", "task_name": "Quartz",
-                   "delivery_binding": params["delivery_binding"]}
+                   "result_recipient": "resident", "delivery_binding": params["delivery_binding"]}
         if case != "malformed":
             payload["task_id"] = "private-task"
         return payload
@@ -1023,7 +1027,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         def refuse(*args):
             raise ValueError("private-render-error")
 
-        monkeypatch.setattr("pal.plugins_builtin.bunshin.native_tools._public_result", refuse)
+        monkeypatch.setattr("pal.bunshin.workflow_capabilities._public_result", refuse)
     root = str(tmp_path)
     assert facet.open_tool_facet(root, "pal.plugins_builtin.bunshin.native_tools") == 0
     try:
@@ -1045,6 +1049,7 @@ def test_owned_workflow_submission_receipt(tmp_path, monkeypatch, case):
         assert submitted["delivery_binding"]["reply_target"] == {"session_id": "private-route-secret"}
         if case == "created":
             assert reply[-1] == ("complete", "applied", None) and "Quartz" in reply[3], reply
+            assert "Do not poll status" in reply[3] and "read_bunshin_task_result" in reply[3]
         elif case == "render_failed":
             assert reply[-1] == ("failed", "applied", "reconcile_first"), reply
         elif case == "manager_rejected":
@@ -1248,3 +1253,85 @@ def test_manager_query_receipts_must_identify_the_requested_workflow():
     queries = ManagerWorkflowQueries(lambda *_: {"status": "resolved", "result": {"sha256": "invalid"}})
     with pytest.raises(RuntimeError, match="artifact reference"):
         queries.resolve_artifact_name(name="guide", actor="pal")
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_triage_waits_for_idle_and_wakes_resident_once(bound):
+    from pal.bunshin.service import BunshinWorkflowService
+    from pal.bunshin.contracts import ActionEnvelope, AggregateType
+    from tests.native_service_fixture import installed_services
+    from tests.test_bunshin_checkpoint_lifecycle import seed_workflow_delivery
+    from tests.test_bunshin_role_protocol import BunshinRoleProtocolTests
+
+    requests = []
+    role = BunshinRoleProtocolTests()
+
+    def wait_for_delivery(status):
+        deadline = time.monotonic() + 10
+        while True:
+            row = role.repository.deliveries.latest_task_delivery(
+                task_id="task-router", workflow_id="workflow-router", event_kind="workflow_triage_required",
+            )
+            if row and row["status"] == status:
+                return
+            assert time.monotonic() < deadline, (row, len(requests))
+            time.sleep(.05)
+
+    def respond(req):
+        requests.append(req)
+        if len(requests) == 1 and bound:
+            return _tool_calls_reply("start", [("task", "start_bunshin_workflow", {
+                "title": "research", "profile": "general.generic", "workspace": {"kind": "managed_git"},
+                "goal": "Write a note", "execution_mode": "direct", "result_recipient": "channel",
+                "role_overrides": {"implementation": None}, "task_spec": {"objective": "Write a note"},
+            })])
+        if len(requests) == 1 + int(bound):
+            if bound:
+                task_id = BunshinWorkflowService(role.runtime_root).resolve_task_selector(selector="research", actor="pal")
+                bindings = role.repository.delivery_bindings
+                bindings.rebind_task_delivery(task_id="task-router", binding=bindings.read_task_delivery(task_id)["current"])
+            # Enter twice while the foreground model request is still open.
+            for _ in range(2):
+                role.repository.transitions.dispatch(ActionEnvelope(
+                    "ENTER_TRIAGE", "workflow-router", AggregateType.DAG_NODE_RUN, "node-router", "test",
+                    payload={"blocker": {"kind": "task_requirement", "question": "Missing router fixture?"}},
+                ))
+            wait_for_delivery("pending")
+            assert len(requests) == 1 + int(bound)
+            return _text_reply("foreground", "Foreground done.")
+        return _text_reply("observed", "Private observation handled.")
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "bunshin"):
+                role.initialize_role(root / "sidecars/bunshin")
+                seed_workflow_delivery(role)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                    peer.settimeout(15)
+                    peer.connect(str(root / "pal.sock"))
+                    with peer.makefile("rb") as stream:
+                        peer.sendall(pack_sidecar_message(dict(type="user_message", request_id="check",
+                                                               text="Check status", attachments=[])))
+                        frames = []
+                        while not frames or frames[-1]["type"] not in {"done", "llm_done", "error"}:
+                            frames.append(read_sidecar_message_sync(stream))
+                        assert "Foreground done." in "".join(f.get("text") or "" for f in frames), frames
+                        wait_for_delivery("delivered")
+                        if bound:
+                            reply = read_sidecar_message_sync(stream)
+                            assert reply["request_id"].startswith("task-notification:")
+                            assert reply["text"] == "Private observation handled."
+                            assert read_sidecar_message_sync(stream)["type"] == "done"
+                        else:
+                            assert not select.select([peer], [], [], .1)[0]
+                assert len(requests) == 2 + int(bound)
+                observation = requests[-1]["messages"][-1]
+                assert observation["role"] == "user"
+                body = _message_texts({"messages": [observation]})
+                assert body.count("<bunshin_triage_event>") == 1
+                assert "Missing router fixture?" in body and "module:router" in body
+    finally:
+        server.shutdown()
+        server.server_close()

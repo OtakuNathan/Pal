@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "review_store.hpp"
 #include "../execution/owner_cell.hpp"
 #include "../detail/blocking_replies.hpp"
@@ -25,33 +26,30 @@ class Lane final {
     uv_thread_t thread_{};
     std::binary_semaphore ready_{0};
     std::optional<Executor> executor_;
-    std::unique_ptr<Cell> owner_;
-    Status init_{Code::unavailable};
+    std::optional<Cell> owner_;
+    std::optional<Status> init_;
     bool started_ = false;
 
     static void entry(void* raw) noexcept {
         static_cast<Lane*>(raw)->run();
     }
     void run() noexcept {
-        owner_ = std::make_unique<Cell>();
-        init_ = owner_->write([input = std::move(*input_)](Store& owner) mutable {
-            return owner.configure(std::move(input));
-        });
-        input_.reset();
-        if (!init_.ok()) {
+        owner_.emplace();
+        init_.emplace(owner_->apply(std::exchange(input_, {}).value()));
+        if (!init_->ok()) {
             owner_.reset();
             ready_.release();
             return;
         }
         if (auto error = uv_loop_init(&loop_); error != 0) {
-            init_ = {Code::unavailable, error};
+            init_.emplace(Status{Code::unavailable, error});
             owner_.reset();
             ready_.release();
             return;
         }
         executor_.emplace(std::nothrow, &loop_, 32, 16);
         if (executor_->error() != 0) {
-            init_ = {Code::unavailable, executor_->error()};
+            init_.emplace(Status{Code::unavailable, executor_->error()});
             executor_.reset();
             owner_.reset();
             (void)uv_loop_close(&loop_);
@@ -66,13 +64,13 @@ class Lane final {
     }
 
   public:
-    explicit Lane(Open input) : input_(std::move(input)) {
+    explicit Lane(Open input) : input_(transfer::move(input)) {
         if (!replies_) {
-            init_ = {Code::unavailable, UV_ENOMEM};
+            init_.emplace(Status{Code::unavailable, UV_ENOMEM});
             return;
         }
         if (auto error = uv_thread_create(&thread_, entry, this); error != 0) {
-            init_ = {Code::unavailable, error};
+            init_.emplace(Status{Code::unavailable, error});
             return;
         }
         started_ = true;
@@ -89,19 +87,16 @@ class Lane final {
         }
     }
     [[nodiscard]] Status status() const noexcept {
-        return init_;
+        return *init_;
     }
     [[nodiscard]] Reply apply(Command value) noexcept {
-        if (!init_.ok())
-            return {init_};
+        if (!init_->ok())
+            return {*init_};
         auto ticket = replies_.try_reserve();
         if (!ticket)
             return {{Code::busy}};
-        Task task{[this, ticket = *ticket, value = std::move(value)]() mutable noexcept {
-            replies_.complete(ticket,
-                              owner_->write([value = std::move(value)](Store& owner) mutable {
-                                  return owner.dispatch(std::move(value));
-                              }));
+        Task task{[this, ticket = *ticket, value = transfer::move(value)]() mutable noexcept {
+            replies_.complete(ticket, owner_->apply(std::exchange(value, {})));
         }};
         if (executor_->try_dispatch_batch(&task, 1) != 1) {
             replies_.refuse(*ticket);

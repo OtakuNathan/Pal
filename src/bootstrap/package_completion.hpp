@@ -9,7 +9,12 @@ namespace pkg = config::packages;
 struct Stamp {
     std::string job;
     double finished{};
-    bool operator==(Stamp const&) const = default;
+    bool operator==(Stamp other) const noexcept {
+        return matches(other.job, other.finished);
+    }
+    [[nodiscard]] bool matches(std::string_view id, double at) const noexcept {
+        return job == id && finished == at;
+    }
 };
 struct Origin {
     std::string turn;
@@ -23,7 +28,7 @@ struct Observation {
 using Result = std::variant<Observation, pkg::Failure>;
 [[nodiscard]] Result render(pkg::job::Notify notice, Origin origin);
 // Only a successful exact-ID query may propose a consumption receipt.
-[[nodiscard]] std::optional<Stamp> status_stamp(std::string job, ir::Json const& payload);
+[[nodiscard]] std::optional<Stamp> status_stamp(std::string job, ir::Json const* payload);
 // Owner-loop storage. Claim only on admission. A refused background offer
 // leaves the source record untouched. The opening route never enters IR.
 class Queue {

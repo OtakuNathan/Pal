@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "dialogue_effects.hpp"
 
 namespace pal::native_v1::bootstrap {
@@ -29,14 +30,14 @@ using PluginTextWork = std::pair<IsolatedText, TextOperation>;
 inline std::optional<PluginTextWork> bind_plugin_text(PluginTextRead read, PluginTextGrant grant) {
     if (read.ticket.empty() || !read.request)
         return {};
-    auto input = std::move(*read.request);
+    auto input = std::exchange(read.request, {}).value();
     if (input.endpoint != grant.binding.endpoint || input.scope != grant.scope ||
         input.purpose.empty() || input.purpose != grant.purpose)
         return {};
-    return PluginTextWork{IsolatedText{std::move(read.ticket), std::move(input.scope),
-                                       std::move(input.system), std::move(input.user),
-                                       std::move(grant.binding), input.output, input.effort,
-                                       input.timeout_ms},
+    return PluginTextWork{IsolatedText{transfer::move(read).ticket, std::exchange(input.scope, {}),
+                                       std::exchange(input.system, {}),
+                                       std::exchange(input.user, {}), transfer::move(grant).binding,
+                                       input.output, input.effort, input.timeout_ms},
                           input.operation};
 }
 // The caller holds the facet generation and dialogue owner through Done.
@@ -51,7 +52,7 @@ struct TextExchangeJoin {
     std::string outstanding{};
 };
 using TextExchangeDone = std::function<void(TextExchangeJoin)>;
-[[nodiscard]] int attach_text_exchange(uv_loop_s& loop, int descriptor,
+[[nodiscard]] int attach_text_exchange(uv_loop_s* loop, int descriptor,
                                        std::unique_ptr<PluginTextPort> port,
                                        lease::access::exclusive_access<DialogueTextEffects> effects,
                                        std::vector<PluginTextGrant> grants,

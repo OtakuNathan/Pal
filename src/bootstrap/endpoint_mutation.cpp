@@ -1,3 +1,5 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "runtime_root_lease.hpp"
 #include "../model/endpoint_mutation.hpp"
 #ifdef PAL_NATIVE_DIALOGUE
@@ -68,8 +70,8 @@ int bundle_error(std::string_view stage, BundleFailure fault, RuntimeLeaseCleanu
 }
 #endif
 }
-int erase_endpoint(std::string root, std::string endpoint) {
-    endpoint = text::strip(std::move(endpoint));
+int erase_endpoint(std::string root, std::string input) {
+    auto endpoint = text::strip(transfer::move(input));
     if (endpoint.empty() || !ir::valid_utf8(endpoint) || endpoint.find('\0') != endpoint.npos)
         return error("input", 1, 0, s::Extent::not_applied);
     // The legacy human acknowledgement uses Python repr for the identity.
@@ -80,7 +82,7 @@ int erase_endpoint(std::string root, std::string endpoint) {
         return error("input", 1, 0, s::Extent::not_applied);
     auto label = quoted->substr(1, quoted->size() - 2);
     std::error_code ec;
-    auto directory = std::filesystem::canonical(std::move(root), ec);
+    auto directory = std::filesystem::canonical(transfer::move(root), ec);
     if (ec || !std::filesystem::is_directory(directory, ec) || ec)
         return error("root", 1, ec.value(), s::Extent::not_applied);
     auto database = directory / "pal.sqlite3";
@@ -90,15 +92,15 @@ int erase_endpoint(std::string root, std::string endpoint) {
     if (auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
         return error("root_lock", static_cast<int>(fault->code), fault->system,
                      s::Extent::not_applied, fault->cleanup, fault->directory_cleanup);
-    auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+    auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
     if (auto marker = lease.endpoint_migration_fence())
         return error("endpoint_migration", static_cast<int>(marker->code), marker->system,
                      s::Extent::not_applied, lease.close());
-    auto outcome = e::erase_persisted(database.string(), std::move(endpoint));
+    auto outcome = e::erase_persisted(database.string(), transfer::move(endpoint));
     auto cleanup = lease.close();
-    if (auto* fault = std::get_if<e::EraseFault>(&outcome))
-        return erase_error(std::move(*fault), cleanup);
-    auto receipt = std::get<e::EraseReceipt>(std::move(outcome));
+    if (std::holds_alternative<e::EraseFault>(outcome))
+        return erase_error(std::get<e::EraseFault>(transfer::move(outcome)), cleanup);
+    auto receipt = std::get<e::EraseReceipt>(transfer::move(outcome));
     if (!cleanup.ok())
         return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
     std::string output =
@@ -116,13 +118,12 @@ int erase_endpoint(std::string root, std::string endpoint) {
     return 0;
 }
 #ifdef PAL_NATIVE_DIALOGUE
-int update_endpoint_presentation(std::string root, std::string endpoint,
-                                 e::PresentationPatch patch) {
-    endpoint = text::strip(std::move(endpoint));
-    if (endpoint.empty() || !ir::valid_utf8(endpoint) || !e::valid_presentation(patch))
+int update_endpoint_presentation(std::string root, std::string input, e::PresentationPatch patch) {
+    auto endpoint = text::strip(transfer::move(input));
+    if (endpoint.empty() || !ir::valid_utf8(endpoint) || !e::valid_presentation(&patch))
         return error("input", 1, 0, s::Extent::not_applied);
     std::error_code ec;
-    auto directory = std::filesystem::canonical(std::move(root), ec);
+    auto directory = std::filesystem::canonical(transfer::move(root), ec);
     if (ec || !std::filesystem::is_directory(directory, ec) || ec)
         return error("root", 1, ec.value(), s::Extent::not_applied);
     auto database = directory / "pal.sqlite3";
@@ -132,11 +133,12 @@ int update_endpoint_presentation(std::string root, std::string endpoint,
     if (auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
         return error("root_lock", static_cast<int>(fault->code), fault->system,
                      s::Extent::not_applied, fault->cleanup, fault->directory_cleanup);
-    auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+    auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
     if (auto marker = lease.endpoint_migration_fence())
         return error("endpoint_migration", static_cast<int>(marker->code), marker->system,
                      s::Extent::not_applied, lease.close());
-    auto outcome = e::update_presentation(database.string(), std::move(endpoint), std::move(patch));
+    auto outcome =
+        e::update_presentation(database.string(), transfer::move(endpoint), transfer::move(patch));
     auto cleanup = lease.close();
     if (auto* fault = std::get_if<e::PresentationFault>(&outcome)) {
         static constexpr std::string_view stages[] = {"input",   "open",     "begin",  "catalogue",
@@ -153,7 +155,7 @@ int update_endpoint_presentation(std::string root, std::string endpoint,
         std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
         return 2;
     }
-    auto receipt = std::get<e::PresentationReceipt>(std::move(outcome));
+    auto receipt = std::get<e::PresentationReceipt>(transfer::move(outcome));
     if (!cleanup.ok())
         return error("lease_close", 1, 0, receipt.storage.extent, cleanup);
     constexpr std::string_view output =
@@ -176,18 +178,18 @@ static std::optional<FirstBinding> parse_binding(std::string data) {
     if (!members || members->size() != 3)
         return {};
     FirstBinding binding;
-    for (auto& item : *members) {
-        if (item.key == "endpoint_id") {
-            if (!e::insert_detail::scalar(item.value, binding.endpoint))
+    for (auto item = (*members).begin(); item != (*members).end(); ++item) {
+        if (item->key == "endpoint_id") {
+            if (!e::insert_detail::scalar(item->value, &binding.endpoint))
                 return {};
-        } else if (item.key == "wire_shape") {
-            if (!e::insert_detail::scalar(item.value, binding.shape))
+        } else if (item->key == "wire_shape") {
+            if (!e::insert_detail::scalar(item->value, &binding.shape))
                 return {};
-        } else if (item.key == "native_model") {
-            auto image = ir::split_json_object_strict(item.value);
+        } else if (item->key == "native_model") {
+            auto image = ir::split_json_object_strict(item->value);
             if (!std::holds_alternative<ir::JsonObjectMembers>(image))
                 return {};
-            binding.image = std::move(item.value);
+            binding.image.assign(std::exchange(item->value, {}));
         } else
             return {};
     }
@@ -201,7 +203,7 @@ static std::optional<e::Row> bind_existing(e::Row row, FirstBinding binding) {
     auto split = ir::split_json_object_strict(row.capabilities_blob);
     auto* members = std::get_if<ir::JsonObjectMembers>(&split);
     if (!members ||
-        std::ranges::any_of(*members, [](auto const& item) { return item.key == "native_model"; }))
+        std::ranges::find(*members, "native_model", &ir::JsonObjectMember::key) != members->end())
         return {};
     // Keep every predecessor token, including unbounded integer lexemes.
     auto end = row.capabilities_blob.rfind('}');
@@ -243,9 +245,10 @@ struct EndpointReplacementOwner {
                 return 2;
             }
             sequence = retained.sequence;
-            for (auto const& affected : plan.affected)
-                if (retained.bindings.contains(affected))
-                    conflicts.push_back(affected);
+            for (auto affected = plan.affected.cbegin(); affected != plan.affected.cend();
+                 ++affected)
+                if (retained.bindings.contains(*affected))
+                    conflicts.push_back(*affected);
             auto absent = [](std::filesystem::file_status status, std::error_code error) {
                 return status.type() == std::filesystem::file_type::not_found &&
                        (!error || error == std::errc::no_such_file_or_directory);
@@ -258,51 +261,54 @@ struct EndpointReplacementOwner {
             auto pending_cutover = !absent(marker, marker_error);
             unverified_roles = !absent(role_status, role_error) || pending_cutover;
             if (pending_cutover) {
-                role_failure =
-                    RoleHistoryFailure{RoleHistoryCode::quiescence, marker_error.value()};
-                role_quiescence = RoleQuiescence::unverified;
+                role_failure.emplace(
+                    RoleHistoryFailure{RoleHistoryCode::quiescence, marker_error.value()});
+                role_quiescence.emplace(RoleQuiescence::unverified);
             } else if (unverified_roles && std::filesystem::is_directory(role_status) &&
                        !role_error) {
                 auto acquired = RoleLifecycleLease::acquire(*task_root, RoleLeaseUse::observation);
                 if (auto* failure = std::get_if<RoleLeaseFailure>(&acquired)) {
-                    role_failure = RoleHistoryFailure{RoleHistoryCode::database, failure->system};
-                    role_quiescence = RoleQuiescence::unverified;
+                    role_failure.emplace(
+                        RoleHistoryFailure{RoleHistoryCode::database, failure->system});
+                    role_quiescence.emplace(RoleQuiescence::unverified);
                 } else {
-                    role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
-                    role_quiescence = observe_role_publications(*task_root);
+                    role.emplace(std::get<RoleLifecycleLease>(transfer::move(acquired)));
+                    role_quiescence.emplace(observe_role_publications(*task_root));
                     if (*role_quiescence != RoleQuiescence::stopped)
-                        role_failure = RoleHistoryFailure{RoleHistoryCode::quiescence};
+                        role_failure.emplace(RoleHistoryFailure{RoleHistoryCode::quiescence});
                     else {
                         auto observed = inspect_role_history(*task_root);
                         if (auto* failure = std::get_if<RoleHistoryFailure>(&observed)) {
-                            role_failure = *failure;
-                            role_quiescence = RoleQuiescence::unverified;
+                            role_failure.emplace(*failure);
+                            role_quiescence.emplace(RoleQuiescence::unverified);
                         } else {
-                            auto receipt = std::get<RoleHistoryReceipt>(std::move(observed));
+                            auto receipt = std::get<RoleHistoryReceipt>(transfer::move(observed));
                             role_history_checked = true;
-                            for (auto const& affected : plan.affected)
-                                if (receipt.bindings.contains(affected))
-                                    role_conflicts.push_back(affected);
-                            for (auto& group : receipt.groups) {
-                                auto state = observe_role_group(std::move(group));
+                            for (auto affected = plan.affected.cbegin();
+                                 affected != plan.affected.cend(); ++affected)
+                                if (receipt.bindings.contains(*affected))
+                                    role_conflicts.push_back(*affected);
+                            for (auto group : transfer::Drain{transfer::move(receipt).groups}) {
+                                auto state = observe_role_group(transfer::move(group));
                                 if (state == RoleQuiescence::live) {
-                                    role_quiescence = state;
+                                    role_quiescence.emplace(state);
                                     break;
                                 }
                                 if (state == RoleQuiescence::unverified)
-                                    role_quiescence = state;
+                                    role_quiescence.emplace(state);
                             }
                             unverified_roles = *role_quiescence != RoleQuiescence::stopped;
                             if (unverified_roles)
-                                role_failure =
+                                role_failure.emplace(
                                     RoleHistoryFailure{RoleHistoryCode::quiescence,
-                                                       static_cast<int>(*role_quiescence)};
+                                                       static_cast<int>(*role_quiescence)});
                         }
                     }
                 }
             } else if (unverified_roles) {
-                role_failure = RoleHistoryFailure{RoleHistoryCode::database, role_error.value()};
-                role_quiescence = RoleQuiescence::unverified;
+                role_failure.emplace(
+                    RoleHistoryFailure{RoleHistoryCode::database, role_error.value()});
+                role_quiescence.emplace(RoleQuiescence::unverified);
             }
         }
         auto blocked = !conflicts.empty() || !role_conflicts.empty() || unverified_roles;
@@ -323,12 +329,12 @@ struct EndpointReplacementOwner {
                     std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
                     return 2;
                 }
-                role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
+                role.emplace(std::get<RoleLifecycleLease>(transfer::move(acquired)));
             }
             // The exact predecessor row is compared inside the writer transaction.
             // No prior diagnostic receipt can construct this admission.
-            auto outcome =
-                e::replace_persisted(database.string(), e::ReplacementAdmission(std::move(plan)));
+            auto outcome = e::replace_persisted(database.string(),
+                                                e::ReplacementAdmission(transfer::move(plan)));
             auto role_cleanup = role ? role->close() : 0;
             auto cleanup = lease.close();
             if (auto* fault = std::get_if<e::ReplacementFault>(&outcome)) {
@@ -348,7 +354,7 @@ struct EndpointReplacementOwner {
                 std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
                 return 2;
             }
-            auto receipt = std::get<e::ReplacementReceipt>(std::move(outcome));
+            auto receipt = std::get<e::ReplacementReceipt>(transfer::move(outcome));
             if (role_cleanup || !cleanup.ok())
                 return error("lease_close", 1, role_cleanup, receipt.storage.extent, cleanup);
             constexpr std::string_view output =
@@ -364,8 +370,8 @@ struct EndpointReplacementOwner {
                 role_history_checked = false;
                 unverified_roles = true;
                 blocked = true;
-                role_quiescence = RoleQuiescence::unverified;
-                role_failure = RoleHistoryFailure{RoleHistoryCode::database, cleanup};
+                role_quiescence.emplace(RoleQuiescence::unverified);
+                role_failure.emplace(RoleHistoryFailure{RoleHistoryCode::database, cleanup});
             }
         }
         auto cleanup = lease.close();
@@ -376,10 +382,10 @@ struct EndpointReplacementOwner {
                  {"route_changed", plan.route_changed},
                  {"resident_history_checked", plan.route_changed},
                  {"resident_sequence", sequence},
-                 {"conflicts", std::move(conflicts)},
+                 {"conflicts", transfer::move(conflicts)},
                  {"role_history_unverified", unverified_roles},
                  {"role_history_checked", role_history_checked},
-                 {"role_conflicts", std::move(role_conflicts)},
+                 {"role_conflicts", transfer::move(role_conflicts)},
                  {"role_history_code",
                   static_cast<int>(role_failure ? role_failure->code : RoleHistoryCode::ok)},
                  {"role_history_system", role_failure ? role_failure->system : 0},
@@ -402,7 +408,7 @@ struct EndpointInitialSelectionOwner {
                                                              EndpointHistoryReceipt history) {
         if (!enabled || !history || history.sequence != 0)
             return {};
-        return e::InitialSelectionAdmission(std::move(endpoint));
+        return e::InitialSelectionAdmission(transfer::move(endpoint));
     }
 };
 static int endpoint_declaration(std::string root, std::string declaration,
@@ -432,7 +438,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
     if (auto code = file.close())
         return error("input_close", 1, code, s::Extent::not_applied);
     std::error_code ec;
-    auto directory = std::filesystem::canonical(std::move(root), ec);
+    auto directory = std::filesystem::canonical(transfer::move(root), ec);
     if (ec || !std::filesystem::is_directory(directory, ec) || ec)
         return error("root", 1, ec.value(), s::Extent::not_applied);
     auto database = directory / "pal.sqlite3";
@@ -442,7 +448,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
     if (auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
         return error("root_lock", static_cast<int>(fault->code), fault->system,
                      s::Extent::not_applied, fault->cleanup, fault->directory_cleanup);
-    auto lease = std::get<RuntimeRootLease>(std::move(acquired));
+    auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
     if (auto marker = lease.endpoint_migration_fence())
         return error("endpoint_migration", static_cast<int>(marker->code), marker->system,
                      s::Extent::not_applied, lease.close());
@@ -450,17 +456,22 @@ static int endpoint_declaration(std::string root, std::string declaration,
                         operation == EndpointDeclarationOp::bind;
     std::optional<FirstBinding> binding;
     std::optional<e::Row> row;
-    if (narrow)
-        binding = parse_binding(std::move(data));
-    else
-        row = e::parse_insert_declaration(std::move(data));
+    if (narrow) {
+        auto decoded = parse_binding(transfer::move(data));
+        if (decoded)
+            binding.emplace(*transfer::move(decoded));
+    } else {
+        auto decoded = e::parse_insert_declaration(transfer::move(data));
+        if (decoded)
+            row.emplace(*transfer::move(decoded));
+    }
     if (!binding && !row)
         return error("input", 1, 0, s::Extent::not_applied, lease.close());
     config::Owner config_owner((directory / "config.toml").string());
     auto configuration = config_owner.dialogue();
     auto* cfg = std::get_if<config::DialogueConfig>(&configuration);
     if (!cfg) {
-        auto failure = std::get<config::DialogueConfigFailure>(std::move(configuration));
+        auto failure = std::get<config::DialogueConfigFailure>(transfer::move(configuration));
         auto cleanup = lease.close();
         auto report = Json{{"status", "error"},
                            {"stage", "configuration"},
@@ -476,12 +487,13 @@ static int endpoint_declaration(std::string root, std::string declaration,
         return 2;
     }
     auto bundle = read_native_bundle();
-    if (auto* fault = std::get_if<BundleFailure>(&bundle))
-        return bundle_error("bundle", std::move(*fault), lease.close());
-    auto deployment = std::get<BundleInventory>(std::move(bundle)).query;
+    if (std::holds_alternative<BundleFailure>(bundle))
+        return bundle_error("bundle", std::get<BundleFailure>(transfer::move(bundle)),
+                            lease.close());
+    auto deployment = std::get<BundleInventory>(transfer::move(bundle)).query;
     deployment.default_recovery_attempts = cfg->recovery_attempts;
-    auto policy_error = [&](model::ColdEndpointPolicyFault fault) {
-        auto cleanup = lease.close();
+    auto policy_error = [owner = &lease](model::ColdEndpointPolicyFault fault) {
+        auto cleanup = owner->close();
         auto report = Json{{"status", "error"},
                            {"stage", "policy"},
                            {"policy_code", static_cast<int>(fault.code)},
@@ -502,44 +514,47 @@ static int endpoint_declaration(std::string root, std::string declaration,
         if (auto* fault = std::get_if<e::InventoryFault>(&catalogue))
             return error("catalogue", static_cast<int>(fault->code), fault->sqlite_code,
                          s::Extent::not_applied, lease.close());
-        auto& rows = std::get<e::PersistedInventory>(catalogue).rows;
-        auto found = std::ranges::find_if(rows, [&](auto const& existing) {
-            return existing.endpoint_id == (binding ? binding->endpoint : row->endpoint_id);
-        });
-        if (found == rows.end())
+        auto* rows = &std::get<e::PersistedInventory>(catalogue).rows;
+        auto found = std::ranges::find(*rows, binding ? binding->endpoint : row->endpoint_id,
+                                       &e::Row::endpoint_id);
+        if (found == rows->end())
             return error("missing", 1, 0, s::Extent::not_applied, lease.close());
         if (binding) {
-            row = bind_existing(*found, std::move(*binding));
-            if (!row)
+            auto bound = bind_existing(*found, *transfer::move(binding));
+            if (!bound)
                 return error("first_binding", 1, 0, s::Extent::not_applied, lease.close());
+            row.emplace(*transfer::move(bound));
         }
-        auto transition =
-            model::inspect_cold_endpoint_transition(std::move(*found), std::move(*row), deployment);
-        if (auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&transition))
-            return policy_error(std::move(*fault));
-        auto plan = std::get<model::ColdEndpointTransition>(std::move(transition));
+        auto transition = model::inspect_cold_endpoint_transition(std::exchange(*found, {}),
+                                                                  *transfer::move(row), deployment);
+        if (std::holds_alternative<model::ColdEndpointPolicyFault>(transition))
+            return policy_error(
+                std::get<model::ColdEndpointPolicyFault>(transfer::move(transition)));
+        auto plan = std::get<model::ColdEndpointTransition>(transfer::move(transition));
         auto observed = read_native_bundle();
-        if (auto* fault = std::get_if<BundleFailure>(&observed))
-            return bundle_error("bundle_changed", std::move(*fault), lease.close());
-        if (!same_bundle_images(std::move(deployment),
-                                std::move(std::get<BundleInventory>(observed).query)))
+        if (std::holds_alternative<BundleFailure>(observed))
+            return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)),
+                                lease.close());
+        if (!same_bundle_images(transfer::move(deployment),
+                                std::get<BundleInventory>(transfer::move(observed)).query))
             return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
 
-        return EndpointReplacementOwner::finish(std::move(directory), std::move(database),
-                                                std::move(lease), std::move(plan),
+        return EndpointReplacementOwner::finish(transfer::move(directory), transfer::move(database),
+                                                transfer::move(lease), transfer::move(plan),
                                                 operation == EndpointDeclarationOp::replace ||
                                                     operation == EndpointDeclarationOp::bind);
     }
     auto selection_id = row->endpoint_id;
     auto selection_enabled = row->enabled;
-    auto candidate = model::inspect_cold_endpoint(std::move(*row), deployment);
-    if (auto* fault = std::get_if<model::ColdEndpointPolicyFault>(&candidate))
-        return policy_error(std::move(*fault));
+    auto candidate = model::inspect_cold_endpoint(*transfer::move(row), deployment);
+    if (std::holds_alternative<model::ColdEndpointPolicyFault>(candidate))
+        return policy_error(std::get<model::ColdEndpointPolicyFault>(transfer::move(candidate)));
     auto observed = read_native_bundle();
-    if (auto* fault = std::get_if<BundleFailure>(&observed))
-        return bundle_error("bundle_changed", std::move(*fault), lease.close());
-    auto fresh = std::get<BundleInventory>(std::move(observed));
-    if (!same_bundle_images(std::move(deployment), std::move(fresh.query)))
+    if (std::holds_alternative<BundleFailure>(observed))
+        return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)),
+                            lease.close());
+    auto fresh = std::get<BundleInventory>(transfer::move(observed));
+    if (!same_bundle_images(transfer::move(deployment), transfer::move(fresh).query))
         return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
     std::optional<e::InitialSelectionAdmission> selection;
     std::optional<RoleLifecycleLease> role;
@@ -581,18 +596,18 @@ static int endpoint_declaration(std::string root, std::string declaration,
             std::fprintf(stderr, "pal-native llm: %s\n", report.c_str());
             return 2;
         }
-        role.emplace(std::get<RoleLifecycleLease>(std::move(acquired)));
+        role.emplace(std::get<RoleLifecycleLease>(transfer::move(acquired)));
         auto admitted = EndpointInitialSelectionOwner::admit(
-            std::move(selection_id), selection_enabled, std::move(retained));
+            transfer::move(selection_id), selection_enabled, transfer::move(retained));
         if (!admitted) {
             auto cleanup = role->close();
             return error("initial_selection", 1, cleanup, s::Extent::not_applied, lease.close());
         }
-        selection.emplace(std::move(*admitted));
+        selection.emplace(*transfer::move(admitted));
     }
-    auto outcome = e::insert_persisted(database.string(),
-                                       std::get<model::ColdEndpointAdmission>(std::move(candidate)),
-                                       std::move(selection));
+    auto outcome = e::insert_persisted(
+        database.string(), std::get<model::ColdEndpointAdmission>(transfer::move(candidate)),
+        transfer::move(selection));
     auto role_cleanup = role ? role->close() : 0;
     auto cleanup = lease.close();
     if (auto* fault = std::get_if<e::InsertFault>(&outcome)) {
@@ -612,7 +627,7 @@ static int endpoint_declaration(std::string root, std::string declaration,
         std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
         return 2;
     }
-    auto receipt = std::get<e::InsertReceipt>(std::move(outcome));
+    auto receipt = std::get<e::InsertReceipt>(transfer::move(outcome));
     if (role_cleanup || !cleanup.ok())
         return error("lease_close", 1, role_cleanup, receipt.storage.extent, cleanup);
     std::string_view output =
@@ -627,16 +642,16 @@ static int endpoint_declaration(std::string root, std::string declaration,
     return 0;
 }
 int add_endpoint(std::string root, std::string declaration, bool initial_selection) {
-    return endpoint_declaration(std::move(root), std::move(declaration),
+    return endpoint_declaration(transfer::move(root), transfer::move(declaration),
                                 EndpointDeclarationOp::insert, initial_selection);
 }
 int check_endpoint_replacement(std::string root, std::string declaration, bool first_binding) {
-    return endpoint_declaration(std::move(root), std::move(declaration),
+    return endpoint_declaration(transfer::move(root), transfer::move(declaration),
                                 first_binding ? EndpointDeclarationOp::inspect_binding
                                               : EndpointDeclarationOp::inspect_replacement);
 }
 int replace_endpoint(std::string root, std::string declaration, bool first_binding) {
-    return endpoint_declaration(std::move(root), std::move(declaration),
+    return endpoint_declaration(transfer::move(root), transfer::move(declaration),
                                 first_binding ? EndpointDeclarationOp::bind
                                               : EndpointDeclarationOp::replace);
 }

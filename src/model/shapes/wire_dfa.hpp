@@ -8,10 +8,6 @@
 namespace pal::native_v1::model::shapes::wire_dfa {
 template <std::size_t N> struct Literal {
     char bytes[N];
-    consteval Literal(char const (&value)[N]) {
-        for (std::size_t i = 0; i < N; ++i)
-            bytes[i] = value[i];
-    }
     constexpr std::string_view view() const noexcept {
         return {bytes, N - 1};
     }
@@ -46,9 +42,9 @@ template <class Tag, class... Names> class NameDfa {
         std::size_t width = 1;
         consteval void add(std::string_view name) {
             for (auto byte : name) {
-                auto& c = classes[static_cast<unsigned char>(byte)];
-                if (!c)
-                    c = static_cast<std::uint8_t>(width++);
+                auto* c = &classes[static_cast<unsigned char>(byte)];
+                if (!*c)
+                    *c = static_cast<std::uint8_t>(width++);
             }
         }
     };
@@ -66,12 +62,12 @@ template <class Tag, class... Names> class NameDfa {
         consteval void add(std::string_view name, Tag tag) {
             Index state = 0;
             for (auto byte : name) {
-                auto& target = next[state][alphabet.classes[static_cast<unsigned char>(byte)]];
-                if (!target)
-                    target = count++;
-                state = target;
+                auto* target = &next[state][alphabet.classes[static_cast<unsigned char>(byte)]];
+                if (!*target)
+                    *target = count++;
+                state = *target;
             }
-            accept[state] = tag;
+            accept[state].emplace(tag);
         }
     };
     static constexpr auto expanded = []() consteval {
@@ -82,8 +78,10 @@ template <class Tag, class... Names> class NameDfa {
     static constexpr auto table = []() consteval {
         Table<expanded.count> result;
         for (std::size_t i = 0; i < expanded.count; ++i) {
-            result.next[i] = expanded.next[i];
-            result.accept[i] = expanded.accept[i];
+            for (std::size_t j = 0; j < alphabet.width; ++j)
+                result.next[i][j] = expanded.next[i][j];
+            if (expanded.accept[i])
+                result.accept[i].emplace(*expanded.accept[i]);
         }
         result.count = expanded.count;
         return result;

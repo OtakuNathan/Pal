@@ -104,8 +104,8 @@ def test_native_facet_filters_before_capping_and_never_executes_suggestions(tmp_
                     ToolAffordance(tool="target", arguments={"n": 4}, reason="beyond cap"),
                 ))
         schema = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
-        register(facet.FacetToolDescriptor("offer", "offer", "offer", {}), offer)
-        register(facet.FacetToolDescriptor("target", "target", "target", schema, requires_approval=True),
+        register(facet.FacetToolDescriptor("offer", "offer", "offer", {}, is_parallel_safe=False), offer)
+        register(facet.FacetToolDescriptor("target", "target", "target", schema, is_parallel_safe=False, requires_approval=True),
                  lambda *_: pytest.fail("rendering must not invoke the action"))
     tools = _publish(tmp_path, monkeypatch, mount)
     try:
@@ -164,7 +164,7 @@ def test_external_failure_contract_checked_after_action_filtering(tmp_path, monk
                 affordances=(ToolAffordance(tool="detached", reason="Not visible"),
                              ToolAffordance(tool="probe", arguments={"offest": 1}, reason="Bad schema")),
             )
-        register(facet.FacetToolDescriptor("probe", "probe", "probe", {"type": "object", "additionalProperties": False}), fail)
+        register(facet.FacetToolDescriptor("probe", "probe", "probe", {"type": "object", "additionalProperties": False}, is_parallel_safe=False), fail)
 
     tools = _publish(tmp_path, monkeypatch, mount)
     try:
@@ -182,7 +182,7 @@ def test_external_failure_contract_checked_after_action_filtering(tmp_path, monk
 
 def test_unreceipted_external_failure_is_not_safe_to_replay(tmp_path, monkeypatch):
     def mount(register, _root, _policy):
-        register(facet.FacetToolDescriptor("probe", "probe", "probe", {}),
+        register(facet.FacetToolDescriptor("probe", "probe", "probe", {}, is_parallel_safe=False),
                  lambda *_: facet.FacetToolOutcome(False, "No receipt returned"))
 
     tools = _publish(tmp_path, monkeypatch, mount)
@@ -260,12 +260,12 @@ def test_missing_shell_session_gives_inline_recovery_to_next_model_request(tmp_p
         server.server_close()
 
 
-def test_success_hint_compilation_uses_current_target_schema_and_scope(tmp_path, monkeypatch):
+def test_success_hint_declarations_leave_binding_to_execution(tmp_path, monkeypatch):
     def mount(register, _root, _policy):
         def unused(*_):
             pytest.fail("hint compilation must not invoke any tools")
 
-        register(facet.FacetToolDescriptor("starter", "starter", "starter", {}, next_tool_hints=(
+        register(facet.FacetToolDescriptor("starter", "starter", "starter", {}, is_parallel_safe=False, next_tool_hints=(
             ("later", "After reviewing the result"), ("absent", "Not available here"),
         )), unused)
         register(facet.FacetToolDescriptor("later", "later", "later", {
@@ -273,17 +273,27 @@ def test_success_hint_compilation_uses_current_target_schema_and_scope(tmp_path,
                 "path": {"type": "string", "default": "private-default"},
                 "mode": {"type": "string", "enum": ["private-value"]},
             }, "required": ["path"],
-        }, mode="indirect", requires_approval=True), unused)
+        }, is_parallel_safe=False, mode="indirect", requires_approval=True), unused)
 
     tools = _publish(tmp_path, monkeypatch, mount)
     try:
-        assert tools["starter"]["next_tool_hints"] == [{
-            "name": "later", "signature": 'call_tool(name="later", args={path: string, mode?: string})',
-            "use_when": "After reviewing the result",
-        }]
+        assert tools["starter"]["next_tool_hints"] == [
+            {"name": "later", "use_when": "After reviewing the result"},
+            {"name": "absent", "use_when": "Not available here"},
+        ]
         assert tools["starter"]["description"] == "starter"
     finally:
         assert facet.close_tool_facet(str(tmp_path)) == 0
+
+
+@pytest.mark.parametrize("targets", [("starter",), ("later", "later")])
+def test_hint_declarations_reject_self_reference_and_duplicates(targets):
+    source = facet.FacetToolDescriptor(
+        "starter", "starter", "starter", {}, is_parallel_safe=False,
+        next_tool_hints=tuple((alias, "After reviewing the result") for alias in targets),
+    )
+    with pytest.raises(ValueError, match="invalid next-tool relation"):
+        facet.success_hint_declarations(source)
 
 
 def test_progressive_hint_in_next_model_request(tmp_path):
@@ -300,14 +310,16 @@ def test_progressive_hint_in_next_model_request(tmp_path):
             number = str(len(seen))
             plan = [] if number == "1" else [{"step": "private step " + number, "status": "pending"}]
             return _tool_calls_reply("step" + number, [("write" + number, "upsert_checklist", {"plan": plan})])
+        if len(seen) == 4:
+            return _tool_calls_reply("finish", [("step-done", "complete_checklist_step", {"step": "private step 3"})])
         return _text_reply("answer", "done")
 
     server, url = _start_model_server(model)
     try:
         with installed_services(tmp_path, url, "checklist"):
             _send_socket_turn(tmp_path / "pal.sock", "exercise")
-            assert len(seen) == 4
-            rejected, first, repeat = [m["content"][0]["text"] for m in seen[-1] if m["role"] == "tool"]
+            assert len(seen) == 5
+            rejected, first, repeat, finished = [m["content"][0]["text"] for m in seen[-1] if m["role"] == "tool"]
             assert "next_tool_hints" not in rejected and "not_started" in rejected
             body, meta = first.split("\n\nTool result metadata: ")
             assert "Checklist upserted" in body
@@ -315,7 +327,9 @@ def test_progressive_hint_in_next_model_request(tmp_path):
             assert hints[0]["name"] == "complete_checklist_step"
             assert hints[0]["signature"] == "complete_checklist_step(step: string)"
             assert hints[0]["use_when"] and "private step" not in meta
+            assert hints[1]["signature"] == 'call_tool(name="read_checklist", args={})'
             assert "next_tool_hints" not in repeat
+            assert "completed and closed" in finished and "next_tool_hints" not in finished
     finally:
         server.shutdown()
         server.server_close()

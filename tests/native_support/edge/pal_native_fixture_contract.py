@@ -29,7 +29,7 @@ def endpoint_model(wire: str) -> LLMEndpointModel:
     )
 
 
-_EXECUTION = ToolExecutionSemantics(
+_EXECUTION = dict(
     lifecycle_access=LifecycleAccess.SHARED, invocation_mode=InvocationMode.DIRECT,
     effect_kind=EffectKind.EXTERNAL_READ, idempotency=Idempotency.NON_IDEMPOTENT,
     retry_policy=RetryPolicy.NEVER_AUTOMATIC, paging=PagingMode.NEVER,
@@ -41,8 +41,17 @@ class FixtureToolHandle:
     mounted_subtree: MountedSubtreeHandle
 
 
-def fixture_tool_handle(records: Any, invoke_sync: Any, invoke_async: Any) -> FixtureToolHandle:
+def fixture_tool_handle(
+    records: Any, invoke_sync: Any, invoke_async: Any, *, legacy_reference: bool = False,
+) -> FixtureToolHandle:
     """Publish the same fixture schemas through each host's real Execution registry."""
+    # The two pinned Python references predate the explicit scheduling
+    # flag. Their strict schemas reject it. Keep the current declaration
+    # explicit and let either validator reject any other mismatch.
+    execution = (
+        ToolExecutionSemantics(**_EXECUTION) if legacy_reference
+        else ToolExecutionSemantics(is_parallel_safe=False, **_EXECUTION)
+    )
     subtree = MountedSubtreeHandle(module_id="reference::fixture_tools")
     for record in records:
         name = str(record["name"])
@@ -54,7 +63,7 @@ def fixture_tool_handle(records: Any, invoke_sync: Any, invoke_async: Any) -> Fi
                 use_when="the verified offline fixture schedules this call",
                 do_not_use_when="outside the isolated reference replay",
             ),
-            execution=_EXECUTION, mcp_input_schema=dict(record["input_schema"]),
+            execution=execution, mcp_input_schema=dict(record["input_schema"]),
             metadata={"mcp": {"kind": "tool"}}, module_id="reference",
         )
         subtree.descriptors.append(descriptor)

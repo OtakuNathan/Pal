@@ -105,9 +105,10 @@ int main() {
     check(history.human.find("conversation history cannot be used") != std::string::npos);
     check(history.human.find("history_code") == std::string::npos);
     namespace h = pal::native_v1::history;
-    auto summary = p::fault_json(
+    auto fault =
         b::DialogueFault{b::DialogueCode::history, h::TableOutcome{h::TableCode::already_compacted,
-                                                                   "summary text may change"}});
+                                                                   "summary text may change"}};
+    auto summary = p::fault_json(&fault);
     auto exhausted =
         failure_of({{p::DisplayKind::failure,
                      {{"event", "turn_failed"}, {"failure", summary}, {"extent", 0}}}});
@@ -211,6 +212,15 @@ int main() {
                           Json{{"event", "plugin_note"}, {"human", "Plugin note for the user."}}}},
                         p::DisplayResult::more, {});
     check(control.size() == 2 && human_of(control.front()) == "Plugin note for the user.");
+
+    for (auto invalid : {Json::object(), Json{{"text", 2}}, Json(nullptr)}) {
+        auto frames =
+            p::human_frames({{p::DisplayKind::reply, invalid}}, p::DisplayResult::more, {});
+        check(frames.size() == 1);
+        auto* rejected = std::get_if<c::PresentationFailure>(&frames.front());
+        check(rejected &&
+              rejected->diagnostic.find("presentation_missing_text") != std::string::npos);
+    }
 
     auto unknown_control = p::human_frames(
         {{p::DisplayKind::control, Json{{"event", "mystery_control"}, {"value", 7}}}},

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "retry_policy.hpp"
 #include "pal_native/model_registry.hpp"
 #define SM_DEF "retry_attempt_phase.inc"
@@ -6,29 +7,24 @@
 
 namespace pal::native_v1::model::retry {
 struct AttemptMachine final : jacquard::ModelRetryAttemptPhase::Machine<AttemptMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, AttemptMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(AttemptMachine::validate_rulebook());
 
 // Model-owned lower evidence is the only input to retransmission policy.
 // Model-specific credential decisions arrive as a typed retryability fact;
 // the resident need not interpret model or shape identifiers.
-inline Input rejected(Failure const& value, bool accepted, bool semantic, std::uint32_t attempt,
+inline Input rejected(Failure const* value, bool accepted, bool semantic, std::uint32_t attempt,
                       std::uint32_t limit, std::uint32_t entropy) noexcept {
-    Input input{Reason::unknown, value.kind, value.extent, value.http_status.value_or(0),
-                Access::none,    false,      accepted,     semantic,
-                attempt,         limit,      entropy};
-    if (value.access)
-        input.access = value.access->retryable ? Access::retryable : Access::request;
-    if (value.provider_detail.is_object()) {
-        auto item = value.provider_detail.find("error");
-        if (item != value.provider_detail.end() && item->is_object()) {
+    Input input{Reason::unknown, value->kind, value->extent, value->http_status.value_or(0),
+                Access::none,    false,       accepted,      semantic,
+                attempt,         limit,       entropy};
+    if (value->access)
+        input.access = value->access->retryable ? Access::retryable : Access::request;
+    if (value->provider_detail.is_object()) {
+        auto item = value->provider_detail.find("error");
+        if (item != value->provider_detail.end() && item->is_object()) {
             auto code = item->find("code");
             input.item_conflict =
                 code != item->end() && code->is_string() && *code == "item_conflict";
@@ -63,7 +59,7 @@ class Attempt final {
 
   public:
     Attempt(BoundService service, Generate command, std::uint32_t limit, std::uint32_t entropy)
-        : service_(std::move(service)), command_(std::move(command)), limit_(limit),
+        : service_(transfer::move(service)), command_(transfer::move(command)), limit_(limit),
           entropy_(entropy) {
         if (!service_.admits_new() || !command_.request || !limit_)
             std::terminate();
@@ -98,34 +94,34 @@ class Attempt final {
             return {};
         issued_ = true;
         auto result = command_;
-        result.response_message_id = response_id();
-        return service_.continue_generation(std::move(result));
+        result.response_message_id.assign(response_id());
+        return service_.continue_generation(transfer::move(result));
     }
     void opened(StreamId lower) noexcept {
         if (lower_ || !lower.value || !issued_)
             std::terminate();
-        lower_ = lower;
+        lower_.emplace(lower);
         advance<Event::Opened>();
     }
-    void observe(Observation const& value) noexcept {
+    void observe(Observation const* value) noexcept {
         if (state() != State::Active)
             std::terminate();
-        if (auto* activity = std::get_if<Activity>(&value)) {
+        if (auto* activity = std::get_if<Activity>(value)) {
             accepted_ = accepted_ ||
                         (activity->http_status && *activity->http_status >= 200 &&
                          *activity->http_status < 300) ||
                         bool(activity->wire_send) || activity->first_socket_frame;
-        } else if (!std::holds_alternative<Failure>(value) &&
-                   !std::holds_alternative<Cancelled>(value)) {
+        } else if (!std::holds_alternative<Failure>(*value) &&
+                   !std::holds_alternative<Cancelled>(*value)) {
             semantic_ = true;
         }
     }
-    Decision reject(Failure const& error) noexcept {
+    Decision reject(Failure const* error) noexcept {
         if (!issued_ || (state() != State::Opening && state() != State::Active))
             std::terminate();
-        auto decision = compile(rejected(error, accepted_, semantic_, index_, limit_, entropy_));
-        if (cancelled_)
-            decision = {decision.reason, decision.provider_started, false, 0};
+        auto proposed = compile(rejected(error, accepted_, semantic_, index_, limit_, entropy_));
+        auto decision =
+            cancelled_ ? Decision{proposed.reason, proposed.provider_started, false, 0} : proposed;
         delay_ = decision.delay_ms;
         if (decision.retry) {
             if (lower_)

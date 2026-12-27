@@ -47,14 +47,15 @@ int main() {
                                         "epoch",
                                         51,
                                         10.};
-    auto local = m::reminder::prepared(capture, {});
+    m::GenerationEvidence empty_evidence;
+    auto local = m::reminder::prepared(capture, &empty_evidence);
     if (local.estimate != 51 || !local.source.lifetime.requested_ttls.empty())
         return 108;
     m::GenerationEvidence marker;
     marker.markers.emplace();
     marker.markers->estimated_context_tokens = 141;
     marker.markers->points.resize(2);
-    auto response = m::reminder::prepared(capture, marker);
+    auto response = m::reminder::prepared(capture, &marker);
     if (response.estimate != 141 ||
         response.source.lifetime.requested_ttls != std::vector<std::string>{"30m", "30m"})
         return 109;
@@ -67,23 +68,23 @@ int main() {
                                                 m::anthropic_cache::Ttl::five_minutes,
                                                 {}}))
         return 110;
-    auto economic = m::reminder::prepared(capture, anthropic);
+    auto economic = m::reminder::prepared(capture, &anthropic);
     if (economic.estimate != 171 ||
         economic.source.lifetime.requested_ttls != std::vector<std::string>{"1h", "5m"})
         return 111;
     m::usage::Facts facts;
-    if (m::reminder::input_reported(facts))
+    if (m::reminder::input_reported(&facts))
         return 112;
     facts.reported = true;
     facts.legacy_unknown = true;
-    if (m::reminder::input_reported(facts))
+    if (m::reminder::input_reported(&facts))
         return 113;
     facts.input = 1;
-    if (!m::reminder::input_reported(facts))
+    if (!m::reminder::input_reported(&facts))
         return 114;
     facts.input = 0;
     facts.fields.emplace_back("input_tokens");
-    if (!m::reminder::input_reported(facts))
+    if (!m::reminder::input_reported(&facts))
         return 115;
     auto observed = m::reminder::successful(
         std::move(economic), {300, m::CacheLifetimeSource::request, {}}, 12., "time", false, 0);
@@ -100,26 +101,26 @@ int main() {
     paid.output_tokens = 5;
     paid.reported_fields = {"input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                             "output_tokens"};
-    if (m::reminder::paid_usage(paid))
+    if (m::reminder::paid_usage(&paid))
         return 120; // not a terminal usage receipt
     paid.final = true;
-    auto settled = m::reminder::paid_usage(paid);
+    auto settled = m::reminder::paid_usage(&paid);
     if (!settled || settled->cached != 800 || settled->written != 100 || settled->cost_reported)
         return 121;
     paid.reported_fields.pop_back();
-    if (m::reminder::paid_usage(paid))
+    if (m::reminder::paid_usage(&paid))
         return 122; // no output counter
     paid.reported_fields.emplace_back("output_tokens");
     paid.uncached_input_tokens = 99;
-    if (m::reminder::paid_usage(paid))
+    if (m::reminder::paid_usage(&paid))
         return 123; // contradictory partition
     paid.uncached_input_tokens = 100;
     paid.usage_anomaly = "fixture";
-    if (m::reminder::paid_usage(paid))
+    if (m::reminder::paid_usage(&paid))
         return 124;
     paid.usage_anomaly.clear();
     paid.cached_input_tokens = -1;
-    if (m::reminder::paid_usage(paid))
+    if (m::reminder::paid_usage(&paid))
         return 125;
     {
         m::EndpointConfigurationService routes(11);
@@ -412,7 +413,7 @@ int main() {
         return 118;
     auto bound = bindings.bound_mount(first);
     auto bound_access = bindings.bound_access(first);
-    if (!bound_access || !m::same_access_source(*bound_access, access) ||
+    if (!bound_access || !m::same_access_source(&*bound_access, &access) ||
         bindings.bound_access({8, 1, row.endpoint, row.digest}))
         return 41;
     if (!bound || !m::MountRequest(source).matches(*bound) ||
@@ -438,8 +439,8 @@ int main() {
         bindings.reminder_source(first))
         return 119;
     if (bindings.bound_access(first) || !next_access ||
-        !m::same_access_source(*next_access, *row.access) ||
-        m::same_access_source(*next_access, *bound_access))
+        !m::same_access_source(&*next_access, &*row.access) ||
+        m::same_access_source(&*next_access, &*bound_access))
         return 42;
     if (!next_binding || !m::MountRequest(replaced).matches(*next_binding) ||
         m::MountRequest(source).matches(*next_binding))

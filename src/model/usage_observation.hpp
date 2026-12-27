@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 #include "pal_native/model_usage_values.hpp"
 
 namespace pal::native_v1::model::usage {
@@ -25,7 +26,7 @@ class Observation {
         // A later valid reply cannot prove that an earlier missing physical
         // accounting receipt was settled. Preserve that explicit uncertainty.
         if (!incomplete_ && (!current_ || reply.snapshot->revision > current_->revision))
-            current_ = std::move(reply.snapshot);
+            current_.emplace(transfer::move(reply).snapshot.value());
         return Code::ok;
     }
     [[nodiscard]] std::optional<Snapshot> view() const {

@@ -83,12 +83,12 @@ struct Storage final : m::IndexedWireStorage {
 };
 struct HostHttp final : m::HttpIo {
     std::unique_ptr<http::Pool> pool;
-    std::shared_ptr<Storage> storage;
+    flux_foundry::lite_ptr<Storage> storage;
     std::size_t submitted = 0, reused = 0, chunks = 0, admissions = 0;
     bool chunked = false, capture_prefix = false;
     ir::Json prefix_chunks = ir::Json::array();
-    explicit HostHttp(uv_loop_t& loop, std::shared_ptr<Storage> s) : storage(std::move(s)) {
-        auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
+    explicit HostHttp(uv_loop_t& loop, flux_foundry::lite_ptr<Storage> s) : storage(std::move(s)) {
+        auto created = http::Pool::create(&loop, 8, {}, http::ProxyPolicy::direct);
         check(bool(created));
         pool = std::move(created.pool);
     }
@@ -166,9 +166,11 @@ m::Joined join(uv_loop_t& loop, m::BoundService const& service, m::StreamId id,
                 check(message.controls.recovery_replay == ir::RecoveryReplay::preserve &&
                       message.replay);
                 check(!message.metadata.contains("preserve_replay_for_output_recovery"));
-                check(ir::MessageView(message, ir::MetadataSelection::model).metadata.size() == 0);
+                check(ir::MessageView(lease::access::make_ro(std::as_const(message)),
+                                      ir::MetadataSelection::model)
+                          .metadata.size() == 0);
                 check(ir_test::take(ir::encode_message(
-                          message))["metadata"]["preserve_replay_for_output_recovery"] == true);
+                          &message))["metadata"]["preserve_replay_for_output_recovery"] == true);
             }
             if (cancel_joined)
                 check(std::holds_alternative<m::CancelSignalled>(run(loop, service.cancel({id}))));
@@ -211,10 +213,10 @@ int main(int argc, char** argv) {
     ir::Json metrics = ir::Json::array();
     {
         flux_foundry::uv_executor ff(&loop, 64);
-        auto storage = std::make_shared<Storage>();
+        auto storage = flux_foundry::make_lite_ptr<Storage>();
         storage->record = std::ranges::any_of(
             steps, [](auto const& step) { return step.value("capture_prefix", false); });
-        auto http = std::make_shared<HostHttp>(loop, storage);
+        auto http = flux_foundry::make_lite_ptr<HostHttp>(loop, storage);
         m::Registry registry;
         auto images = std::filesystem::path(argv[1]).parent_path();
         auto assembly = images / (option == "deepseek-replay" ? "pal_model_deepseek_assembly.so"
@@ -264,15 +266,18 @@ int main(int argc, char** argv) {
             if (option.find("keepalive") != std::string_view::npos)
                 config.model_options["anthropic_keepalive"] = true;
         }
-        check(bool(registry.publish_composed(assembly, argv[1], strategy, config,
-                                             {http, nullptr, storage})));
+        check(bool(registry.publish_composed(
+            assembly, argv[1], strategy, config,
+            {m::IoPort<m::HttpIo>(http), {}, m::IoPort<m::WireStorage>(storage)})));
         auto service = registry.bind("endpoint");
         // This uses the actual loaded shape, not a standalone serializer.
         // Native-producer strings are admitted by typed IR construction but
         // malformed wire text/schema must be refused before HTTP submission.
         if (auto* incompatible = std::getenv("PAL_NATIVE_INCOMPATIBLE_MODEL_IMAGE")) {
-            check(registry.publish(incompatible, config, {http, nullptr, storage}).code ==
-                  m::RegistryCode::abi_mismatch);
+            check(registry
+                      .publish(incompatible, config,
+                               {m::IoPort<m::HttpIo>(http), {}, m::IoPort<m::WireStorage>(storage)})
+                      .code == m::RegistryCode::abi_mismatch);
         }
         for (bool bad_schema : {false, true}) {
             ir::Message message;
@@ -413,7 +418,7 @@ int main(int argc, char** argv) {
                     auto current = run(loop, service.next({stream->id}));
                     if (auto* done = std::get_if<m::KeepaliveCompleted>(&current)) {
                         check(bool(done->evidence.usage));
-                        usage = ir::encode_usage_facts(*done->evidence.usage);
+                        usage = ir::encode_usage_facts(&*done->evidence.usage);
                         ended = true;
                         break;
                     }
@@ -461,20 +466,21 @@ int main(int argc, char** argv) {
                 source = {};
             else if (action == "reload") {
                 check(pending.empty());
-                check(bool(registry.publish_composed(assembly, argv[1], strategy, config,
-                                                     {http, nullptr, storage})));
+                check(bool(registry.publish_composed(
+                    assembly, argv[1], strategy, config,
+                    {m::IoPort<m::HttpIo>(http), {}, m::IoPort<m::WireStorage>(storage)})));
                 service = registry.bind("endpoint");
                 check(registry.collect_retired().value == 1);
             } else if (action == "no_storage") {
                 check(pending.empty());
                 check(bool(registry.publish_composed(assembly, argv[1], strategy, config,
-                                                     {http, nullptr, nullptr})));
+                                                     {m::IoPort<m::HttpIo>(http)})));
                 service = registry.bind("endpoint");
                 check(registry.collect_retired().value == 1);
             } else
                 check(action == "reuse" || action == "count_refused" || action == "count");
             auto ref = ir_test::take(ir::decode_request(std::move(step.at("request"))));
-            auto request = *ref;
+            auto request = *ref.get();
             if (exchange_probe)
                 request.logical_scope_id = "pal:resident";
             if (step.contains("destination")) {
@@ -486,8 +492,9 @@ int main(int argc, char** argv) {
                         {config.shape.value, config.endpoint_id, config.model_id})});
                 if (step.at("destination") == "changed" && storage->latest)
                     storage->latest->contract = "input-v2";
-                check(bool(registry.publish_composed(assembly, argv[1], strategy, target,
-                                                     {http, nullptr, storage})));
+                check(bool(registry.publish_composed(
+                    assembly, argv[1], strategy, target,
+                    {m::IoPort<m::HttpIo>(http), {}, m::IoPort<m::WireStorage>(storage)})));
                 service = registry.bind("target");
             }
             request.left = source;

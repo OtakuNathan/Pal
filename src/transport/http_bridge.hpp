@@ -1,4 +1,5 @@
 #pragma once
+#include "bridge_pin.hpp"
 #include "pal_native/http.hpp"
 #include "pal_native/resident.hpp"
 #include <memory>
@@ -13,11 +14,11 @@ struct PoolId {
 };
 class Bridge final : public LoopService {
   public:
-    Bridge(std::size_t pools = 16, std::size_t exchanges = 8);
+    explicit Bridge(std::size_t pools = 16, std::size_t exchanges = 8);
     ~Bridge() override;
     Bridge(Bridge const&) = delete;
     Bridge& operator=(Bridge const&) = delete;
-    bool attach(uv_loop_s&) noexcept override;
+    bool attach(uv_loop_s*) noexcept override;
     void shutdown() noexcept override;
     bool await_ready() noexcept;
     std::optional<PoolId> open_pool(ProxyPolicy = ProxyPolicy::environment,
@@ -30,6 +31,7 @@ class Bridge final : public LoopService {
 
   private:
     struct State;
-    std::shared_ptr<State> state_;
+    using Pin = transport_detail::BridgePin<State>;
+    Pin state_;
 };
 }

@@ -1,3 +1,5 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "endpoint_migration_fence.hpp"
 #include "../model/endpoint_inventory.hpp"
 #include "../persistence/legacy_display.hpp"
@@ -29,7 +31,7 @@ int inventory_error(e::InventoryFault fault) {
     return 2;
 }
 Json optional_text(std::optional<std::string> value) {
-    return value ? Json(std::move(*value)) : Json(nullptr);
+    return value ? Json(*transfer::move(value)) : Json(nullptr);
 }
 Json optional_int(std::optional<std::int64_t> value) {
     return value ? Json(*value) : Json(nullptr);
@@ -49,17 +51,17 @@ std::optional<std::string> row_json(e::Row row, bool active) {
         return {};
     // Only the original CLI's public fields. Auth references, raw secrets
     // and model images are not part of this diagnostic contract.
-    Json values{{"endpoint_id", std::move(row.endpoint_id)},
-                {"model_id", std::move(row.model_id)},
-                {"provider", std::move(row.provider)},
-                {"display_name", optional_text(std::move(row.display_name))},
-                {"wire_shape", std::move(row.wire_shape)},
-                {"transport", std::move(row.transport)},
-                {"base_url", std::move(row.base_url)},
+    Json values{{"endpoint_id", std::exchange(row.endpoint_id, {})},
+                {"model_id", std::exchange(row.model_id, {})},
+                {"provider", std::exchange(row.provider, {})},
+                {"display_name", optional_text(std::exchange(row.display_name, {}))},
+                {"wire_shape", std::exchange(row.wire_shape, {})},
+                {"transport", std::exchange(row.transport, {})},
+                {"base_url", std::exchange(row.base_url, {})},
                 {"context_window", optional_int(row.context_window)},
                 {"max_output_tokens", optional_int(row.max_output_tokens)},
                 {"thinking_levels", nullptr},
-                {"default_thinking_level", std::move(row.default_thinking_level)},
+                {"default_thinking_level", std::exchange(row.default_thinking_level, {})},
                 {"supports_tools", row.supports_tools},
                 {"supports_streaming", row.supports_streaming},
                 {"supports_vision", row.supports_vision},
@@ -87,7 +89,8 @@ std::optional<std::string> row_json(e::Row row, bool active) {
 }
 std::size_t characters(std::string_view text) {
     // All text has already passed the persisted declaration's UTF-8 check.
-    return std::ranges::count_if(text, [](unsigned char c) { return (c & 0xc0) != 0x80; });
+    return static_cast<std::size_t>(
+        std::ranges::count_if(text, [](unsigned char c) { return (c & 0xc0) != 0x80; }));
 }
 std::string table(e::PersistedInventory inventory) {
     if (inventory.rows.empty())
@@ -95,42 +98,42 @@ std::string table(e::PersistedInventory inventory) {
     using Columns = std::array<std::string, 8>;
     std::vector<Columns> lines{
         {"ACTIVE", "ENDPOINT", "MODEL", "PROVIDER", "SHAPE", "TRANSPORT", "PRIORITY", "ENABLED"}};
-    for (auto& row : inventory.rows) {
-        bool active = inventory.active == row.endpoint_id;
-        lines.push_back({active ? "*" : "", std::move(row.endpoint_id), std::move(row.model_id),
-                         std::move(row.provider), std::move(row.wire_shape),
-                         std::move(row.transport), std::to_string(row.priority),
-                         row.enabled ? "yes" : "no"});
+    for (auto row = inventory.rows.begin(); row != inventory.rows.end(); ++row) {
+        bool active = inventory.active == row->endpoint_id;
+        lines.push_back({active ? "*" : "", std::exchange(row->endpoint_id, {}),
+                         std::exchange(row->model_id, {}), std::exchange(row->provider, {}),
+                         std::exchange(row->wire_shape, {}), std::exchange(row->transport, {}),
+                         std::to_string(row->priority), row->enabled ? "yes" : "no"});
     }
     std::array<std::size_t, 8> width{};
-    for (auto const& line : lines)
+    for (auto line = lines.cbegin(); line != lines.cend(); ++line)
         for (std::size_t i = 0; i < width.size(); ++i)
-            width[i] = std::max(width[i], characters(line[i]));
+            width[i] = std::max(width[i], characters((*line)[i]));
     std::string result;
-    auto append = [&](Columns line) {
+    auto append = [width, out = &result](Columns const* line) {
         for (std::size_t i = 0; i < width.size(); ++i) {
             if (i)
-                result += "  ";
-            auto count = characters(line[i]);
-            result += line[i];
+                *out += "  ";
+            auto count = characters((*line)[i]);
+            *out += (*line)[i];
             if (i + 1 < width.size())
-                result.append(width[i] - count, ' ');
+                out->append(width[i] - count, ' ');
         }
-        result += '\n';
+        *out += '\n';
     };
-    append(lines.front());
+    append(&lines.front());
     Columns separators;
     for (std::size_t i = 0; i < width.size(); ++i)
-        separators[i] = std::string(width[i], '-');
-    append(std::move(separators));
+        separators[i].assign(width[i], '-');
+    append(&separators);
     for (std::size_t i = 1; i < lines.size(); ++i)
-        append(std::move(lines[i]));
+        append(&lines[i]);
     return result;
 }
 }
 int inspect_endpoints(std::string root, bool all, bool json) {
     std::error_code ec;
-    auto directory = std::filesystem::canonical(std::move(root), ec);
+    auto directory = std::filesystem::canonical(transfer::move(root), ec);
     if (ec)
         return error("root", 1, ec.value());
     persistence::Descriptor descriptor(
@@ -152,15 +155,15 @@ int inspect_endpoints(std::string root, bool all, bool json) {
         return error("endpoint_migration", static_cast<int>(marker->code), marker->system);
     if (auto close_error = descriptor.close())
         return error("root_close", 1, close_error);
-    auto inventory = std::get<e::PersistedInventory>(std::move(outcome));
+    auto inventory = std::get<e::PersistedInventory>(transfer::move(outcome));
     std::string output;
     if (json) {
-        output =
-            "{\"active_endpoint_id\":" + optional_text(inventory.active).dump() + ",\"items\":[";
+        output.assign("{\"active_endpoint_id\":" + optional_text(inventory.active).dump() +
+                      ",\"items\":[");
         bool first = true;
-        for (auto& row : inventory.rows) {
-            bool active = inventory.active == row.endpoint_id;
-            auto value = row_json(std::move(row), active);
+        for (auto row = inventory.rows.begin(); row != inventory.rows.end(); ++row) {
+            bool active = inventory.active == row->endpoint_id;
+            auto value = row_json(std::exchange(*row, {}), active);
             if (!value)
                 return error("projection", 1);
             if (!first)
@@ -170,7 +173,7 @@ int inspect_endpoints(std::string root, bool all, bool json) {
         }
         output += "]}\n";
     } else
-        output = table(std::move(inventory));
+        output.assign(table(transfer::move(inventory)));
     if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() ||
         std::fflush(stdout) == EOF)
         return error("output", 1, errno);

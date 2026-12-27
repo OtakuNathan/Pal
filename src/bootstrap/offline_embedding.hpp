@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "mounted_review.hpp"
 #include "../history/embedding_facet.hpp"
 #include <uv.h>
@@ -15,25 +17,27 @@ struct Delivery {
 };
 struct Receiver final : o::Completion, o::RouteReply {
     lease::access::exclusive_access<Delivery> delivery;
-    explicit Receiver(decltype(delivery) value) : delivery(std::move(value)) {}
+    explicit Receiver(decltype(delivery) value) : delivery(transfer::move(value)) {}
     void finish(o::PoolAccess pool, o::Outcome outcome) noexcept override {
-        delivery->result.emplace(std::move(outcome));
+        delivery->result.emplace(transfer::move(outcome));
         pool->shutdown();
     }
     void finish(o::PoolAccess pool, o::Delivery outcome) noexcept override {
-        delivery->routes.emplace(std::move(outcome.routes));
-        finish(std::move(pool), std::move(outcome.result));
+        delivery->routes.emplace(std::exchange(outcome.routes, {}));
+        finish(transfer::move(pool), transfer::move(outcome).result);
     }
 };
-template <class Start> inline Delivery drive(Start start) noexcept {
+template <class Start, class... Payload>
+inline Delivery drive(Start start, Payload... payload) noexcept {
     Delivery delivery;
     uv_loop_t loop{};
     if (uv_loop_init(&loop))
         return {};
-    auto owner = http::Pool::create(loop, 1, {}, http::ProxyPolicy::direct);
+    auto owner = http::Pool::create(&loop, 1, {}, http::ProxyPolicy::direct);
     if (owner) {
         start(lease::access::make_rw(*owner.pool),
-              std::make_unique<Receiver>(lease::access::make_rw(delivery)));
+              std::make_unique<Receiver>(lease::access::make_rw(delivery)),
+              transfer::move(payload)...);
         uv_run(&loop, UV_RUN_DEFAULT);
         owner.pool.reset();
     }
@@ -44,17 +48,22 @@ template <class Start> inline Delivery drive(Start start) noexcept {
 }
 struct Candidate {
     std::unique_ptr<Image> image;
-    o::Routes routes;
+    std::optional<o::Routes> routes;
     std::string digest;
     std::optional<o::Outcome> embed(std::vector<std::string> inputs) noexcept {
-        auto delivery = drive([&](o::PoolAccess pool, std::unique_ptr<Receiver> reply) {
-            o::submit(std::move(pool), std::move(routes), std::move(inputs), digest, 0,
-                      std::move(reply));
-        });
+        if (!routes)
+            return {};
+        auto delivery = drive(
+            [this](o::PoolAccess pool, std::unique_ptr<Receiver> reply,
+                   std::vector<std::string> inputs) {
+                o::submit(transfer::move(pool), *std::exchange(routes, {}), transfer::move(inputs),
+                          digest, 0, transfer::move(reply));
+            },
+            transfer::move(inputs));
         if (!delivery.routes)
             return {};
-        routes = std::move(*delivery.routes);
-        return std::move(delivery.result);
+        routes.emplace(*std::exchange(delivery.routes, {}));
+        return transfer::move(delivery).result;
     }
     m::Reply refresh(std::uint64_t count) noexcept {
         if (!count || count > 10000)
@@ -63,17 +72,18 @@ struct Candidate {
         if (!batch)
             return {false, "Embedding candidate queue unavailable"};
         std::vector<std::string> inputs;
-        for (auto& row : batch->rows)
-            inputs.push_back(std::move(row.text));
-        auto response = embed(std::move(inputs));
+        for (auto row = batch->rows.begin(); row != batch->rows.end(); ++row)
+            inputs.push_back(std::exchange(row->text, {}));
+        auto response = embed(transfer::move(inputs));
         if (!response)
             return {false, "Embedding transport receipt unavailable"};
         auto* rows = std::get_if<RefreshVectors>(&*response);
-        auto error = ollama_query::reason(*response);
+        auto error = ollama_query::reason(&*response);
         if (!rows && error.empty())
             return {false, "Invalid embedding response"};
-        auto written = image->private_publish(
-            std::move(*batch), rows ? std::move(*rows) : RefreshVectors{}, std::move(error));
+        auto written = image->private_publish(*transfer::move(batch),
+                                              rows ? std::exchange(*rows, {}) : RefreshVectors{},
+                                              transfer::move(error));
         if (written.code != refresh::Code::completed)
             return {false, written.diagnostic};
         auto summary = ir::Json::parse(written.state, nullptr, false);
@@ -95,8 +105,8 @@ class Provider final : public m::Facet {
     m::Reply open(m::Request input) noexcept {
         if (candidate_ || !input.configuration)
             return {false, "Embedding candidate configuration unavailable"};
-        auto& cfg = *input.configuration;
-        auto routes = o::routes(cfg, input.remote_only);
+        auto* cfg = &*input.configuration;
+        auto routes = o::routes(*cfg, input.remote_only);
         auto* plan = std::get_if<o::Routes>(&routes);
         if (!plan || plan->targets.empty())
             return {false, "Embedding route configuration unavailable"};
@@ -104,46 +114,49 @@ class Provider final : public m::Facet {
             root_,
             "sqlite_vec_l3",
             input.generation,
-            {cfg.embedding_ollama_model_name, cfg.embedding_model_revision,
-             cfg.embedding_text_processing_version, cfg.embedding_ollama_keep_alive,
-             cfg.embedding_ollama_local_base_url, cfg.embedding_ollama_remote_base_urls,
-             cfg.embedding_ollama_local_timeout_seconds,
-             cfg.embedding_ollama_remote_timeout_seconds,
-             cfg.embedding_ollama_fallback_cooldown_seconds}};
+            {cfg->embedding_ollama_model_name, cfg->embedding_model_revision,
+             cfg->embedding_text_processing_version, cfg->embedding_ollama_keep_alive,
+             cfg->embedding_ollama_local_base_url, cfg->embedding_ollama_remote_base_urls,
+             cfg->embedding_ollama_local_timeout_seconds,
+             cfg->embedding_ollama_remote_timeout_seconds,
+             cfg->embedding_ollama_fallback_cooldown_seconds}};
         auto location = native_bundle_directory();
         auto* directory = std::get_if<std::string>(&location);
         if (!directory)
             return {false, "Embedding bundle unavailable"};
-        auto image = Image::load(*directory + "/sqlite_vec_l3.so", std::move(selection));
+        auto image = Image::load(*directory + "/sqlite_vec_l3.so", transfer::move(selection));
         if (!image)
             return {false, "Native physical embedding image unavailable"};
         auto identity = image->private_identity();
         if (!identity)
             return {false, "Native embedding candidate storage is unavailable"};
         if (input.action == m::Action::describe)
-            return {true, {}, std::move(*identity)};
+            return {true, {}, std::exchange(*identity, {})};
         if (input.generation.empty())
             return {false, "Missing embedding candidate"};
         if (input.digest.empty()) {
-            auto result = drive([&](o::PoolAccess pool, std::unique_ptr<Receiver> reply) {
-                o::health(std::move(pool), plan->targets.front().endpoint, std::move(reply));
+            auto result = drive([plan](o::PoolAccess pool, std::unique_ptr<Receiver> reply) {
+                o::health(transfer::move(pool), plan->targets.front().endpoint,
+                          transfer::move(reply));
             });
             if (!result.result)
                 return {false, "Embedding digest observation unavailable"};
             auto* inventory = std::get_if<o::Inventory>(&*result.result);
             if (!inventory)
-                return {false, ollama_query::reason(*result.result)};
+                return {false, ollama_query::reason(&*result.result)};
             if (!inventory->available || inventory->digest.empty())
                 return {false, "Pinned embedding model unavailable"};
-            input.digest = std::move(inventory->digest);
+            input.digest.assign(std::exchange(inventory->digest, {}));
         }
-        candidate_.emplace(Candidate{std::move(image), std::move(*plan), input.digest});
-        return {true, {}, std::move(*identity), std::move(input.digest)};
+        m::Reply ready{true, {}, *transfer::move(identity), input.digest};
+        candidate_.emplace(Candidate{transfer::move(image),
+                                     std::get<o::Routes>(transfer::move(routes)), input.digest});
+        return ready;
     }
 
   public:
     Provider(std::string root, ArchiveTokenizer tokenize)
-        : root_(std::move(root)), tokenize_(std::move(tokenize)) {}
+        : root_(transfer::move(root)), tokenize_(transfer::move(tokenize)) {}
     m::Reply invoke(m::Request request) noexcept override {
         using Action = m::Action;
         if (request.action == Action::close) {
@@ -151,7 +164,7 @@ class Provider final : public m::Facet {
             return {true};
         }
         if (request.action == Action::describe || request.action == Action::open)
-            return open(std::move(request));
+            return open(transfer::move(request));
         if (!candidate_)
             return {false, "Embedding facet has no candidate"};
         if (request.action == Action::prepare) {
@@ -163,14 +176,14 @@ class Provider final : public m::Facet {
             return candidate_->refresh(request.batch);
         if (request.action != Action::retrieval)
             return {false, "Unsupported embedding action"};
-        auto result = candidate_->embed({std::move(request.text)});
+        auto result = candidate_->embed({std::exchange(request.text, {})});
         if (!result)
             return {false, "Embedding retrieval receipt unavailable"};
         auto* rows = std::get_if<RefreshVectors>(&*result);
         if (!rows)
-            return {false, ollama_query::reason(*result)};
-        if (!candidate_->image->private_search(std::move(request.document), request.batch,
-                                               std::move(*rows)))
+            return {false, ollama_query::reason(&*result)};
+        if (!candidate_->image->private_search(std::exchange(request.document, {}), request.batch,
+                                               std::exchange(*rows, {})))
             return {false, "Representative vector retrieval failed"};
         return {true};
     }

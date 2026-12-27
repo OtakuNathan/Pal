@@ -2,6 +2,7 @@
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include <algorithm>
+#include "pal_native/transfer.hpp"
 #include <variant>
 #include <vector>
 
@@ -12,7 +13,7 @@ namespace pal::native_v1::channel::configuration {
 struct Endpoint {
     std::string id, kind;
     bool enabled{}, detached{};
-    bool operator==(Endpoint const&) const = default;
+    friend bool operator==(Endpoint, Endpoint) = default;
 };
 using Inventory = std::vector<Endpoint>;
 struct Fault {
@@ -32,7 +33,7 @@ inline constexpr char schema[] = R"sql(
   );
   CREATE UNIQUE INDEX channel_endpoints_kind_binding ON channel_endpoints(channel_kind,binding_key);
 )sql";
-inline bool valid_identity(std::string const& value) noexcept {
+inline bool valid_identity(std::string_view value) noexcept {
     return !value.empty() && value.size() <= 4096 && utf8::valid_utf8(value) &&
            value.find_first_not_of(" \t\r\n") != value.npos &&
            std::ranges::none_of(value, [](unsigned char c) { return c < 32 || c == 127; });
@@ -59,7 +60,7 @@ inline bool valid_identity(std::string const& value) noexcept {
         auto enabled = sqlite3_column_int64(raw, 2);
         if (enabled != 0 && enabled != 1)
             return Fault{SQLITE_MISMATCH};
-        rows.push_back({std::move(*id.value), std::move(*kind.value), enabled != 0,
+        rows.push_back({*transfer::move(id).value, *transfer::move(kind).value, enabled != 0,
                         sqlite3_column_int(raw, 3) != 0});
     }
     if (code != SQLITE_DONE)

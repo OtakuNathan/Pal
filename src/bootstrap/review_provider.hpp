@@ -21,7 +21,11 @@ struct ReviewProviderRegistration {
     bool index_refresh = false;
     // Installed declaration identity, not a physical mount ticket.
     std::string plugin{}, version{};
-    bool operator==(ReviewProviderRegistration const&) const = default;
+    bool matches(ReviewProviderRegistration const* other) const noexcept {
+        return provider == other->provider && module == other->module &&
+               index_refresh == other->index_refresh && plugin == other->plugin &&
+               version == other->version;
+    }
 };
 struct ReviewProviderSelection {
     std::string root, provider, generation;

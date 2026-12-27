@@ -1,12 +1,14 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/cache_deadline_values.hpp"
 #include "pal_native/resident.hpp"
 #include <algorithm>
 #include <cmath>
 #include <memory>
-#include <new>
+#include <pal_native/storage/owner.hpp>
+#include <exception>
 #include <optional>
-#include <thread>
+#include <pal_native/thread_affinity.hpp>
 #include <utility>
 #include <variant>
 #define SM_DEF "cache_notice_phase.inc"
@@ -14,13 +16,8 @@
 
 namespace pal::native_v1::bootstrap::cache_notice {
 struct Machine final : jacquard::CacheNoticePhase::Machine<Machine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Machine::validate_rulebook());
 enum class Code { ok, invalid, wrong_owner, stale, wrong_phase, expired, unavailable };
@@ -28,7 +25,9 @@ enum class Delivery { delivered, absent, uncertain };
 enum class Action { dismiss, disable, compact };
 struct Identity {
     std::string scope, notice;
-    bool operator==(Identity const&) const = default;
+    bool operator==(Identity other) const noexcept {
+        return scope == other.scope && notice == other.notice;
+    }
 };
 struct Offers {
     std::uint64_t notice, expiry;
@@ -55,7 +54,7 @@ class Lifetime final {
     using S = Machine::State;
     using E = Machine::Event;
     Machine phase_;
-    const std::thread::id owner_;
+    const ThreadAffinity owner_{};
     Identity identity_;
     model::reminder::DeadlinePlan plan_;
     PendingTimers timers_;
@@ -64,7 +63,7 @@ class Lifetime final {
     double armed_at_;
     bool withdrawal_unconfirmed_ = false;
     bool on_owner() const noexcept {
-        return owner_ == std::this_thread::get_id();
+        return owner_.here();
     }
     static bool time(double now) noexcept {
         return std::isfinite(now) && now >= 0.;
@@ -81,9 +80,14 @@ class Lifetime final {
         if (!phase_.dispatch<Event>())
             std::terminate();
     }
+    friend std::unique_ptr<Lifetime>
+        storage::try_owner<Lifetime, bootstrap::cache_notice::Identity,
+                           model::reminder::DeadlinePlan, bootstrap::cache_notice::Offers>(
+            bootstrap::cache_notice::Identity, model::reminder::DeadlinePlan,
+            bootstrap::cache_notice::Offers) noexcept;
     Lifetime(Identity identity, model::reminder::DeadlinePlan plan, Offers timers)
-        : owner_(std::this_thread::get_id()), identity_(std::move(identity)),
-          plan_(std::move(plan)), timers_{timers.notice, timers.expiry},
+        : identity_(transfer::move(identity)), plan_(transfer::move(plan)),
+          timers_{timers.notice, timers.expiry},
           last_timer_(std::max(timers.notice, timers.expiry)), armed_at_(plan_.notice_at) {}
 
   public:
@@ -100,8 +104,8 @@ class Lifetime final {
             !time(now) || !time(plan.notice_at) || !time(plan.expires_at) ||
             plan.notice_at >= plan.expires_at || now >= plan.expires_at)
             return Code::invalid;
-        auto value = std::unique_ptr<Lifetime>(
-            new (std::nothrow) Lifetime(std::move(identity), std::move(plan), timers));
+        auto value =
+            storage::try_owner<Lifetime>(transfer::move(identity), transfer::move(plan), timers);
         if (!value)
             return Code::unavailable;
         return value;
@@ -170,7 +174,8 @@ class Lifetime final {
         if (timer <= last_timer_ || !time(due_at) || due_at < now || due_at >= plan_.expires_at ||
             due_at - now > 5.)
             return Code::invalid;
-        timers_.notice = last_timer_ = timer;
+        last_timer_ = timer;
+        timers_.notice.emplace(timer);
         armed_at_ = due_at;
         advance<E::Retry>();
         return Code::ok;
@@ -230,12 +235,12 @@ class Lifetime final {
             (void)retire();
             return Code::expired;
         }
-        if (identity != identity_)
+        if (identity.scope != identity_.scope || identity.notice != identity_.notice)
             return Code::stale;
         if (action != Action::dismiss && action != Action::disable && action != Action::compact)
             return Code::invalid;
         advance<E::Claim>();
-        return Claim{std::move(identity), plan_.key, action};
+        return Claim{transfer::move(identity), plan_.key, action};
     }
     Code withdraw(std::uint64_t ticket) noexcept {
         if (!on_owner())

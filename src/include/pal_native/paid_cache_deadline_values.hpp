@@ -9,7 +9,7 @@ struct DeadlineKey {
     reminder::DeadlineKey anchor;
     std::uint64_t account, carrier;
     std::string turn;
-    bool operator==(DeadlineKey const&) const = default;
+    friend bool operator==(DeadlineKey, DeadlineKey) = default;
 };
 enum class DeadlineRefusal {
     invalid,

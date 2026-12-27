@@ -33,6 +33,8 @@
   "management": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "exclusive",
         "alias": "manage_plugin",
         "canonical": "op_plugin_mgmt_manage",
         "mode": "indirect",
@@ -124,6 +126,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "exclusive"
           },
           "tags": []
@@ -405,6 +408,8 @@
   "checklist": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "close_checklist",
         "canonical": "op_checklist_clear",
         "mode": "direct",
@@ -447,6 +452,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -465,6 +471,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "complete_checklist_step",
         "canonical": "op_checklist_check",
         "mode": "direct",
@@ -526,6 +534,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -555,17 +564,17 @@
         "next_tool_hints": [
           {
             "name": "read_checklist",
-            "signature": "call_tool(name=\"read_checklist\", args={})",
             "use_when": "The exact remaining step text or overall progress is needed and not already present in the returned plan or current context."
           },
           {
             "name": "close_checklist",
-            "signature": "close_checklist()",
             "use_when": "Cancel or retire remaining work. Both the last check and a fully completed upsert close automatically."
           }
         ]
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "read_checklist",
         "canonical": "op_checklist_show",
         "mode": "indirect",
@@ -609,6 +618,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -622,21 +632,21 @@
         "next_tool_hints": [
           {
             "name": "complete_checklist_step",
-            "signature": "complete_checklist_step(step: string)",
             "use_when": "The snapshot identifies a step that has now been completed."
           },
           {
             "name": "close_checklist",
-            "signature": "close_checklist()",
             "use_when": "The task is complete, cancelled, replaced, or made stale; close the progress cursor without additional work."
           }
         ]
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "upsert_checklist",
         "canonical": "op_checklist_upsert",
         "mode": "direct",
-        "description": "Purpose: Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.\nUse when: Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.\nDo not use when: The active checklist already matches the work.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — One concrete checklist step has actually been completed.\n- `read_checklist` (indirect) — Exact step text or remaining progress must be recovered.",
+        "description": "Purpose: Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.\nUse when: Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. Update when phases materially change. Batch updates with independent useful calls. Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify completion. Never perform work just to clear a checklist.\nDo not use when: The active checklist already matches the work.\nExecution semantics: effect_kind=local_write; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `complete_checklist_step` (direct) — One concrete checklist step has actually been completed.\n- `read_checklist` (indirect) — Exact step text or remaining progress must be recovered.",
         "summary": "Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.",
         "domain": "checklist",
         "namespace": "operation",
@@ -706,7 +716,7 @@
         "requires_approval": false,
         "consent": "none",
         "search_contract": {
-          "use_when": "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist.",
+          "use_when": "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs. Keep steps short, concrete and user-readable. Update when phases materially change. Batch updates with independent useful calls. Routine edits and Bunshin workflows need no extra checklist. Use actual results to verify completion. Never perform work just to clear a checklist.",
           "do_not_use_when": "The active checklist already matches the work.",
           "input_contract": {
             "$defs": {
@@ -756,6 +766,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -813,12 +824,10 @@
         "next_tool_hints": [
           {
             "name": "complete_checklist_step",
-            "signature": "complete_checklist_step(step: string)",
             "use_when": "One concrete checklist step has actually been completed."
           },
           {
             "name": "read_checklist",
-            "signature": "call_tool(name=\"read_checklist\", args={})",
             "use_when": "Exact step text or remaining progress must be recovered."
           }
         ]
@@ -828,14 +837,8 @@
       {
         "section": "operating_guidance",
         "title": "Checklist Work Cursor",
-        "text": "Unless the user specifies otherwise, use a checklist for tasks with multiple independent delivery phases, long-running work, or a need for resumption. A routine edit plus tests does not require one. Inspect enough to identify meaningful phases, then create it before the first mutation in a task that needs a checklist.",
+        "text": "Use a checklist when multiple delivery phases, long-running work\nor resumption would benefit from explicit progress tracking.",
         "priority": 90
-      },
-      {
-        "section": "task_flow",
-        "title": "Task Flow",
-        "text": "Keep the active checklist small, concrete, and user-readable (it serves as a progress summary for the user); batch updates (`complete_checklist_step` / `upsert_checklist`) with independent tool calls instead of spending a separate round on bookkeeping. Completing the last step will automatically close the checklist; use `close_checklist` to cancel or replace work.\nBefore finishing, review the user's requirements against actual results without repeating completed checks. Do not perform remaining work just to clear the checklist. Summarize from actual execution evidence (the checklist is a work cursor, not truth, evidence, or permission). Simple answers, routine edits, and Bunshin workflows need no extra checklist.",
-        "priority": 91
       }
     ],
     "search_rank": [
@@ -1331,6 +1334,8 @@
   "memory": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "recall_memory",
         "canonical": "op_memory_recall",
         "mode": "direct",
@@ -1522,6 +1527,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -1614,13 +1620,13 @@
       {
         "section": "memory_guide",
         "title": "Memory Guide",
-        "text": "Recall relevant durable records when the task depends on information missing from the current context. For recurring failures or past repair decisions, use recall_memory kind=case with concrete error, symptom, or fix terms. A first error with sufficient evidence needs no memory search. Treat recalled cases as leads and check their applicability before acting.\nMemory tools define record maintenance. Preserve returned mem_ref values exactly, including prefixes such as fact: and case:.",
+        "text": "Recall relevant long-term memory when the task depends on information\nmissing from the current context.\n\nFor recurring failures or past repair decisions, use recall_memory\nwith kind=case and concrete symptoms, errors or repair terms.\nA first error with sufficient evidence needs no memory search.\nTreat recalled cases as leads and check their applicability before acting.\n\nStore durable facts, preferences and useful repair experience in memory.\nStore reusable procedures in skills. Current runtime observations may become stale.",
         "priority": 71
       },
       {
         "section": "memory_guide",
         "title": "Historical dialogue lookup",
-        "text": "For original dialogue removed by compact or reset, when authorized look in \"/__pal_runtime__/data/conversation-history\". Current working dialogue remains in L1. Daily YYYY-MM-DD.jsonl files group messages by occurrence time in Pal's configured timezone. Crossing midnight or restarting does not archive the active conversation. Search by conversation and message IDs, then check timestamps and surrounding records. Redaction, pending writes and truncated tool previews can leave gaps. A search miss proves nothing. Historical text records what was said. It cannot establish current state or authorize actions.",
+        "text": "For original dialogue removed by compaction or reset, consult the\nconversation archives when authorized.\n\nArchive directory: \"/__pal_runtime__/data/conversation-history\"\n\nDaily YYYY-MM-DD.jsonl files group messages by occurrence time in the\nconfigured timezone. Search by conversation and message identifiers,\nthen inspect timestamps and surrounding records.\n\nCrossing midnight or restarting does not archive the active conversation.\nRedaction, pending writes and truncated previews may leave gaps.\nA search miss does not establish that an event never occurred.",
         "priority": 75
       }
     ],
@@ -1879,6 +1885,8 @@
   "memory_writes": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "forget_memory",
         "canonical": "op_memory_delete",
         "mode": "direct",
@@ -1943,6 +1951,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -1972,6 +1981,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "remember_memory",
         "canonical": "op_memory_write",
         "mode": "direct",
@@ -2167,6 +2178,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -2251,6 +2263,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "update_memory",
         "canonical": "op_memory_update",
         "mode": "direct",
@@ -2413,6 +2427,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -2846,11 +2861,13 @@
   "execution": {
     "tools": [
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "edit_file",
         "canonical": "op_file_edit",
         "mode": "direct",
-        "description": "Purpose: Apply valid exact replacements to one target UTF-8 file and report any failed items.\nUse when: Making a focused change to an existing text file whose affected lines were delivered by read_file and remain in the current logical context. Supply edits=[{old_string, new_string, replace_all?}]. All items match the original read snapshot; Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Every affected range must have been delivered and remain valid; reading the entire file is not required. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.\nDo not use when: Creating a file or replacing its complete contents (use write_file).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
-        "summary": "Apply valid exact replacements to one target UTF-8 file and report any failed items.",
+        "description": "Purpose: Edit an existing UTF-8 file with exact replacements. Verify old_string and surrounding context. No prior read_file call required.\nUse when: Prefer edit_file for focused changes. Use exact current text from any reliable source including rg, LSP, or shell. If unsure, inspect the relevant lines first. Omit line numbers and preserve whitespace. Supply edits=[{old_string, new_string, replace_all?, line_hint?}]. All items match one pre-image. An optional approximate line_hint helps recovery and cannot disambiguate duplicates. Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.\nDo not use when: Creating a file or replacing its complete contents (use write_file).\nExecution semantics: effect_kind=local_write; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "summary": "Edit an existing UTF-8 file with exact replacements. Verify old_string and surrounding context. No prior read_file call required.",
         "domain": "file",
         "namespace": "operation",
         "family": "file",
@@ -2874,7 +2891,7 @@
               "additionalProperties": false,
               "properties": {
                 "old_string": {
-                  "description": "Exact text in the original read snapshot.",
+                  "description": "Exact current text including whitespace. Include enough context for a unique match.",
                   "title": "Old String",
                   "type": "string"
                 },
@@ -2888,6 +2905,21 @@
                   "description": "Replace every occurrence of this item's old_string.",
                   "title": "Replace All",
                   "type": "boolean"
+                },
+                "line_hint": {
+                  "anyOf": [
+                    {
+                      "maximum": 9223372036854775807,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional approximate 1-based line for recovery. Never selects among duplicate matches.",
+                  "title": "Line Hint"
                 }
               },
               "required": [
@@ -2921,7 +2953,7 @@
               "type": "string"
             },
             "edits": {
-              "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+              "description": "Replacements matched against the same current file. No prior read_file call required. Valid items apply; failed or overlapping items are reported without applying them.",
               "items": {
                 "$ref": "#/$defs/FileEditItem"
               },
@@ -2941,7 +2973,7 @@
         "requires_approval": false,
         "consent": "none",
         "search_contract": {
-          "use_when": "Making a focused change to an existing text file whose affected lines were delivered by read_file and remain in the current logical context. Supply edits=[{old_string, new_string, replace_all?}]. All items match the original read snapshot; Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Every affected range must have been delivered and remain valid; reading the entire file is not required. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.",
+          "use_when": "Prefer edit_file for focused changes. Use exact current text from any reliable source including rg, LSP, or shell. If unsure, inspect the relevant lines first. Omit line numbers and preserve whitespace. Supply edits=[{old_string, new_string, replace_all?, line_hint?}]. All items match one pre-image. An optional approximate line_hint helps recovery and cannot disambiguate duplicates. Overlapping items fail together; other valid items are applied. Each match must be unique unless that item requests replace_all=true. Results identify applied indices and failed items; only failed items need further attention. Use separate calls for separate files.",
           "do_not_use_when": "Creating a file or replacing its complete contents (use write_file).",
           "input_contract": {
             "$defs": {
@@ -2949,7 +2981,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "old_string": {
-                    "description": "Exact text in the original read snapshot.",
+                    "description": "Exact current text including whitespace. Include enough context for a unique match.",
                     "type": "string"
                   },
                   "new_string": {
@@ -2960,6 +2992,20 @@
                     "default": false,
                     "description": "Replace every occurrence of this item's old_string.",
                     "type": "boolean"
+                  },
+                  "line_hint": {
+                    "anyOf": [
+                      {
+                        "maximum": 9223372036854775807,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Optional approximate 1-based line for recovery. Never selects among duplicate matches."
                   }
                 },
                 "required": [
@@ -2990,7 +3036,7 @@
                 "type": "string"
               },
               "edits": {
-                "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+                "description": "Replacements matched against the same current file. No prior read_file call required. Valid items apply; failed or overlapping items are reported without applying them.",
                 "items": {
                   "$ref": "#/$defs/FileEditItem"
                 },
@@ -3009,6 +3055,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3081,7 +3128,7 @@
               "additionalProperties": false,
               "properties": {
                 "old_string": {
-                  "description": "Exact text in the original read snapshot.",
+                  "description": "Exact current text including whitespace. Include enough context for a unique match.",
                   "type": "string"
                 },
                 "new_string": {
@@ -3092,6 +3139,20 @@
                   "default": false,
                   "description": "Replace every occurrence of this item's old_string.",
                   "type": "boolean"
+                },
+                "line_hint": {
+                  "anyOf": [
+                    {
+                      "maximum": 9223372036854775807,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional approximate 1-based line for recovery. Never selects among duplicate matches."
                 }
               },
               "required": [
@@ -3122,7 +3183,7 @@
               "type": "string"
             },
             "edits": {
-              "description": "Replacements matched against one original read snapshot. Valid items apply; failed or overlapping items are reported without applying them.",
+              "description": "Replacements matched against the same current file. No prior read_file call required. Valid items apply; failed or overlapping items are reported without applying them.",
               "items": {
                 "$ref": "#/$defs/FileEditItem"
               },
@@ -3138,6 +3199,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "inspect_execution_state",
         "canonical": "intro_module_exec_show",
         "mode": "indirect",
@@ -3183,6 +3246,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3196,11 +3260,13 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "read_file",
         "canonical": "op_file_read",
         "mode": "direct",
-        "description": "Purpose: Read selected lines or multiple ranges from one UTF-8 file on target (default 0, local). Remote IDs and names use the run_shell resolver and require a compatible worker. When an unchanged marker is returned, reuse the earlier result.\nUse when: Reading local source, configuration, immutable output snapshots, or an artifact's supplied text_file.file_path. Use ranges for multiple blocks of the same file (for example scattered definitions found by rg) instead of several single-range calls; each block renders with its own header and truncation note. Search locates relevant code; before using edit_file, use read_file to deliver the affected ranges. Reuse valid delivered reads. Shell output and reads of output snapshots do not authorize edits to the original file.\nDo not use when: Binary files, images, or raw PDFs/audio. Use their extracted text_file path when supplied. Reading several different files at once (read_file reads one file per call; batch ranges apply within one file). offset and limit here count lines, not characters. Do not re-read an unchanged covered block after read_file returns an unchanged marker; use the earlier result unless the file changed or another range is needed.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; \nPossible next tools:\n- `edit_file` (direct) — The affected source-file lines were delivered by read_file and a focused exact replacement is required; an output snapshot is not the source file.\n- `write_file` (direct) — A new text file is needed, or a fully-read existing file must be replaced completely.",
-        "summary": "Read selected lines or multiple ranges from one UTF-8 file on target (default 0, local). Remote IDs and names use the run_shell resolver and require a compatible worker. When an unchanged marker is returned, reuse the earlier result.",
+        "description": "Purpose: Read lines or multiple ranges of one UTF-8 file on the selected target.\nUse when: Inspect missing context, configuration, an immutable snapshot or an artifact's text_file.file_path. Use ranges for scattered hits. Reuse earlier content on an unchanged marker. Exact source text from rg, LSP or shell is sufficient for edit_file.\nDo not use when: Binary data or raw documents. Use extracted text when available. Never edit the snapshot in place.\nExecution semantics: effect_kind=local_read; idempotency=idempotent; retry_policy=automatic; ",
+        "summary": "Read lines or multiple ranges of one UTF-8 file on the selected target.",
         "domain": "file",
         "namespace": "operation",
         "family": "file",
@@ -3295,8 +3361,8 @@
         "requires_approval": false,
         "consent": "none",
         "search_contract": {
-          "use_when": "Reading local source, configuration, immutable output snapshots, or an artifact's supplied text_file.file_path. Use ranges for multiple blocks of the same file (for example scattered definitions found by rg) instead of several single-range calls; each block renders with its own header and truncation note. Search locates relevant code; before using edit_file, use read_file to deliver the affected ranges. Reuse valid delivered reads. Shell output and reads of output snapshots do not authorize edits to the original file.",
-          "do_not_use_when": "Binary files, images, or raw PDFs/audio. Use their extracted text_file path when supplied. Reading several different files at once (read_file reads one file per call; batch ranges apply within one file). offset and limit here count lines, not characters. Do not re-read an unchanged covered block after read_file returns an unchanged marker; use the earlier result unless the file changed or another range is needed.",
+          "use_when": "Inspect missing context, configuration, an immutable snapshot or an artifact's text_file.file_path. Use ranges for scattered hits. Reuse earlier content on an unchanged marker. Exact source text from rg, LSP or shell is sufficient for edit_file.",
+          "do_not_use_when": "Binary data or raw documents. Use extracted text when available. Never edit the snapshot in place.",
           "input_contract": {
             "$defs": {
               "FileReadRangeItem": {
@@ -3367,6 +3433,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3508,25 +3575,15 @@
             "file_path"
           ],
           "type": "object"
-        },
-        "next_tool_hints": [
-          {
-            "name": "edit_file",
-            "signature": "edit_file(edits: array, file_path: string, target?: integer | string)",
-            "use_when": "The affected source-file lines were delivered by read_file and a focused exact replacement is required; an output snapshot is not the source file."
-          },
-          {
-            "name": "write_file",
-            "signature": "write_file(content: string, file_path: string, target?: integer | string)",
-            "use_when": "A new text file is needed, or a fully-read existing file must be replaced completely."
-          }
-        ]
+        }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "run_shell",
         "canonical": "op_exec_shell",
         "mode": "direct",
-        "description": "Purpose: Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.\nUse when: When the task already requires remote execution and the user has not specified a connection method, prefer run_shell(target=...) for configured targets. Use list_targets, when available, if the target mapping is unknown. The task determines the execution location; configured remotes do not change the local default. Honor an explicit request for SSH. If a newly reachable SSH host is not a configured remote target, offer to enroll it after obtaining the user's consent; use search_skills/inject_skill for pal.remote.setup. SSH success alone is neither remote enrollment nor permission to install a worker or edit target configuration. Execute commands, builds or tests. Prefer rg for repository text search and rg --files for file enumeration; use alternatives only when rg is unavailable or unsuitable. Search saved output snapshots with rg. Output snapshot paths are local to the Pal host, including copies of remote output; inspect them locally (target=0 where available). Read the saved file rather than rerunning its producer. Run tests and builds directly to preserve full output. wait_ms controls response waiting (default five minutes, one second for a PTY), not process lifetime; timeout_ms sets an optional hard deadline. Use tty=true for interactive terminal input. A session_id identifies retained execution; use status to distinguish running from terminal output. For finite literal input use stdin with tty=false, for example cmd='python -', stdin=\"print('hello')\\n\". stdin is UTF-8 text followed by EOF, without adding a newline; omit it or use null for no supplied input.  Returning control while waiting does not complete the task. Continue independent work or yield until a relevant event. Completion is delivered separately while the session is watched. This shell is still running in the background. You may continue calling tools. Avoid changing its input files or writing to the same output locations with other operations: results may become inconsistent. If relevant inputs change, the result may need to be verified again. Command success requires status=exited and returncode=0. POSIX commands run through a shell with the command text in its arguments. pkill -f and similar full-command-line matches may also terminate that outer shell. For tracked tasks prefer terminate_shell_session with the returned session_id. kind=complete means a shell result was returned, not that the command succeeded. effect=applied means execution or control took effect; it does not confirm task success. Check status, returncode, signal and error before deciding what happened. Read stdout and stderr before changing or repeating the command: a non-zero exit is the command's reported result, not necessarily a mistake. rg/grep exit 1 means no matches, diff exit 1 means differences, and test runners can report failing tests. Earlier command steps may already have changed state; do not repeat them automatically. Use sudo=true and tty=false for one privileged command, with cmd containing the command itself without a sudo prefix. Each privileged request requires approval from the originating authenticated user and must be allowed by the target. Approval does not guarantee execution success. Ordinary execution never automatically retries with privilege. Inspect the returned status and list_targets for availability.\nDo not use when: A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task. For Pal self-maintenance follow pal.self.maintenance and the active runtime policy. Do not pipe long-running tests/builds through head, tail or grep to shorten output; result budgeting handles it. Do not rerun a command that returned a live session or repeatedly poll it just to wait for completion. read_file, edit_file and write_file accept the same target IDs and exact aliases. Use the target shell only when the worker lacks the corresponding file capability.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
+        "description": "Purpose: Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.\nUse when: Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. Inspect saved output locally instead of rerunning its producer. Each command starts in a fresh shell. Set target and cwd when relevant. Directory changes, exports and activated environments do not carry over to subsequent commands. Use the returned session ID to continue interacting with an existing process. Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. Remote targets, sessions, PTY and sudo require the enhanced provider. Each privileged command needs approval from the originating authenticated user and target permission. Pal never automatically retries with privilege. Check exit status. A returned session may still be running.\nDo not use when: Prefer dedicated file and inspection tools. Do not poll just to wait or replay commands with uncertain effects.\nExecution semantics: effect_kind=control; idempotency=non_idempotent; retry_policy=reconcile_first; ",
         "summary": "Run a shell command locally or on a configured remote target; return its result or a retained session snapshot.",
         "domain": "shell",
         "namespace": "operation",
@@ -3618,6 +3675,7 @@
             },
             "tty": {
               "default": false,
+              "description": "Use an interactive terminal for live input. Requires session support.",
               "title": "Tty",
               "type": "boolean"
             },
@@ -3633,6 +3691,7 @@
                 }
               ],
               "default": null,
+              "description": "Enhanced shell only. Initial wait before returning a session (default 300000 ms, 1000 for PTY). Does not stop the command.",
               "title": "Wait Ms"
             },
             "timeout_ms": {
@@ -3647,6 +3706,7 @@
                 }
               ],
               "default": null,
+              "description": "Hard execution deadline in ms. Optional for enhanced shell. Basic shell defaults to 120000 and accepts at most 600000.",
               "title": "Timeout Ms"
             },
             "target": {
@@ -3681,8 +3741,8 @@
         "requires_approval": false,
         "consent": "none",
         "search_contract": {
-          "use_when": "When the task already requires remote execution and the user has not specified a connection method, prefer run_shell(target=...) for configured targets. Use list_targets, when available, if the target mapping is unknown. The task determines the execution location; configured remotes do not change the local default. Honor an explicit request for SSH. If a newly reachable SSH host is not a configured remote target, offer to enroll it after obtaining the user's consent; use search_skills/inject_skill for pal.remote.setup. SSH success alone is neither remote enrollment nor permission to install a worker or edit target configuration. Execute commands, builds or tests. Prefer rg for repository text search and rg --files for file enumeration; use alternatives only when rg is unavailable or unsuitable. Search saved output snapshots with rg. Output snapshot paths are local to the Pal host, including copies of remote output; inspect them locally (target=0 where available). Read the saved file rather than rerunning its producer. Run tests and builds directly to preserve full output. wait_ms controls response waiting (default five minutes, one second for a PTY), not process lifetime; timeout_ms sets an optional hard deadline. Use tty=true for interactive terminal input. A session_id identifies retained execution; use status to distinguish running from terminal output. For finite literal input use stdin with tty=false, for example cmd='python -', stdin=\"print('hello')\\n\". stdin is UTF-8 text followed by EOF, without adding a newline; omit it or use null for no supplied input.  Returning control while waiting does not complete the task. Continue independent work or yield until a relevant event. Completion is delivered separately while the session is watched. This shell is still running in the background. You may continue calling tools. Avoid changing its input files or writing to the same output locations with other operations: results may become inconsistent. If relevant inputs change, the result may need to be verified again. Command success requires status=exited and returncode=0. POSIX commands run through a shell with the command text in its arguments. pkill -f and similar full-command-line matches may also terminate that outer shell. For tracked tasks prefer terminate_shell_session with the returned session_id. kind=complete means a shell result was returned, not that the command succeeded. effect=applied means execution or control took effect; it does not confirm task success. Check status, returncode, signal and error before deciding what happened. Read stdout and stderr before changing or repeating the command: a non-zero exit is the command's reported result, not necessarily a mistake. rg/grep exit 1 means no matches, diff exit 1 means differences, and test runners can report failing tests. Earlier command steps may already have changed state; do not repeat them automatically. Use sudo=true and tty=false for one privileged command, with cmd containing the command itself without a sudo prefix. Each privileged request requires approval from the originating authenticated user and must be allowed by the target. Approval does not guarantee execution success. Ordinary execution never automatically retries with privilege. Inspect the returned status and list_targets for availability.",
-          "do_not_use_when": "A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task. For Pal self-maintenance follow pal.self.maintenance and the active runtime policy. Do not pipe long-running tests/builds through head, tail or grep to shorten output; result budgeting handles it. Do not rerun a command that returned a live session or repeatedly poll it just to wait for completion. read_file, edit_file and write_file accept the same target IDs and exact aliases. Use the target shell only when the worker lacks the corresponding file capability.",
+          "use_when": "Run builds and tests directly. Prefer rg for text search and rg --files for enumeration. Inspect saved output locally instead of rerunning its producer. Each command starts in a fresh shell. Set target and cwd when relevant. Directory changes, exports and activated environments do not carry over to subsequent commands. Use the returned session ID to continue interacting with an existing process. Default to local execution. For requested remote work prefer a configured target unless the user specifies SSH. Use list_targets, when available, to resolve targets. Obtain consent before enrolling a host. Remote targets, sessions, PTY and sudo require the enhanced provider. Each privileged command needs approval from the originating authenticated user and target permission. Pal never automatically retries with privilege. Check exit status. A returned session may still be running.",
+          "do_not_use_when": "Prefer dedicated file and inspection tools. Do not poll just to wait or replay commands with uncertain effects.",
           "input_contract": {
             "additionalProperties": false,
             "allOf": [
@@ -3730,6 +3790,7 @@
               },
               "tty": {
                 "default": false,
+                "description": "Use an interactive terminal for live input. Requires session support.",
                 "type": "boolean"
               },
               "wait_ms": {
@@ -3743,7 +3804,8 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "description": "Enhanced shell only. Initial wait before returning a session (default 300000 ms, 1000 for PTY). Does not stop the command."
               },
               "timeout_ms": {
                 "anyOf": [
@@ -3756,7 +3818,8 @@
                     "type": "null"
                   }
                 ],
-                "default": null
+                "default": null,
+                "description": "Hard execution deadline in ms. Optional for enhanced shell. Basic shell defaults to 120000 and accepts at most 600000."
               },
               "target": {
                 "anyOf": [
@@ -3788,6 +3851,7 @@
             "idempotency": "non_idempotent",
             "retry_policy": "reconcile_first",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -3910,6 +3974,7 @@
             },
             "tty": {
               "default": false,
+              "description": "Use an interactive terminal for live input. Requires session support.",
               "type": "boolean"
             },
             "wait_ms": {
@@ -3923,7 +3988,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Enhanced shell only. Initial wait before returning a session (default 300000 ms, 1000 for PTY). Does not stop the command."
             },
             "timeout_ms": {
               "anyOf": [
@@ -3936,7 +4002,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Hard execution deadline in ms. Optional for enhanced shell. Basic shell defaults to 120000 and accepts at most 600000."
             },
             "target": {
               "anyOf": [
@@ -3965,6 +4032,8 @@
         }
       },
       {
+        "is_parallel_safe": false,
+        "lifecycle_access": "shared",
         "alias": "write_file",
         "canonical": "op_file_write",
         "mode": "direct",
@@ -4064,6 +4133,7 @@
             "idempotency": "idempotent",
             "retry_policy": "automatic",
             "paging": "supported",
+            "is_parallel_safe": false,
             "lifecycle_access": "shared"
           },
           "tags": []
@@ -4375,42 +4445,46 @@
           [],
           [
             "8",
-            "any",
-            "apply",
+            "call",
+            "context",
+            "edit",
             "exact",
-            "failed",
+            "existing",
             "file",
-            "items",
+            "no",
+            "prior",
             "replacements",
-            "report",
-            "target",
+            "required",
+            "surrounding",
             "utf",
-            "valid"
+            "verify"
           ],
           [
-            "apply"
+            "edit"
           ],
           [
             "8",
-            "any",
-            "apply",
+            "call",
             "code",
+            "context",
+            "edit",
             "exact",
-            "failed",
+            "existing",
             "file",
-            "item",
             "local",
             "modify",
+            "no",
             "patch",
+            "prior",
             "replace",
             "replacement",
-            "report",
+            "required",
             "source",
-            "target",
+            "surrounding",
             "text",
             "update",
             "utf",
-            "valid"
+            "verify"
           ],
           [],
           [],
@@ -4501,73 +4575,36 @@
           ],
           [],
           [
-            "0",
             "8",
-            "compatible",
-            "default",
-            "earlier",
             "file",
-            "ids",
-            "is",
             "lines",
-            "local",
-            "marker",
             "multiple",
-            "names",
             "ranges",
             "read",
-            "remote",
-            "require",
-            "resolver",
-            "result",
-            "returned",
-            "reuse",
             "selected",
             "target",
-            "unchanged",
-            "use",
-            "utf",
-            "when",
-            "worker"
+            "utf"
           ],
           [
             "read"
           ],
           [
-            "0",
             "8",
             "code",
-            "compatible",
             "config",
             "configuration",
-            "default",
-            "earlier",
             "file",
-            "ids",
-            "is",
             "line",
             "local",
-            "marker",
             "multiple",
-            "name",
             "range",
             "read",
-            "remote",
-            "require",
-            "resolver",
-            "result",
-            "returned",
-            "reuse",
             "selected",
             "show",
             "source",
             "target",
             "text",
-            "unchanged",
-            "use",
-            "utf",
-            "when",
-            "worker"
+            "utf"
           ],
           [],
           [],

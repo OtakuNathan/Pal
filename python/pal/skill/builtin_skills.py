@@ -179,7 +179,9 @@ Check actual worker overlap separately before claiming a speedup.
    man_tool. Check the provider's active registration, dependencies and
    startup preference separately. Use the narrowest supported refresh.
    For a changed managed plugin, submit manage_plugin(name=...,
-   operation="reload") alone in its batch. Attach preserves an existing
+   operation="reload"). Execution drains prior calls and resolves later calls
+   against the resulting registry in the same batch. Inspect the receipt
+   before making decisions that depend on success. Attach preserves an existing
    instance. Detach is temporary. Disable changes startup policy.
 3. For new first-party declarations, rescan_plugins refreshes discovery.
    Attach an eligible enabled provider explicitly. Late tools must be
@@ -550,7 +552,8 @@ requires an external host restart.
 
 ## Route to specialist manuals
 
-Reuse the applicable manual or inject it directly by its skill ID.
+Reuse an applicable manual already in context. If its ID is known and the manual
+is missing, invoke `inject_skill` through `call_tool` with the ID as `name`.
 
 - `pal.plugin.development` covers installed plugin updates, reload and verification,
   native provider registration, legacy build_plugin/start(scope), packaging and cleanup.
@@ -667,6 +670,13 @@ requires_ports = []
 requires_plugins = []
 ```
 
+Every tool must explicitly declare is_parallel_safe, including inspection
+tools. Use False unless concurrent calls with all opted-in tools, including
+the same handler, are safe through final ACK. True requires shared lifecycle
+access. Neither read-only status nor idempotence establishes this guarantee.
+Regenerate sidecar.json before reload. Missing or conflicting declarations
+are rejected during build or registration.
+
 Put this in `sidecar.py` in the same directory.
 
 ```python
@@ -675,7 +685,7 @@ from pal.plugins.sidecar import Plugin, Result
 service = Plugin("demo")
 
 
-@service.tool(alias="demo_status", canonical="demo.status",
+@service.tool(is_parallel_safe=False, alias="demo_status", canonical="demo.status",
               description="Read the local demo version.",
               use_when="Checking the installed demo.",
               do_not_use_when="Checking any other provider.",
@@ -758,7 +768,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         return FacetToolOutcome(ok=True, content="Demo is ready.")
 
     register(FacetToolDescriptor(
-        alias="demo_status", canonical="demo:status", domain="demo",
+        is_parallel_safe=False, alias="demo_status", canonical="demo:status", domain="demo",
         provider_id="demo", mode="indirect", description="Read demo status.",
         input_schema={"type": "object", "properties": {}, "additionalProperties": False},
         next_tool_hints=(("demo_details", "Check the version of a ready demo."),),
@@ -775,7 +785,7 @@ def register_native_tools(register, runtime_root, set_approval_policy):
         return FacetToolOutcome(ok=True, content="Demo version 1.")
 
     register(FacetToolDescriptor(
-        alias="demo_details", canonical="demo:details", domain="demo",
+        is_parallel_safe=False, alias="demo_details", canonical="demo:details", domain="demo",
         provider_id="demo", mode="indirect", description="Read the version section.",
         input_schema={"type": "object", "properties": {"section": {"type": "string"}},
                       "required": ["section"], "additionalProperties": False},
@@ -784,10 +794,17 @@ def register_native_tools(register, runtime_root, set_approval_policy):
 
 Declare PAL_TOOL_FACET_API = 2 at module scope before registration.
 Return FacetToolOutcome directly or use async def and await on the facet loop.
-Use next_tool_hints for a stable discovery relationship. Each pair gives
+Keep frozen descriptions focused on choosing the tool and preconditions.
+Explain parameters in the schema. Explain outcomes in the receipt.
+Group stable next_tool_hints once when most successes share the same
+follow-ups. Never list every possible branch. A completed shell command
+without a session offers no session controls. A later live session can
+offer a read action even after an earlier success. Each static pair gives
 the target alias and when it helps. For a decorated provider, use
 `ToolGuidance.next_tool_hints` with `NextToolHint(name=..., use_when=...)`.
-Execution derives the direct or call_tool signature from the mounted target.
+Declare only the alias and condition, even for another plugin. Execution
+derives the direct or call_tool signature from the mounted target on each
+generation change. Unavailable or role-hidden targets are omitted.
 Leave argument values to the model. Never append a metadata marker to content
 or maintain a plugin-local seen set. Use a result-specific ToolAffordance
 only when the actual result justifies a concrete action, such as reading a
@@ -1088,7 +1105,7 @@ class DemoProvider:
         InputModel=EchoInput,
         aliases=("demo_echo",),
         examples=({"message": "hello"},),
-        execution=INDIRECT_NONE,
+        execution=INDIRECT_NONE(is_parallel_safe=False),
     )
     def echo(self, call: CapabilityCall) -> CapabilityResult:
         message = str(call.args.get("message") or "")

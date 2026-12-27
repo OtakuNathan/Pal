@@ -13,13 +13,7 @@ class Plan;
 struct Settlement;
 }
 struct JournalMachine final : jacquard::ResidentJournalPhase::Machine<JournalMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, JournalMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(JournalMachine::validate_rulebook());
 struct PackedValue {
@@ -40,60 +34,56 @@ struct SnapshotShellQuery {
     SnapshotIdentityValue identity;
     std::vector<ModuleContribution> modules;
 };
-struct HistoryShellValue {
-    std::variant<PackedValue, SnapshotShellQuery> value;
-    HistoryShellValue(PackedValue packed) : value(std::move(packed)) {}
-    HistoryShellValue(SnapshotShellQuery query) : value(std::move(query)) {}
-};
+using HistoryShellValue = std::variant<PackedValue, SnapshotShellQuery>;
 inline Outcome<Json> decode_history_shell(HistoryShellValue input) {
-    if (auto* legacy = std::get_if<PackedValue>(&input.value))
-        return decode_value(std::move(legacy->bytes));
-    auto query = std::get<SnapshotShellQuery>(std::move(input.value));
-    auto& id = query.identity;
+    if (std::holds_alternative<PackedValue>(input))
+        return decode_value(std::get<PackedValue>(transfer::move(input)).bytes);
+    auto query = std::get<SnapshotShellQuery>(transfer::move(input));
+    auto* id = &query.identity;
     Json shell = {{"schema_version", "1"},
-                  {"logical_coroutine_id", std::move(id.logical_coroutine_id)},
-                  {"workflow_id", std::move(id.workflow_id)},
-                  {"stage_key", std::move(id.stage_key)},
-                  {"sequence", id.sequence},
-                  {"producer_fencing_token", id.producer_fencing_token},
-                  {"runtime_spec_hash", std::move(id.runtime_spec_hash)},
+                  {"logical_coroutine_id", std::exchange(id->logical_coroutine_id, {})},
+                  {"workflow_id", std::exchange(id->workflow_id, {})},
+                  {"stage_key", std::exchange(id->stage_key, {})},
+                  {"sequence", id->sequence},
+                  {"producer_fencing_token", id->producer_fencing_token},
+                  {"runtime_spec_hash", std::exchange(id->runtime_spec_hash, {})},
                   {"modules", Json::object()}};
-    auto& modules = shell["modules"];
+    auto* modules = &shell["modules"];
     std::size_t payload_bytes = 0;
-    for (auto const& part : query.modules) {
-        if (!snapshot_identity_text(part.module_id) ||
-            !snapshot_identity_text(part.schema_version) || modules.contains(part.module_id) ||
-            part.payload.bytes.empty())
+    for (auto part = query.modules.cbegin(); part != query.modules.cend(); ++part) {
+        if (!snapshot_identity_text(part->module_id) ||
+            !snapshot_identity_text(part->schema_version) || modules->contains(part->module_id) ||
+            part->payload.bytes.empty())
             return {{Code::invalid}};
-        if (part.payload.bytes.size() > max_record - payload_bytes)
+        if (part->payload.bytes.size() > max_record - payload_bytes)
             return {{Code::overflow}};
-        payload_bytes += part.payload.bytes.size();
-        modules[part.module_id] = {{"schema_version", part.schema_version},
-                                   {"payload", Json::object()}};
+        payload_bytes += part->payload.bytes.size();
+        modules->emplace(part->module_id, Json{{"schema_version", part->schema_version},
+                                               {"payload", Json::object()}});
     }
-    if (!identity(shell, false))
+    if (!identity(&shell, false))
         return {{Code::invalid}};
     // Account for the full original packed-value bound without serializing
     // any contributed body twice. Each placeholder is an empty map (1 byte).
-    auto header = encode_value(shell);
+    auto header = encode_snapshot(&shell);
     if (!header.failure.ok())
         return {header.failure};
     if (header.value.size() < query.modules.size() ||
         payload_bytes > max_record - (header.value.size() - query.modules.size()))
         return {{Code::overflow}};
-    for (auto& part : query.modules) {
-        auto payload = decode_value(std::move(part.payload.bytes));
+    for (auto part = query.modules.begin(); part != query.modules.end(); ++part) {
+        auto payload = decode_value(std::exchange(part->payload.bytes, {}));
         if (!payload.failure.ok())
             return payload;
         if (!payload.value.is_object())
             return {{Code::invalid}};
-        modules[part.module_id]["payload"] = std::move(payload.value);
+        (*modules)[part->module_id]["payload"].swap(payload.value);
     }
     // The per-module parser bounds standalone DTOs. Also enforce the
     // aggregate node/depth/UTF-8 invariant of the original whole value.
-    if (!plain_json(shell))
+    if (!plain_json(&shell))
         return {{Code::invalid}};
-    return {{}, std::move(shell)};
+    return {{}, transfer::move(shell)};
 }
 // Only the history payload argument accepts a detached native capture.
 // Shells and ordinary snapshots retain their distinct packed value contract.
@@ -101,7 +91,7 @@ struct HistoryPackedValue {
     PackedValue packed;
 };
 inline PackedValue read_checkpoint_payload(HistoryPackedValue value) {
-    return std::move(value.packed);
+    return transfer::move(value).packed;
 }
 struct Reply {
     Failure failure{};
@@ -115,23 +105,23 @@ template <class Sync = HeadSync> class JournalOwner {
     std::string root_;
     Key key_;
     JournalMachine phase_;
-    Failure fault_{};
+    std::optional<Failure> fault_;
     std::optional<Head> cursor_;
-    Fingerprint stamp_{};
+    std::optional<Fingerprint> stamp_;
     Json indexed_;
-    HistoryCursor history_;
+    std::optional<HistoryCursor> history_{std::in_place};
     bool read_only_;
     Reply reply(Failure failure = {}, bool changed = false, std::uint64_t bytes = 0,
                 Bytes snapshot = {}) const {
         return {failure, cursor_ ? cursor_->sequence : 0,
-                bytes,   cursor_ ? spec(indexed_) : std::string{},
-                changed, std::move(snapshot)};
+                bytes,   cursor_ ? spec(&indexed_) : std::string{},
+                changed, transfer::move(snapshot)};
     }
     Reply failed_read(Failure failure) {
         if (failure.code == Code::authentication || failure.code == Code::invalid ||
             failure.code == Code::io) {
             if (phase_.dispatch<JournalMachine::Event::Fault>())
-                fault_ = failure;
+                fault_.emplace(failure);
         }
         return reply(failure);
     }
@@ -151,24 +141,28 @@ template <class Sync = HeadSync> class JournalOwner {
     Failure load(int dir, std::optional<Head> head) {
         if (phase_.state() == JournalMachine::State::Closed)
             return {Code::unavailable};
-        Loaded loaded;
+        std::optional<Loaded> loaded;
         if (head) {
-            auto replayed = replay(dir, key_, *head);
+            auto replayed = replay(dir, &key_, *head);
             if (!replayed.failure.ok())
                 return replayed.failure;
-            loaded = std::move(replayed.value);
+            loaded.emplace(transfer::move(replayed).value);
         } else {
             auto absent = verify_absent(dir);
             if (!absent.ok())
                 return absent;
+            loaded.emplace();
         }
         if (!phase_.dispatch<JournalMachine::Event::Load>())
             return {Code::invalid};
-        fault_ = {};
-        cursor_ = head;
-        indexed_ = std::move(loaded.indexed);
-        history_ = {};
-        stamp_ = loaded.fingerprint;
+        fault_.reset();
+        if (head)
+            cursor_.emplace(*head);
+        else
+            cursor_.reset();
+        indexed_.swap(loaded->indexed);
+        history_.emplace();
+        stamp_.emplace(loaded->fingerprint);
         return {};
     }
     Failure verify_current(int dir, bool force) {
@@ -182,31 +176,31 @@ template <class Sync = HeadSync> class JournalOwner {
         auto stamp = fingerprint(file.get(), cursor_->extent);
         if (!stamp.failure.ok())
             return stamp.failure;
-        if (!force && stamp.value == stamp_)
+        if (!force && stamp.value == *stamp_)
             return {};
         // An uncommitted tail, another writer, or unexpected file modification
         // must not be treated as a valid append cursor without authentication.
-        auto restored = replay(dir, key_, *cursor_);
+        auto restored = replay(dir, &key_, *cursor_);
         if (!restored.failure.ok())
             return restored.failure;
         if (restored.value.indexed != indexed_)
             return {Code::authentication};
-        stamp_ = restored.value.fingerprint;
+        stamp_.emplace(restored.value.fingerprint);
         return {};
     }
 
-    Outcome<Descriptor> save_directory(bool& rebase) {
+    Outcome<Descriptor> save_directory(bool* rebase) {
         auto dir = directory(root_, true);
         if (!dir.failure.ok())
             return {dir.failure};
-        auto head = read_head(dir.value.get(), key_);
+        auto head = read_head(dir.value.get(), &key_);
         if (!head.failure.ok())
             return {failed_read(head.failure).failure};
         if (phase_.state() == JournalMachine::State::Uncertain) {
             auto loaded = load(dir.value.get(), head.value);
             if (!loaded.ok())
                 return {failed_read(loaded).failure};
-            rebase = true;
+            *rebase = true;
         } else if (phase_.state() == JournalMachine::State::Cold) {
             if (head.value)
                 return {{Code::stale}};
@@ -215,43 +209,47 @@ template <class Sync = HeadSync> class JournalOwner {
                 return {failed_read(loaded).failure};
         } else if (head.value != cursor_)
             return {{Code::stale}};
-        auto verified = verify_current(dir.value.get(), rebase);
+        auto verified = verify_current(dir.value.get(), *rebase);
         if (!verified.ok())
             return {failed_read(verified).failure};
         return dir;
     }
-    template <class Finish> Reply commit_record(int dir, Bytes encoded, bool base, Finish finish) {
+    struct Publication {
+        Failure failure;
+        std::uint64_t bytes = 0;
+        bool applied = false;
+    };
+    Publication commit_record(int dir, Bytes encoded, bool base) {
         auto sequence = cursor_ ? cursor_->sequence + 1 : 1;
-        auto result = publish<Sync>(dir, key_, cursor_,
+        auto result = publish<Sync>(dir, &key_, cursor_,
                                     Record{base ? RecordKind::base : RecordKind::delta, sequence,
                                            base ? 0 : sequence - 1, base ? Hash{} : cursor_->tail,
-                                           std::move(encoded)},
+                                           transfer::move(encoded)},
                                     base);
         if (result.failure.extent == Extent::unknown) {
-            history_ = {};
+            history_.emplace();
             if (!phase_.dispatch<JournalMachine::Event::Unknown>())
-                return reply({Code::invalid, 0, Extent::unknown});
-            return reply(result.failure);
+                return {{Code::invalid, 0, Extent::unknown}};
+            return {result.failure};
         }
         if (!result.failure.ok() && result.failure.extent != Extent::committed)
-            return reply(result.failure);
+            return {result.failure};
         if (!phase_.dispatch<JournalMachine::Event::Commit>())
-            return reply({Code::invalid, 0, Extent::committed});
-        fault_ = {};
-        cursor_ = result.value.head;
-        stamp_ = result.value.fingerprint;
-        finish();
-        return reply(result.failure, true, result.value.bytes);
+            return {{Code::invalid, 0, Extent::committed}};
+        fault_.reset();
+        cursor_.emplace(result.value.head);
+        stamp_.emplace(result.value.fingerprint);
+        return {result.failure, result.value.bytes, true};
     }
 
   public:
     JournalOwner(std::string root, Key key, bool read_only)
-        : root_(std::move(root)), key_(std::move(key)), read_only_(read_only) {}
+        : root_(transfer::move(root)), key_(transfer::move(key)), read_only_(read_only) {}
     [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) {
         auto dir = directory(root_, false);
         if (!dir.failure.ok())
             return failed_read(dir.failure);
-        auto head = read_head(dir.value.get(), key_);
+        auto head = read_head(dir.value.get(), &key_);
         if (!head.failure.ok())
             return failed_read(head.failure);
         auto loaded = load(dir.value.get(), head.value);
@@ -262,101 +260,104 @@ template <class Sync = HeadSync> class JournalOwner {
         auto snapshot = restore_snapshot(indexed_, cursor_->sequence, view);
         if (!snapshot.failure.ok())
             return reply(snapshot.failure);
-        auto packed = encode_value(snapshot.value);
+        auto packed = encode_snapshot(&snapshot.value);
         if (!packed.failure.ok())
             return reply(packed.failure);
-        return reply({}, false, 0, std::move(packed.value));
+        return reply({}, false, 0, transfer::move(packed).value);
     }
     [[nodiscard]] Reply save(PackedValue input, bool rebase) {
         if (read_only_ || phase_.state() == JournalMachine::State::Closed)
             return reply({Code::unavailable});
         if (phase_.state() == JournalMachine::State::Faulted)
-            return reply(fault_);
-        auto value = decode_value(std::move(input.bytes));
+            return reply(*fault_);
+        auto value = decode_value(transfer::move(input).bytes);
         if (!value.failure.ok())
             return reply(value.failure);
-        auto candidate = index_snapshot(std::move(value.value));
+        auto candidate = index_snapshot(transfer::move(value).value);
         if (!candidate.failure.ok())
             return reply(candidate.failure);
-        auto dir = save_directory(rebase);
+        auto dir = save_directory(&rebase);
         if (!dir.failure.ok())
             return reply(dir.failure);
         // This call has no revision capture receipt; subsequent partial captures
         // must establish a fresh baseline even for a byte-identical full save.
-        history_ = {};
+        history_.emplace();
         if (cursor_ && cursor_->sequence == std::numeric_limits<std::uint64_t>::max())
             return reply({Code::overflow});
-        if (cursor_ && !rebase && spec(indexed_) != spec(candidate.value))
+        if (cursor_ && !rebase && spec(&indexed_) != spec(&candidate.value))
             return reply({Code::invalid});
-        bool base = rebase || !cursor_ || !same_object_keys(indexed_, candidate.value);
-        Json payload;
-        if (!base) {
-            payload = delta(indexed_, candidate.value);
-            if (payload.empty())
-                return reply();
-        }
-        auto encoded = encode_value(base ? candidate.value : payload);
+        bool base = rebase || !cursor_ || !same_object_keys(&indexed_, &candidate.value);
+        auto payload = base ? Json{} : delta(&indexed_, &candidate.value);
+        if (!base && payload.empty())
+            return reply();
+        auto encoded = encode_snapshot(base ? &candidate.value : &payload);
         if (!encoded.failure.ok())
             return reply(encoded.failure);
-        return commit_record(dir.value.get(), std::move(encoded.value), base, [&] {
-            indexed_ = std::move(candidate.value);
-            history_ = {};
-        });
+        auto publication = commit_record(dir.value.get(), transfer::move(encoded).value, base);
+        if (publication.applied) {
+            indexed_.swap(candidate.value);
+            history_.emplace();
+        }
+        return reply(publication.failure, publication.applied, publication.bytes);
     }
     [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase,
                                      std::optional<memory_metadata::WriteQuery> metadata = {}) {
         if (read_only_ || phase_.state() == JournalMachine::State::Closed)
             return reply({Code::unavailable});
         if (phase_.state() == JournalMachine::State::Faulted)
-            return reply(fault_);
-        auto raw = decode_history_shell(std::move(shell));
+            return reply(*fault_);
+        auto raw = decode_history_shell(transfer::move(shell));
         if (!raw.failure.ok())
             return reply(raw.failure);
-        if (metadata && !memory_metadata::attach_payload(raw.value, std::move(*metadata)))
+        if (metadata && !memory_metadata::attach_payload(&raw.value, *transfer::move(metadata)))
             return reply({Code::invalid});
-        auto candidate = index_snapshot(std::move(raw.value));
+        auto candidate = index_snapshot(transfer::move(raw).value);
         if (!candidate.failure.ok())
             return reply(candidate.failure);
-        auto exported = decode_value(std::move(capture.bytes));
+        auto exported = decode_value(transfer::move(capture).bytes);
         if (!exported.failure.ok())
             return reply(exported.failure);
         // An uncertain publication invalidates the revision base. A stale
         // partial receipt must not consume the required authenticated recovery.
         if (phase_.state() == JournalMachine::State::Uncertain) {
             auto prior = exported.value.find("prior_table");
-            if (prior == exported.value.end() || !unsigned_number(*prior))
+            if (prior == exported.value.end() || !unsigned_number(&*prior))
                 return reply({Code::invalid});
             if (prior->get<std::uint64_t>())
                 return reply({Code::stale});
         }
-        auto dir = save_directory(rebase);
+        auto dir = save_directory(&rebase);
         if (!dir.failure.ok())
             return reply(dir.failure);
         if (cursor_ && cursor_->sequence == std::numeric_limits<std::uint64_t>::max())
             return reply({Code::overflow});
-        if (cursor_ && !rebase && spec(indexed_) != spec(candidate.value))
+        if (cursor_ && !rebase && spec(&indexed_) != spec(&candidate.value))
             return reply({Code::invalid});
-        bool base = rebase || !cursor_ || !same_object_keys(indexed_, candidate.value);
-        auto prepared = prepare_history(std::move(candidate.value), std::move(exported.value),
-                                        indexed_, history_, base);
+        bool base = rebase || !cursor_ || !same_object_keys(&indexed_, &candidate.value);
+        auto prepared =
+            prepare_history(transfer::move(candidate).value, transfer::move(exported).value,
+                            &indexed_, &*history_, base);
         if (!prepared.failure.ok())
             return reply(prepared.failure);
-        auto patch = std::move(prepared.value);
+        auto patch = transfer::move(prepared).value;
         bool write_base = base || patch.force_base;
         if (!write_base && patch.operations.empty()) {
             // Tokens can change without observable bytes changing. The exact
             // acknowledged export cursor still advances on a validated no-op.
-            history_ = std::move(patch.cursor);
+            history_.emplace(transfer::move(patch).cursor);
             return reply();
         }
-        auto encoded = encode_value(write_base ? patch.shell : patch.operations);
+        auto encoded = encode_snapshot(write_base ? &patch.shell : &patch.operations);
         if (!encoded.failure.ok())
             return reply(encoded.failure);
-        reserve_history(indexed_, patch);
-        return commit_record(dir.value.get(), std::move(encoded.value), write_base, [&] {
-            history_ = std::move(patch.cursor);
-            install_history(indexed_, std::move(patch));
-        });
+        reserve_history(&indexed_, &patch);
+        auto publication =
+            commit_record(dir.value.get(), transfer::move(encoded).value, write_base);
+        if (publication.applied) {
+            history_.emplace(std::exchange(patch.cursor, {}));
+            install_history(&indexed_, &patch);
+        }
+        return reply(publication.failure, publication.applied, publication.bytes);
     }
     // A separately authorized operator reset may replace an invalid head
     // or log, but never treats its unauthenticated payload as a recovery point.
@@ -364,16 +365,16 @@ template <class Sync = HeadSync> class JournalOwner {
     [[nodiscard]] Reply reset(PackedValue input) {
         if (read_only_ || phase_.state() == JournalMachine::State::Closed)
             return reply({Code::unavailable});
-        auto value = decode_value(std::move(input.bytes));
+        auto value = decode_value(transfer::move(input).bytes);
         if (!value.failure.ok())
             return reply(value.failure);
-        auto candidate = index_snapshot(std::move(value.value));
+        auto candidate = index_snapshot(transfer::move(value).value);
         if (!candidate.failure.ok())
             return reply(candidate.failure);
         auto dir = directory(root_, true);
         if (!dir.failure.ok())
             return reply(dir.failure);
-        auto head = read_head(dir.value.get(), key_);
+        auto head = read_head(dir.value.get(), &key_);
         if (!head.failure.ok() && head.failure.code != Code::invalid &&
             head.failure.code != Code::authentication)
             return reply(head.failure);
@@ -392,14 +393,14 @@ template <class Sync = HeadSync> class JournalOwner {
             last = std::max(last, head.value->sequence);
         if (last == std::numeric_limits<std::uint64_t>::max())
             return reply({Code::overflow});
-        auto packed = encode_value(candidate.value);
+        auto packed = encode_snapshot(&candidate.value);
         if (!packed.failure.ok())
             return reply(packed.failure);
-        auto result =
-            publish<Sync>(dir.value.get(), key_, {},
-                          Record{RecordKind::base, last + 1, 0, {}, std::move(packed.value)}, true);
+        auto result = publish<Sync>(
+            dir.value.get(), &key_, {},
+            Record{RecordKind::base, last + 1, 0, {}, transfer::move(packed).value}, true);
         if (result.failure.extent == Extent::unknown) {
-            history_ = {};
+            history_.emplace();
             if (!phase_.dispatch<JournalMachine::Event::ResetUnknown>())
                 return reply({Code::invalid, 0, Extent::unknown});
             return reply(result.failure);
@@ -408,11 +409,11 @@ template <class Sync = HeadSync> class JournalOwner {
             return reply(result.failure);
         if (!phase_.dispatch<JournalMachine::Event::ResetCommit>())
             return reply({Code::invalid, 0, Extent::committed});
-        fault_ = {};
-        cursor_ = result.value.head;
-        stamp_ = result.value.fingerprint;
-        indexed_ = std::move(candidate.value);
-        history_ = {};
+        fault_.reset();
+        cursor_.emplace(result.value.head);
+        stamp_.emplace(result.value.fingerprint);
+        indexed_.swap(candidate.value);
+        history_.emplace();
         return reply(result.failure, true, result.value.bytes);
     }
     // An archive effect may depend on exactly the last authenticated
@@ -427,7 +428,7 @@ template <class Sync = HeadSync> class JournalOwner {
             return dir;
         if (!dir.value.valid())
             return {{Code::stale}};
-        auto head = read_head(dir.value.get(), key_);
+        auto head = read_head(dir.value.get(), &key_);
         if (!head.failure.ok())
             return {head.failure};
         if (head.value != cursor_)

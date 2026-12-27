@@ -1,3 +1,6 @@
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "package_transaction.hpp"
 #include "package_storage.hpp"
 #include "../persistence/io.hpp"
@@ -11,18 +14,53 @@ Failure cancelled() {
     return {"Package preparation cancelled", ECANCELED};
 }
 Preparation terminal(Outcome result) {
-    if (auto* failure = std::get_if<Failure>(&result))
-        return std::move(*failure);
-    return std::get<Json>(std::move(result));
+    if (std::holds_alternative<Failure>(result))
+        return std::get<Failure>(transfer::move(result));
+    return std::get<Json>(transfer::move(result));
 }
+struct BuiltinJournal {
+    int dir;
+    std::string name;
+    Json record;
+    std::optional<Failure> save(std::string stage) {
+        wire_json::put(&record, "stage", transfer::move(stage));
+        wire_json::put(
+            &record, "updated_at",
+            std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
+                .count());
+        if (ir::validate_wire_json(&record))
+            return Failure{"Invalid builtin installation record"};
+        if (auto error = storage::publish(dir, "builtin-" + name + ".json", record.dump(), false)) {
+            if (error->visible)
+                error->failure.diagnostic += " (publication durability uncertain)";
+            return (*transfer::move(error)).failure;
+        }
+        return {};
+    }
+    Outcome failed(std::string stage, Failure failure) {
+        auto masked = security::redact_archive_text(std::exchange(failure.diagnostic, {}));
+        auto* message = std::get_if<std::string>(&masked);
+        failure.diagnostic.assign(message && !message->empty() && ir::valid_utf8(*message)
+                                      ? std::get<std::string>(transfer::move(masked))
+                                      : "Builtin hook diagnostic unavailable");
+        if (Json(failure.diagnostic).dump().size() > 8192)
+            failure.diagnostic.assign(stage + " failed: diagnostic exceeds journal capacity");
+        wire_json::put(&record, "status", "failed");
+        wire_json::put(&record, "error", failure.diagnostic);
+        if (auto error = save(transfer::move(stage)))
+            return Failure{failure.diagnostic + "; recording failure: " + error->diagnostic,
+                           error->system};
+        return failure;
+    }
+};
 Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
                 std::stop_token stop) {
     if (!ports.builtin)
         return Failure{"Builtin distribution unavailable", ENOSYS};
     auto resolution = ports.builtin(name);
-    if (auto* error = std::get_if<Failure>(&resolution))
-        return std::move(*error);
-    auto manifest = std::get<BuiltinManifest>(std::move(resolution));
+    if (std::holds_alternative<Failure>(resolution))
+        return std::get<Failure>(transfer::move(resolution));
+    auto manifest = std::get<BuiltinManifest>(transfer::move(resolution));
     if (manifest.version.empty() || !ir::valid_utf8(manifest.version))
         return Failure{"Invalid builtin version"};
     if (manifest.module) {
@@ -36,63 +74,36 @@ Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
     }
     Json record = {
         {"kind", "builtin"}, {"id", name}, {"version", manifest.version}, {"status", "running"}};
-    auto save = [&](std::string stage) -> std::optional<Failure> {
-        record["stage"] = std::move(stage);
-        record["updated_at"] =
-            std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
-                .count();
-        if (ir::validate_wire_json(record))
-            return Failure{"Invalid builtin installation record"};
-        if (auto error = storage::publish(dir, "builtin-" + name + ".json", record.dump(), false)) {
-            if (error->visible)
-                error->failure.diagnostic += " (publication durability uncertain)";
-            return std::move(error->failure);
-        }
-        return {};
-    };
-    auto failed = [&](std::string stage, Failure failure) -> Outcome {
-        auto masked = security::redact_archive_text(std::move(failure.diagnostic));
-        auto* message = std::get_if<std::string>(&masked);
-        failure.diagnostic = message && !message->empty() && ir::valid_utf8(*message)
-                                 ? std::move(*message)
-                                 : "Builtin hook diagnostic unavailable";
-        if (Json(failure.diagnostic).dump().size() > 8192)
-            failure.diagnostic = stage + " failed: diagnostic exceeds journal capacity";
-        record["status"] = "failed";
-        record["error"] = failure.diagnostic;
-        if (auto error = save(std::move(stage)))
-            return Failure{failure.diagnostic + "; recording failure: " + error->diagnostic,
-                           error->system};
-        return failure;
-    };
+    BuiltinJournal journal{dir, transfer::move(name), transfer::move(record)};
     for (std::string stage : {"check", "prepare", "verify"}) {
         if (stop.stop_requested())
-            return failed(stage, cancelled());
-        if (auto error = save(stage))
-            return *error;
+            return journal.failed(stage, cancelled());
+        if (auto error = journal.save(stage))
+            return *transfer::move(error);
         Outcome receipt = manifest.module ? ports.hook({*manifest.module, stage, root, stop})
                                           : Outcome{Json{{"ok", true}, {"skipped", true}}};
-        if (auto* error = std::get_if<Failure>(&receipt))
-            return failed(stage, std::move(*error));
-        auto result = std::get<Json>(std::move(receipt));
+        if (std::holds_alternative<Failure>(receipt))
+            return journal.failed(stage, std::get<Failure>(transfer::move(receipt)));
+        auto result = std::get<Json>(transfer::move(receipt));
         if (!result.is_object() || !result.contains("ok") || !result["ok"].is_boolean() ||
-            ir::validate_wire_json(result))
-            return failed(stage, Failure{stage + " failed: invalid installation hook receipt"});
+            ir::validate_wire_json(&result))
+            return journal.failed(stage,
+                                  Failure{stage + " failed: invalid installation hook receipt"});
         if (result["ok"] == false)
-            return failed(stage, Failure{stage + " failed: " + result.dump()});
-        record[stage + "_result"] = std::move(result);
+            return journal.failed(stage, Failure{stage + " failed: " + result.dump()});
+        wire_json::put(&journal.record, stage + "_result", transfer::move(result));
         // Leave space in the bounded journal for the job and a failure receipt.
-        if (record.dump().size() > 1024 * 1024 - 16384) {
-            record.erase(stage + "_result");
-            return failed(
+        if (journal.record.dump().size() > 1024 * 1024 - 16384) {
+            journal.record.erase(stage + "_result");
+            return journal.failed(
                 stage,
                 Failure{stage + " failed: installation receipt exceeds journal capacity", EFBIG});
         }
     }
-    record["status"] = "ready";
-    if (auto error = save("complete"))
-        return *error;
-    return record;
+    wire_json::put(&journal.record, "status", "ready");
+    if (auto error = journal.save("complete"))
+        return *transfer::move(error);
+    return transfer::move(journal).record;
 }
 }
 publication::Admission publication::acquire(std::string root, std::stop_token stop) {
@@ -124,7 +135,7 @@ publication::Admission publication::acquire(std::string root, std::stop_token st
     auto records = persistence::open_child(packages.value.get(), "records", true);
     if (!records.failure.ok())
         return Failure{"Package records unavailable", records.failure.system};
-    return Fence{std::move(lock), std::move(records.value)};
+    return Fence{transfer::move(lock), transfer::move(records).value};
 }
 publication::Resolution publication::resolve(int dir, std::string root, job::Prepare request,
                                              PreparePorts ports, std::stop_token stop) {
@@ -140,11 +151,11 @@ publication::Resolution publication::resolve(int dir, std::string root, job::Pre
             storage::read(dir, (plugin ? "plugin-" : "provider-") + request.name + ".json");
         if (auto* error = std::get_if<Failure>(&prior)) {
             if (error->system != ENOENT)
-                return *error;
+                return std::get<Failure>(transfer::move(prior));
             if (!plugin)
                 return Failure{"Package has no installation record", ENOENT};
         } else {
-            auto record = std::get<Json>(std::move(prior));
+            auto record = std::get<Json>(transfer::move(prior));
             if (plugin && record.contains("status")) {
                 auto status = record["status"];
                 if (status == "uninstalling" || status == "cleanup_failed" ||
@@ -158,37 +169,38 @@ publication::Resolution publication::resolve(int dir, std::string root, job::Pre
                     "Legacy provider has no cached package artifact; reinstall its .whl with install_package"};
             if (!record.contains("sha256") || !record["sha256"].is_string())
                 return Failure{"Invalid cached package digest"};
-            return CachedArtifact{{request.kind, std::move(request.name)},
-                                  std::move(root),
+            return CachedArtifact{{request.kind, std::exchange(request.name, {})},
+                                  transfer::move(root),
                                   record["artifact"].get<std::string>(),
                                   record["sha256"].get<std::string>(),
                                   stop};
         }
     }
-    auto result = builtin(dir, std::move(root), std::move(request.name), std::move(ports), stop);
-    if (auto* failure = std::get_if<Failure>(&result))
-        return std::move(*failure);
-    return std::get<Json>(std::move(result));
+    auto result = builtin(dir, transfer::move(root), transfer::move(request).name,
+                          transfer::move(ports), stop);
+    if (std::holds_alternative<Failure>(result))
+        return std::get<Failure>(transfer::move(result));
+    return std::get<Json>(transfer::move(result));
 }
 Preparation prepare(std::string root, job::Prepare request, PreparePorts ports,
                     std::stop_token stop) {
     auto gate = publication::acquire(root, stop);
-    if (auto* failure = std::get_if<Failure>(&gate))
-        return std::move(*failure);
+    if (std::holds_alternative<Failure>(gate))
+        return std::get<Failure>(transfer::move(gate));
     if (std::holds_alternative<InstallBusy>(gate))
         return InstallBusy{};
-    auto reinstall = std::move(ports.reinstall);
+    auto reinstall = std::exchange(ports.reinstall, {});
     auto resolved =
-        publication::resolve(std::get<publication::Fence>(gate).records.get(), std::move(root),
-                             std::move(request), std::move(ports), stop);
-    if (auto* failure = std::get_if<Failure>(&resolved))
-        return std::move(*failure);
-    if (auto* result = std::get_if<Json>(&resolved))
-        return std::move(*result);
+        publication::resolve(std::get<publication::Fence>(gate).records.get(), transfer::move(root),
+                             transfer::move(request), transfer::move(ports), stop);
+    if (std::holds_alternative<Failure>(resolved))
+        return std::get<Failure>(transfer::move(resolved));
+    if (std::holds_alternative<Json>(resolved))
+        return std::get<Json>(transfer::move(resolved));
     if (!reinstall)
         return Failure{"Cached package installer unavailable", ENOSYS};
     if (stop.stop_requested())
         return cancelled();
-    return terminal(reinstall(std::get<CachedArtifact>(std::move(resolved))));
+    return terminal(reinstall(std::get<CachedArtifact>(transfer::move(resolved))));
 }
 }

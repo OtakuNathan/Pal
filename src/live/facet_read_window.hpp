@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "facet_file_job.hpp"
 #include "../execution/read_window.hpp"
 
@@ -32,7 +33,7 @@ class FacetReadWindow {
   public:
     unsigned ticket = 0;
     FacetReadWindow(rw::Window::Plan plan, std::string batch, unsigned first) noexcept
-        : gate_(plan), batch_(std::move(batch)), first_(first),
+        : gate_(plan), batch_(::pal::native_v1::transfer::move(batch)), first_(first),
           width_(static_cast<unsigned>(plan.size())) {}
     FacetReadWindow(FacetReadWindow const&) = delete;
     ~FacetReadWindow() {
@@ -56,14 +57,14 @@ class FacetReadWindow {
         for (unsigned i = 0; i < width_; ++i) {
             auto sink =
                 [reply = lease::access::make_ro(slots_[i].reply)](SourceReceipt value) noexcept {
-                    reply.read([&](auto const& port) { port.send(std::move(value)); });
+                    reply->send(::pal::native_v1::transfer::move(value));
                 };
             inputs[i].speculative = i != 0;
             using Op = read_view::SourceOperation;
-            exec::file_backend::start<Op>(
-                &loop_, std::move(inputs[i]),
-                exec::file_backend::Receiver<Op, decltype(sink)>{std::move(sink)},
-                slots_[i].control);
+            exec::file_backend::start<Op>(&loop_, std::exchange(inputs[i], {}),
+                                          exec::file_backend::Receiver<Op, decltype(sink)>{
+                                              ::pal::native_v1::transfer::move(sink)},
+                                          slots_[i].control);
         }
         return {logical::Code::ok, id, uv_backend_fd(&loop_)};
     }
@@ -75,34 +76,34 @@ class FacetReadWindow {
             return {};
         ticket = 0;
         for (unsigned i = 0; i < width_; ++i) {
-            auto const& result = slots_[i].result.result;
-            if (!result)
+            auto const* result = &slots_[i].result.result;
+            if (!*result)
                 return static_cast<unsigned>(logical::Code::indeterminate);
-            if (result->code != logical::Code::ok)
-                return static_cast<unsigned>(result->code);
-            bool ok = result->value.failure == read_view::Failure::none &&
-                      !result->value.deferred_to_invoke;
+            if ((*result)->code != logical::Code::ok)
+                return static_cast<unsigned>((*result)->code);
+            bool ok = (*result)->value.failure == read_view::Failure::none &&
+                      !(*result)->value.deferred_to_invoke;
             if (gate_.receive(i, ok ? rw::Outcome::success : rw::Outcome::failed) ==
                 rw::Receipt::invalid)
                 return static_cast<unsigned>(logical::Code::indeterminate);
         }
         return static_cast<unsigned>(gate_.discarded() ? logical::Code::closed : logical::Code::ok);
     }
-    bool matches(std::string_view batch, unsigned index, ReadRequest const& input) const noexcept {
+    bool matches(std::string_view batch, unsigned index, ReadRequest const* input) const noexcept {
         if (ticket || batch != batch_ || index < first_ || index - first_ != next_ ||
             next_ >= width_)
             return false;
-        auto const& slot = slots_[next_].result.result;
-        if (!slot)
+        auto const* slot = &slots_[next_].result.result;
+        if (!*slot)
             return false;
-        auto const& prior = slot->value.request;
-        if (prior.session != input.session || prior.file_key != input.file_key ||
-            prior.default_offset != input.default_offset || prior.multi != input.multi ||
-            prior.blocks.size() != input.blocks.size())
+        auto const* prior = &(*slot)->value.request;
+        if (prior->session != input->session || prior->file_key != input->file_key ||
+            prior->default_offset != input->default_offset || prior->multi != input->multi ||
+            prior->blocks.size() != input->blocks.size())
             return false;
-        for (std::size_t i = 0; i < input.blocks.size(); ++i)
-            if (prior.blocks[i].offset != input.blocks[i].offset ||
-                prior.blocks[i].limit != input.blocks[i].limit)
+        for (std::size_t i = 0; i < input->blocks.size(); ++i)
+            if (prior->blocks[i].offset != input->blocks[i].offset ||
+                prior->blocks[i].limit != input->blocks[i].limit)
                 return false;
         return true;
     }
@@ -117,7 +118,7 @@ class FacetReadWindow {
             gate_.settle(next_, rw::Delivery::committed) == rw::Settlement::invalid)
             return {logical::Code::indeterminate};
         ++next_;
-        return std::move(*value.result);
+        return *::pal::native_v1::transfer::move(value).result;
     }
     bool done() const noexcept {
         return gate_.settled();

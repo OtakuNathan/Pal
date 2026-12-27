@@ -10,9 +10,10 @@ Shell, memory and Bunshin. Inspect child memory separately.
 
 The first installed gate covers both residency modes, tool settlement,
 reload, invalid arguments, child failure, native Checklist, management,
-native file mutation and local subprocesses. An authorized read becomes
-editable only at the publication receipt. Its visible source excludes omitted
-lines. Failed edits retain the external writer's changes. Check these paths
+native file mutation and local subprocesses. File edits match the current file and require no preceding read.
+The optional line_hint is one-based and cannot resolve duplicate matches.
+The frozen Python schema comparison accounts for this field and the two
+updated edit descriptions, then checks the full parameter schema. Failed edits retain the external writer's changes. Check these paths
 with tests/test_native_sidecar_host.py using PAL_NATIVE_RELEASE_TEST_PREFIX.
 Use PAL_USB_MEMCHECK to capture unsuppressed per-residency reports.
 

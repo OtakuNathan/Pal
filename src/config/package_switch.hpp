@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "package_inventory.hpp"
 #define SM_DEF "package_switch_phase.inc"
 #include "jacquard/machine.hpp"
@@ -46,31 +47,33 @@ class Owner final {
     [[nodiscard]] Step begin(std::string id) {
         if (!id_.empty() || !job_id(id))
             return Rejected::invalid;
-        id_ = std::move(id);
+        id_.assign(transfer::move(id));
         return Ticket{id_, effect_};
     }
     [[nodiscard]] Step receive(Receipt receipt) {
         if (id_.empty() || effect_ == Effect::Done || receipt.ticket.job != id_ ||
             receipt.ticket.effect != effect_)
             return Rejected::stale;
-        auto failed = std::get_if<Failure>(&receipt.result);
-        auto applied = std::get_if<AppliedError>(&receipt.result);
+        bool failed = std::holds_alternative<Failure>(receipt.result);
+        bool applied = std::holds_alternative<AppliedError>(receipt.result);
         auto event = failed ? Event::Fail : applied ? Event::AppliedError : Event::Ok;
         for (auto edge : Phase::Tab::kEdges) {
             if (edge.from != effect_ || edge.event != event)
                 continue;
             if (failed || applied)
                 outcome_.issues.push_back(
-                    {effect_, failed ? std::move(*failed) : std::move(applied->failure)});
+                    {effect_,
+                     failed ? std::get<Failure>(transfer::move(receipt).result)
+                            : std::get<AppliedError>(transfer::move(receipt).result).failure});
             if (effect_ == Effect::Publish)
                 outcome_.installed = !failed;
             if (effect_ == Effect::Revert)
-                outcome_.installed = failed != nullptr;
+                outcome_.installed = failed;
             if (effect_ == Effect::Activate)
                 outcome_.activated = event == Event::Ok;
             effect_ = edge.to;
             if (effect_ == Effect::Done)
-                return std::move(outcome_);
+                return std::exchange(outcome_, {});
             return Ticket{id_, effect_};
         }
         return Rejected::invalid;

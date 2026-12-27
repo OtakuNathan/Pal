@@ -1,5 +1,6 @@
 #pragma once
 #include "snapshot_ledger.hpp"
+#include "pal_native/transfer.hpp"
 #include "snapshot_file_failure.hpp"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -88,6 +89,7 @@ using Digest = std::unique_ptr<EVP_MD_CTX, DigestDeleter>;
 struct OpenRequest {
     std::string root, identity, origin, coverage;
 };
+struct StreamRange;
 class OpenWriter;
 using Writer = std::unique_ptr<OpenWriter>;
 using Opened = Outcome<Writer>;
@@ -102,25 +104,34 @@ class OpenWriter final {
     // states. The FF slot's generated phase controls operation admission.
     bool owns_pending_ = true, owns_final_ = false;
 
-    OpenWriter(Descriptor directory, Descriptor output, Digest digest, OpenRequest request)
-        : directory_(std::move(directory)), output_(std::move(output)), digest_(std::move(digest)),
-          root_(std::move(request.root)), identity_(std::move(request.identity)),
-          origin_(std::move(request.origin)), coverage_(std::move(request.coverage)),
-          pending_(identity_ + ".pending"), final_(identity_ + ".txt") {}
+    struct OpenedFile {
+        explicit OpenedFile() = default;
+    };
 
-    [[nodiscard]] int remove_owned(std::string const& name, bool& owned) noexcept {
-        if (!owned)
+  public:
+    OpenWriter(OpenedFile, Descriptor directory, Descriptor output, Digest digest,
+               OpenRequest request)
+        : directory_(transfer::move(directory)), output_(transfer::move(output)),
+          digest_(transfer::move(digest)), root_(std::exchange(request.root, {})),
+          identity_(std::exchange(request.identity, {})),
+          origin_(std::exchange(request.origin, {})),
+          coverage_(std::exchange(request.coverage, {})), pending_(identity_ + ".pending"),
+          final_(identity_ + ".txt") {}
+
+  private:
+    [[nodiscard]] int remove_owned(char const* name, bool* owned) noexcept {
+        if (!*owned)
             return 0;
-        if (::unlinkat(directory_.get(), name.c_str(), 0) == 0 || errno == ENOENT) {
-            owned = false;
+        if (::unlinkat(directory_.get(), name, 0) == 0 || errno == ENOENT) {
+            *owned = false;
             return 0;
         }
         return errno;
     }
     [[nodiscard]] int cleanup() noexcept {
         int result = output_.close();
-        auto pending = remove_owned(pending_, owns_pending_);
-        auto final = remove_owned(final_, owns_final_);
+        auto pending = remove_owned(pending_.c_str(), &owns_pending_);
+        auto final = remove_owned(final_.c_str(), &owns_final_);
         return result ? result : pending ? pending : final;
     }
     [[nodiscard]] Failure fail(Failure failure) noexcept {
@@ -153,7 +164,7 @@ class OpenWriter final {
             ::open(request.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
         if (directory.get() < 0)
             return {system_failure(FileStage::directory)};
-        return open_in(std::move(directory), std::move(request));
+        return open_in(transfer::move(directory), transfer::move(request));
     }
     static Opened open_in(Descriptor directory, OpenRequest request) {
         if (directory.get() < 0 || !valid_identity(request.identity) || !root_valid(request.root))
@@ -167,32 +178,46 @@ class OpenWriter final {
         if (file.get() < 0)
             return {system_failure(FileStage::open)};
         return {{},
-                Writer(new OpenWriter(std::move(directory), std::move(file), std::move(digest),
-                                      std::move(request)))};
+                std::make_unique<OpenWriter>(OpenedFile{}, transfer::move(directory),
+                                             transfer::move(file), transfer::move(digest),
+                                             transfer::move(request))};
     }
     // Each append consumes its prior owner. Any failure explicitly aborts
     // that capture, so an incomplete or incorrectly hashed copy cannot publish.
-    static Opened append(Writer writer, std::string bytes) noexcept {
-        if (!writer)
-            return {{FileCode::invalid, FileStage::write}};
-        if (bytes.size() > std::numeric_limits<std::uint64_t>::max() - writer->size_)
-            return {writer->fail({FileCode::overflow, FileStage::write})};
+  private:
+    // The streaming path holds the sole owner across chunks. Both entry points
+    // report a failed append only after cleanup, without returning a writer.
+    friend Opened append_streams(Writer, std::vector<StreamRange>);
+    friend Outcome<Ref> copy_staged(int, int, std::string, Ref) noexcept;
+    [[nodiscard]] Failure write_chunk(std::string_view bytes) noexcept {
+        if (bytes.size() > std::numeric_limits<std::uint64_t>::max() - size_)
+            return fail({FileCode::overflow, FileStage::write});
         std::size_t offset = 0;
         while (offset < bytes.size()) {
             auto count = std::min(bytes.size() - offset, static_cast<std::size_t>(SSIZE_MAX));
-            auto wrote = ::write(writer->output_.get(), bytes.data() + offset, count);
+            auto wrote = ::write(output_.get(), bytes.data() + offset, count);
             if (wrote < 0 && errno == EINTR)
                 continue;
             if (wrote < 0)
-                return {writer->fail(system_failure(FileStage::write))};
+                return fail(system_failure(FileStage::write));
             if (!wrote)
-                return {writer->fail(system_failure(FileStage::write, EIO))};
+                return fail(system_failure(FileStage::write, EIO));
             offset += static_cast<std::size_t>(wrote);
         }
-        if (EVP_DigestUpdate(writer->digest_.get(), bytes.data(), bytes.size()) != 1)
-            return {writer->fail(crypto_failure())};
-        writer->size_ += bytes.size();
-        return {{}, std::move(writer)};
+        if (EVP_DigestUpdate(digest_.get(), bytes.data(), bytes.size()) != 1)
+            return fail(crypto_failure());
+        size_ += bytes.size();
+        return {};
+    }
+
+  public:
+    static Opened append(Writer writer, std::string bytes) noexcept {
+        if (!writer)
+            return {{FileCode::invalid, FileStage::write}};
+        auto result = writer->write_chunk(bytes);
+        if (!result.ok())
+            return {result};
+        return {{}, transfer::move(writer)};
     }
     static Outcome<Ref> finish(Writer writer) {
         if (!writer)
@@ -217,12 +242,12 @@ class OpenWriter final {
                      writer->final_.c_str(), 0) != 0)
             return {writer->fail(system_failure(FileStage::publish))};
         writer->owns_final_ = true;
-        if (auto error = writer->remove_owned(writer->pending_, writer->owns_pending_))
+        if (auto error = writer->remove_owned(writer->pending_.c_str(), &writer->owns_pending_))
             return {writer->fail(system_failure(FileStage::remove_pending, error))};
         if (::fsync(writer->directory_.get()) != 0)
             return {writer->fail(system_failure(FileStage::sync_directory))};
         writer->owns_final_ = false;
-        return {{}, std::move(ref)};
+        return {{}, transfer::move(ref)};
     }
     static Failure abort(Writer writer) noexcept {
         if (!writer)

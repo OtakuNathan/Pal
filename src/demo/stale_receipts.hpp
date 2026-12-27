@@ -1,6 +1,6 @@
 #pragma once
 
-#include "pal_native/resident.hpp"
+#include "pal_native/resident_trace.hpp"
 
 #include <cstddef>
 #include <mutex>

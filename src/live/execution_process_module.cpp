@@ -1,3 +1,5 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "../execution/local_process.hpp"
 namespace portal::pal_live {
 namespace process = ::pal::native_v1::execution::local_process;
@@ -5,9 +7,10 @@ class LocalProcess final {
     process::LocalProcess owner_;
 
   public:
-    explicit LocalProcess(std::string root) noexcept : owner_(std::move(root)) {}
+    explicit LocalProcess(std::string root) noexcept
+        : owner_(::pal::native_v1::transfer::move(root)) {}
     unsigned start(process::Input request) noexcept {
-        return owner_.start(std::move(request));
+        return owner_.start(::pal::native_v1::transfer::move(request));
     }
     process::Poll poll(unsigned cancel) noexcept {
         return owner_.poll(cancel);
@@ -17,7 +20,7 @@ using ProcessInput = process::Input;
 using ProcessPoll = process::Poll;
 }
 #define PORTAL_EXPORT_DEF "execution_process_export.def"
-#include "portal/portal.h"
+#include "portal_value_export.hpp"
 #include "portal_image.hpp"
 
 namespace portal::image {
@@ -27,25 +30,25 @@ template <> struct Codec<process::Input> {
         if (!PyTuple_CheckExact(row) || PyTuple_GET_SIZE(row) != 4)
             return {};
         process::Input request;
-        auto* args = PyTuple_GET_ITEM(row, 0);
+        auto* args = PyTuple_GetItem(row, 0);
         if (!PyTuple_CheckExact(args))
             return {};
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(args); ++i) {
-            auto arg = Codec<std::string>::from(PyTuple_GET_ITEM(args, i));
+            auto arg = Codec<std::string>::from(PyTuple_GetItem(args, i));
             if (!arg)
                 return {};
-            request.argv.push_back(std::move(*arg));
+            request.argv.push_back(*::pal::native_v1::transfer::move(arg));
         }
-        auto cwd = Codec<std::string>::from(PyTuple_GET_ITEM(row, 1));
-        auto* duration = PyTuple_GET_ITEM(row, 2);
+        auto cwd = Codec<std::string>::from(PyTuple_GetItem(row, 1));
+        auto* duration = PyTuple_GetItem(row, 2);
         if (!cwd || !PyLong_CheckExact(duration))
             return {};
         auto timeout = Codec<unsigned>::from(duration);
         if (!timeout)
             return {};
-        request.cwd = std::move(*cwd);
+        request.cwd.assign(*::pal::native_v1::transfer::move(cwd));
         request.timeout = *timeout;
-        auto* data = PyTuple_GET_ITEM(row, 3);
+        auto* data = PyTuple_GetItem(row, 3);
         if (data != Py_None) {
             if (!PyBytes_CheckExact(data))
                 return {};
@@ -56,13 +59,11 @@ template <> struct Codec<process::Input> {
 };
 template <> struct Codec<process::Stream> {
     static Object to(process::Stream value) noexcept {
-        if (value.data.size > static_cast<std::size_t>(PY_SSIZE_T_MAX))
-            return Object(PyErr_NoMemory());
-        Object bytes(PyBytes_FromStringAndSize(value.data.bytes.get(),
-                                               static_cast<Py_ssize_t>(value.data.size)));
+        auto bytes = copy_bytes(std::exchange(value.data.bytes, {}), value.data.size);
         if (!bytes)
             return {};
-        return receipt(std::move(bytes), std::move(value.sha256), value.error);
+        return receipt(::pal::native_v1::transfer::move(bytes), std::exchange(value.sha256, {}),
+                       value.error);
     }
 };
 template <> struct Codec<bool> {
@@ -73,33 +74,27 @@ template <> struct Codec<bool> {
 template <> struct Codec<process::Poll> {
     static Object to(process::Poll poll) noexcept {
         if (!poll.result)
-            return receipt(poll.descriptor, poll.delay_ms, Object(Py_NewRef(Py_None)));
-        auto& value = *poll.result;
-        Object status(value.status ? PyLong_FromLong(*value.status) : Py_NewRef(Py_None));
+            return receipt(poll.descriptor, poll.delay_ms, none());
+        auto* value = &*poll.result;
+        auto status = value->status ? Object(PyLong_FromLong(*value->status)) : none();
         if (!status)
             return {};
         auto result =
-            receipt(value.error, value.started, std::move(status), value.expired, value.cancelled,
-                    value.signalled, std::move(value.out), std::move(value.err));
+            receipt(value->error, value->started, ::pal::native_v1::transfer::move(status),
+                    value->expired, value->cancelled, value->signalled,
+                    std::exchange(value->out, {}), std::exchange(value->err, {}));
         if (!result)
             return {};
-        return receipt(-1, -1, std::move(result));
+        return receipt(-1, -1, ::pal::native_v1::transfer::move(result));
     }
 };
 }
 namespace {
-PyModuleDef definition = {PyModuleDef_HEAD_INIT,
-                          "_pal_execution_process",
-                          nullptr,
-                          0,
-                          nullptr,
-                          nullptr,
-                          nullptr,
-                          nullptr,
-                          nullptr};
+portal::image::Module definition{"_pal_execution_process", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_process() {
-    return portal::image::create<portal::exports::LocalProcess>(&definition, [](PyObject* module) {
-        return PyModule_AddIntConstant(module, "EXECUTION_PROCESS_VERSION", 1) == 0;
-    });
+    return portal::image::create<portal::exports::LocalProcess>(
+        definition.create(), [](PyObject* module) {
+            return PyModule_AddIntConstant(module, "EXECUTION_PROCESS_VERSION", 1) == 0;
+        });
 }

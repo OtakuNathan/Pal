@@ -20,7 +20,7 @@ static_assert(std::is_same_v<OwnerTerminal<ScanSources>, std::variant<OwnerEvent
 // A consumer that owns the edge and observer and drives one ingress/snapshot/join
 // cycle compiles against the public declarations.
 Drain drive(EffectPort& port, Observer& observer) {
-    Resident resident{Limits{4, 8, 2}, port, observer};
+    Resident resident{Limits{4, 8, 2}, {port.bind_effects(), observer.bind_observer()}};
     std::vector<UserInput> const inputs{{"m1", "hello", "binding"}};
     (void)resident.post(UserInput{inputs.front().message_id, inputs.front().text,
         inputs.front().binding});
@@ -28,7 +28,7 @@ Drain drive(EffectPort& port, Observer& observer) {
     (void)resident.post(Interrupt{Lease{"m1", TurnKind::chat, 1}});
     (void)resident.post(TaskFinished{Lease{"m1", TurnKind::chat, 1}});
     View const view = resident.snapshot();
-    (void)admission(view, TurnKind::chat);
+    (void)view.admission(TurnKind::chat);
     return resident.stop_and_join();
 }
 

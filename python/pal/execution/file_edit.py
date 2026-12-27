@@ -1,8 +1,4 @@
-"""Apply valid exact replacements against one authorized local UTF-8 snapshot.
-
-Every edit matches the original content. All matches must have been read and
-must remain current through the final content comparison and atomic write.
-"""
+"""Apply exact replacements against a fresh UTF-8 pre-image and compare it again at commit."""
 
 from __future__ import annotations
 
@@ -21,7 +17,7 @@ from pal.execution.file_edit_contracts import (
     ERR_EMPTY_OLD_STRING,
     ERR_NO_CHANGE,
     EDIT_ERROR_MESSAGES as _ERROR_LLMS,
-    validate_edit_input as _validate_edit,
+    validate_edit_input as _validate_edit, edit_location_hint,
     edit_error_result as _err,
     edit_failure_details as _failure_details,
     edit_batch_error as _batch_error,
@@ -34,7 +30,7 @@ from pal.execution.file_edit_contracts import (
 from pal.execution.tool_facade import EffectOutcome, ToolExecutionError
 from pal.execution.file_state import (
     FileContentChangedError,
-    FileSnapshotReadError,
+    read_utf8_snapshot,
     FileStateCache,
     FileState,
     SessionFileStateCache,
@@ -60,14 +56,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class FileEditTool:
-    """Business handler for read-before-edit file mutations.
-
-    Parameters
-    ----------
-    cache:
-        Shared :class:`FileStateCache` instance.  The cache must be populated
-        externally (e.g. by a file-read tool) *before* ``invoke`` is called.
-    """
+    """Prior reads provide visibility metadata only."""
 
     cache: FileStateCache = field(default_factory=FileStateCache)
 
@@ -90,48 +79,28 @@ class FileEditTool:
             if isinstance(result, CapabilityResult):
                 return result
             plan = result.plan
-            failures.update(plan.errors(result.covered))
+            failures.update(plan.errors(result.covered, edits))
             if not plan.match_count:
                 return _batch_error(file_path, failures)
             cached_state = FileState(content='', mtime_ns=0, covered_ranges=result.covered, authority_result_ids=result.parents)
             return self._present(file_path, resolved, edits, failures, cached_state, '', plan.content, list(plan.applied), plan)
 
-        # 1. Check that file has been read (cached).
-        # Capture presence before get_valid(), because stale entries are
-        # evicted as a side effect of validation.
-        had_record = file_path in self.cache
-        try:
-            cached_state = self.cache.get_valid_state(file_path)
-        except FileSnapshotReadError as exc:
-            return _err(RuntimeStatus.ERROR, "Could not read the file before editing.\n" + exception_reason(exc),
-                        error_code="READ_FAILED", file_path=file_path)
-        if cached_state is None:
-            if not had_record:
-                return _err(
-                    RuntimeStatus.FORBIDDEN,
-                    _ERROR_LLMS[ERR_NOT_READ],
-                    error_code=ERR_NOT_READ,
-                    file_path=file_path,
-                )
-            else:
-                return _err(
-                    RuntimeStatus.FORBIDDEN,
-                    _ERROR_LLMS[ERR_STALE_FILE],
-                    error_code=ERR_STALE_FILE,
-                    file_path=file_path,
-                )
-        else:
-            cached_content = cached_state.content
-
         try:
             resolved = resolve_file_path(file_path)
-        except OSError as exc:
-            return _err(
-                RuntimeStatus.ERROR,
-                "Failed to resolve file before editing:\n" + exception_reason(exc),
-                error_code="READ_FAILED",
-                file_path=file_path,
-            )
+            if isinstance(self.cache, SessionFileStateCache):
+                cached_state = self.cache.observe_for_edit(resolved)
+                cached_content = cached_state.content
+            else:
+                cached_content, mtime = read_utf8_snapshot(resolved)
+                cached_state = self.cache.get_valid_state(resolved)
+                if cached_state is None or cached_state.content != cached_content:
+                    cached_state = FileState(cached_content, mtime, full_view=False)
+        except FileNotFoundError:
+            return _err(RuntimeStatus.ERROR, "No existing file to edit. Check the path or create it with write_file.",
+                        error_code="FILE_NOT_FOUND", file_path=file_path)
+        except (OSError, ValueError) as exc:
+            return _err(RuntimeStatus.ERROR, "Could not read the current file. Check the path and encoding.\n" + exception_reason(exc),
+                        error_code="READ_FAILED", file_path=file_path)
 
         from pal.execution.native_file_text import FilePlanError, prepare_edit, remember
         try:
@@ -139,7 +108,7 @@ class FileEditTool:
         except FilePlanError as exc:
             return _err(RuntimeStatus.ERROR, str(exc), error_code="FILE_CANCELLED" if exc.cancellation else "FILE_PLAN_FAILED", file_path=str(resolved))
         if plan is not None:
-            failures.update(plan.errors(cached_state.covered_ranges))
+            failures.update(plan.errors(cached_state.covered_ranges, edits))
             if not plan.match_count:
                 return _batch_error(file_path, failures)
             new_content = plan.content
@@ -150,7 +119,7 @@ class FileEditTool:
             for index, edit in enumerate(edits):
                 if index in failures:
                     continue
-                matches = _plan_exact_edit(cached_content, cached_state, edit)
+                matches = _plan_exact_edit(cached_content, edit)
                 if isinstance(matches, CapabilityResult):
                     failures[index] = matches
                     continue
@@ -210,7 +179,7 @@ class FileEditTool:
             assert isinstance(self.cache, SessionFileStateCache)
             remember(self.cache, resolved, plan)
         else:
-            self.cache.mark_read(resolved, new_content)
+            self.cache.mark_read(resolved, new_content, full_view=cached_state.full_view)
 
         return self._present(file_path, resolved, edits, failures, cached_state, cached_content, new_content, applied, plan,
                              replacements if plan is None else ())
@@ -249,17 +218,12 @@ def _overlapping_edits(replacements) -> dict[int, set[int]]:
     return conflicts
 
 
-def _plan_exact_edit(content, state, edit):
+def _plan_exact_edit(content, edit):
     """Internal single-edit planner. Never mutates a file or its read authority."""
     matches = _match_offsets(content, edit["old_string"])
     if not matches:
-        return _err(RuntimeStatus.ERROR, _ERROR_LLMS[ERR_NOT_FOUND_MATCH], error_code=ERR_NOT_FOUND_MATCH)
+        return _err(RuntimeStatus.ERROR, _ERROR_LLMS[ERR_NOT_FOUND_MATCH] + edit_location_hint(edit), error_code=ERR_NOT_FOUND_MATCH)
     if len(matches) > 1 and not edit.get("replace_all", False):
-        return _err(RuntimeStatus.ERROR, _ERROR_LLMS[ERR_MULTIPLE_MATCHES],
+        return _err(RuntimeStatus.ERROR, _ERROR_LLMS[ERR_MULTIPLE_MATCHES] + edit_location_hint(edit),
                     error_code=ERR_MULTIPLE_MATCHES, match_count=len(matches))
-    ranges = tuple(_line_range_for_match(content, start, end) for start, end in matches)
-    if not all(state.covers_lines(start, end) for start, end in ranges):
-        return _err(RuntimeStatus.FORBIDDEN, _ERROR_LLMS[ERR_PARTIAL_READ], error_code=ERR_PARTIAL_READ,
-                    required_line_ranges=[list(item) for item in ranges],
-                    covered_line_ranges=[list(item) for item in state.covered_ranges])
     return matches

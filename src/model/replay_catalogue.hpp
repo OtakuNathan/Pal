@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include <compare>
 #include <optional>
 #include <set>
@@ -21,7 +22,7 @@ struct Input {
 };
 struct Binding {
     std::string shape, endpoint, model;
-    auto operator<=>(Binding const&) const = default;
+    friend auto operator<=>(Binding, Binding) = default;
 };
 struct Selection {
     std::string endpoint;
@@ -37,15 +38,15 @@ inline std::string_view untail(std::string_view value) noexcept {
         value.remove_suffix(1);
     return value;
 }
-inline bool compatible(Row const& source, Row const& target) noexcept {
-    if (source.origin == target.origin && source.assembly == target.assembly)
+inline bool compatible(Row const* source, Row const* target) noexcept {
+    if (source->origin == target->origin && source->assembly == target->assembly)
         return true;
     // Only the selected images declare the replay family. The catalogue
     // checks the exact service/access/shape and declared replay contract.
-    return !source.family.empty() && source.family == target.family &&
-           source.shape == target.shape && untail(source.url) == untail(target.url) &&
-           source.auth == target.auth && source.credential == target.credential &&
-           source.access == target.access && source.replay_contract == target.replay_contract;
+    return !source->family.empty() && source->family == target->family &&
+           source->shape == target->shape && untail(source->url) == untail(target->url) &&
+           source->auth == target->auth && source->credential == target->credential &&
+           source->access == target->access && source->replay_contract == target->replay_contract;
 }
 inline bool digest(std::string_view value) noexcept {
     if (value.size() != 64)
@@ -59,36 +60,37 @@ inline Receipt compile(Input input) {
     if (!input.valid)
         return {Code::invalid};
     std::set<std::string, std::less<>> current;
-    for (auto const& row : input.rows) {
-        if (row.endpoint.empty() || row.model.empty() || row.shape.empty() ||
-            row.assembly.empty() || !digest(row.origin) || !current.insert(row.endpoint).second)
+    for (auto row = input.rows.cbegin(); row != input.rows.cend(); ++row) {
+        if (row->endpoint.empty() || row->model.empty() || row->shape.empty() ||
+            row->assembly.empty() || !digest(row->origin) || !current.insert(row->endpoint).second)
             return {Code::invalid};
         std::set<std::string, std::less<>> aliases;
-        for (auto const& [key, origin] : row.aliases)
-            if (key.empty() || !digest(origin) || !aliases.insert(key).second)
+        for (auto entry = row->aliases.cbegin(); entry != row->aliases.cend(); ++entry)
+            if (entry->first.empty() || !digest(entry->second) ||
+                !aliases.insert(entry->first).second)
                 return {Code::invalid};
     }
     Receipt result;
     result.selections.reserve(input.rows.size());
-    for (auto const& target : input.rows) {
-        Selection selected{target.endpoint};
+    for (auto target = input.rows.cbegin(); target != input.rows.cend(); ++target) {
+        Selection selected{target->endpoint};
         std::set<Binding> accepted;
-        for (auto const& source : input.rows) {
-            if (!compatible(source, target))
+        for (auto source = input.rows.cbegin(); source != input.rows.cend(); ++source) {
+            if (!compatible(&*source, &*target))
                 continue;
-            Binding binding{source.shape, source.endpoint, source.model};
+            Binding binding{source->shape, source->endpoint, source->model};
             if (accepted.insert(binding).second)
-                selected.bindings.push_back(std::move(binding));
+                selected.bindings.push_back(transfer::move(binding));
         }
-        for (auto const& [former, origin] : target.aliases) {
-            if (origin != target.origin || current.contains(former))
+        for (auto entry = target->aliases.cbegin(); entry != target->aliases.cend(); ++entry) {
+            if (entry->second != target->origin || current.contains(entry->first))
                 continue;
-            Binding binding{target.shape, former, target.model};
+            Binding binding{target->shape, entry->first, target->model};
             if (accepted.insert(binding).second)
-                selected.bindings.push_back(std::move(binding));
-            selected.aliases.insert(former);
+                selected.bindings.push_back(transfer::move(binding));
+            selected.aliases.insert(entry->first);
         }
-        result.selections.push_back(std::move(selected));
+        result.selections.push_back(transfer::move(selected));
     }
     return result;
 }

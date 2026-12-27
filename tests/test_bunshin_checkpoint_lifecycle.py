@@ -293,6 +293,10 @@ def test_initial_ack_without_valid_checkpoint_does_not_initialize(role):
 
 @pytest.fixture
 def workflow_with_delivery(role):
+    return seed_workflow_delivery(role)
+
+
+def seed_workflow_delivery(role):
     service = BunshinWorkflowService(role.runtime_root)
     service.create_task({
         "task_id": "task-router", "title": "Router", "objective": "Implement router",
@@ -942,3 +946,75 @@ def test_native_card_requires_delivered_current_open_request(role, workflow_with
         else:
             assert answer["clarification"]["answers"] == [{"question_id": "one", "answer": "A"}, {"question_id": "two", "answer": "B"}]
     assert click() is False
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_triage_notice_survives_manager_replacement_and_does_not_repeat(role, workflow_with_delivery, scheduled):
+    from pal.bunshin.capabilities import BunshinManagerProvider
+    from pal.bunshin.manager import BunshinManager
+    from pal.bunshin.orchestration import WorkflowEffects
+    from pal.plugins_builtin.bunshin.native_events import NativeTaskEvents, ADVANCED, DEFERRED, EMPTY, ACCEPTED, REFUSED
+
+    repo = role.repository
+    if scheduled:
+        frozen = {"channel_kind": "telegram", "channel_id": "original", "control_scope_key": "original:thread",
+                  "reply_target": {"chat_id": "original-chat"}}
+        with repo.database.write_connection() as db:
+            db.execute("UPDATE bunshin_aggregate_snapshots SET payload_json = json_set(payload_json,"
+                       "'$.scheduled_run_id','scheduled','$.frozen_delivery_binding',json(?)) "
+                       "WHERE aggregate_type='workflow'", (json.dumps(frozen),))
+    report = workflow_with_delivery.artifacts.put_json(
+        {"unknown_reason": "TLC archive was missing"}, artifact_type="VerificationReportArtifact",
+    )
+    def enter():
+        return repo.transitions.dispatch(ActionEnvelope(
+            "ENTER_TRIAGE", "workflow-router", AggregateType.WORKFLOW, "workflow-router", "test",
+            payload={"blocker": {"kind": "blocking_unknown"}, "verification_artifact_ref": report.to_dict()},
+        ))
+    entered = enter()
+    duplicate = enter()
+    assert not duplicate.outbox_effect_ids
+    assert entered.snapshot.payload["triage_entry_id"] == duplicate.snapshot.payload["triage_entry_id"]
+    effect, = (item for item in repo.outbox_claims.claim_outbox("test-triage-notice")
+               if item["effect_type"] == "notify_triage_required")
+    manager = BunshinManager(runtime_root=role.runtime_root)
+    effects = WorkflowEffects(workflow_with_delivery, publish_workflow_event=manager._publish_workflow_event)
+    asyncio.run(effects._execute_mechanical(effect))
+    asyncio.run(effects._execute_mechanical(effect))
+    replacement = BunshinManager(runtime_root=role.runtime_root)
+    packet, = replacement._pending_task_delivery_events()
+    assert packet["payload"]["reason"] == "TLC archive was missing"
+    assert packet["payload"]["task_name"] == "Router"
+
+    frontend = BunshinManagerProvider(runtime_root=role.runtime_root)
+    frontend._buffer_event(packet)
+    source = NativeTaskEvents(frontend)
+
+    def request(op, args):
+        key = args["delivery_id"]
+        if op == "list_task_delivery_parts":
+            return {"parts": repo.deliveries.delivered_task_delivery_parts(key)}
+        if op == "ack_task_delivery_part":
+            return {"acknowledged": repo.deliveries.acknowledge_task_delivery_part(key, args["part_key"])}
+        assert op == "ack_task_delivery"
+        return {"acknowledged": repo.deliveries.acknowledge_task_delivery(key)}
+
+    with patch.object(frontend.client, "request_sync", side_effect=request):
+        assert source.take() == EMPTY
+        assert source.take(False) == DEFERRED
+        assert source.claim is None
+        token, identity, (kind, text), *destination = source.take(True)
+        if scheduled:
+            assert destination[:2] == ["original", "telegram"] and destination[3] == "original:thread"
+            assert json.loads(destination[2]) == frozen["reply_target"]
+        else:
+            assert destination[:2] == ["test", "socket"] and destination[3] == "socket:test"
+        assert kind == "observation" and "TLC archive was missing" in text
+        assert source.settle(token, REFUSED) == ADVANCED
+        assert replacement._pending_task_delivery_events()
+        second, same, *_ = source.take(True)
+        assert second != token and same == identity
+        assert source.settle(second, ACCEPTED) == ADVANCED
+        assert source.take(True) == EMPTY
+    source.close()
+    assert replacement._pending_task_delivery_events() == []

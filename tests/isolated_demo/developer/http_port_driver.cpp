@@ -23,6 +23,11 @@ void check(bool condition, std::source_location loc = std::source_location::curr
     }
 }
 
+struct RefusedPull final : Receiver {
+    void resume(Observation) noexcept override {
+        std::abort();
+    }
+};
 struct Consumer final : Receiver {
     Pool& pool;
     flux_foundry::uv_executor& ff;
@@ -107,12 +112,12 @@ struct Consumer final : Receiver {
                 owner->resume(std::move(result).value());
             }
         };
-        static constexpr auto blueprint = make_blueprint<Pull, NextFailure>() |
-                                          pal::native_v1::ff_static::await_inline<NextAwaitable>() |
-                                          end();
+        static const auto blueprint = make_blueprint<Pull, NextFailure>() |
+                                      pal::native_v1::ff_static::await_inline<NextAwaitable>() |
+                                      end();
         make_runner_view(blueprint, PullCompletion{this})(Pull{&pool, id});
     }
-    void resume(Observation&& o) noexcept override {
+    void resume(Observation o) noexcept override {
         if (auto* h = std::get_if<Head>(&o)) {
             status = h->status;
             if (mode == "idle_pause") {
@@ -218,7 +223,7 @@ int main(int argc, char** argv) {
     check(uv_loop_init(&loop) == 0);
     if (std::string_view(argv[2]) == "socket_refused") {
         // A path that cannot be dialed refuses the pool itself: no pool exists to fall back with.
-        auto refused = Pool::create(loop, 2, std::nullopt, ProxyPolicy::direct, socket);
+        auto refused = Pool::create(&loop, 2, std::nullopt, ProxyPolicy::direct, socket);
         check(!refused && refused.status.code == PoolInitCode::socket && !refused.pool);
         check(uv_loop_close(&loop) == 0);
         std::cout << "passed\n";
@@ -227,7 +232,7 @@ int main(int argc, char** argv) {
     {
         flux_foundry::uv_executor ff(&loop, 32);
         auto created =
-            Pool::create(loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt,
+            Pool::create(&loop, 2, argc >= 4 ? std::optional<std::string>(argv[3]) : std::nullopt,
                          ProxyPolicy::direct, socket);
         check(bool(created));
         auto pool = std::move(created.pool);
@@ -268,8 +273,16 @@ int main(int argc, char** argv) {
             auto a = pool->submit(std::move(r));
             check(std::holds_alternative<RequestId>(a));
             c.id = std::get<RequestId>(a);
+            auto retained = std::make_unique<RefusedPull>();
+            auto* original = retained.get();
+            check(pool->try_next(RequestId{0}, &retained) == NextAdmission::unknown &&
+                  retained.get() == original);
             c.pull();
-            check(pool->next(c.id, ReceiverPin(consumer)) == NextAdmission::busy);
+            check(pool->try_next(c.id, &retained) == NextAdmission::busy &&
+                  retained.get() == original);
+            check(pool->next(c.id, ReceiverPin::callback([target = consumer](auto reply) noexcept {
+                                 target->resume(std::move(reply));
+                             })) == NextAdmission::busy);
             if (c.mode != "reuse" && c.mode != "upload_reuse") {
                 pool->retire();
                 Request refused{"GET", argv[1], {}, {}};
@@ -290,6 +303,10 @@ int main(int argc, char** argv) {
         }));
         uv_run(&loop, UV_RUN_DEFAULT);
         check(c.ended && pool->closed() && ff.closed());
+        auto retained = std::make_unique<RefusedPull>();
+        auto* original = retained.get();
+        check(pool->try_next(c.id, &retained) == NextAdmission::closed &&
+              retained.get() == original);
     }
     check(uv_loop_close(&loop) == 0);
     std::cout << "passed\n";

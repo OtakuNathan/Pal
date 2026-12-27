@@ -17,7 +17,7 @@ struct ServiceDestroy {
 using OwnedService = std::unique_ptr<Service, ServiceDestroy>;
 using ServiceBinding = RegistryValue<OwnedService>;
 using PreparedAccessSelection =
-    std::variant<AccessSelectionResult, portal::invocation<AccessSelectionResult>>;
+    std::variant<AccessSelectionResult, lane::Invocation<AccessSelectionResult>>;
 
 // Factories consume configuration and IO capabilities by value. There is no
 // templated composition or provider-name dispatch in the resident.
@@ -33,11 +33,11 @@ class ModelAssembler {
     // Generic fallback is explicit; model images may override the typed
     // descriptor with their route-specific cache lifetime and billing terms.
     virtual CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept {
-        return reminder_lifetime(std::move(query));
+        return reminder_lifetime(transfer::move(query));
     }
     virtual BindingPolicy describe_binding(BindingPolicyQuery) const noexcept {
         BindingPolicy refused;
-        refused.diagnostic = "model image did not declare endpoint binding policy";
+        refused.diagnostic.assign("model image did not declare endpoint binding policy");
         return refused;
     }
     // The assembly owns access behavior; default key/local strategies do not

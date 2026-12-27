@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #define SM_DEF "websocket_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -18,29 +19,20 @@ struct ConnectionPhase final : jacquard::WebSocketPhase::Machine<ConnectionPhase
     template <Event E>
     using payload_type = std::conditional_t<E == Event::UpgradeVerified, UpgradeEvidence, void>;
 
+    // The pinned Jacquard hook ABI always supplies the machine. This
+    // synchronous adapter never retains the borrow. Evidence is a value.
     struct Rules {
+        using Self = std::reference_wrapper<ConnectionPhase const>;
         constexpr bool operator()(guard_t<State::Upgrading, Event::UpgradeVerified, State::Open>,
-                                  ConnectionPhase const&, UpgradeEvidence const& e) const noexcept {
+                                  Self, UpgradeEvidence e) const noexcept {
             return e.curl_ok && e.status == 101 && e.active_socket && e.attached;
         }
-        constexpr bool operator()(trans_t<State::Upgrading, Event::UpgradeVerified, State::Open>,
-                                  ConnectionPhase&, UpgradeEvidence const&) const noexcept {
-            return true;
-        }
-        constexpr bool operator()(trans_t<State::Fresh, Event::Begin, State::Upgrading>,
-                                  ConnectionPhase&) const noexcept {
-            return true;
-        }
-        template <State F, State T>
-        constexpr bool operator()(trans_t<F, Event::Detach, T>, ConnectionPhase&) const noexcept {
-            return true;
-        }
-        template <State F, State T>
-        constexpr bool operator()(trans_t<F, Event::Stop, T>, ConnectionPhase&) const noexcept {
-            return true;
+        template <State F, Event E, State T>
+        constexpr jacquard::always_true_t operator()(guard_t<F, E, T>, Self) const noexcept {
+            return {};
         }
     };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<Rules, jacquard::no_hook>;
     ConnectionPhase() = default;
     ConnectionPhase(ConnectionPhase const&) = delete;
     ConnectionPhase& operator=(ConnectionPhase const&) = delete;
@@ -54,7 +46,7 @@ constexpr bool total_cleanup_relation() noexcept {
     for (std::size_t i = 0; i < D::NS; ++i) {
         auto state = static_cast<D::State>(i);
         bool detach = false, stop = false;
-        for (auto const& edge : D::Tab::kEdges) {
+        for (auto edge : D::Tab::kEdges) {
             if (edge.from != state)
                 continue;
             if (edge.event == D::Event::Detach)

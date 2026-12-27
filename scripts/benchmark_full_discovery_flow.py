@@ -58,6 +58,8 @@ def _ast_value(node, module):
         return getattr(module, node.id)
     if isinstance(node, ast.Attribute):
         return getattr(_ast_value(node.value, module), node.attr)
+    if isinstance(node, ast.Call) and not node.args and [k.arg for k in node.keywords] == ["is_parallel_safe"]:
+        return _ast_value(node.func, module)(is_parallel_safe=ast.literal_eval(node.keywords[0].value))
     return ast.literal_eval(node)
 
 

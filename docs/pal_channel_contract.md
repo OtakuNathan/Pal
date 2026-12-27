@@ -261,6 +261,23 @@ Async SDKs may run within the endpoint's own worker/event loop. Queue acceptance
 actual remote delivery are separate: end of turn does not wait for platform acknowledgment. No invented
 `AsyncIterator[ChannelEnvelope]` interface is required here, and routing values are not treated as callable transports.
 
+### Native queued delivery receipts
+
+A provider presents messages in best-effort FIFO order. Return one receipt per
+accepted ticket on the same physical transport. Independent HTTP requests,
+local buffering, and refusals may finish in any order. Portal stream frames
+still use consecutive serial numbers. The resident matches tickets within
+the mount's bounded ledger and checks each reported extent independently.
+An early terminal receipt waits only for the preview on that same route.
+Later receipts never extend an earlier ticket's deadline.
+
+Unknown, duplicate, malformed or expired receipts invalidate the affected
+queue. Preserve known results and report unresolved effects as uncertain.
+Do not replay them automatically. With an available local recovery socket,
+the hub isolates the queue until provider reload. Reload creates a new route
+namespace. Without a recovery socket, the listener failure remains fatal.
+Physical cleanup failures are still reported.
+
 ### Active Message Contract
 
 Proactive messaging and the current turn's reply are two separate contracts:

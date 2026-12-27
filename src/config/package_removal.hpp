@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "package_inventory.hpp"
 #define SM_DEF "package_removal_phase.inc"
 #include "jacquard/machine.hpp"
@@ -37,7 +39,7 @@ class Owner final {
     [[nodiscard]] Step begin(std::string id) {
         if (!job_.empty() || !job_id(id))
             return Rejected::invalid;
-        job_ = std::move(id);
+        job_.assign(transfer::move(id));
         return Ticket{job_, effect_};
     }
     [[nodiscard]] std::optional<Failure> failure() const {
@@ -54,15 +56,16 @@ class Owner final {
             if (edge.from != effect_ || edge.event != event)
                 continue;
             if (failed || committed) {
-                auto error = committed ? std::move(committed->error) : std::move(*failed);
+                auto error =
+                    committed ? std::exchange(committed->error, {}) : std::exchange(*failed, {});
                 if (!failure_)
-                    failure_ = std::move(error);
+                    failure_.emplace(transfer::move(error));
                 else
                     failure_->diagnostic += "; " + error.diagnostic;
             }
             effect_ = edge.to;
             if (effect_ == Effect::Done)
-                return Closed{std::move(failure_)};
+                return Closed{std::exchange(failure_, {})};
             return Ticket{job_, effect_};
         }
         return Rejected::invalid;

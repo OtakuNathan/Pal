@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -48,7 +49,7 @@ inline Ranges merge_ranges(Ranges input, bool zero_based = false) {
     }
     return merged;
 }
-inline MergedFragments merge_fragments(Fragments const& input) {
+inline MergedFragments merge_fragments(Fragments input) {
     std::map<std::pair<Line, Line>, Ranges> grouped;
     for (auto [line, start, end, length] : input) {
         if (line <= 0 || length <= 0 || end <= start)
@@ -56,9 +57,10 @@ inline MergedFragments merge_fragments(Fragments const& input) {
         grouped[{line, length}].emplace_back(std::max<Line>(0, start), std::min(length, end));
     }
     MergedFragments output;
-    for (auto& [key, ranges] : grouped) {
-        auto [line, length] = key;
-        auto merged = merge_ranges(std::move(ranges), true);
+    for (auto item = grouped.begin(); item != grouped.end(); ++item) {
+        auto [line, length] = item->first;
+        auto ranges = std::exchange(item->second, {});
+        auto merged = merge_ranges(transfer::move(ranges), true);
         for (auto [start, end] : merged)
             output.fragments.emplace_back(line, start, end, length);
         if (!merged.empty() && merged.front().first == 0 && merged.front().second >= length)
@@ -106,22 +108,25 @@ struct Grant {
 };
 using Leases = std::map<std::string, Lease, std::less<>>;
 using Snapshots = std::map<std::string, Snapshot, std::less<>>;
-inline bool complete(Ranges const& ranges, Line total) {
-    return total > 0 && std::any_of(ranges.begin(), ranges.end(), [&](auto const& r) {
-               return r.first <= 1 && r.second >= total;
-           });
+inline bool complete(Ranges const* ranges, Line total) {
+    return total > 0 && std::any_of(ranges->begin(), ranges->end(),
+                                    [total](Range r) { return r.first <= 1 && r.second >= total; });
 }
-inline std::optional<Grant>
-grant(Leases const& leases, std::string const& file, std::string const& digest,
-      std::optional<std::set<std::string, std::less<>>> const& visible) {
-    auto active = [&](std::string const& id) { return !visible || visible->contains(id); };
+inline std::optional<Grant> grant(Leases const* leases, std::string file, std::string digest,
+                                  std::optional<std::set<std::string, std::less<>>> visible) {
+    auto active = [filter = &visible](std::string_view id) {
+        return !*filter || (*filter)->contains(id);
+    };
     Lease const* newest = nullptr;
-    for (auto const& [id, lease] : leases)
-        if (active(id) && lease.file_key == file && (digest.empty() || lease.digest == digest)) {
-            if (!newest || std::tie(lease.created, lease.result_id) >
+    for (auto it = leases->cbegin(); it != leases->cend(); ++it) {
+        auto const* lease = &it->second;
+        if (active(it->first) && lease->file_key == file &&
+            (digest.empty() || lease->digest == digest)) {
+            if (!newest || std::tie(lease->created, lease->result_id) >
                                std::tie(newest->created, newest->result_id))
-                newest = &lease;
+                newest = lease;
         }
+    }
     if (!newest)
         return {};
     auto selected = digest.empty() ? newest->digest : digest;
@@ -130,42 +135,44 @@ grant(Leases const& leases, std::string const& file, std::string const& digest,
     std::set<std::string, std::less<>> results;
     Line total = 0;
     bool empty = false;
-    for (auto const& [id, lease] : leases) {
-        if (!active(id) || lease.file_key != file || lease.digest != selected)
+    for (auto row = leases->cbegin(); row != leases->cend(); ++row) {
+        auto const* lease = &row->second;
+        if (!active(row->first) || lease->file_key != file || lease->digest != selected)
             continue;
-        total = std::max(total, lease.total_lines);
-        ranges.insert(ranges.end(), lease.standalone.begin(), lease.standalone.end());
-        fragments.insert(fragments.end(), lease.fragments.begin(), lease.fragments.end());
-        results.insert(lease.result_id);
-        empty |= lease.empty_file;
-        if (lease.complete_file && lease.total_lines > 0)
-            ranges.emplace_back(1, lease.total_lines);
-        bool parents = !lease.parents.empty(), before = false;
-        for (auto const& parent : lease.parents) {
-            auto it = leases.find(parent);
-            if (!active(parent) || it == leases.end() || it->second.file_key != lease.file_key) {
+        total = std::max(total, lease->total_lines);
+        ranges.insert(ranges.end(), lease->standalone.begin(), lease->standalone.end());
+        fragments.insert(fragments.end(), lease->fragments.begin(), lease->fragments.end());
+        results.insert(lease->result_id);
+        empty |= lease->empty_file;
+        if (lease->complete_file && lease->total_lines > 0)
+            ranges.emplace_back(1, lease->total_lines);
+        bool parents = !lease->parents.empty(), before = false;
+        for (auto parent = lease->parents.cbegin(); parent != lease->parents.cend(); ++parent) {
+            auto it = leases->find(*parent);
+            if (!active(*parent) || it == leases->end() || it->second.file_key != lease->file_key) {
                 parents = false;
                 break;
             }
-            before |= it->second.digest == lease.before_digest;
+            before |= it->second.digest == lease->before_digest;
         }
         if (parents && before) {
-            ranges.insert(ranges.end(), lease.inherited.begin(), lease.inherited.end());
-            results.insert(lease.parents.begin(), lease.parents.end());
+            ranges.insert(ranges.end(), lease->inherited.begin(), lease->inherited.end());
+            results.insert(lease->parents.begin(), lease->parents.end());
         }
     }
-    auto merged = merge_fragments(fragments);
+    bool has_fragments = !fragments.empty();
+    auto merged = merge_fragments(transfer::move(fragments));
     for (auto line : merged.completed)
         ranges.emplace_back(line, line);
-    auto covered = merge_ranges(std::move(ranges));
-    if (covered.empty() && !empty && fragments.empty())
+    auto covered = merge_ranges(transfer::move(ranges));
+    if (covered.empty() && !empty && !has_fragments)
         return {};
-    return Grant{file,
-                 std::move(selected),
+    return Grant{transfer::move(file),
+                 transfer::move(selected),
                  total,
-                 std::move(covered),
+                 transfer::move(covered),
                  empty,
-                 std::move(merged.fragments),
+                 transfer::move(merged).fragments,
                  {results.begin(), results.end()}};
 }
 enum class DeliveryCode { ok, invalid, overflow };
@@ -177,31 +184,31 @@ struct DeliveryPlan {
 // Prepare both values before the store is changed. The caller commits the
 // prepared map nodes on the owner lane. Invalid delivery cannot widen an
 // existing grant or replace its remembered digest.
-inline DeliveryPlan prepare_delivery(Delivery const& d, Leases const& leases,
-                                     Snapshots const& snapshots, Turn turn, Turn retention) {
-    if (d.result_id.empty() || d.file_key.empty() || d.digest.empty() || d.total_lines < 0 ||
+inline DeliveryPlan prepare_delivery(Delivery const* d, Leases const* leases,
+                                     Snapshots const* snapshots, Turn turn, Turn retention) {
+    if (d->result_id.empty() || d->file_key.empty() || d->digest.empty() || d->total_lines < 0 ||
         retention == 0)
         return {DeliveryCode::invalid, {}, {}};
-    auto previous = leases.find(d.result_id);
-    bool merge = previous != leases.end() && previous->second.digest == d.digest &&
-                 previous->second.file_key == d.file_key;
+    auto previous = leases->find(d->result_id);
+    bool merge = previous != leases->end() && previous->second.digest == d->digest &&
+                 previous->second.file_key == d->file_key;
     Ranges ranges = merge ? previous->second.standalone : Ranges{};
     Fragments fragments = merge ? previous->second.fragments : Fragments{};
-    for (auto const& span : d.spans) {
-        if (span.start_line > 0 && span.end_line >= span.start_line && span.visible_start <= 0 &&
-            span.visible_end >= span.line_length)
-            ranges.emplace_back(span.start_line, span.end_line);
-        if (span.start_line == span.end_line && span.line_length > 0)
-            fragments.emplace_back(span.start_line, span.visible_start, span.visible_end,
-                                   span.line_length);
+    for (auto span = d->spans.cbegin(); span != d->spans.cend(); ++span) {
+        if (span->start_line > 0 && span->end_line >= span->start_line &&
+            span->visible_start <= 0 && span->visible_end >= span->line_length)
+            ranges.emplace_back(span->start_line, span->end_line);
+        if (span->start_line == span->end_line && span->line_length > 0)
+            fragments.emplace_back(span->start_line, span->visible_start, span->visible_end,
+                                   span->line_length);
     }
-    auto merged = merge_fragments(fragments);
+    auto merged = merge_fragments(transfer::move(fragments));
     for (auto line : merged.completed)
         ranges.emplace_back(line, line);
-    if (d.complete_file && d.total_lines > 0)
-        ranges.emplace_back(1, d.total_lines);
-    auto inherited = d.inherited;
-    auto parents = d.parents;
+    if (d->complete_file && d->total_lines > 0)
+        ranges.emplace_back(1, d->total_lines);
+    auto inherited = d->inherited;
+    auto parents = d->parents;
     if (merge) {
         inherited.insert(inherited.end(), previous->second.inherited.begin(),
                          previous->second.inherited.end());
@@ -210,30 +217,30 @@ inline DeliveryPlan prepare_delivery(Delivery const& d, Leases const& leases,
     }
     std::sort(parents.begin(), parents.end());
     parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
-    auto covered = merge_ranges(std::move(ranges));
-    bool delivered = d.empty_file || d.complete_file || complete(covered, d.total_lines);
-    Lease lease{d.result_id,
-                d.file_key,
-                d.digest,
-                d.total_lines,
-                std::move(covered),
-                merge_ranges(std::move(inherited)),
-                std::move(parents),
-                d.empty_file || (merge && previous->second.empty_file),
-                d.complete_file || (merge && previous->second.complete_file),
-                d.operation,
-                d.before_digest,
+    auto covered = merge_ranges(transfer::move(ranges));
+    bool delivered = d->empty_file || d->complete_file || complete(&covered, d->total_lines);
+    Lease lease{d->result_id,
+                d->file_key,
+                d->digest,
+                d->total_lines,
+                transfer::move(covered),
+                merge_ranges(transfer::move(inherited)),
+                transfer::move(parents),
+                d->empty_file || (merge && previous->second.empty_file),
+                d->complete_file || (merge && previous->second.complete_file),
+                d->operation,
+                d->before_digest,
                 turn,
-                std::move(merged.fragments)};
-    auto remembered = snapshots.find(d.file_key);
-    if (remembered != snapshots.end() && remembered->second.source == SnapshotSource::mutation &&
-        remembered->second.digest != d.digest && d.operation == "read")
-        return {DeliveryCode::ok, std::move(lease), {}};
+                transfer::move(merged).fragments};
+    auto remembered = snapshots->find(d->file_key);
+    if (remembered != snapshots->end() && remembered->second.source == SnapshotSource::mutation &&
+        remembered->second.digest != d->digest && d->operation == "read")
+        return {DeliveryCode::ok, transfer::move(lease), {}};
     if (turn > std::numeric_limits<Turn>::max() - retention)
         return {DeliveryCode::overflow, {}, {}};
-    return {DeliveryCode::ok, std::move(lease),
-            Snapshot{d.file_key, d.digest, d.total_lines, delivered, turn, turn + retention,
-                     d.operation == "edit" || d.operation == "write" ? SnapshotSource::mutation
-                                                                     : SnapshotSource::delivery}};
+    return {DeliveryCode::ok, transfer::move(lease),
+            Snapshot{d->file_key, d->digest, d->total_lines, delivered, turn, turn + retention,
+                     d->operation == "edit" || d->operation == "write" ? SnapshotSource::mutation
+                                                                       : SnapshotSource::delivery}};
 }
 }

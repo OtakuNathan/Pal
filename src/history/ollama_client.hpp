@@ -1,5 +1,13 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "ollama_codec.hpp"
+#include "pal_native/http.hpp"
+#if __has_include(<flux_foundry/memory/inplace_t.h>)
+#include <flux_foundry/memory/inplace_t.h>
+#else
+#include <memory/inplace_t.h>
+#endif
 #include <lease/lease.hpp>
 
 namespace pal::native_v1::memory::ollama {
@@ -27,10 +35,11 @@ struct Job {
     std::unique_ptr<Completion> reply;
     Batch batch;
     std::size_t count;
-    void finish(Outcome value) && noexcept {
-        reply->finish(std::move(pool), std::move(value));
-    }
 };
+inline void finish(Job job, Outcome value) noexcept {
+    auto reply = std::exchange(job.reply, nullptr);
+    reply->finish(transfer::move(job).pool, transfer::move(value));
+}
 struct Response {
     unsigned status = 0;
     std::string body;
@@ -40,102 +49,108 @@ template <class Decode> struct Transfer {
     Job job;
     http::RequestId id;
     Response response;
-    void pull() && noexcept {
-        // next() only queues on this loop. Install the job after admission,
-        // before yielding, so a refusal retains the exact reason and reply.
+    static void pull(Transfer current) noexcept {
+        // Keep the job until the pool accepts this pull. Rejection returns
+        // the exact admission reason without borrowing a transferred receiver.
         struct Next final : http::Receiver {
-            std::optional<Transfer> pending;
+            flux_foundry::inplace_t<Transfer> pending;
             ~Next() override {
                 if (pending)
-                    std::move(pending->job).finish(PullRefusal{http::NextAdmission::closed});
+                    finish(pending.steal().job, PullRefusal{http::NextAdmission::closed});
             }
-            void resume(http::Observation&& value) noexcept override {
-                auto transfer = std::move(*pending);
-                pending.reset();
-                std::move(transfer).accept(std::move(value));
+            void resume(http::Observation value) noexcept override {
+                Transfer::accept(pending.steal(), transfer::move(value));
             }
         };
-        auto next = std::unique_ptr<Next>(new (std::nothrow) Next);
+        auto next = storage::try_owner<Next>();
         if (!next) {
-            job.pool->cancel(id);
-            return std::move(job).finish(
+            current.job.pool->cancel(current.id);
+            return finish(
+                transfer::move(current).job,
                 http::Failure{http::FailureKind::internal, http::SubmissionExtent::unknown});
         }
-        auto* slot = next.get();
-        auto admission = job.pool->next(id, http::ReceiverPin::own(std::move(next)));
-        if (admission != http::NextAdmission::queued) {
-            job.pool->cancel(id);
-            return std::move(job).finish(PullRefusal{admission});
-        }
-        slot->pending.emplace(std::move(*this));
+        auto id = current.id;
+        next->pending.emplace(transfer::move(current));
+        auto admission = next->pending.get().job.pool->try_next(id, &next);
+        if (admission == http::NextAdmission::queued)
+            return;
+        auto refused = next->pending.steal();
+        refused.job.pool->cancel(id);
+        finish(transfer::move(refused).job, PullRefusal{admission});
     }
-    void accept(http::Observation value) && noexcept {
+    static void accept(Transfer current, http::Observation value) noexcept {
         if (auto fail = std::get_if<http::Failure>(&value))
-            return std::move(job).finish(*fail);
+            return finish(transfer::move(current).job, *fail);
         if (std::holds_alternative<http::Cancelled>(value))
-            return std::move(job).finish(Cancelled{});
+            return finish(transfer::move(current).job, Cancelled{});
         if (auto head = std::get_if<http::Head>(&value))
-            response.status = head->status;
+            current.response.status = head->status;
         else if (auto chunk = std::get_if<http::Chunk>(&value))
-            response.body += chunk->bytes;
-        else if (std::holds_alternative<http::End>(value))
-            return Decode{}(std::move(job), std::move(response));
-        return std::move(*this).pull();
+            current.response.body += chunk->bytes;
+        else if (std::holds_alternative<http::End>(value)) {
+            auto reply = std::exchange(current.response, {});
+            return Decode{}(transfer::move(current).job, transfer::move(reply));
+        }
+        return pull(transfer::move(current));
     }
 };
-template <class Decode> inline void send(Job job, Result<http::Request> wire) noexcept {
+template <class Decode> inline void send(Job job, Result<WireRequest> wire) noexcept {
     if (auto failure = std::get_if<Failure>(&wire))
-        return std::move(job).finish(*failure);
-    auto result = job.pool->submit(std::get<http::Request>(std::move(wire)));
+        return finish(transfer::move(job), *failure);
+    auto req = std::get<WireRequest>(transfer::move(wire));
+    auto result = job.pool->submit(http::Request{
+        std::exchange(req.method, {}), std::exchange(req.url, {}), std::exchange(req.headers, {}),
+        std::exchange(req.body, {}), http::Framing::bytes, req.timeout_ms});
     if (auto error = std::get_if<http::Failure>(&result))
-        return std::move(job).finish(*error);
-    Transfer<Decode>{std::move(job), std::get<http::RequestId>(result), {}}.pull();
+        return finish(transfer::move(job), *error);
+    Transfer<Decode>::pull({transfer::move(job), std::get<http::RequestId>(result), {}});
 }
 struct Embed {
     void operator()(Job job, Response response) noexcept {
-        auto result =
-            vectors(response.status, std::move(response.body), job.count, job.batch.dimension);
+        auto result = vectors(response.status, std::exchange(response.body, {}), job.count,
+                              job.batch.dimension);
         if (auto error = std::get_if<Failure>(&result))
-            return std::move(job).finish(*error);
-        std::move(job).finish(std::get<Vectors>(std::move(result)));
+            return finish(transfer::move(job), *error);
+        finish(transfer::move(job), std::get<Vectors>(transfer::move(result)));
     }
 };
 inline void embed(Job job) noexcept {
-    auto wire = request(std::move(job.batch.endpoint), std::move(job.batch.texts));
-    send<Embed>(std::move(job), std::move(wire));
+    auto wire = request(std::exchange(job.batch.endpoint, {}), std::exchange(job.batch.texts, {}));
+    send<Embed>(transfer::move(job), transfer::move(wire));
 }
 struct Health {
     void operator()(Job job, Response response) noexcept {
         auto result =
-            inventory(response.status, std::move(response.body), job.batch.endpoint.model);
+            inventory(response.status, std::exchange(response.body, {}), job.batch.endpoint.model);
         if (auto error = std::get_if<Failure>(&result))
-            return std::move(job).finish(*error);
-        std::move(job).finish(std::get<Inventory>(std::move(result)));
+            return finish(transfer::move(job), *error);
+        finish(transfer::move(job), std::get<Inventory>(transfer::move(result)));
     }
 };
 struct CheckDigest {
     void operator()(Job job, Response response) noexcept {
-        auto result = inventory(response.status, std::move(response.body), job.batch.endpoint.model,
-                                std::move(job.batch.digest));
+        auto result = inventory(response.status, std::exchange(response.body, {}),
+                                job.batch.endpoint.model, std::exchange(job.batch.digest, {}));
         if (auto error = std::get_if<Failure>(&result))
-            return std::move(job).finish(*error);
-        embed(std::move(job));
+            return finish(transfer::move(job), *error);
+        embed(transfer::move(job));
     }
 };
 }
 inline void health(PoolAccess pool, Endpoint endpoint, std::unique_ptr<Completion> reply) noexcept {
     auto wire = request(endpoint, {});
     client::send<client::Health>(
-        {std::move(pool), std::move(reply), {std::move(endpoint), {}, {}, 0}, 0}, std::move(wire));
+        {transfer::move(pool), transfer::move(reply), {transfer::move(endpoint), {}, {}, 0}, 0},
+        transfer::move(wire));
 }
 inline void submit(PoolAccess pool, Batch batch, std::unique_ptr<Completion> reply) noexcept {
     auto count = batch.texts.size();
     if (!count)
-        return reply->finish(std::move(pool), Vectors{});
-    client::Job job{std::move(pool), std::move(reply), std::move(batch), count};
+        return reply->finish(transfer::move(pool), Vectors{});
+    client::Job job{transfer::move(pool), transfer::move(reply), transfer::move(batch), count};
     if (!job.batch.digest)
-        return client::embed(std::move(job));
+        return client::embed(transfer::move(job));
     auto wire = request(job.batch.endpoint, {});
-    client::send<client::CheckDigest>(std::move(job), std::move(wire));
+    client::send<client::CheckDigest>(transfer::move(job), transfer::move(wire));
 }
 }

@@ -13,9 +13,9 @@ struct Node {
     std::string text;
     std::vector<Node> children;
     std::vector<std::string> keys;
+    [[nodiscard]] std::optional<std::string> render(std::string_view source) const;
 };
 [[nodiscard]] std::optional<Node> parse(std::string_view source);
-[[nodiscard]] std::optional<std::string> render(Node const& node, std::string_view source);
 [[nodiscard]] std::optional<std::string> display(std::string source);
 // Original Python compact, sorted-key, ensure_ascii=False JSON spelling.
 // This is distinct from the human display representation and preserves

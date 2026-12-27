@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/cache_deadline_values.hpp"
 #include "pal_native/cache_reminder_values.hpp"
 #include <algorithm>
@@ -45,10 +46,10 @@ namespace deadline_detail {
         return DeadlineRefusal::disabled;
     if (!observed.present)
         return DeadlineRefusal::absent;
-    auto& basis = observed.basis;
-    if (basis.scope.empty() || basis.binding.empty() || basis.epoch.empty() ||
-        basis.endpoint.empty() || !basis.ttl || !std::isfinite(observed.remaining) ||
-        observed.remaining < 0. || observed.remaining > static_cast<double>(basis.ttl))
+    auto* basis = &observed.basis;
+    if (basis->scope.empty() || basis->binding.empty() || basis->epoch.empty() ||
+        basis->endpoint.empty() || !basis->ttl || !std::isfinite(observed.remaining) ||
+        observed.remaining < 0. || observed.remaining > static_cast<double>(basis->ttl))
         return DeadlineRefusal::invalid;
     const auto expires = sampled_at + observed.remaining;
     if (!std::isfinite(expires) || (observed.remaining > 0. && expires <= sampled_at))
@@ -58,8 +59,9 @@ namespace deadline_detail {
     if (!at_least(std::to_string(observed.context_tokens), settings.min_prefix_tokens))
         return DeadlineRefusal::insufficient_context;
     const auto lead = capped_lead(settings.lead_seconds, observed.remaining);
-    return DeadlinePlan{{catalogue, std::move(basis.scope), std::move(basis.binding),
-                         std::move(basis.epoch), std::move(basis.endpoint)},
+    return DeadlinePlan{{catalogue, std::exchange(basis->scope, {}),
+                         std::exchange(basis->binding, {}), std::exchange(basis->epoch, {}),
+                         std::exchange(basis->endpoint, {})},
                         std::max(now, expires - lead),
                         expires,
                         observed.context_tokens,
@@ -72,8 +74,8 @@ namespace deadline_detail {
 [[nodiscard]] inline DeadlineResult plan_deadline(cache_configuration::View settings,
                                                   Receipt observed, std::uint64_t catalogue,
                                                   double sampled_at, double now) {
-    auto candidate = deadline_detail::candidate(std::move(settings), std::move(observed), catalogue,
-                                                sampled_at, now);
+    auto candidate = deadline_detail::candidate(transfer::move(settings), transfer::move(observed),
+                                                catalogue, sampled_at, now);
     // The legacy estimated schedule admits at least one whole second.
     // Time spent joining the query only shortens, never renews, that life.
     if (auto* plan = std::get_if<DeadlinePlan>(&candidate); plan && plan->expires_at - now < 1.)
@@ -88,8 +90,8 @@ namespace deadline_detail {
                                            double sampled_at, double now) {
     if (now >= plan.expires_at || now < plan.notice_at || plan.mode != settings.mode)
         return false;
-    auto fresh = deadline_detail::candidate(std::move(settings), std::move(observed), catalogue,
-                                            sampled_at, now);
+    auto fresh = deadline_detail::candidate(transfer::move(settings), transfer::move(observed),
+                                            catalogue, sampled_at, now);
     auto* current = std::get_if<DeadlinePlan>(&fresh);
     return current && current->key == plan.key;
 }

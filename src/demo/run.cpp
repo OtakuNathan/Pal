@@ -1,6 +1,7 @@
 #include "pal_native/demo.hpp"
 
 #include "demo_input.hpp"
+#include "launch.hpp"
 #include "evidence_compare.hpp"
 #include "incarnation.hpp"
 #include "memory_metrics.hpp"
@@ -30,65 +31,13 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-namespace demo = pal::native_v1::demo;
+using demo::Layout;
 
 constexpr auto kStopGrace = 5s;
 constexpr auto kWriterTimeout = 900s;
 constexpr auto kQuietWindow = 250ms;
 constexpr auto kQuietTimeout = 10s;
 constexpr std::size_t kDiagnosticTail = 4096;
-constexpr std::size_t kMaxReportDirectoryAttempts = 16;
-
-// One fresh private experiment directory: mutable roots, evidence directories and the
-// report are separate so neither writer can read the other's mutable state.
-struct Layout {
-    std::filesystem::path base;
-    std::filesystem::path report_dir;
-    std::filesystem::path native_root;
-    std::filesystem::path reference_root;
-    std::filesystem::path native_evidence;
-    std::filesystem::path reference_evidence;
-};
-
-std::optional<Layout> create_layout(std::string& diagnostic) {
-    std::error_code error;
-    std::filesystem::path const parent = std::filesystem::temp_directory_path(error);
-    if (error) {
-        diagnostic = "cannot resolve a private temporary directory: " + error.message();
-        return std::nullopt;
-    }
-    for (std::size_t attempt = 0; attempt < kMaxReportDirectoryAttempts; ++attempt) {
-        std::filesystem::path const base =
-            parent /
-            ("pal-native-demo-" + std::to_string(::getpid()) + "-" + std::to_string(attempt));
-        if (std::filesystem::exists(base, error)) {
-            continue;
-        }
-        Layout layout;
-        layout.base = base;
-        layout.report_dir = base / "report";
-        layout.native_root = base / "native-root";
-        layout.reference_root = base / "reference-root";
-        layout.native_evidence = base / "native-evidence";
-        layout.reference_evidence = base / "reference-evidence";
-        bool created = true;
-        for (auto const& path : {layout.report_dir, layout.native_root, layout.reference_root,
-                                 layout.native_evidence, layout.reference_evidence}) {
-            std::filesystem::create_directories(path, error);
-            if (error) {
-                created = false;
-                break;
-            }
-        }
-        if (created) {
-            diagnostic.clear();
-            return layout;
-        }
-    }
-    diagnostic = "cannot create a fresh private experiment directory under " + parent.string();
-    return std::nullopt;
-}
-
 std::uint64_t to_nanoseconds(Clock::duration duration) {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
@@ -315,7 +264,8 @@ Report run_single(DemoInput const& input, Layout const& layout, FixtureCorpus co
         Drain drain{};
         {
             demo::TraceForwarder forwarder{*edge};
-            auto created = Resident::create(input.limits, *edge, forwarder);
+            auto created =
+                Resident::create(input.limits, {edge->bind_effects(), forwarder.bind_observer()});
             if (auto* failure = std::get_if<ResidentCreateFailure>(&created))
                 throw std::runtime_error("resident initialization refused: " +
                                          std::to_string(static_cast<unsigned>(failure->code)));
@@ -547,51 +497,18 @@ Report run_restart(DemoInput const& input, Layout const& layout, FixtureCorpus c
 
 } // namespace
 
-Report run_demo(DemoInput const& input) {
+Report demo::execute_demo(DemoInput const& input, Layout layout, FixtureCorpus corpus) {
     Report report;
-    if (!demo::selection_supported(input.mode, input.replay.script) ||
-        input.limits.queued_users == 0 || input.limits.queued_events == 0 ||
-        input.limits.outstanding_effects == 0) {
-        report.differences.push_back(
-            "invalid selection: the mode, script or capacities cannot start an isolated run");
-        return report;
-    }
-
+    report.directory = layout.report_dir;
     std::string diagnostic;
-    auto const layout = create_layout(diagnostic);
-    if (!layout) {
-        report.differences.push_back(diagnostic);
-        return report;
-    }
-    report.directory = layout->report_dir;
-
-    FixtureCorpus corpus;
-    try {
-        corpus = select_fixture(input.replay);
-    } catch (std::exception const& failure) {
-        report.differences.push_back(std::string{"cannot select the fixture corpus: "} +
-                                     failure.what());
-        return report;
-    }
-    if (corpus.file.empty() || !std::filesystem::exists(corpus.file)) {
-        report.differences.push_back("missing pinned fixture corpus at '" + corpus.file.string() +
-                                     "': an input blocker, not permission to substitute a fixture");
-        return report;
-    }
-    if (corpus.sha256.size() != 64) {
-        report.differences.push_back(
-            "the selected corpus digest is not a SHA-256 hex digest: the corpus cannot be verified");
-        return report;
-    }
-
     std::vector<UserInput> inputs;
     if (!demo::load_fixture_inputs(corpus, inputs, diagnostic)) {
         report.differences.push_back(diagnostic);
         return report;
     }
 
-    return input.replay.script == Replay::restart ? run_restart(input, *layout, corpus, inputs)
-                                                  : run_single(input, *layout, corpus, inputs);
+    return input.replay.script == Replay::restart ? run_restart(input, layout, corpus, inputs)
+                                                  : run_single(input, layout, corpus, inputs);
 }
 
 } // namespace pal::native_v1

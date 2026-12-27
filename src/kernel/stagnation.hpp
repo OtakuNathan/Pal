@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <variant>
 #include <string>
 #include <unordered_map>
@@ -20,7 +21,6 @@ struct Policy {
 };
 struct Stamp {
     std::string signature, fingerprint;
-    bool operator==(Stamp const&) const = default;
 };
 struct Observation {
     std::string turn;
@@ -78,7 +78,9 @@ class Guard final {
         const std::size_t max_;
         std::vector<Stamp> data_;
         std::size_t next_ = 0;
-        Stamp const& from_back(std::size_t offset) const noexcept;
+        std::size_t index(std::size_t offset) const noexcept;
+        bool same(std::size_t left, std::size_t right) const noexcept;
+        Verdict matched(Kind kind, std::size_t length) const;
 
       public:
         explicit Window(std::size_t max) noexcept : max_(max) {}
@@ -91,7 +93,7 @@ class Guard final {
     std::unordered_map<std::string, Window> turns_;
     std::unique_ptr<evp_md_ctx_st, DigestContextDeleter> digest_;
 #ifdef PAL_NATIVE_HISTORY_PAYLOAD
-    std::vector<std::size_t> key_order_;
+    std::optional<std::vector<std::size_t>> key_order_{std::in_place};
 #endif
     AuthoredVerdict publish(std::string turn, DigestCode code, Stamp stamp) noexcept;
 

@@ -83,7 +83,7 @@ class SkillIntrospectionProvider:
         return builtin_declared_skills(module_id=self.module_id)
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="show",
         guidance=ToolGuidance(
@@ -145,7 +145,7 @@ class SkillIntrospectionProvider:
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderAssimilateOutput,
         metadata={"async_required": True},
         aliases=("prepare_skill_candidate",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE,
+        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
     )
     async def assimilate(self, call: CapabilityCall):
         args = dict(call.args)
@@ -169,7 +169,7 @@ class SkillIntrospectionProvider:
         InputModel=SkillCapabilitiesSkillIntrospectionProviderCommitInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderCommitOutput,
         aliases=("commit_skill_candidate",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE,
+        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
     )
     def commit(self, call: CapabilityCall):
         return SkillCommitTool(service=self.service).invoke(call.args)
@@ -189,7 +189,7 @@ class SkillIntrospectionProvider:
         InputModel=SkillCapabilitiesSkillIntrospectionProviderUpdateInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderUpdateOutput,
         aliases=("update_skill",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE,
+        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
     )
     def update(self, call: CapabilityCall):
         return SkillUpdateTool(service=self.service).invoke(_skill_name_args(call.args))
@@ -208,7 +208,7 @@ class SkillIntrospectionProvider:
         ),
         InputModel=SkillCapabilitiesSkillIntrospectionProviderSearchInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderSearchOutput,
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         aliases=("search_skills",),
         # Keep the capability identity used by existing Bunshin profiles.
         metadata={"canonical_path": "op_skill_search"},
@@ -226,11 +226,11 @@ class SkillIntrospectionProvider:
             search_terms=('show', 'get', 'inspect', 'manual', 'manuals',),
             purpose="Read one skill's metadata and optionally its full manual text.",
             use_when="Inspecting a skill's metadata, resolving uncertainty about its applicability, or examining its manual for review or maintenance.",
-            do_not_use_when="The skill is already known to apply and its manual is needed for execution (use inject_skill directly). The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
+            do_not_use_when="When the skill applies and its manual is needed for execution, invoke inject_skill through call_tool. The needed content is already in context. Searching for skills by scenario (use search_skills). Reading a durable fact (use recall_memory).",
         ),
         InputModel=SkillCapabilitiesSkillIntrospectionProviderReadInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderReadOutput,
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         aliases=("read_skill",),
     )
     def read(self, call: CapabilityCall):
@@ -245,12 +245,12 @@ class SkillIntrospectionProvider:
             search_objects=('skill', 'skills'),
             search_terms=('load', 'manual', 'manuals',),
             purpose="Inject a skill's manual text into the current context as a reference observation.",
-            use_when="A known skill matches the current task and its procedure or manual is missing from context. Inject it directly; a prior read_skill is unnecessary when applicability is already established.",
+            use_when="A known skill matches the current task and its procedure or manual is missing from context. Invoke inject_skill through call_tool. Skip read_skill when applicability is already established.",
             do_not_use_when="Just browsing skill metadata (use read_skill). Searching for skills (use search_skills). The same manual is already available in the current conversation context.",
         ),
         InputModel=SkillCapabilitiesSkillIntrospectionProviderInjectInput,
         OutputModel=SkillCapabilitiesSkillIntrospectionProviderInjectOutput,
-        execution=INDIRECT_LOCAL_READ_UNPAGED,
+        execution=INDIRECT_LOCAL_READ_UNPAGED(is_parallel_safe=False),
         aliases=("inject_skill",),
     )
     def inject(self, call: CapabilityCall):

@@ -1,127 +1,135 @@
 #pragma once
-#include "values.hpp"
+#include <cstddef>
+#include <string_view>
 
 namespace pal::native_v1::persistence::archive_json {
 // Shared structural grammar for authenticated and daily archive bytes.
 // A number's lexical representation remains opaque, even for integers
 // outside machine range and historical Python nonfinite constants.
-inline void space(std::string_view value, std::size_t& i) noexcept {
-    while (i < value.size() &&
-           (value[i] == ' ' || value[i] == '\n' || value[i] == '\r' || value[i] == '\t'))
-        ++i;
-}
-inline bool string_end(std::string_view value, std::size_t& i) noexcept {
-    if (i == value.size() || value[i++] != '"')
-        return false;
-    while (i < value.size()) {
-        auto ch = static_cast<unsigned char>(value[i++]);
-        if (ch == '"')
-            return true;
-        if (ch < 0x20)
-            return false;
-        if (ch != '\\')
-            continue;
-        if (i == value.size())
-            return false;
-        auto escaped = value[i++];
-        if (escaped == 'u') {
-            for (unsigned n = 0; n < 4; ++n) {
-                if (i == value.size())
-                    return false;
-                auto hex = value[i++];
-                if (!((hex >= '0' && hex <= '9') || (hex >= 'a' && hex <= 'f') ||
-                      (hex >= 'A' && hex <= 'F')))
-                    return false;
-            }
-        } else if (std::string_view(R"("\/bfnrt)").find(escaped) == std::string_view::npos)
-            return false;
+struct Cursor {
+    std::string_view value;
+    std::size_t offset{};
+
+    void space() noexcept {
+        while (offset < value.size() && (value[offset] == ' ' || value[offset] == '\n' ||
+                                         value[offset] == '\r' || value[offset] == '\t'))
+            ++offset;
     }
-    return false;
-}
-inline bool literal(std::string_view value, std::size_t& i, std::string_view token) noexcept {
-    if (!value.substr(i).starts_with(token))
-        return false;
-    i += token.size();
-    return true;
-}
-inline bool number_end(std::string_view value, std::size_t& i) noexcept {
-    auto digit = [&]() { return i < value.size() && value[i] >= '0' && value[i] <= '9'; };
-    if (i < value.size() && value[i] == '-')
-        ++i;
-    if (!digit())
-        return false;
-    if (value[i] == '0')
-        ++i;
-    else
-        while (digit())
-            ++i;
-    if (i < value.size() && value[i] == '.') {
-        ++i;
-        if (!digit())
+    bool string_end() noexcept {
+        if (offset == value.size() || value[offset++] != '"')
             return false;
-        while (digit())
-            ++i;
-    }
-    if (i < value.size() && (value[i] == 'e' || value[i] == 'E')) {
-        ++i;
-        if (i < value.size() && (value[i] == '+' || value[i] == '-'))
-            ++i;
-        if (!digit())
-            return false;
-        while (digit())
-            ++i;
-    }
-    return true;
-}
-inline bool value_end(std::string_view value, std::size_t& i, unsigned depth = 0) noexcept {
-    if (i == value.size() || depth > 1024)
-        return false;
-    auto ch = value[i];
-    if (ch == '"')
-        return string_end(value, i);
-    if (ch == '{' || ch == '[') {
-        ++i;
-        const char close = ch == '{' ? '}' : ']';
-        space(value, i);
-        if (i < value.size() && value[i] == close) {
-            ++i;
-            return true;
+        while (offset < value.size()) {
+            auto ch = static_cast<unsigned char>(value[offset++]);
+            if (ch == '"')
+                return true;
+            if (ch < 0x20)
+                return false;
+            if (ch != '\\')
+                continue;
+            if (offset == value.size())
+                return false;
+            auto escaped = value[offset++];
+            if (escaped == 'u') {
+                for (unsigned n = 0; n < 4; ++n) {
+                    if (offset == value.size())
+                        return false;
+                    auto hex = value[offset++];
+                    if (!((hex >= '0' && hex <= '9') || (hex >= 'a' && hex <= 'f') ||
+                          (hex >= 'A' && hex <= 'F')))
+                        return false;
+                }
+            } else if (std::string_view(R"("\/bfnrt)").find(escaped) == std::string_view::npos)
+                return false;
         }
-        for (;;) {
-            if (ch == '{') {
-                if (!string_end(value, i))
-                    return false;
-                space(value, i);
-                if (i == value.size() || value[i++] != ':')
-                    return false;
-                space(value, i);
-            }
-            if (!value_end(value, i, depth + 1))
+        return false;
+    }
+    bool literal(std::string_view token) noexcept {
+        if (!value.substr(offset).starts_with(token))
+            return false;
+        offset += token.size();
+        return true;
+    }
+    bool number_end() noexcept {
+        auto digit = [this]() {
+            return offset < value.size() && value[offset] >= '0' && value[offset] <= '9';
+        };
+        if (offset < value.size() && value[offset] == '-')
+            ++offset;
+        if (!digit())
+            return false;
+        if (value[offset] == '0')
+            ++offset;
+        else
+            while (digit())
+                ++offset;
+        if (offset < value.size() && value[offset] == '.') {
+            ++offset;
+            if (!digit())
                 return false;
-            space(value, i);
-            if (i == value.size())
+            while (digit())
+                ++offset;
+        }
+        if (offset < value.size() && (value[offset] == 'e' || value[offset] == 'E')) {
+            ++offset;
+            if (offset < value.size() && (value[offset] == '+' || value[offset] == '-'))
+                ++offset;
+            if (!digit())
                 return false;
-            if (value[i] == close) {
-                ++i;
+            while (digit())
+                ++offset;
+        }
+        return true;
+    }
+    bool value_end(unsigned depth = 0) noexcept {
+        if (offset == value.size() || depth > 1024)
+            return false;
+        auto ch = value[offset];
+        if (ch == '"')
+            return string_end();
+        if (ch == '{' || ch == '[') {
+            ++offset;
+            const char close = ch == '{' ? '}' : ']';
+            space();
+            if (offset < value.size() && value[offset] == close) {
+                ++offset;
                 return true;
             }
-            if (value[i++] != ',')
-                return false;
-            space(value, i);
+            for (;;) {
+                if (ch == '{') {
+                    if (!string_end())
+                        return false;
+                    space();
+                    if (offset == value.size() || value[offset++] != ':')
+                        return false;
+                    space();
+                }
+                if (!value_end(depth + 1))
+                    return false;
+                space();
+                if (offset == value.size())
+                    return false;
+                if (value[offset] == close) {
+                    ++offset;
+                    return true;
+                }
+                if (value[offset++] != ',')
+                    return false;
+                space();
+            }
         }
+        if (ch == 't')
+            return literal("true");
+        if (ch == 'f')
+            return literal("false");
+        if (ch == 'n')
+            return literal("null");
+        if (ch == 'N')
+            return literal("NaN");
+        if (ch == 'I')
+            return literal("Infinity");
+        if (ch == '-' && value.substr(offset).starts_with("-Infinity"))
+            return literal("-Infinity");
+        return number_end();
     }
-    if (ch == 't')
-        return literal(value, i, "true");
-    if (ch == 'f')
-        return literal(value, i, "false");
-    if (ch == 'n')
-        return literal(value, i, "null");
-    if (ch == 'N')
-        return literal(value, i, "NaN");
-    if (ch == 'I')
-        return literal(value, i, "Infinity");
-    if (ch == '-' && value.substr(i).starts_with("-Infinity"))
-        return literal(value, i, "-Infinity");
-    return number_end(value, i);
-}
+};
 }

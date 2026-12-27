@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_settings_values.hpp"
 #include "endpoint_catalog.hpp"
 #include "pal_native/sqlite_helpers.hpp"
@@ -14,12 +15,13 @@ using ::pal::native_v1::text::strip;
 inline std::optional<std::string> normalized_active(std::optional<std::string> value) {
     if (!value)
         return {};
-    auto normalized = strip(std::move(*value));
-    return normalized.empty() ? std::nullopt : std::optional<std::string>(std::move(normalized));
+    auto normalized = strip(*transfer::move(value));
+    return normalized.empty() ? std::nullopt
+                              : std::optional<std::string>(transfer::move(normalized));
 }
 inline std::optional<std::string> setting_key(Key key) {
     if (key.kind == Kind::literal)
-        return std::move(key.endpoint);
+        return std::exchange(key.endpoint, {});
     if (key.kind == Kind::active)
         return key.endpoint.empty() ? std::optional<std::string>("active_llm_endpoint_id")
                                     : std::nullopt;
@@ -64,37 +66,36 @@ inline Reply read_persisted_key(sqlite3* database, std::string key) {
     if (!text)
         return detail::sqlite_failure(sqlite3_extended_errcode(database));
     auto count = sqlite3_column_bytes(statement.get(), 0);
-    return {Code::ok, 0, 0, Extent::not_applied,
-            std::string(reinterpret_cast<char const*>(text), static_cast<std::size_t>(count))};
+    return {Code::ok, 0, 0, Extent::not_applied, std::string(text, text + count)};
 }
 
 [[nodiscard]] inline Reply read_persisted(sqlite3* database, Read value) {
-    auto key = detail::setting_key(std::move(value.key));
+    auto key = detail::setting_key(transfer::move(value).key);
     if (!key)
         return {Code::invalid};
-    return read_persisted_key(database, std::move(*key));
+    return read_persisted_key(database, *transfer::move(key));
 }
 
-inline Reply rollback_transaction(detail::Database& database, Reply cause,
+inline Reply rollback_transaction(detail::Database* database, Reply cause,
                                   bool commit_attempted = false) noexcept {
-    if (sqlite3_get_autocommit(database.get())) {
+    if (sqlite3_get_autocommit(database->get())) {
         if (commit_attempted)
             cause.extent = Extent::unknown;
         return cause;
     }
-    auto code = sqlite3_exec(database.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+    auto code = sqlite3_exec(database->get(), "ROLLBACK", nullptr, nullptr, nullptr);
     if (code == SQLITE_OK)
         return cause;
-    cause.cleanup_code = sqlite3_extended_errcode(database.get());
+    cause.cleanup_code = sqlite3_extended_errcode(database->get());
     cause.extent = Extent::unknown;
-    database.reset(); // do not use a connection whose transaction could not be settled
+    database->reset(); // do not use a connection whose transaction could not be settled
     return cause;
 }
-inline Reply commit_transaction(detail::Database& database) noexcept {
-    auto code = sqlite3_exec(database.get(), "COMMIT", nullptr, nullptr, nullptr);
+inline Reply commit_transaction(detail::Database* database) noexcept {
+    auto code = sqlite3_exec(database->get(), "COMMIT", nullptr, nullptr, nullptr);
     if (code != SQLITE_OK)
         return rollback_transaction(
-            database, detail::sqlite_failure(sqlite3_extended_errcode(database.get())), true);
+            database, detail::sqlite_failure(sqlite3_extended_errcode(database->get())), true);
     return {Code::ok, 0, 0, Extent::committed};
 }
 
@@ -104,7 +105,7 @@ class Store {
     detail::Database database_;
     endpoints::RevisionCatalog catalog_revisions_;
     Reply read_key(std::string key) {
-        return read_persisted_key(database_.get(), std::move(key));
+        return read_persisted_key(database_.get(), transfer::move(key));
     }
     Reply write_key(std::string key, std::string value, std::string stamp) {
         sqlite3_stmt* raw = nullptr;
@@ -122,10 +123,10 @@ class Store {
         return {};
     }
     Reply rollback(Reply cause, bool commit_attempted = false) noexcept {
-        return rollback_transaction(database_, std::move(cause), commit_attempted);
+        return rollback_transaction(&database_, transfer::move(cause), commit_attempted);
     }
     Reply finish_transaction() noexcept {
-        return commit_transaction(database_);
+        return commit_transaction(&database_);
     }
 
   public:
@@ -149,33 +150,34 @@ class Store {
         detail::Statement statement(test);
         if (code != SQLITE_OK)
             return detail::sqlite_failure(sqlite3_extended_errcode(candidate.get()));
-        database_ = std::move(candidate);
+        database_.reset(candidate.release());
         return {};
     }
     [[nodiscard]] endpoints::Inventory catalog(endpoints::Query query) {
         return endpoints::read_catalog(database_.get(), query);
     }
     [[nodiscard]] endpoints::RevisionInventory catalog_revision(endpoints::RevisionQuery query) {
-        return catalog_revisions_.read(database_.get(), std::move(query));
+        return catalog_revisions_.read(database_.get(), transfer::move(query));
     }
 
     [[nodiscard]] Reply read(Read value) {
         if (!database_)
             return {Code::unavailable};
-        auto key = detail::setting_key(std::move(value.key));
+        auto key = detail::setting_key(transfer::move(value).key);
         if (!key)
             return {Code::invalid};
-        return read_key(std::move(*key));
+        return read_key(*transfer::move(key));
     }
     [[nodiscard]] Reply write(Write value) {
         if (!database_)
             return {Code::unavailable};
         if (value.timestamp.empty() || (value.key.kind == Kind::effort && value.value.empty()))
             return {Code::invalid};
-        auto key = detail::setting_key(std::move(value.key));
+        auto key = detail::setting_key(std::exchange(value.key, {}));
         if (!key)
             return {Code::invalid};
-        auto reply = write_key(std::move(*key), std::move(value.value), std::move(value.timestamp));
+        auto reply = write_key(*transfer::move(key), std::exchange(value.value, {}),
+                               std::exchange(value.timestamp, {}));
         if (reply)
             reply.extent = Extent::committed;
         else if ((reply.sqlite_code & 0xff) == SQLITE_IOERR)
@@ -193,18 +195,18 @@ class Store {
             return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
         auto current = read_key("active_llm_endpoint_id");
         if (!current)
-            return rollback(std::move(current));
-        if (detail::normalized_active(std::move(current.value)) !=
-            detail::normalized_active(std::move(value.expected_active)))
+            return rollback(transfer::move(current));
+        if (detail::normalized_active(transfer::move(current).value) !=
+            detail::normalized_active(std::exchange(value.expected_active, {})))
             return rollback({Code::stale});
-        auto result =
-            write_key("think_level:" + value.target, std::move(value.effort), value.timestamp);
+        auto result = write_key("think_level:" + value.target, std::exchange(value.effort, {}),
+                                value.timestamp);
         if (!result)
-            return rollback(std::move(result));
-        result = write_key("active_llm_endpoint_id", std::move(value.target),
-                           std::move(value.timestamp));
-        if (!result)
-            return rollback(std::move(result));
+            return rollback(transfer::move(result));
+        auto activated = write_key("active_llm_endpoint_id", std::exchange(value.target, {}),
+                                   std::exchange(value.timestamp, {}));
+        if (!activated)
+            return rollback(transfer::move(activated));
         return finish_transaction();
     }
     [[nodiscard]] Reply batch(Batch value) {
@@ -215,17 +217,18 @@ class Store {
         auto code = sqlite3_exec(database_.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
         if (code != SQLITE_OK)
             return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
-        for (auto& expected : value.expected) {
-            auto current = read_key(std::move(expected.key));
+        for (auto expected = value.expected.begin(); expected != value.expected.end(); ++expected) {
+            auto current = read_key(std::exchange(expected->key, {}));
             if (!current)
-                return rollback(std::move(current));
-            if (current.value != expected.value)
+                return rollback(transfer::move(current));
+            if (current.value != expected->value)
                 return rollback({Code::stale});
         }
-        for (auto& entry : value.writes) {
-            auto result = write_key(std::move(entry.key), std::move(entry.value), value.timestamp);
+        for (auto entry = value.writes.begin(); entry != value.writes.end(); ++entry) {
+            auto result = write_key(std::exchange(entry->key, {}), std::exchange(entry->value, {}),
+                                    value.timestamp);
             if (!result)
-                return rollback(std::move(result));
+                return rollback(transfer::move(result));
         }
         return finish_transaction();
     }
@@ -239,79 +242,81 @@ class Store {
             return {{Code::invalid}};
         {
             std::set<std::string_view> keys, writes;
-            for (auto const& key : value.keys)
-                if (key.empty() || key.find('\0') != key.npos || !utf8::valid_utf8(key) ||
-                    !keys.insert(key).second)
+            for (auto key = value.keys.cbegin(); key != value.keys.cend(); ++key)
+                if (key->empty() || key->find('\0') != key->npos || !utf8::valid_utf8(*key) ||
+                    !keys.insert(*key).second)
                     return {{Code::invalid}};
-            for (auto const& entry : value.writes)
-                if (!keys.contains(entry.key) || !writes.insert(entry.key).second ||
-                    !utf8::valid_utf8(entry.value))
+            for (auto entry = value.writes.cbegin(); entry != value.writes.cend(); ++entry)
+                if (!keys.contains(entry->key) || !writes.insert(entry->key).second ||
+                    !utf8::valid_utf8(entry->value))
                     return {{Code::invalid}};
         }
         auto code = sqlite3_exec(database_.get(), writing ? "BEGIN IMMEDIATE" : "BEGIN", nullptr,
                                  nullptr, nullptr);
         if (code != SQLITE_OK)
             return {detail::sqlite_failure(sqlite3_extended_errcode(database_.get()))};
-        auto refuse = [&](Reply cause) -> SnapshotReceipt {
-            auto result = rollback(std::move(cause));
+        auto refuse = [this, writing](Reply cause) -> SnapshotReceipt {
+            auto result = rollback(transfer::move(cause));
             if (!writing)
                 result.extent = Extent::not_applied;
-            return {std::move(result)};
+            return {transfer::move(result)};
         };
-        auto capture = [&]() -> std::variant<Reply, std::vector<Expectation>> {
+        auto capture = [this, keys = std::exchange(value.keys, {})]()
+            -> std::variant<Reply, std::vector<Expectation>> {
             std::vector<Expectation> rows;
-            rows.reserve(value.keys.size());
-            for (auto const& key : value.keys) {
-                auto read = read_key(key);
+            rows.reserve(keys.size());
+            for (auto key = keys.cbegin(); key != keys.cend(); ++key) {
+                auto read = read_key(*key);
                 if (!read)
                     return read;
                 if (read.value && !utf8::valid_utf8(*read.value))
                     return Reply{Code::invalid};
-                rows.push_back({key, std::move(read.value)});
+                rows.push_back({*key, transfer::move(read).value});
             }
             return rows;
         };
         auto observed = capture();
-        if (auto* failed = std::get_if<Reply>(&observed))
-            return refuse(std::move(*failed));
-        auto current = std::get<std::vector<Expectation>>(std::move(observed));
-        std::vector<Expectation> previous;
-        if (writing) {
-            previous = std::move(current);
-            for (auto& entry : value.writes) {
-                auto result =
-                    write_key(std::move(entry.key), std::move(entry.value), value.timestamp);
-                if (!result)
-                    return refuse(std::move(result));
-            }
-            auto updated = capture();
-            if (auto* failed = std::get_if<Reply>(&updated))
-                return refuse(std::move(*failed));
-            current = std::get<std::vector<Expectation>>(std::move(updated));
-        }
-        auto settled = finish_transaction();
-        if (!writing)
+        if (std::holds_alternative<Reply>(observed))
+            return refuse(std::get<Reply>(transfer::move(observed)));
+        auto initial = std::get<std::vector<Expectation>>(transfer::move(observed));
+        if (!writing) {
+            auto settled = finish_transaction();
             settled.extent = Extent::not_applied;
+            if (!settled)
+                return {transfer::move(settled)};
+            return {transfer::move(settled), {}, transfer::move(initial)};
+        }
+        for (auto entry = value.writes.begin(); entry != value.writes.end(); ++entry) {
+            auto result = write_key(std::exchange(entry->key, {}), std::exchange(entry->value, {}),
+                                    value.timestamp);
+            if (!result)
+                return refuse(transfer::move(result));
+        }
+        auto updated = capture();
+        if (std::holds_alternative<Reply>(updated))
+            return refuse(std::get<Reply>(transfer::move(updated)));
+        auto current = std::get<std::vector<Expectation>>(transfer::move(updated));
+        auto settled = finish_transaction();
         if (!settled)
-            return {std::move(settled)};
-        return {std::move(settled), std::move(previous), std::move(current)};
+            return {transfer::move(settled)};
+        return {transfer::move(settled), transfer::move(initial), transfer::move(current)};
     }
     [[nodiscard]] Reply apply(Command value) {
         return std::visit(
             [this](auto command) -> Reply {
                 using T = decltype(command);
                 if constexpr (std::is_same_v<T, Configure>)
-                    return configure(std::move(command));
+                    return configure(transfer::move(command));
                 else if constexpr (std::is_same_v<T, Read>)
-                    return read(std::move(command));
+                    return read(transfer::move(command));
                 else if constexpr (std::is_same_v<T, Write>)
-                    return write(std::move(command));
+                    return write(transfer::move(command));
                 else if constexpr (std::is_same_v<T, Commit>)
-                    return commit(std::move(command));
+                    return commit(transfer::move(command));
                 else
-                    return batch(std::move(command));
+                    return batch(transfer::move(command));
             },
-            std::move(value));
+            transfer::move(value));
     }
 };
 }

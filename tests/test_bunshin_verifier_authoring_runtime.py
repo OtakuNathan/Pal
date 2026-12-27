@@ -35,7 +35,7 @@ def _contracts(runtime):
     return {item['function']['name']: item['function'] for item in runtime.build_llm_tool_contracts()}
 
 
-def _mount(runtime, canonical, alias, handler, *, execution=DIRECT_LOCAL_WRITE, input_model=EmptyToolInput, examples=()):
+def _mount(runtime, canonical, alias, handler, *, execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False), input_model=EmptyToolInput, examples=()):
     mount_test_capability(
         runtime, canonical_path=canonical, alias=alias,
         InputModel=input_model, OutputModel=StructuredToolOutput,
@@ -253,7 +253,7 @@ def test_direct_execution_records_receipt_before_waiting_submit_enters(verifier,
             return _completed(output)
 
         base = ExecutionRuntime()
-        _mount(base, canonical, alias, execute, execution=DIRECT_CONTROL)
+        _mount(base, canonical, alias, execute, execution=DIRECT_CONTROL(is_parallel_safe=False))
         runtime = BunshinScopedExecutionRuntime(base, [*current.allowed_capabilities, canonical], workspace)
 
         def record(*args):

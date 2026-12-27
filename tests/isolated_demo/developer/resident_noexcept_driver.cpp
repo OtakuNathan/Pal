@@ -24,7 +24,7 @@ struct Port final : EffectPort {
     Enqueue submit(Effect) noexcept override {
         return Enqueue::closed;
     }
-    void cancel_generation(Ticket const&) noexcept override {}
+    void cancel_generation(Ticket) noexcept override {}
 };
 struct LatePort final : EffectPort {
     std::function<void(Terminal<Open>)> duplicate;
@@ -42,12 +42,12 @@ struct LatePort final : EffectPort {
         }
         return Enqueue::closed;
     }
-    void cancel_generation(Ticket const&) noexcept override {}
+    void cancel_generation(Ticket) noexcept override {}
 };
 struct TraceSink final : Observer {
     std::atomic<unsigned> stopped_count{0};
     std::atomic<bool> hold{false}, entered{false}, resume{false};
-    void observe(Trace const&) noexcept override {}
+    void observe(Trace) noexcept override {}
     void view_changed() noexcept override {
         if (!hold.exchange(false))
             return;
@@ -61,7 +61,7 @@ struct TraceSink final : Observer {
 };
 struct BadService final : LoopService {
     bool attached = false, closed = false;
-    bool attach(uv_loop_s&) noexcept override {
+    bool attach(uv_loop_s*) noexcept override {
         attached = true;
         return false;
     }
@@ -79,7 +79,7 @@ void check_user_transfer_capacity() {
     // Pause only the verifier observer at the exact FF-to-ready-queue handoff.
     struct TransferObserver final : Observer {
         std::atomic<bool> entered{false}, resume{false};
-        void observe(Trace const& trace) noexcept override {
+        void observe(Trace trace) noexcept override {
             using Queued = TraceEvent<Mark::queued_user, std::monostate, std::string>;
             if (std::holds_alternative<Queued>(trace.observation) && !entered.exchange(true))
                 while (!resume.load())
@@ -88,7 +88,7 @@ void check_user_transfer_capacity() {
         void stopped() noexcept override {}
     } trace;
     Port port;
-    auto created = Resident::create({2, 4, 1}, port, trace);
+    auto created = Resident::create({2, 4, 1}, {port.bind_effects(), trace.bind_observer()});
     auto& resident = *std::get<std::unique_ptr<Resident>>(created);
     check(resident.post(Barrier{"hold", true}) == Enqueue::queued);
     check(resident.post_registered_user("first", 1) == Enqueue::queued);
@@ -100,8 +100,10 @@ void check_user_transfer_capacity() {
         receipt.store(Enqueue::invalid);
     auto offer = [&](std::size_t n, UserInput input) {
         return resident.post_user_async(
-            std::move(input),
-            [&, n](UserAdmissionReceipt receipt) noexcept { receipts[n].store(receipt.outcome); });
+            std::move(input), ::pal::native_v1::ReceiptSink<::pal::native_v1::UserAdmissionReceipt>{
+                                  [&, n](UserAdmissionReceipt receipt) noexcept {
+                                      receipts[n].store(receipt.outcome);
+                                  }});
     };
     check(offer(0, UserInput{"first", std::nullopt, "2"}) == AdmissionSubmission::queued);
     check(offer(1, UserInput{"second", std::nullopt, "3"}) == AdmissionSubmission::queued);
@@ -111,19 +113,23 @@ void check_user_transfer_capacity() {
     std::atomic<Enqueue> timer_admitted{Enqueue::invalid};
     std::atomic<bool> timer_cancelled{false};
     std::atomic<unsigned> timer_terminal{0};
-    check(resident.schedule_timer_async(TimerOffer{1, 60000,
-                                                   [&](TimerReceipt value) noexcept {
-                                                       check(value.identity == 1 &&
-                                                             value.disposition ==
-                                                                 TimerDisposition::cancelled);
-                                                       ++timer_terminal;
-                                                   }},
-                                        [&](TimerAdmissionReceipt receipt) noexcept {
-                                            timer_admitted.store(receipt.outcome);
-                                        }) == AdmissionSubmission::queued);
-    check(resident.cancel_timer_async(1, [&](TimerCancellationReceipt receipt) noexcept {
-        timer_cancelled.store(receipt.accepted);
-    }) == AdmissionSubmission::queued);
+    check(resident.schedule_timer_async(
+              TimerOffer{
+                  1, 60000,
+                  ::pal::native_v1::ReceiptSink<TimerReceipt>{[&](TimerReceipt value) noexcept {
+                      check(value.identity == 1 &&
+                            value.disposition == TimerDisposition::cancelled);
+                      ++timer_terminal;
+                  }}},
+              ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerAdmissionReceipt>{
+                  [&](TimerAdmissionReceipt receipt) noexcept {
+                      timer_admitted.store(receipt.outcome);
+                  }}) == AdmissionSubmission::queued);
+    check(resident.cancel_timer_async(
+              1, ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerCancellationReceipt>{
+                     [&](TimerCancellationReceipt receipt) noexcept {
+                         timer_cancelled.store(receipt.accepted);
+                     }}) == AdmissionSubmission::queued);
     check(timer_admitted == Enqueue::invalid && !timer_cancelled && timer_terminal == 0);
     trace.resume = true;
     wait([&] { return timer_terminal.load() == 1; });
@@ -138,8 +144,8 @@ void check_stop_during_view_publication() {
     struct ShutdownOrder final : LoopService {
         uv_loop_t* loop{};
         bool open_timer = false, stopped = false;
-        bool attach(uv_loop_t& owner) noexcept override {
-            loop = &owner;
+        bool attach(uv_loop_t* owner) noexcept override {
+            loop = owner;
             return true;
         }
         void shutdown() noexcept override {
@@ -155,7 +161,8 @@ void check_stop_during_view_publication() {
     } service;
     Port port;
     TraceSink trace;
-    auto created = Resident::create({2, 4, 1}, port, trace, nullptr, &service);
+    auto created = Resident::create(
+        {2, 4, 1}, {port.bind_effects(), trace.bind_observer(), {}, service.bind_service()});
     auto& resident = *std::get<std::unique_ptr<Resident>>(created);
     trace.hold = true;
     check(resident.post(SetServing{true}) == Enqueue::queued);
@@ -214,10 +221,10 @@ void check_native_positions(bool wrong_id) {
                 return Enqueue::closed;
             return Enqueue::queued;
         }
-        void cancel_generation(Ticket const&) noexcept override {}
+        void cancel_generation(Ticket) noexcept override {}
     } port(wrong_id);
     TraceSink trace;
-    auto created = Resident::create({2, 8, 1}, port, trace);
+    auto created = Resident::create({2, 8, 1}, {port.bind_effects(), trace.bind_observer()});
     auto& resident = *std::get<std::unique_ptr<Resident>>(created);
     check(resident.post(UserInput{"position", "hello", "binding"}) == Enqueue::queued);
     wait([&] { return port.closed.load(); });
@@ -233,24 +240,24 @@ void check_native_positions(bool wrong_id) {
 int main() {
     using namespace history;
     using BodyCode = HumanBodyCode;
-    check(human_body_code({{HumanText{"hello"}, HumanText{"world"}}}) == BodyCode::ok);
-    check(human_body_code({}) == BodyCode::invalid);
-    check(human_body_code({{HumanText{""}}}) == BodyCode::invalid);
-    check(human_body_code({{HumanText{std::string("a\0b", 3)}}}) == BodyCode::invalid);
-    check(human_body_code({{HumanText{std::string(1, char(0xff))}}}) == BodyCode::invalid);
-    check(human_body_code({{HumanText{std::string(human_text_limit + 1, 'x')}}}) ==
+    check(HumanBody{{HumanText{"hello"}, HumanText{"world"}}}.code() == BodyCode::ok);
+    check(HumanBody{}.code() == BodyCode::invalid);
+    check(HumanBody{{HumanText{""}}}.code() == BodyCode::invalid);
+    check(HumanBody{{HumanText{std::string("a\0b", 3)}}}.code() == BodyCode::invalid);
+    check(HumanBody{{HumanText{std::string(1, char(0xff))}}}.code() == BodyCode::invalid);
+    check(HumanBody{{HumanText{std::string(human_text_limit + 1, 'x')}}}.code() ==
           BodyCode::invalid);
-    check(human_body_code({{HumanInlineImage{"data:image/png;base64,YQ==", "image/png"}}}) ==
+    check(HumanBody{{HumanInlineImage{"data:image/png;base64,YQ==", "image/png"}}}.code() ==
           BodyCode::ok);
-    check(human_body_code({{HumanInlineImage{"data:image/png;base64,====", "image/png"}}}) ==
+    check(HumanBody{{HumanInlineImage{"data:image/png;base64,====", "image/png"}}}.code() ==
           BodyCode::invalid);
-    check(human_body_code({{HumanInlineImage{"data:image/png;base64,YQ==", "image/jpeg"}}}) ==
+    check(HumanBody{{HumanInlineImage{"data:image/png;base64,YQ==", "image/jpeg"}}}.code() ==
           BodyCode::invalid);
-    check(human_body_code({{HumanInlineImage{"file:///private/file", "image/png"}}}) ==
+    check(HumanBody{{HumanInlineImage{"file:///private/file", "image/png"}}}.code() ==
           BodyCode::invalid);
-    check(human_body_code({{HumanArtifact{
-              "fixture", "document", "fixture.txt", "not exposed", "ready", {}}}}) ==
-          BodyCode::requires_artifact_exposure);
+    check(
+        HumanBody{{HumanArtifact{"fixture", "document", "fixture.txt", "not exposed", "ready", {}}}}
+            .code() == BodyCode::requires_artifact_exposure);
 
     check_native_positions(false);
     check_native_positions(true);
@@ -258,39 +265,43 @@ int main() {
     check_user_transfer_capacity();
     Port port;
     TraceSink trace;
-    auto invalid = Resident::create({0, 2, 1}, port, trace);
+    auto invalid = Resident::create({0, 2, 1}, {port.bind_effects(), trace.bind_observer()});
     check(std::get<ResidentCreateFailure>(invalid).code == ResidentCreateCode::invalid_limits);
     check(trace.stopped_count == 0);
     BadService bad;
-    auto refused = Resident::create({2, 4, 1}, port, trace, nullptr, &bad);
+    auto refused = Resident::create(
+        {2, 4, 1}, {port.bind_effects(), trace.bind_observer(), {}, bad.bind_service()});
     check(std::get<ResidentCreateFailure>(refused).code == ResidentCreateCode::service_attach);
     check(bad.attached && bad.closed && trace.stopped_count == 1);
-    auto created = Resident::create({2, 4, 1}, port, trace);
+    auto created = Resident::create({2, 4, 1}, {port.bind_effects(), trace.bind_observer()});
     auto* owner = std::get_if<std::unique_ptr<Resident>>(&created);
     check(owner && bool(*owner));
     auto& resident = **owner;
     auto view = resident.snapshot();
-    check(admission(view, TurnKind::chat) == Admission::eligible);
+    check(view.admission(TurnKind::chat) == Admission::eligible);
     std::atomic<unsigned> received{0};
-    check(resident.schedule_timer({1, 0, [&](TimerReceipt receipt) noexcept {
-                                       if (receipt.identity != 1 ||
-                                           receipt.disposition != TimerDisposition::due)
-                                           return ReceiptDelivery::refused;
-                                       ++received;
-                                       return ReceiptDelivery::delivered;
-                                   }}) == Enqueue::queued);
+    check(
+        resident.schedule_timer(
+            {1, 0, ::pal::native_v1::ReceiptSink<TimerReceipt>{[&](TimerReceipt receipt) noexcept {
+                 if (receipt.identity != 1 || receipt.disposition != TimerDisposition::due)
+                     return ReceiptDelivery::refused;
+                 ++received;
+                 return ReceiptDelivery::delivered;
+             }}}) == Enqueue::queued);
     wait([&] { return received == 1; });
     auto drained = resident.stop_and_join();
     check(drained.clean && trace.stopped_count == 2);
     check(resident.stop_and_join().clean && trace.stopped_count == 2);
     owner->reset();
 
-    auto second = Resident::create({2, 4, 1}, port, trace);
+    auto second = Resident::create({2, 4, 1}, {port.bind_effects(), trace.bind_observer()});
     auto& failing = *std::get<std::unique_ptr<Resident>>(second);
     check(failing.post(ControlOffer{
-              {1, ControlWorkKind::idle_operation}, 0, [](ControlClaimReceipt) noexcept {
+              {1, ControlWorkKind::idle_operation},
+              0,
+              ::pal::native_v1::ReceiptSink<ControlClaimReceipt>{[](ControlClaimReceipt) noexcept {
                   return ReceiptDelivery::refused;
-              }}) == Enqueue::queued);
+              }}}) == Enqueue::queued);
     wait([&] { return failing.snapshot().other_work; });
     check(!failing.snapshot().control_hold);
     auto failure = failing.stop_and_join();
@@ -299,7 +310,7 @@ int main() {
     // Keep the FF owner paused after an item. Owning submissions are
     // accepted without waiting, but their timer identities are admitted only
     // on owner reduction. After those exact receipts, close joins all timers.
-    auto third = Resident::create({2, 16, 1}, port, trace);
+    auto third = Resident::create({2, 16, 1}, {port.bind_effects(), trace.bind_observer()});
     auto& staged = *std::get<std::unique_ptr<Resident>>(third);
     trace.hold = true;
     check(staged.post(SetServing{true}) == Enqueue::queued);
@@ -307,25 +318,29 @@ int main() {
     std::array<std::atomic<unsigned>, 16> receipts{};
     std::atomic<unsigned> admissions{0}, cancels{0};
     for (std::uint64_t id = 1; id <= receipts.size(); ++id) {
-        check(staged.schedule_timer_async({id, 60000,
-                                           [&, id](TimerReceipt receipt) noexcept {
-                                               if (receipt.identity != id ||
-                                                   receipt.disposition !=
-                                                       (id % 2 ? TimerDisposition::cancelled
-                                                               : TimerDisposition::shutdown))
-                                                   return ReceiptDelivery::refused;
-                                               ++receipts[id - 1];
-                                               return ReceiptDelivery::delivered;
-                                           }},
-                                          [&](TimerAdmissionReceipt receipt) noexcept {
-                                              check(receipt.outcome == Enqueue::queued);
-                                              ++admissions;
-                                          }) == AdmissionSubmission::queued);
+        check(staged.schedule_timer_async(
+                  {id, 60000,
+                   ::pal::native_v1::ReceiptSink<TimerReceipt>{[&,
+                                                                id](TimerReceipt receipt) noexcept {
+                       if (receipt.identity != id ||
+                           receipt.disposition !=
+                               (id % 2 ? TimerDisposition::cancelled : TimerDisposition::shutdown))
+                           return ReceiptDelivery::refused;
+                       ++receipts[id - 1];
+                       return ReceiptDelivery::delivered;
+                   }}},
+                  ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerAdmissionReceipt>{
+                      [&](TimerAdmissionReceipt receipt) noexcept {
+                          check(receipt.outcome == Enqueue::queued);
+                          ++admissions;
+                      }}) == AdmissionSubmission::queued);
         if (id % 2)
-            check(staged.cancel_timer_async(id, [&](TimerCancellationReceipt receipt) noexcept {
-                check(receipt.accepted);
-                ++cancels;
-            }) == AdmissionSubmission::queued);
+            check(staged.cancel_timer_async(
+                      id, ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerCancellationReceipt>{
+                              [&](TimerCancellationReceipt receipt) noexcept {
+                                  check(receipt.accepted);
+                                  ++cancels;
+                              }}) == AdmissionSubmission::queued);
     }
     check(admissions == 0 && cancels == 0);
     trace.resume = true;
@@ -336,7 +351,7 @@ int main() {
         check(count == 1);
     check(trace.stopped_count == 4);
     LatePort late;
-    auto fourth = Resident::create({2, 8, 1}, late, trace);
+    auto fourth = Resident::create({2, 8, 1}, {late.bind_effects(), trace.bind_observer()});
     auto& lifetime = std::get<std::unique_ptr<Resident>>(fourth);
     check(lifetime->post(UserInput{"late", "hello", "binding"}) == Enqueue::queued);
     wait([&] { return late.opened.load(); });
@@ -352,13 +367,13 @@ int main() {
     // owner must remain destructible from another worker that reuses the ID.
     struct WorkerTrace final : Observer {
         pthread_t thread{};
-        void observe(Trace const&) noexcept override {}
+        void observe(Trace) noexcept override {}
         void stopped() noexcept override {
             thread = pthread_self();
         }
     } physical;
     for (unsigned attempt = 0; attempt != 16; ++attempt) {
-        auto value = Resident::create({2, 4, 1}, port, physical);
+        auto value = Resident::create({2, 4, 1}, {port.bind_effects(), physical.bind_observer()});
         auto resident_owner = std::move(std::get<std::unique_ptr<Resident>>(value));
         check(resident_owner->stop_and_join().clean);
         std::thread reaper([owner = std::move(resident_owner)]() mutable {
@@ -397,7 +412,7 @@ int main() {
     }
     // Two external callers race for the same join permission; only one
     // pthread_join is allowed, and both see the immutable drain receipt.
-    auto value = Resident::create({2, 4, 1}, port, trace);
+    auto value = Resident::create({2, 4, 1}, {port.bind_effects(), trace.bind_observer()});
     auto& concurrent = *std::get<std::unique_ptr<Resident>>(value);
     std::atomic<unsigned> clean{0};
     std::thread first([&] {

@@ -639,7 +639,7 @@ class LogicalExecutionStateTests(unittest.TestCase):
             )
         )
 
-    def test_file_mutation_is_authorized_only_after_result_delivery(
+    def test_file_overwrite_is_authorized_only_after_result_delivery(
         self,
     ) -> None:
         core = build_core()
@@ -664,9 +664,9 @@ class LogicalExecutionStateTests(unittest.TestCase):
             )
             before_delivery = runtime.invoke_direct_tool(
                 new_tool_call(
-                    name="edit_file",
-                    args={"file_path": str(path), "edits": [{"old_string": "alpha", "new_string": "omega"}]},
-                    call_id="edit-before",
+                    name="write_file",
+                    args={"file_path": str(path), "content": "omega\nbeta\n"},
+                    call_id="write-before",
                 ),
                 turn_id="turn-1",
             )
@@ -680,9 +680,9 @@ class LogicalExecutionStateTests(unittest.TestCase):
             )
             after_delivery = runtime.invoke_direct_tool(
                 new_tool_call(
-                    name="edit_file",
-                    args={"file_path": str(path), "edits": [{"old_string": "alpha", "new_string": "omega"}]},
-                    call_id="edit-after",
+                    name="write_file",
+                    args={"file_path": str(path), "content": "omega\nbeta\n"},
+                    call_id="write-after",
                 ),
                 turn_id="turn-1",
             )
@@ -693,7 +693,7 @@ class LogicalExecutionStateTests(unittest.TestCase):
                 "omega\nbeta\n",
             )
 
-    def test_partial_l1_delivery_authorizes_only_the_delivered_edit_range(
+    def test_partial_l1_delivery_does_not_limit_exact_edits(
         self,
     ) -> None:
         core = build_core()
@@ -739,13 +739,11 @@ class LogicalExecutionStateTests(unittest.TestCase):
                 turn_id="turn-partial-edit",
             )
 
-            self.assertEqual(unseen.kind, "rejected")
-            self.assertEqual(unseen.effect.value, "not_started")
-            self.assertEqual(unseen.error_code, "PARTIAL_READ")
+            self.assertEqual(unseen.kind, "complete", unseen.llm_text)
             self.assertEqual(visible.kind, "complete", visible.llm_text)
             self.assertEqual(
                 path.read_text(encoding="utf-8"),
-                "alpha\nBETA\ngamma\n",
+                "ALPHA\nBETA\ngamma\n",
             )
 
     def test_turn_executor_commits_delivery_after_l1_tool_result_append(self) -> None:

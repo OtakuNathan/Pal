@@ -1,5 +1,7 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/archive_calendar.hpp"
-#include "values.hpp"
+#include "pal_native/utf8_validate.hpp"
 #include <cctz/time_zone.h>
 #include <chrono>
 #include <string_view>
@@ -98,8 +100,10 @@ std::optional<Clock> clock(std::string_view value, bool empty_fraction = false) 
         return {};
     Clock result{*h};
     std::size_t i = 2;
-    auto at_fraction = [&] { return i < value.size() && (value[i] == '.' || value[i] == ','); };
-    if (i < value.size() && !at_fraction()) {
+    auto at_fraction = [value](std::size_t pos) {
+        return pos < value.size() && (value[pos] == '.' || value[pos] == ',');
+    };
+    if (i < value.size() && !at_fraction(i)) {
         bool colon = value[i] == ':';
         if (colon)
             ++i;
@@ -108,7 +112,7 @@ std::optional<Clock> clock(std::string_view value, bool empty_fraction = false) 
             return {};
         result.m = *m;
         i += 2;
-        if (i < value.size() && !at_fraction()) {
+        if (i < value.size() && !at_fraction(i)) {
             if (colon) {
                 if (value[i++] != ':')
                     return {};
@@ -120,7 +124,7 @@ std::optional<Clock> clock(std::string_view value, bool empty_fraction = false) 
             i += 2;
         }
     }
-    if (at_fraction()) {
+    if (at_fraction(i)) {
         ++i;
         if (i == value.size() && !empty_fraction)
             return {};
@@ -144,7 +148,7 @@ microseconds duration(Clock value) noexcept {
     return hours(value.h) + minutes(value.m) + seconds(value.s) + microseconds(value.micros);
 }
 std::optional<sys_time<microseconds>> instant(std::string_view value) noexcept {
-    if (!valid_utf8(value))
+    if (!utf8::valid_utf8(value))
         return {};
     auto date = date_prefix(value);
     if (!date || date->end >= value.size())
@@ -162,7 +166,7 @@ std::optional<sys_time<microseconds>> instant(std::string_view value) noexcept {
     auto time = clock(tail.substr(0, zone), true);
     if (!time || time->h > 23 || time->m > 59 || time->s > 59)
         return {};
-    microseconds offset{};
+    auto instant = sys_time<microseconds>(date->date.time_since_epoch()) + duration(*time);
     if (tail[zone] == 'Z') {
         if (zone + 1 != tail.size())
             return {};
@@ -173,14 +177,13 @@ std::optional<sys_time<microseconds>> instant(std::string_view value) noexcept {
         // Historical datetime normalizes offset components, but ignores a
         // fractional zero-hour/zero-minute/zero-second offset.
         if (parsed->h || parsed->m || parsed->s) {
-            offset = duration(*parsed);
+            auto offset = duration(*parsed);
             if (offset >= hours(24))
                 return {};
-            if (tail[zone] == '-')
-                offset = -offset;
+            return tail[zone] == '-' ? instant + offset : instant - offset;
         }
     }
-    return sys_time<microseconds>(date->date.time_since_epoch()) + duration(*time) - offset;
+    return instant;
 }
 bool valid_zone(std::string_view name) noexcept {
     if (name.empty() || name == "UTC0" || name.starts_with("Fixed/") || name.front() == '/')
@@ -200,17 +203,18 @@ bool valid_zone(std::string_view name) noexcept {
     }
     return false;
 }
+void fill_digits(std::string* result, std::size_t pos, unsigned value, unsigned width) {
+    for (unsigned i = 0; i < width; ++i) {
+        (*result)[pos + width - 1 - i] = char('0' + value % 10);
+        value /= 10;
+    }
+}
 std::string date_text(int year, unsigned month, unsigned day) {
     std::string result = "0000-00-00";
-    auto fill = [&](std::size_t pos, unsigned value, unsigned width) {
-        for (unsigned i = 0; i < width; ++i) {
-            result[pos + width - 1 - i] = char('0' + value % 10);
-            value /= 10;
-        }
-    };
-    fill(0, static_cast<unsigned>(year), 4);
-    fill(5, month, 2);
-    fill(8, day, 2);
+
+    fill_digits(&result, 0, static_cast<unsigned>(year), 4);
+    fill_digits(&result, 5, month, 2);
+    fill_digits(&result, 8, day, 2);
     return result;
 }
 }
@@ -223,8 +227,8 @@ TimedReceipt resolve_impl(Query value, bool timed) noexcept {
     result.days.reserve(value.timestamps.size());
     if (timed)
         result.micros.reserve(value.timestamps.size());
-    for (auto const& stamp : value.timestamps) {
-        auto moment = stamp ? instant(*stamp) : std::nullopt;
+    for (auto stamp = value.timestamps.cbegin(); stamp != value.timestamps.cend(); ++stamp) {
+        auto moment = *stamp ? instant(**stamp) : std::nullopt;
         if (!moment) {
             result.days.emplace_back("undated");
             if (timed)
@@ -237,8 +241,9 @@ TimedReceipt resolve_impl(Query value, bool timed) noexcept {
             auto local = cctz::convert(floor<seconds>(*moment), zone);
             if (local.year() < 1 || local.year() > 9999)
                 return {Code::out_of_range, result.days.size(), {}, {}};
-            result.days.push_back(
-                date_text(static_cast<int>(local.year()), local.month(), local.day()));
+            result.days.push_back(date_text(static_cast<int>(local.year()),
+                                            static_cast<unsigned>(local.month()),
+                                            static_cast<unsigned>(local.day())));
             if (timed)
                 result.micros.emplace_back(moment->time_since_epoch().count());
         }
@@ -247,11 +252,11 @@ TimedReceipt resolve_impl(Query value, bool timed) noexcept {
 }
 }
 Receipt resolve(Query value) noexcept {
-    auto result = resolve_impl(std::move(value), false);
-    return {result.code, result.index, std::move(result.days)};
+    auto result = resolve_impl(transfer::move(value), false);
+    return {result.code, result.index, std::exchange(result.days, {})};
 }
 TimedReceipt resolve_timed(Query value) noexcept {
-    return resolve_impl(std::move(value), true);
+    return resolve_impl(transfer::move(value), true);
 }
 std::optional<Now> now() noexcept {
     auto moment = std::chrono::floor<std::chrono::microseconds>(std::chrono::system_clock::now());
@@ -263,22 +268,17 @@ std::optional<Now> now() noexcept {
     auto result = date_text(static_cast<int>(date.year()), static_cast<unsigned>(date.month()),
                             static_cast<unsigned>(date.day())) +
                   "T00:00:00";
-    auto fill = [&](std::size_t pos, unsigned value, unsigned width) {
-        for (unsigned i = 0; i < width; ++i) {
-            result[pos + width - 1 - i] = char('0' + value % 10);
-            value /= 10;
-        }
-    };
-    fill(11, static_cast<unsigned>(time.hours().count()), 2);
-    fill(14, static_cast<unsigned>(time.minutes().count()), 2);
-    fill(17, static_cast<unsigned>(time.seconds().count()), 2);
+
+    fill_digits(&result, 11, static_cast<unsigned>(time.hours().count()), 2);
+    fill_digits(&result, 14, static_cast<unsigned>(time.minutes().count()), 2);
+    fill_digits(&result, 17, static_cast<unsigned>(time.seconds().count()), 2);
     if (time.subseconds().count()) {
         result += ".000000";
-        fill(20, static_cast<unsigned>(time.subseconds().count()), 6);
+        fill_digits(&result, 20, static_cast<unsigned>(time.subseconds().count()), 6);
     }
     result += "+00:00";
     return Now{
-        std::move(result),
+        transfer::move(result),
         static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::seconds>(moment.time_since_epoch()).count())};
 }

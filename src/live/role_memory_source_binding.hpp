@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../history/role_memory_source.hpp"
 
 namespace portal::pal_live {
@@ -11,7 +12,7 @@ class RoleMemorySourceValidation {
   public:
     RoleMemorySourceValidation(unsigned version, std::string root)
         : valid_(version == ::pal::native_v1::history::role_memory_source::contract_version),
-          root_(std::move(root)) {}
+          root_(::pal::native_v1::transfer::move(root)) {}
     ::pal::native_v1::history::role_memory_source::Receipt
     observe(std::string source) const noexcept;
 };

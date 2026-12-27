@@ -109,7 +109,9 @@ class ChecklistIntrospectionProvider:
             purpose="Create or replace Pal's full checklist, marking steps pending, in progress or completed. Fully completed plans close automatically.",
             use_when=(
                 "Unless the user specifies otherwise, use before the first mutation in work with multiple delivery phases, long execution, or resumption needs"
-                "; update when phases materially change. Batch creation or updates with independent useful calls. Routine edit-and-test work needs no checklist."
+                ". Keep steps short, concrete and user-readable. Update when phases materially change. "
+                "Batch updates with independent useful calls. Routine edits and Bunshin workflows need no extra checklist. "
+                "Use actual results to verify completion. Never perform work just to clear a checklist."
             ),
             do_not_use_when="The active checklist already matches the work.",
             next_tool_hints=(
@@ -124,7 +126,7 @@ class ChecklistIntrospectionProvider:
             ),
         ),
         InputModel=ChecklistUpsertInput,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_upsert"},
         aliases=("upsert_checklist",),
     )
@@ -177,7 +179,7 @@ class ChecklistIntrospectionProvider:
             ),
         ),
         InputModel=ChecklistCheckInput,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_check"},
         aliases=("complete_checklist_step",),
     )
@@ -249,7 +251,7 @@ class ChecklistIntrospectionProvider:
                 ),
             ),
         ),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_show"},
         aliases=("read_checklist",),
     )
@@ -285,7 +287,7 @@ class ChecklistIntrospectionProvider:
             ),
             do_not_use_when="The active task is still expected to continue and checklist work remains in progress.",
         ),
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         metadata={"canonical_path": "op_checklist_clear"},
         aliases=("close_checklist",),
     )

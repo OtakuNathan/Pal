@@ -130,8 +130,8 @@ def services(tmp_path):
 
 def deliver(runtime, handler):
     mount_test_capability(runtime, alias="audit_result", canonical_path="op_audit_result",
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=DIRECT_LOCAL_WRITE,
-        handler=lambda _: _attach_effect_receipt(handler(), DIRECT_LOCAL_WRITE))
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
+        handler=lambda _: _attach_effect_receipt(handler(), DIRECT_LOCAL_WRITE(is_parallel_safe=False)))
     return invoke(runtime, "audit_result", {})
 
 

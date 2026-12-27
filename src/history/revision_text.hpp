@@ -12,14 +12,14 @@ inline std::optional<std::string> lexical(std::string raw) {
         auto it = std::ranges::find(doc->keys, key);
         if (it == doc->keys.end())
             continue;
-        auto const& node = doc->children[it - doc->keys.begin()];
-        if (node.kind == display::Kind::constant && node.text == "None")
+        auto const* node = &(doc->children[static_cast<std::size_t>(it - doc->keys.begin())]);
+        if (node->kind == display::Kind::constant && node->text == "None")
             continue;
-        if (node.kind != display::Kind::string)
+        if (node->kind != display::Kind::string)
             return {};
         if (!text.empty())
             text += '\n';
-        text += node.text;
+        text += node->text;
     }
     return text;
 }

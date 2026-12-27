@@ -1,3 +1,5 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "checkpoint.hpp"
 #include "../channel/local_endpoint.hpp"
 #include "pal_native/runtime_config.hpp"
@@ -186,8 +188,9 @@ int check_config(std::string root) {
     if (result.code == LoadCode::malformed)
         std::printf("syntax location: %u:%u\n", static_cast<unsigned>(result.line),
                     static_cast<unsigned>(result.column));
-    for (auto const& diagnostic : result.diagnostics)
-        std::printf("field: %s (%s)\n", diagnostic.field.c_str(), spelling(diagnostic.code));
+    for (auto diagnostic = result.diagnostics.cbegin(); diagnostic != result.diagnostics.cend();
+         ++diagnostic)
+        std::printf("field: %s (%s)\n", diagnostic->field.c_str(), spelling(diagnostic->code));
     // This is a diagnostic, not the runtime's compatibility policy: invalid
     // settings must be visible to the caller even when defaults are available.
     return (result.code == LoadCode::loaded || result.code == LoadCode::missing) &&
@@ -197,6 +200,7 @@ int check_config(std::string root) {
 }
 }
 
+namespace transfer = ::pal::native_v1::transfer;
 int main(int argc, char** argv) {
 #if defined(PAL_NATIVE_COMMON_TEXT) && defined(PAL_NATIVE_PHYSICAL_LANGUAGE)
     if (argc >= 4 && argc <= 139 &&
@@ -212,9 +216,9 @@ int main(int argc, char** argv) {
                 break;
             }
             if (option == "--deployment" && !deployment)
-                deployment = argv[index + 1];
+                deployment.emplace(argv[index + 1]);
             else if (option == "--installed-language-python" && !installed_python)
-                installed_python = argv[index + 1];
+                installed_python.emplace(argv[index + 1]);
             else if (option == "--installed-language-path" && installed_paths.size() < 64)
                 installed_paths.emplace_back(argv[index + 1]);
             else {
@@ -226,13 +230,14 @@ int main(int argc, char** argv) {
         if (std::string_view(argv[1]) == "eval-tools") {
             if (!valid || deployment || !installed_python || installed_paths.empty())
                 return 2;
-            return pal::native_v1::bootstrap::run_tools_eval(argv[3], std::move(*installed_python),
-                                                             std::move(installed_paths));
+            return pal::native_v1::bootstrap::run_tools_eval(
+                argv[3], std::exchange(*installed_python, {}), transfer::move(installed_paths));
         }
         if (valid && (bool(installed_python) == !installed_paths.empty()))
             return pal::native_v1::bootstrap::run_common_dialogue(
-                argv[3], std::move(deployment), pal::native_v1::channel::LocalMountMode::configured,
-                {}, std::move(installed_python), std::move(installed_paths), true);
+                argv[3], transfer::move(deployment),
+                pal::native_v1::channel::LocalMountMode::configured, {},
+                transfer::move(installed_python), transfer::move(installed_paths), true);
         std::fputs(usage, stderr);
         return 2;
     }
@@ -296,15 +301,15 @@ int main(int argc, char** argv) {
                 break;
             }
             if (option == "--deployment" && !deployment)
-                deployment = argv[index + 1];
+                deployment.emplace(argv[index + 1]);
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
             else if (option == "--language-adapters" && !language && !installed_python &&
                      installed_paths.empty() &&
                      mode == pal::native_v1::channel::LocalMountMode::configured)
-                language = argv[index + 1];
+                language.emplace(argv[index + 1]);
             else if (option == "--installed-language-python" && !installed_python && !language &&
                      mode == pal::native_v1::channel::LocalMountMode::configured)
-                installed_python = argv[index + 1];
+                installed_python.emplace(argv[index + 1]);
             else if (option == "--installed-language-path" && !language &&
                      installed_paths.size() < 64 &&
                      mode == pal::native_v1::channel::LocalMountMode::configured)
@@ -318,8 +323,8 @@ int main(int argc, char** argv) {
         }
         if (valid && (bool(installed_python) == !installed_paths.empty()))
             return pal::native_v1::bootstrap::run_common_dialogue(
-                argv[3], std::move(deployment), mode, std::move(language),
-                std::move(installed_python), std::move(installed_paths), enable_tools);
+                argv[3], transfer::move(deployment), mode, transfer::move(language),
+                transfer::move(installed_python), transfer::move(installed_paths), enable_tools);
     }
 #endif
 #ifdef PAL_NATIVE_DIALOGUE
@@ -340,13 +345,13 @@ int main(int argc, char** argv) {
         std::optional<ConfigurationQuery> query;
         auto group = std::string_view(argv[1]), operation = std::string_view(argv[2]);
         if (group == "identity" && operation == "show")
-            query = ConfigurationQuery::identity_inspect;
+            query.emplace(ConfigurationQuery::identity_inspect);
         else if (group == "identity" && operation == "refresh")
-            query = ConfigurationQuery::identity_refresh;
+            query.emplace(ConfigurationQuery::identity_refresh);
         else if (group == "control" && operation == "status")
-            query = ConfigurationQuery::control_inspect;
+            query.emplace(ConfigurationQuery::control_inspect);
         else if (group == "plugins" && operation == "inspect")
-            query = ConfigurationQuery::plugins_inspect;
+            query.emplace(ConfigurationQuery::plugins_inspect);
         if (query) {
             std::string root;
             bool json = false, timeout_set = false, valid = true;
@@ -354,7 +359,7 @@ int main(int argc, char** argv) {
             for (int i = 3; i < argc && valid; ++i) {
                 auto flag = std::string_view(argv[i]);
                 if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                    root = argv[++i];
+                    root.assign(argv[++i]);
                 else if (flag == "--json" && !json)
                     json = true;
                 else if (flag == "--timeout-seconds" && !timeout_set && i + 1 < argc) {
@@ -373,7 +378,7 @@ int main(int argc, char** argv) {
                     valid = false;
             }
             if (valid && !root.empty())
-                return configuration_cli(std::move(root), *query, json, timeout_ms);
+                return configuration_cli(transfer::move(root), *query, json, timeout_ms);
         }
     }
 #endif
@@ -391,7 +396,7 @@ int main(int argc, char** argv) {
             for (int i = 4; i < argc && valid; ++i) {
                 auto flag = std::string_view(argv[i]);
                 if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                    root = argv[++i];
+                    root.assign(argv[++i]);
                 else if (flag == "--json" && !json)
                     json = true;
                 else if (flag == "--timeout-seconds" && !timeout_set && i + 1 < argc) {
@@ -409,25 +414,25 @@ int main(int argc, char** argv) {
                 } else if (writing && flag == "--mode" && !patch.mode && i + 1 < argc) {
                     auto value = std::string_view(argv[++i]);
                     if (value == "reminder")
-                        patch.mode = c::Mode::reminder;
+                        patch.mode.emplace(c::Mode::reminder);
                     else if (value == "keep-alive")
-                        patch.mode = c::Mode::keep_alive;
+                        patch.mode.emplace(c::Mode::keep_alive);
                     else
                         valid = false;
                 } else if (writing && (flag == "--enabled" || flag == "--no-enabled") &&
                            !patch.enabled)
-                    patch.enabled = flag == "--enabled";
+                    patch.enabled.emplace(flag == "--enabled");
                 else if (writing && flag == "--lead-seconds" && !patch.lead_seconds && i + 1 < argc)
-                    patch.lead_seconds = argv[++i];
+                    patch.lead_seconds.emplace(argv[++i]);
                 else if (writing && flag == "--min-prefix-tokens" && !patch.min_prefix_tokens &&
                          i + 1 < argc)
-                    patch.min_prefix_tokens = argv[++i];
+                    patch.min_prefix_tokens.emplace(argv[++i]);
                 else
                     valid = false;
             }
             if (valid && !root.empty())
                 return pal::native_v1::bootstrap::configure_cache_reminder(
-                    std::move(root), std::move(patch), writing, json, timeout_ms);
+                    transfer::move(root), transfer::move(patch), writing, json, timeout_ms);
         }
     }
 #endif
@@ -452,16 +457,16 @@ int main(int argc, char** argv) {
             for (int i = 4; i < argc && valid; ++i) {
                 auto flag = std::string_view(argv[i]);
                 if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                    root = argv[++i];
+                    root.assign(argv[++i]);
                 else if ((plan || action == "migrate") && flag == "--patch-file" && !patch &&
                          i + 1 < argc && argv[i + 1][0])
-                    patch = argv[++i];
+                    patch.emplace(argv[++i]);
                 else if (write && flag == "--python-executable" && interpreter.empty() &&
                          i + 1 < argc && argv[i + 1][0])
-                    interpreter = argv[++i];
+                    interpreter.assign(argv[++i]);
                 else if (write && flag == "--python-import-root" && import_root.empty() &&
                          i + 1 < argc && argv[i + 1][0])
-                    import_root = argv[++i];
+                    import_root.assign(argv[++i]);
                 else if (write && flag == "--batch-size" && !batch_set && i + 1 < argc) {
                     auto raw = std::string_view(argv[++i]);
                     auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), batch);
@@ -477,12 +482,12 @@ int main(int argc, char** argv) {
             if (valid && write && !root.empty() && !interpreter.empty() && !import_root.empty() &&
                 (action == "migrate") == patch.has_value())
                 return pal::native_v1::bootstrap::run_embedding_migration(
-                    std::move(root), std::move(patch), batch, std::move(interpreter),
-                    std::move(import_root), json);
+                    transfer::move(root), transfer::move(patch), batch, transfer::move(interpreter),
+                    transfer::move(import_root), json);
 #endif
             if (valid && !write && !root.empty() && plan == patch.has_value())
                 return pal::native_v1::bootstrap::inspect_embedding_migration(
-                    std::move(root), std::move(patch), json);
+                    transfer::move(root), transfer::move(patch), json);
         }
         if (operation == "inspect" || operation == "providers" || operation == "refresh-indexes" ||
             operation == "attach" || operation == "detach" || operation == "swap" ||
@@ -497,7 +502,7 @@ int main(int argc, char** argv) {
             for (int i = 3; i < argc && valid; ++i) {
                 auto flag = std::string_view(argv[i]);
                 if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                    root = argv[++i];
+                    root.assign(argv[++i]);
                 else if (flag == "--json" && !json)
                     json = true;
                 else if (flag == "--timeout-seconds" && !timeout_set && i + 1 < argc &&
@@ -530,7 +535,7 @@ int main(int argc, char** argv) {
                           operation == "swap-status" ||
                           (operation == "swap-cancel" || operation == "swap-resume")) &&
                          !provider && !flag.empty() && !flag.starts_with('-'))
-                    provider = argv[i];
+                    provider.emplace(argv[i]);
                 else
                     valid = false;
             }
@@ -538,8 +543,8 @@ int main(int argc, char** argv) {
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
                 if (valid && !root.empty() && provider)
                     return pal::native_v1::bootstrap::configuration_memory_provider_lifecycle_live(
-                        std::move(root),
-                        {std::move(*provider),
+                        transfer::move(root),
+                        {*transfer::move(provider),
                          operation == "attach"
                              ? pal::native_v1::bootstrap::ProviderLifecycleAction::attach
                              : pal::native_v1::bootstrap::ProviderLifecycleAction::detach},
@@ -551,11 +556,11 @@ int main(int argc, char** argv) {
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
                 if (valid && !root.empty() && provider)
                     return pal::native_v1::bootstrap::configuration_memory_swap_status_live(
-                        std::move(root),
+                        transfer::move(root),
                         {{},
                          pal::native_v1::memory::l3_inventory::SwapControl::start,
                          {},
-                         std::move(*provider)},
+                         *transfer::move(provider)},
                         json, timeout_ms);
 #endif
                 return 2;
@@ -565,8 +570,8 @@ int main(int argc, char** argv) {
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
                 if (valid && !root.empty() && provider)
                     return pal::native_v1::bootstrap::configuration_memory_swap_status_live(
-                        std::move(root),
-                        {std::move(*provider),
+                        transfer::move(root),
+                        {*transfer::move(provider),
                          operation == "swap-cancel"
                              ? pal::native_v1::memory::l3_inventory::SwapControl::pause
                          : operation == "swap-resume"
@@ -577,17 +582,18 @@ int main(int argc, char** argv) {
                 return 2;
             }
             if (valid && !root.empty() && operation == "refresh-indexes") {
-                refresh.provider = std::move(provider);
+                if (provider)
+                    refresh.provider.emplace(*transfer::move(provider));
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
                 return pal::native_v1::bootstrap::configuration_memory_refresh_live(
-                    std::move(root), std::move(refresh), json, timeout_ms);
+                    transfer::move(root), transfer::move(refresh), json, timeout_ms);
 #else
                 return 2;
 #endif
             }
             if (valid && !root.empty())
                 return pal::native_v1::bootstrap::inspect_memory(
-                    std::move(root), std::move(provider), operation == "providers", json,
+                    transfer::move(root), transfer::move(provider), operation == "providers", json,
                     timeout_ms);
         }
     }
@@ -599,7 +605,7 @@ int main(int argc, char** argv) {
         for (int i = 3; i < argc && valid; ++i) {
             auto flag = std::string_view(argv[i]);
             if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                root = argv[++i];
+                root.assign(argv[++i]);
             else if (flag == "--all" && !all)
                 all = true;
             else if (flag == "--json" && !json)
@@ -608,7 +614,7 @@ int main(int argc, char** argv) {
                 valid = false;
         }
         if (valid && !root.empty())
-            return pal::native_v1::bootstrap::inspect_endpoints(std::move(root), all, json);
+            return pal::native_v1::bootstrap::inspect_endpoints(transfer::move(root), all, json);
     }
 #ifdef PAL_NATIVE_DIALOGUE
     if (argc >= 6 && std::string_view(argv[1]) == "llm" && std::string_view(argv[2]) == "update" &&
@@ -619,7 +625,7 @@ int main(int argc, char** argv) {
         for (int i = 4; i < argc && valid; ++i) {
             auto flag = std::string_view(argv[i]);
             if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                root = argv[++i];
+                root.assign(argv[++i]);
             else if (flag == "--display-name" && !patch.display_name && i + 1 < argc)
                 patch.display_name.emplace(std::string(argv[++i]));
             else if (flag == "--clear-display-name" && !patch.display_name)
@@ -634,13 +640,13 @@ int main(int argc, char** argv) {
                 auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), value);
                 valid = parsed.ec == std::errc{} && parsed.ptr == raw.data() + raw.size();
                 if (valid)
-                    patch.priority = value;
+                    patch.priority.emplace(value);
             } else
                 valid = false;
         }
         if (valid && !root.empty() && !patch.empty())
-            return pal::native_v1::bootstrap::update_endpoint_presentation(std::move(root), argv[3],
-                                                                           std::move(patch));
+            return pal::native_v1::bootstrap::update_endpoint_presentation(
+                transfer::move(root), argv[3], transfer::move(patch));
     }
     if (argc >= 7 && std::string_view(argv[1]) == "llm") {
         auto op = std::string_view(argv[2]);
@@ -650,13 +656,13 @@ int main(int argc, char** argv) {
             for (int i = 3; i < argc && valid; ++i) {
                 auto flag = std::string_view(argv[i]);
                 if (flag == "--runtime-root" && root.empty() && i + 1 < argc && argv[i + 1][0])
-                    root = argv[++i];
+                    root.assign(argv[++i]);
                 else if (flag == "--declaration" && declaration.empty() && i + 1 < argc &&
                          argv[i + 1][0])
-                    declaration = argv[++i];
+                    declaration.assign(argv[++i]);
                 else if (flag == "--first-binding" && op != "add" && declaration.empty() &&
                          i + 1 < argc && argv[i + 1][0]) {
-                    declaration = argv[++i];
+                    declaration.assign(argv[++i]);
                     first_binding = true;
                 } else if (flag == "--set-active" && op == "add" && !initial_selection)
                     initial_selection = true;
@@ -666,12 +672,12 @@ int main(int argc, char** argv) {
             if (valid && !root.empty() && !declaration.empty()) {
                 if (op == "add")
                     return pal::native_v1::bootstrap::add_endpoint(
-                        std::move(root), std::move(declaration), initial_selection);
+                        transfer::move(root), transfer::move(declaration), initial_selection);
                 if (op == "replace")
                     return pal::native_v1::bootstrap::replace_endpoint(
-                        std::move(root), std::move(declaration), first_binding);
+                        transfer::move(root), transfer::move(declaration), first_binding);
                 return pal::native_v1::bootstrap::check_endpoint_replacement(
-                    std::move(root), std::move(declaration), first_binding);
+                    transfer::move(root), transfer::move(declaration), first_binding);
             }
         }
     }

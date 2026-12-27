@@ -34,7 +34,7 @@ def test_installed_benchmark_uses_current_execution_and_memory_contracts():
         assert str((prefix / "bin/pal-native").resolve()) in current["loaded_images"]
         for row in (previous, current):
             assert len(row["history_turns"]) == 2 and len(row["provider_requests"]) == 4
-            assert row["read_receipt_differences"] == ["effect", "first read next_tool_hints"]
+            assert row["read_receipt_differences"] == ["effect"]
 
 
 def test_mapping_hash_requires_the_same_file(tmp_path, monkeypatch):
@@ -84,21 +84,20 @@ def test_request_evidence_requires_tool_mounts_and_a_stable_surface():
         check_requests([*rows[:-1], {"aliases": []}], "native", 1, "read-file", True, False)
 
 
-def test_read_receipt_differences_are_limited_to_the_pinned_hosts_and_first_hint():
-    from scripts.native.live.benchmark_runtime import _READ_HINTS, check_read_result
+def test_read_receipt_differences_are_limited_to_the_pinned_hosts():
+    from scripts.native.live.benchmark_runtime import check_read_result
 
     body = "     1\tPAL_PRIVATE_READ_OK"
     unchanged = "File unchanged; this line range is already available in the current context."
-    footer = "\n\nTool result metadata: " + json.dumps({"next_tool_hints": _READ_HINTS}, separators=(",", ":"))
-    assert [hint["name"] for hint in _READ_HINTS] == ["edit_file", "write_file"]
+    footer = "\n\nTool result metadata: " + json.dumps({"next_tool_hints": [{"name": "edit_file"}]}, separators=(",", ":"))
     previous = dict(kind="tool_result", name="read_file", status="ok", ok=True, call_id="read_1",
                     content=body, effect="applied")
-    first = dict(previous, content=body + footer, effect="none")
+    first = dict(previous, effect="none")
     second = dict(first, content=unchanged, call_id="read_2")
     check_read_result(previous, "python", 1)
     check_read_result(first, "native", 1)
     check_read_result(second, "native", 2)
-    for invalid in (previous, dict(first, effect="applied"), dict(first, content=body),
+    for invalid in (previous, dict(first, effect="applied"), dict(first, content=body + footer),
                     dict(first, content=body.replace("READ", "WRITE") + footer), dict(first, status="error"),
                     dict(first, content=body + footer.replace("edit_file", "run_shell")),
                     dict(first, ok=1), dict(first, call_id="read_2")):

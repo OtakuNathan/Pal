@@ -28,7 +28,7 @@ if name == "supplier":
 else:
     app.peers.required.add("echo.v1")
 
-    @app.tool(alias="probe", canonical="consumer.probe", description="Exercise direct RPC",
+    @app.tool(is_parallel_safe=False, alias="probe", canonical="consumer.probe", description="Exercise direct RPC",
               use_when="Testing grants", do_not_use_when="Handling private data",
               input_schema={"type": "object", "additionalProperties": False})
     async def probe(args):

@@ -43,23 +43,23 @@ int main() {
         // takes a scoped Lease loan; no loan escapes the callback.
         mutation::start(
             &loop, std::move(q),
-            [&](mutation::Context& v) {
+            [&](mutation::Context* v) {
                 return owner.read(
-                    [&](logical::Store const& s) { return mutation::authorize(s, v); });
+                    [&](logical::Store const& s) { return mutation::authorize(&s, v); });
             },
-            [&](mutation::Context& v) {
+            [&](mutation::Context* v) {
                 if (race == 1)
                     CHECK(owner
                               .write([](logical::Store& s) {
                                   return s.begin({"scope", "changed", 5});
                               })
                               .code == logical::Code::ok);
-                return owner.read([&](logical::Store const& s) { return mutation::admit(s, v); });
+                return owner.read([&](logical::Store const& s) { return mutation::admit(&s, v); });
             },
-            [&](mutation::Context& v) {
+            [&](mutation::Context* v) {
                 if (race == 2)
                     return logical::Status{logical::Code::allocation_failed};
-                return owner.write([&](logical::Store& s) { return mutation::publish(s, v); });
+                return owner.write([&](logical::Store& s) { return mutation::publish(&s, v); });
             },
             [&](logical::Receipt<mutation::Result> result) noexcept {
                 output = std::move(result);
@@ -73,7 +73,7 @@ int main() {
     auto result = run(request("a\nb\n"));
     CHECK(result.context && result.context->failure == mutation::Failure::none &&
           result.context->created && result.context->effect.applied);
-    CHECK(text::view(result.context->plan.content) == "a\nb\n");
+    CHECK(text::view(&result.context->plan.content) == "a\nb\n");
     CHECK(result.context->flow.state() == mutation::Flow::State::Published);
     auto digest = std::string(result.context->plan.after_digest.data(), 64);
     CHECK(
@@ -111,7 +111,7 @@ int main() {
     edit.text.edits = {{{"b"}, {"new"}, false, true}};
     result = run(std::move(edit));
     CHECK(result.context->failure == mutation::Failure::none && result.context->effect.applied &&
-          text::view(result.context->plan.content) == "a\nnew\n");
+          text::view(&result.context->plan.content) == "a\nnew\n");
     acknowledge("a\nnew\n");
     result = run(request("retained on publication failure"), 2);
     CHECK(result.context->failure == mutation::Failure::owner &&
@@ -138,13 +138,13 @@ int main() {
         logical::Receipt<mutation::Prepared> prepared{logical::Code::missing};
         mutation::prepare(
             &loop, std::move(q),
-            [&](mutation::Context& v) {
+            [&](mutation::Context* v) {
                 return owner.read(
-                    [&](logical::Store const& store) { return mutation::authorize(store, v); });
+                    [&](logical::Store const& store) { return mutation::authorize(&store, v); });
             },
-            [&](mutation::Context& v) {
+            [&](mutation::Context* v) {
                 return owner.read(
-                    [&](logical::Store const& store) { return mutation::admit(store, v); });
+                    [&](logical::Store const& store) { return mutation::admit(&store, v); });
             },
             [&](logical::Receipt<mutation::Result> input) noexcept {
                 CHECK(input.code == logical::Code::ok);
@@ -158,16 +158,16 @@ int main() {
     };
     auto claim = [&](std::uint64_t token, auto control) {
         return intents.write([&](mutation::Intents& pool) {
-            return pool.claim(token, control, [&](mutation::Context& v) {
+            return pool.claim(token, &control, [&](mutation::Context* v) {
                 return owner.read(
-                    [&](logical::Store const& store) { return mutation::admit(store, v); });
+                    [&](logical::Store const& store) { return mutation::admit(&store, v); });
             });
         });
     };
     auto finish_helper = [&](std::uint64_t token, auto control, std::uint64_t kind = 0,
                              bool synced = false) {
         return intents.write(
-            [&](mutation::Intents& pool) { return pool.finish({token, kind, synced}, control); });
+            [&](mutation::Intents& pool) { return pool.finish({token, kind, synced}, &control); });
     };
     auto control = pal::native_v1::execution::file_cancellation::make();
     CHECK(control);
@@ -175,7 +175,7 @@ int main() {
     CHECK(other);
     auto prepared = prepare_helper(helper_request("helper"), control);
     CHECK(prepared.code == logical::Code::ok && prepared.value.intent && !prepared.value.expected);
-    CHECK(text::view(prepared.value.plan.content) == "helper payload\n" &&
+    CHECK(text::view(&prepared.value.plan.content) == "helper payload\n" &&
           !std::filesystem::exists(root / "helper"));
     auto token = prepared.value.intent;
     CHECK(finish_helper(token, control).code == logical::Code::invalid);
@@ -189,14 +189,14 @@ int main() {
     physical_request.native_payload = true;
     physical_request.planned = std::move(prepared.value.plan.content);
     cas::State physical(std::move(physical_request));
-    cas::Operation::queue(physical);
-    cas::Operation::perform(physical);
-    cas::Operation::joined(physical, 0);
+    cas::Operation::queue(&physical);
+    cas::Operation::perform(&physical);
+    cas::Operation::joined(&physical, 0);
     CHECK(physical.result.applied);
     auto completed = finish_helper(token, control, 0, physical.result.directory_synced);
     CHECK(completed.code == logical::Code::ok && completed.value.context->effect.applied);
-    mutation::finalize(completed.value, [&](mutation::Context& v) {
-        return owner.write([&](logical::Store& store) { return mutation::publish(store, v); });
+    mutation::finalize(&completed.value, [&](mutation::Context* v) {
+        return owner.write([&](logical::Store& store) { return mutation::publish(&store, v); });
     });
     CHECK(completed.value.context->flow.state() == mutation::Flow::State::Published);
     auto helper_snapshot = owner.read([&](logical::Store const& store) {
@@ -243,9 +243,9 @@ int main() {
     prepared = prepare_helper(helper_request("abandoned"), control);
     CHECK(claim(prepared.value.intent, control).value.accepted);
     CHECK(intents.write([&](mutation::Intents& pool) {
-        return pool.release(control, [](mutation::Context const& v) {
-            CHECK(v.failure == mutation::Failure::commit && v.effect.work_started &&
-                  !v.effect.applied && v.flow.state() == mutation::Flow::State::Refused);
+        return pool.release(&control, [](mutation::Context const* v) {
+            CHECK(v->failure == mutation::Failure::commit && v->effect.work_started &&
+                  !v->effect.applied && v->flow.state() == mutation::Flow::State::Refused);
         });
     }) == 1);
     CHECK(finish_helper(prepared.value.intent, control).code == logical::Code::stale);

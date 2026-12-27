@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 #include "file_retained_slots.hpp"
 #include "file_registry.hpp"
 #include "file_read_service.hpp"
@@ -308,7 +309,7 @@ class Dispatcher final {
                 publish(node, {result.code, result.value, {}});
                 continue;
             }
-            auto cancellation = file_cancellation::kind(node.control);
+            auto cancellation = file_cancellation::kind(&node.control);
             if (cancellation != file_cancellation::Kind::none) {
                 Output output;
                 if (node.request.begin.action == "read")
@@ -438,7 +439,7 @@ class Dispatcher final {
                 (node->request.kind == 0 && node->phase.state() != Flow::State::Queued) ||
                 node->request.begin.scope != request.scope ||
                 node->request.begin.operation != request.operation ||
-                file_cancellation::kind(node->control) != file_cancellation::Kind::none)
+                file_cancellation::kind(&node->control) != file_cancellation::Kind::none)
                 continue;
             node->control->cancel();
             return true;
@@ -470,7 +471,7 @@ class Dispatcher final {
         if (!slots_->discard(task))
             return;
         finish_scope(*node, registry);
-        (void)helpers.release(node->control, [](file_mutation::Context&) noexcept {});
+        (void)helpers.release(&node->control, [](file_mutation::Context*) noexcept {});
         auto host = node->host;
         nodes_[task.slot].reset();
         join_stop();

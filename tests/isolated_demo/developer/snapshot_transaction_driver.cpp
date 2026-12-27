@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
+#include <thread>
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
 #error Snapshot transaction driver must be exception-disabled
 #endif

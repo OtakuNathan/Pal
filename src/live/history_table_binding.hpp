@@ -21,16 +21,16 @@ read_tool_references(::pal::native_v1::history::ToolReferencePin pin) {
 }
 inline ::pal::native_v1::history::TableRead
 read_selected_turn(::pal::native_v1::history::TableSelectionPin pin) {
-    if (pin.owner != std::this_thread::get_id())
+    if (!pin.owner || !pin.owner->here())
         return {{::pal::native_v1::history::TableCode::wrong_owner, "foreign turn owner"}, {}};
     if (!pin.value)
         return {{::pal::native_v1::history::TableCode::invalid, "empty selected turn pin"}, {}};
-    return ::pal::native_v1::history::encode_turn(*pin.value);
+    return ::pal::native_v1::history::encode_turn(&*pin.value);
 }
 inline ::pal::native_v1::history::TableRead
 read_selected_metadata(::pal::native_v1::history::TableSelectionPin pin) {
     using namespace ::pal::native_v1::history;
-    if (pin.owner != std::this_thread::get_id())
+    if (!pin.owner || !pin.owner->here())
         return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
     if (!pin.value)
         return {{TableCode::invalid, "empty selected turn pin"}, {}};
@@ -40,7 +40,7 @@ inline ::pal::native_v1::history::TableRead
 read_selected_message(::pal::native_v1::history::TableSelectionPin pin,
                       ::pal::native_v1::history::TableNumber position) {
     using namespace ::pal::native_v1::history;
-    if (pin.owner != std::this_thread::get_id())
+    if (!pin.owner || !pin.owner->here())
         return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
     if (!pin.value || position.value >= pin.value->messages->size())
         return {{TableCode::invalid, "invalid selected message position"}, {}};
@@ -62,7 +62,7 @@ read_control_seed(::pal::native_v1::ir::MessageBatch value) {
     if (!identity || identity->empty() ||
         (message.semantic_kind != "conversation_continuity" && message.role != ir::Role::user))
         return {{TableCode::invalid, "invalid detached control continuity"}, {}};
-    auto encoded = ir::encode_message(value->front());
+    auto encoded = ir::encode_message(&value->front());
     if (auto* error = std::get_if<ir::Error>(&encoded))
         return {table_error(*error), {}};
     return {{}, std::get<ir::Json>(encoded).dump()};
@@ -71,7 +71,7 @@ inline ::pal::native_v1::history::TableRead
 read_submission(::pal::native_v1::history::SubmissionPin pin) {
     using namespace ::pal::native_v1::history;
     namespace ir = ::pal::native_v1::ir;
-    if (pin.owner != std::this_thread::get_id())
+    if (!pin.owner || !pin.owner->here())
         return {{TableCode::wrong_owner, "foreign submission owner"}, {}};
     if (!pin.value)
         return {{TableCode::invalid, "missing submission pin"}, {}};
@@ -102,7 +102,7 @@ inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin p
 // Both the legacy prefix and the sealed marker retain their immutable owner pins.
 struct CompactSeedPins {
     ::pal::native_v1::model::replay::CompactOutputPin output;
-    std::shared_ptr<const ::pal::native_v1::ir::Json> prefix;
+    flux_foundry::lite_ptr<const ::pal::native_v1::ir::Json> prefix;
     ::pal::native_v1::model::replay::CompactMarkerPin marker{};
     ::pal::native_v1::history::CompactPrefixRef prefix_view() const noexcept {
         if (prefix)
@@ -235,12 +235,15 @@ class HistoryTable {
             [&epoch, known](Table const& table) { return table.frozen_preamble(epoch, known); });
     }
     auto latest_effort_pin(::pal::native_v1::history::EffortRoute route) const {
-        return read_owner([&route](Table const& table) { return table.latest_effort_pin(route); });
+        return read_owner([&route](Table const& table) {
+            return table.latest_effort_pin(lease::access::make_ro(std::as_const(route)));
+        });
     }
     auto has_effort_update(::pal::native_v1::history::EffortRoute route,
                            bool include_window) const {
         return read_owner([&route, include_window](Table const& table) {
-            return table.has_effort_update(route, include_window);
+            return table.has_effort_update(lease::access::make_ro(std::as_const(route)),
+                                           include_window);
         });
     }
     auto has_successful_tool(std::string const& alias) const {
@@ -278,7 +281,7 @@ class HistoryTable {
     }
     auto conversation_membership(::pal::native_v1::history::ConversationKeys keys) const {
         return read_owner(
-            [&keys](Table const& table) { return table.conversation_membership(keys); });
+            [&keys](Table const& table) { return table.conversation_membership(&keys); });
     }
     auto identity_at(TableNumber position) const {
         return read_owner([position](Table const& table) { return table.identity_at(position); });
@@ -298,7 +301,7 @@ class HistoryTable {
         if (cached)
             return std::move(*cached);
         return write_owner([&id, token, &head](Table& table) {
-            return table.project_request_seed(id, token, head, [](auto const& seed) {
+            return table.project_request_seed(id, token, head, [](auto const* seed) {
                 return ::pal::native_v1::history::compact_continuity(
                     seed, ::pal::native_v1::model::replay::window_schema);
             });
@@ -306,7 +309,7 @@ class HistoryTable {
     }
     auto project_selected_request_seed(::pal::native_v1::history::SelectedSeedRequest input) {
         return write_owner([input = std::move(input)](Table& table) mutable {
-            return table.project_selected_request_seed(std::move(input), [](auto const& seed) {
+            return table.project_selected_request_seed(std::move(input), [](auto const* seed) {
                 return ::pal::native_v1::history::compact_continuity(
                     seed, ::pal::native_v1::model::replay::window_schema);
             });
@@ -346,8 +349,9 @@ class HistoryTable {
     }
     auto generation_effort(std::string const& id, TableNumber token,
                            ::pal::native_v1::history::GenerationEffort policy) const {
-        return read_owner(
-            [&](Table const& table) { return table.generation_effort(id, token, policy); });
+        return read_owner([&id, token, policy = std::move(policy)](Table const& table) mutable {
+            return table.generation_effort(id, token, std::move(policy));
+        });
     }
     auto active_record(std::string const& id, TableNumber token) {
         return write_owner([&id, token](Table& table) { return table.active_record(id, token); });
@@ -416,21 +420,21 @@ class HistoryTable {
                                    std::string stable) const {
         return read_owner([&](Table const& table) {
             return ::pal::native_v1::history::project_compact_successor(
-                table, pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
+                &table, &pin, std::move(stable), ::pal::native_v1::model::replay::window_schema);
         });
     }
     auto capture_mixed_source(TableNumber whole, TableNumber intra, std::string suffix,
                               ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
         return read_owner([&](Table const& table) {
             return table.capture_mixed_source({whole.value, intra.value}, std::move(suffix),
-                                              borrowed, stamp_printable);
+                                              std::move(borrowed), stamp_printable);
         });
     }
     auto capture_frozen_source(TableNumber whole, TableNumber intra, std::string suffix,
                                ::pal::native_v1::history::BorrowedTurnTokens borrowed) const {
         return read_owner([&](Table const& table) {
             return table.capture_frozen_source({whole.value, intra.value}, std::move(suffix),
-                                               borrowed);
+                                               std::move(borrowed));
         });
     }
     auto capture_diagnostic_right(TableNumber whole, TableNumber intra) const {
@@ -534,7 +538,7 @@ class HistoryTable {
     auto control_projection(TableNumber token, TableNumber whole, TableNumber intra) {
         return write_owner([token, whole, intra](Table& table) {
             return table.control_projection(
-                token, {whole.value, intra.value}, [](auto const& seed) {
+                token, {whole.value, intra.value}, [](auto const* seed) {
                     return ::pal::native_v1::history::compact_continuity(
                         seed, ::pal::native_v1::model::replay::window_schema);
                 });
@@ -709,7 +713,7 @@ class HistoryTable {
         using namespace ::pal::native_v1;
         return write_owner([input = std::move(input), repair_root = std::move(repair_root)](
                                Table& table) mutable -> history::TableColdSnapshotPrepared {
-            return history::prepare_packed_checkpoint(table, std::move(input.bytes),
+            return history::prepare_packed_checkpoint(&table, std::move(input.bytes),
                                                       std::move(repair_root));
         });
     }
@@ -717,12 +721,12 @@ class HistoryTable {
                                       std::string repair_root,
                                       ::pal::native_v1::persistence::PackedValue root) {
         using namespace ::pal::native_v1;
-        return write_owner(
-            [records = std::move(records), repair_root = std::move(repair_root),
-             root = std::move(root)](Table& table) mutable -> history::TableColdSnapshotPrepared {
-                return history::prepare_detached_checkpoint_packed(
-                    table, std::move(records.bytes), std::move(repair_root), std::move(root.bytes));
-            });
+        return write_owner([records = std::move(records), repair_root = std::move(repair_root),
+                            root = std::move(root)](
+                               Table& table) mutable -> history::TableColdSnapshotPrepared {
+            return history::prepare_detached_checkpoint_packed(
+                &table, std::move(records.bytes), std::move(repair_root), std::move(root.bytes));
+        });
     }
     auto publish(TableNumber ticket) noexcept {
         return write_owner([ticket](Table& table) { return table.publish(ticket); });

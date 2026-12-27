@@ -34,7 +34,7 @@ ERR_NO_CHANGE = "NO_CHANGE"
 EDIT_ERROR_MESSAGES: dict[str, str] = {
     ERR_NOT_READ: "File has not been read yet. Read it first before editing.",
     ERR_PARTIAL_READ: "The requested edit is outside the line ranges already read. Read the exact affected range before editing.",
-    ERR_STALE_FILE: "The current file version could not be confirmed against the read snapshot. Read it again before editing.",
+    ERR_STALE_FILE: "File changed during editing. Inspect the current text and re-plan.",
     ERR_MULTIPLE_MATCHES: "old_string appears multiple times in the file. Provide more context to uniquely identify the match.",
     ERR_NOT_FOUND_MATCH: "old_string was not found in the file.",
     ERR_EMPTY_OLD_STRING: "old_string must not be empty.",
@@ -42,15 +42,23 @@ EDIT_ERROR_MESSAGES: dict[str, str] = {
 }
 
 
+def edit_location_hint(edit: dict[str, Any]) -> str:
+    line = edit.get("line_hint")
+    return f" Check around line {line} with read_file and include unique context." if line else ""
+
+
 def validate_edit_input(edit: Any) -> tuple[str, str] | None:
-    if not isinstance(edit, dict) or set(edit) - {"old_string", "new_string", "replace_all"}:
-        return "INVALID_EDIT", "Expected old_string, new_string and optional replace_all."
+    if not isinstance(edit, dict) or set(edit) - {"old_string", "new_string", "replace_all", "line_hint"}:
+        return "INVALID_EDIT", "Expected old_string, new_string and optional replace_all or line_hint."
     if not isinstance(edit.get("old_string"), str):
         return "INVALID_EDIT", "old_string must be a string"
     if not isinstance(edit.get("new_string"), str):
         return "INVALID_EDIT", "new_string must be a string"
     if not isinstance(edit.get("replace_all", False), bool):
         return "INVALID_EDIT", "replace_all must be a boolean"
+    hint = edit.get("line_hint")
+    if hint is not None and (type(hint) is not int or not 1 <= hint <= 2**63 - 1):
+        return "INVALID_EDIT", "line_hint must be a positive line number"
     if not edit["old_string"]:
         return ERR_EMPTY_OLD_STRING, EDIT_ERROR_MESSAGES[ERR_EMPTY_OLD_STRING]
     if edit["old_string"] == edit["new_string"]:
@@ -124,7 +132,7 @@ class Plan:
     standalone: Ranges
     inherited: Ranges
 
-    def errors(self, covered: Ranges) -> dict[int, CapabilityResult]:
+    def errors(self, covered: Ranges, edits: list[Any] | None = None) -> dict[int, CapabilityResult]:
         result = {}
         codes = ('', 'NOT_FOUND_MATCH', 'MULTIPLE_MATCHES', 'PARTIAL_READ', 'OVERLAPPING_EDITS', 'NO_CHANGE')
         statuses = ('', RuntimeStatus.ERROR, RuntimeStatus.ERROR, RuntimeStatus.FORBIDDEN, RuntimeStatus.INVALID, RuntimeStatus.INVALID)
@@ -143,6 +151,8 @@ class Plan:
                 fields.update(conflicting_edit_indices=list(conflicts), conflicting_edit_index=min(conflicts))
             text = ('Overlapping edits were not applied.' if kind == 4 else
                     'These edits together make no change.' if kind == 5 else EDIT_ERROR_MESSAGES[code])
+            if kind in (1, 2) and edits:
+                text += edit_location_hint(edits[index])
             result[index] = edit_error_result(statuses[kind], text, **fields)
         return result
 
@@ -195,7 +205,9 @@ def _post_edit_authority(
     for start, end, replacement in replacements:
         new_start = start + delta
         new_end = new_start + len(replacement)
-        new_affected.append(line_range_for_offsets(new_content, new_start, new_end))
+        a, b = old_affected[len(deltas)]
+        if any(left <= a and right >= b for left, right in covered_ranges):
+            new_affected.append(line_range_for_offsets(new_content, new_start, new_end))
         delta_change = len(replacement) - (end - start)
         delta += delta_change
         deltas.append((end, delta_change))

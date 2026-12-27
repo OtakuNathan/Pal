@@ -375,9 +375,9 @@ class GateLane final {
         // The immutable blueprint has resident image lifetime; every physical
         // FF receipt joins before that owner can be torn down. Borrow its view
         // without allocating or reference-counting a blueprint control block.
-        static constexpr auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() |
-                                          ff_static::await_inline<FileAwaitable>() |
-                                          flux_foundry::end();
+        static const auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() |
+                                      ff_static::await_inline<FileAwaitable>() |
+                                      flux_foundry::end();
         auto runner = flux_foundry::make_runner_view(blueprint, receiver);
         // This static blueprint is always present. FF declines to start only if
         // controller allocation fails, before any file effect or receiver call.
@@ -793,26 +793,26 @@ class GateLane final {
         return boundary_command<R>(
             [this, request = std::move(request),
              control = file_registry_controller()](auto receipt) mutable noexcept {
-                auto check = [this](file_read::Request const& request) {
+                auto check = [this](file_read::Request const* request) {
                     return logical_
                         .inspect<logical::Status>(
-                            request.store,
+                            request->store,
                             [&](logical::Store const& store) {
-                                auto code = file_read::preflight(store, request);
+                                auto code = file_read::preflight(&store, request);
                                 return logical::Status{code, code == logical::Code::ok};
                             })
                         .code;
                 };
-                auto authorize = [this](file_read::Source const& source) {
+                auto authorize = [this](file_read::Source const* source) {
                     return logical_.inspect<logical::Receipt<file_read::Authorization>>(
-                        source.request.store, [&](logical::Store const& store) {
-                            return file_read::authorize(store, source);
+                        source->request.store, [&](logical::Store const& store) {
+                            return file_read::authorize(&store, source);
                         });
                 };
-                auto publish = [this](file_read::Result const& result) {
+                auto publish = [this](file_read::Result const* result) {
                     return logical_.apply<logical::Status>(
-                        result.source.request.store,
-                        [&](logical::Store& store) { return file_read::publish(store, result); });
+                        result->source.request.store,
+                        [&](logical::Store& store) { return file_read::publish(&store, result); });
                 };
                 auto sink = [receipt](R value) noexcept { receipt.deliver(std::move(value)); };
                 file_read::start(&loop_, std::move(request), std::move(check), std::move(authorize),
@@ -829,22 +829,22 @@ class GateLane final {
         return boundary_command<R>(
             [this, request = std::move(request),
              control = file_registry_controller()](auto receipt) mutable noexcept {
-                auto authorization = [this](file_mutation::Context& value) {
+                auto authorization = [this](file_mutation::Context* value) {
                     return logical_.inspect<logical::Status>(
-                        value.request.store, [&](logical::Store const& store) {
-                            return file_mutation::authorize(store, value);
+                        value->request.store, [&](logical::Store const& store) {
+                            return file_mutation::authorize(&store, value);
                         });
                 };
-                auto admission = [this](file_mutation::Context& value) {
+                auto admission = [this](file_mutation::Context* value) {
                     return logical_.inspect<logical::Status>(
-                        value.request.store, [&](logical::Store const& store) {
-                            return file_mutation::admit(store, value);
+                        value->request.store, [&](logical::Store const& store) {
+                            return file_mutation::admit(&store, value);
                         });
                 };
-                auto publication = [this](file_mutation::Context& value) {
+                auto publication = [this](file_mutation::Context* value) {
                     return logical_.apply<logical::Status>(
-                        value.request.store, [&](logical::Store& store) {
-                            return file_mutation::publish(store, value);
+                        value->request.store, [&](logical::Store& store) {
+                            return file_mutation::publish(&store, value);
                         });
                 };
                 auto sink = [this, receipt](R value) noexcept {
@@ -884,16 +884,16 @@ class GateLane final {
         return boundary_command<R>(
             [this, request = std::move(request),
              control = file_registry_controller()](auto receipt) mutable noexcept {
-                auto authorization = [this](file_mutation::Context& value) {
+                auto authorization = [this](file_mutation::Context* value) {
                     return logical_.inspect<logical::Status>(
-                        value.request.store, [&](logical::Store const& store) {
-                            return file_mutation::authorize(store, value);
+                        value->request.store, [&](logical::Store const& store) {
+                            return file_mutation::authorize(&store, value);
                         });
                 };
-                auto admission = [this](file_mutation::Context& value) {
+                auto admission = [this](file_mutation::Context* value) {
                     return logical_.inspect<logical::Status>(
-                        value.request.store, [&](logical::Store const& store) {
-                            return file_mutation::admit(store, value);
+                        value->request.store, [&](logical::Store const& store) {
+                            return file_mutation::admit(&store, value);
                         });
                 };
                 auto prepared =
@@ -929,14 +929,14 @@ class GateLane final {
             return {logical::Code::invalid};
         return command<R>(
             [this, intent, control = file_registry_controller()](GateAuthority&) mutable noexcept {
-                auto admission = [this](file_mutation::Context& value) {
+                auto admission = [this](file_mutation::Context* value) {
                     return logical_.inspect<logical::Status>(
-                        value.request.store, [&](logical::Store const& store) {
-                            return file_mutation::admit(store, value);
+                        value->request.store, [&](logical::Store const& store) {
+                            return file_mutation::admit(&store, value);
                         });
                 };
                 auto claimed = file_helpers_->write([&](file_mutation::Intents& intents) {
-                    return intents.claim(intent, control, admission);
+                    return intents.claim(intent, &control, admission);
                 });
                 if (claimed.code == logical::Code::ok && claimed.value.accepted) {
                     file_helpers_->read([&](file_mutation::Intents const& intents) {
@@ -958,16 +958,16 @@ class GateLane final {
             [this, completion,
              control = file_registry_controller()](GateAuthority&) mutable noexcept {
                 auto output = file_helpers_->write([&](file_mutation::Intents& intents) {
-                    return intents.finish(completion, control);
+                    return intents.finish(completion, &control);
                 });
                 if (output.code == logical::Code::ok) {
-                    auto publication = [this](file_mutation::Context& value) {
+                    auto publication = [this](file_mutation::Context* value) {
                         return logical_.apply<logical::Status>(
-                            value.request.store, [&](logical::Store& store) {
-                                return file_mutation::publish(store, value);
+                            value->request.store, [&](logical::Store& store) {
+                                return file_mutation::publish(&store, value);
                             });
                     };
-                    file_mutation::finalize(output.value, std::move(publication));
+                    file_mutation::finalize(&output.value, std::move(publication));
                     if (output.value.context)
                         retain_mutation(*output.value.context, true);
                 }
@@ -984,19 +984,19 @@ class GateLane final {
                 return file_helpers_->write([&](file_mutation::Intents& intents) -> R {
                     return {
                         logical::Code::ok,
-                        intents.release(control, [this](file_mutation::Context& value) noexcept {
-                            if (!value.effect.work_started)
+                        intents.release(&control, [this](file_mutation::Context* value) noexcept {
+                            if (!value->effect.work_started)
                                 return;
-                            auto publication = [this](file_mutation::Context& context) {
+                            auto publication = [this](file_mutation::Context* context) {
                                 return logical_.apply<logical::Status>(
-                                    context.request.store, [&](logical::Store& store) {
-                                        return file_mutation::publish(store, context);
+                                    context->request.store, [&](logical::Store& store) {
+                                        return file_mutation::publish(&store, context);
                                     });
                             };
                             auto status = file_mutation::guard(publication, value);
                             if (status.code != logical::Code::ok)
-                                value.owner_code = status.code;
-                            retain_mutation(value);
+                                value->owner_code = status.code;
+                            retain_mutation(*value);
                         })};
                 });
             },

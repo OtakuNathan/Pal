@@ -37,7 +37,7 @@ def _guidance(*, purpose: str, hints: tuple[NextToolHint, ...] = ()) -> ToolGuid
 
 def _execution(mode: InvocationMode) -> ToolExecutionSemantics:
     return ToolExecutionSemantics(
-        lifecycle_access=LifecycleAccess.SHARED,
+        is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
         invocation_mode=mode,
         effect_kind=EffectKind.NONE,
         idempotency=Idempotency.IDEMPOTENT,

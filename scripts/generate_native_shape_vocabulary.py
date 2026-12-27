@@ -170,6 +170,7 @@ def header(families: dict, source_hash: str) -> str:
         "",
         "namespace pal::native_v1::model::shapes::official_wire {",
         "enum class Known : std::uint8_t { name };",
+        "using wire_dfa::Literal;",
         "using wire_dfa::Name;",
         "using wire_dfa::NameDfa;",
         "",
@@ -178,7 +179,7 @@ def header(families: dict, source_hash: str) -> str:
         lines.append(f"using {family} = NameDfa<Known,")
         values = sorted(records)
         for i, value in enumerate(values):
-            lines.append(f'    Name<{json.dumps(value)}, Known::name>{"," if i + 1 < len(values) else ">;"}')
+            lines.append(f'    Name<Literal{{{json.dumps(value)}}}, Known::name>{"," if i + 1 < len(values) else ">;"}')
         lines.append("")
     lines.append("#ifdef PAL_OFFICIAL_WIRE_VERIFY")
     for family, records in sorted(families.items()):

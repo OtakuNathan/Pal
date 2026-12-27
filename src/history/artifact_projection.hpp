@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/prompt_ir.hpp"
 
 namespace pal::native_v1::history {
@@ -6,9 +8,9 @@ namespace pal::native_v1::history {
 // owner is available. It never grants a file operation or accepts new input.
 enum class HistoricalArtifactProjection { refuse, unavailable };
 
-[[nodiscard]] inline bool has_artifact_refs(ir::Message const& value) noexcept {
-    for (auto const& part : value.parts)
-        if (std::holds_alternative<ir::ArtifactRef>(part))
+[[nodiscard]] inline bool has_artifact_refs(ir::Message const* value) noexcept {
+    for (auto part = value->parts.begin(); part != value->parts.end(); ++part)
+        if (std::holds_alternative<ir::ArtifactRef>(*part))
             return true;
     return false;
 }
@@ -16,10 +18,10 @@ enum class HistoricalArtifactProjection { refuse, unavailable };
 // A user-side message the tool-context path published: its source is a call of the accepted
 // response, and its reference parts are reference material a tool declared, not a person's
 // attachment.
-[[nodiscard]] inline bool tool_declared_context(ir::Message const& value) noexcept {
-    if (value.role != ir::Role::user || !value.message_id.starts_with("tool-context:"))
+[[nodiscard]] inline bool tool_declared_context(ir::Message const* value) noexcept {
+    if (value->role != ir::Role::user || !value->message_id.starts_with("tool-context:"))
         return false;
-    auto call = value.owner.context.text(ir::ContextField::source_call);
+    auto call = value->owner.context.text(ir::ContextField::source_call);
     return call && !call->empty();
 }
 
@@ -31,8 +33,8 @@ enum class HistoricalArtifactProjection { refuse, unavailable };
     std::string text =
         "Attached artifact content is currently unavailable; stable references follow:";
     std::size_t count = 0;
-    for (auto const& part : value.parts) {
-        if (auto* ref = std::get_if<ir::ArtifactRef>(&part)) {
+    for (auto part = value.parts.begin(); part != value.parts.end(); ++part) {
+        if (auto* ref = std::get_if<ir::ArtifactRef>(&*part)) {
             ++count;
             text += "\n- artifact_id: " + ref->artifact_id +
                     "; file_name: " + (ref->file_name.empty() ? "<unknown>" : ref->file_name) +
@@ -43,19 +45,19 @@ enum class HistoricalArtifactProjection { refuse, unavailable };
     }
     if (!count)
         return value;
-    std::vector<ir::Part> parts;
-    parts.reserve(value.parts.size() - count + 1);
+    auto source = std::exchange(value.parts, {});
+    value.parts.reserve(source.size() - count + 1);
     bool inserted = false;
-    for (auto& part : value.parts) {
+    for (auto part : transfer::Drain{transfer::move(source)}) {
         if (std::holds_alternative<ir::ArtifactRef>(part)) {
             if (!inserted) {
-                parts.emplace_back(ir::Text{std::move(text)});
+                value.parts.emplace_back(ir::Text{std::exchange(text, {})});
                 inserted = true;
             }
         } else
-            parts.push_back(std::move(part));
+            value.parts.push_back(transfer::move(part));
     }
-    value.parts = std::move(parts);
+
     return value;
 }
 }

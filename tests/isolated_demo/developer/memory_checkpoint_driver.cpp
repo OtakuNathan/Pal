@@ -53,7 +53,7 @@ b::MemorySaveJoin save(b::MemoryCheckpoint& writer, e::OwnerCell<b::ColdMemory>&
                        bool rebase = false) {
     auto old = writer.view();
     auto admission = memory.write([&](b::ColdMemory& state) {
-        return writer.begin_save(state, "resident_checkpoint", rebase);
+        return writer.begin_save(&state, "resident_checkpoint", rebase);
     });
     if (admission.code != Code::ok)
         std::cerr << "save admission " << static_cast<int>(admission.code) << " / "
@@ -65,7 +65,7 @@ b::MemorySaveJoin save(b::MemoryCheckpoint& writer, e::OwnerCell<b::ColdMemory>&
           pending.cursor.keys == old.cursor.keys);
     check(memory
               .write([&](b::ColdMemory& state) {
-                  return writer.begin_save(state, "resident_checkpoint");
+                  return writer.begin_save(&state, "resident_checkpoint");
               })
               .code == Code::busy);
     check(writer.begin_restore().code == Code::busy && writer.close().code == p::Code::busy);
@@ -246,14 +246,14 @@ void multi_module_checkpoint() {
         e::OwnerCell<b::ColdMemory> memory(fresh());
         memory.write([](b::ColdMemory& state) {
             text_turn(state, "first");
-            check(b::promote_closed_prefix(state).promoted);
+            check(b::promote_closed_prefix(&state).promoted);
             epoch(state, 9);
             return true;
         });
         auto rejected = [&](std::vector<p::ModuleContribution> offered, p::manifest::Code code,
                             std::string module) {
             auto refused = memory.write([&](b::ColdMemory& state) {
-                return writer.begin_save(state, "resident_checkpoint", std::move(offered));
+                return writer.begin_save(&state, "resident_checkpoint", std::move(offered));
             });
             check(refused.code == Code::manifest && !refused.ticket && refused.fd == -1 &&
                   refused.contribution_failure && refused.contribution_failure->code == code &&
@@ -281,7 +281,7 @@ void multi_module_checkpoint() {
 
         auto submit = [&](std::vector<p::ModuleContribution> offered) {
             auto admitted = memory.write([&](b::ColdMemory& state) {
-                return writer.begin_save(state, "resident_checkpoint", std::move(offered));
+                return writer.begin_save(&state, "resident_checkpoint", std::move(offered));
             });
             wait_ready(admitted);
             auto joined = writer.take_save(admitted.ticket);
@@ -327,16 +327,16 @@ void multi_module_checkpoint() {
               restored.memory->metadata->read().context_epoch == 9);
         e::OwnerCell<b::ColdMemory> recovered(std::move(*restored.memory));
         auto omitted = recovered.write(
-            [&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
+            [&](b::ColdMemory& state) { return writer.begin_save(&state, "resident_checkpoint"); });
         check(omitted.code == Code::manifest && !omitted.ticket && writer.view().sequence == 3);
         recovered.write([](b::ColdMemory& state) {
             text_turn(state, "second");
-            check(b::promote_closed_prefix(state).promoted);
+            check(b::promote_closed_prefix(&state).promoted);
             epoch(state, 10);
             return true;
         });
         auto admitted = recovered.write([&](b::ColdMemory& state) {
-            return writer.begin_save(state, "resident_checkpoint", parts(3));
+            return writer.begin_save(&state, "resident_checkpoint", parts(3));
         });
         wait_ready(admitted);
         auto third = writer.take_save(admitted.ticket);
@@ -360,19 +360,19 @@ void multi_module_checkpoint() {
         auto candidate =
             std::get<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
         recovered.write([&](b::ColdMemory& state) {
-            check(state.cut->open_run(run, source.stamp) == h::Status::ok);
+            check(state.cut->open_run(run, &source.stamp) == h::Status::ok);
             check(state.cut->ready_run(run, candidate) == h::Status::ok);
             return true;
         });
         auto stage = recovered.read([&](b::ColdMemory const& state) {
-            return writer.begin_compact_archive(state, source, run, candidate, "UTC");
+            return writer.begin_compact_archive(&state, source, run, candidate, "UTC");
         });
         wait_ready(stage);
         auto staged = writer.take_compact_archive(stage.ticket);
         check(staged.ready && staged.transport.ok() && staged.staged);
         auto try_install = [&](std::vector<p::ModuleContribution> offered) {
             return recovered.write([&](b::ColdMemory& state) {
-                return writer.begin_install_compact_text(state, source, run, candidate, document,
+                return writer.begin_install_compact_text(&state, source, run, candidate, document,
                                                          timestamp, std::move(offered));
             });
         };
@@ -412,7 +412,7 @@ void multi_module_checkpoint() {
         check(fourth.ready && fourth.transport.ok() && fourth.reply.failure.ok() &&
               fourth.reply.sequence == 5 && writer.view().sequence == 5);
         auto reconcile = recovered.write(
-            [&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
+            [&](b::ColdMemory& state) { return writer.begin_archive_reconcile(&state); });
         wait_ready(reconcile);
         auto reconciled = writer.take_archive_reconcile(reconcile.ticket);
         check(reconciled.ready && reconciled.transport.ok() && reconciled.checkpoint.ok() &&
@@ -444,8 +444,8 @@ void reset_stale_checkpoint() {
     check(restore(first).code == b::ColdRestoreCode::absent);
     auto memory = fresh();
     text_turn(memory, "old");
-    check(b::promote_closed_prefix(memory).promoted);
-    auto saved = first.begin_save(memory, "resident_checkpoint");
+    check(b::promote_closed_prefix(&memory).promoted);
+    auto saved = first.begin_save(&memory, "resident_checkpoint");
     wait_ready(saved);
     check(first.take_save(saved.ticket).reply.sequence == 1);
     auto current = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
@@ -455,14 +455,14 @@ void reset_stale_checkpoint() {
         auto observed = restore(second);
         check(observed.code == b::ColdRestoreCode::prepared && observed.sequence == 1);
         text_turn(*observed.memory, "newer");
-        check(b::promote_closed_prefix(*observed.memory).promoted);
-        auto update = second.begin_save(*observed.memory, "resident_checkpoint");
+        check(b::promote_closed_prefix(&*observed.memory).promoted);
+        auto update = second.begin_save(&*observed.memory, "resident_checkpoint");
         wait_ready(update);
         auto joined = second.take_save(update.ticket);
         check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() &&
               joined.reply.sequence == 2 && second.close().ok());
     }
-    auto reset = first.begin_reset(memory, "reset-stale", "UTC", {});
+    auto reset = first.begin_reset(&memory, "reset-stale", "UTC", {});
     wait_ready(reset);
     auto joined = first.take_reset(reset.ticket);
     check(joined.ready && joined.transport.ok() && joined.receipt &&
@@ -492,11 +492,17 @@ void reset_checkpoint() {
     b::MemoryCheckpoint writer(directory, std::move(*key.key), roster);
     check(restore(writer).code == b::ColdRestoreCode::absent);
     auto memory = std::make_unique<b::ColdMemory>(fresh());
+    // Omitted proofs are valid only while there are no retained references.
+    check(b::reference_retirement_admission(memory.get()).code == b::MemoryCheckpointCode::ok);
+    memory->references.references.emplace_back();
+    check(b::reference_retirement_admission(memory.get()).code ==
+          b::MemoryCheckpointCode::reference_owner);
+    memory->references.references.clear();
     c::Owner old_plan, blank_plan;
     check(checklist_value(old_plan.replace({{"private saved note", "pending"}})).active);
     auto save_current = [&](c::Owner& plan, std::uint64_t sequence) {
         auto offered =
-            writer.begin_save(*memory, "resident_checkpoint", {checklist_value(plan.capture())});
+            writer.begin_save(&*memory, "resident_checkpoint", {checklist_value(plan.capture())});
         wait_ready(offered);
         auto joined = writer.take_save(offered.ticket);
         check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() &&
@@ -513,14 +519,14 @@ void reset_checkpoint() {
         return std::move(read.memory);
     };
     text_turn(*memory, "first");
-    check(b::promote_closed_prefix(*memory).promoted);
+    check(b::promote_closed_prefix(&*memory).promoted);
     epoch(*memory, 5);
     save_current(old_plan, 1);
     auto before = writer.view();
     auto old_cut = memory->cut->read().stamp;
-    auto invalid = writer.begin_reset(*memory, "reset-refused", "UTC", {});
+    auto invalid = writer.begin_reset(&*memory, "reset-refused", "UTC", {});
     check(invalid.code == Code::manifest && !invalid.ticket && writer.view().sequence == 1);
-    invalid = writer.begin_reset(*memory, "reset-zone", "Not/A_Timezone",
+    invalid = writer.begin_reset(&*memory, "reset-zone", "Not/A_Timezone",
                                  {checklist_value(blank_plan.capture())});
     check(invalid.code == Code::archive && !invalid.ticket && writer.view().sequence == 1);
     auto old_keys = read_head(1, true)->records->index().keys;
@@ -533,7 +539,7 @@ void reset_checkpoint() {
         std::ofstream obstacle(calendar);
         check(bool(obstacle));
     }
-    auto denied = writer.begin_reset(*memory, "reset-stage-refused", "UTC",
+    auto denied = writer.begin_reset(&*memory, "reset-stage-refused", "UTC",
                                      {checklist_value(blank_plan.capture())});
     wait_ready(denied);
     auto failed = writer.take_reset(denied.ticket);
@@ -552,11 +558,12 @@ void reset_checkpoint() {
     auto run = [&](std::string operation, std::uint64_t sequence) {
         auto old_index = memory->records->index().keys;
         auto old_stamp = memory->cut->read().stamp;
-        auto offered = writer.begin_reset(*memory, std::move(operation), "UTC",
+        auto offered = writer.begin_reset(&*memory, std::move(operation), "UTC",
                                           {checklist_value(blank_plan.capture())});
         check(offered.code == Code::ok && writer.view().sequence == sequence - 1);
         check(
-            writer.begin_save(*memory, "resident_checkpoint", {checklist_value(old_plan.capture())})
+            writer
+                .begin_save(&*memory, "resident_checkpoint", {checklist_value(old_plan.capture())})
                 .code == Code::busy);
         check(writer.take_reset(offered.ticket + 1).transport.code == p::Code::stale);
         check(writer.close().code == p::Code::busy);
@@ -574,14 +581,14 @@ void reset_checkpoint() {
     };
     auto first = run("reset-first", 2);
     check(first.receipt->phase == Phase::Done && first.receipt->reconciled &&
-          p::reset_archive_complete(*first.receipt->reconciled));
-    check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(old_plan.capture())})
+          first.receipt->reconciled->complete());
+    check(writer.begin_save(&*memory, "resident_checkpoint", {checklist_value(old_plan.capture())})
               .code == Code::graph_mismatch);
     memory = std::move(first.replacement);
     check(read_head(2, false)->records->index().keys.empty());
     check(outbox::inventory(directory).names.empty());
     text_turn(*memory, "second");
-    check(b::promote_closed_prefix(*memory).promoted);
+    check(b::promote_closed_prefix(&*memory).promoted);
     save_current(blank_plan, 3);
     // With the current layout already present, obstruct only calendar
     // publication. The target checkpoint legitimately commits, but the
@@ -595,25 +602,26 @@ void reset_checkpoint() {
     }
     auto second = run("reset-second", 4);
     check(second.receipt->phase == Phase::Failed && second.receipt->reconciled &&
-          !p::reset_archive_complete(*second.receipt->reconciled));
+          !second.receipt->reconciled->complete());
     memory = std::move(second.replacement);
     check(read_head(4, false)->records->index().keys.empty());
-    check(writer.begin_save(*memory, "resident_checkpoint", {checklist_value(blank_plan.capture())})
-              .code == Code::archive);
-    check(writer.begin_reset(*memory, "reset-busy", "UTC", {checklist_value(blank_plan.capture())})
+    check(
+        writer.begin_save(&*memory, "resident_checkpoint", {checklist_value(blank_plan.capture())})
+            .code == Code::archive);
+    check(writer.begin_reset(&*memory, "reset-busy", "UTC", {checklist_value(blank_plan.capture())})
               .code == Code::archive);
     check(outbox::inventory(directory).names.size() == 1);
     check(std::filesystem::remove(calendar, error) && !error);
     std::filesystem::rename(backup, calendar, error);
     check(!error);
-    auto reconcile = writer.begin_archive_reconcile(*memory);
+    auto reconcile = writer.begin_archive_reconcile(&*memory);
     wait_ready(reconcile);
     auto joined = writer.take_archive_reconcile(reconcile.ticket);
     check(joined.ready && joined.transport.ok() && joined.checkpoint.ok() && joined.archive &&
-          p::reset_archive_complete(*joined.archive));
+          joined.archive->complete());
     check(outbox::inventory(directory).names.empty());
     auto retained =
-        writer.begin_save(*memory, "resident_reset", {checklist_value(blank_plan.capture())});
+        writer.begin_save(&*memory, "resident_reset", {checklist_value(blank_plan.capture())});
     wait_ready(retained);
     auto saved = writer.take_save(retained.ticket);
     check(saved.ready && saved.transport.ok() && saved.reply.failure.ok());
@@ -673,9 +681,9 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
                 false);
             check(opening.outcome && opening.changed && state.records->publish(opening.ticket));
             auto initial =
-                std::get<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+                std::get<pr::EpochObservation>(pr::observe_epoch(&*state.records, &*state.cut));
             auto prepared = std::get<pr::EpochPrepared>(pr::prepare_epoch(
-                *state.records, *state.cut,
+                &*state.records, &*state.cut,
                 {initial, "left", "private-continuity", opening.token, authors("old fixed prompt")},
                 false));
             check(prepared.mutation.changed && state.records->publish(prepared.mutation.ticket));
@@ -698,7 +706,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
             stamp.cut_id = "left-cut";
             stamp.whole = 1;
             stamp.revision = 1;
-            auto promoted = state.cut->prepare(h::Change::promote, *current.stamp, stamp);
+            auto promoted = state.cut->prepare(h::Change::promote, &*current.stamp, stamp);
             check(promoted.status == h::Status::ok &&
                   state.cut->publish(promoted.ticket).status == h::Status::ok);
             auto right_opening = state.records->prepare_opening(
@@ -736,9 +744,9 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
                 right_opening.token = appended.token;
             }
             check(std::holds_alternative<h::TableOutcome>(
-                pr::capture_compact_projection(*state.records, *state.cut)));
+                pr::capture_compact_projection(&*state.records, &*state.cut)));
             return std::get<pr::CompactProjection>(pr::capture_compact_projection(
-                *state.records, *state.cut, {}, false, authors("new fixed prompt"),
+                &*state.records, &*state.cut, {}, false, authors("new fixed prompt"),
                 h::TurnKey{"right", right_opening.token.value}));
         });
         auto contains_id = [](auto const& ids, std::string id) {
@@ -760,19 +768,19 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
         auto candidate =
             std::get<b::CompactTextCandidate>(b::prepare_compact_text(document)).identity;
         memory.write([&](b::ColdMemory& state) {
-            check(state.cut->open_run(run, source.stamp) == h::Status::ok);
+            check(state.cut->open_run(run, &source.stamp) == h::Status::ok);
             check(state.cut->ready_run(run, candidate) == h::Status::ok);
             return true;
         });
         auto stage = [&](b::MemoryArchiveSource value) {
             return memory.read([&](b::ColdMemory const& state) {
-                return writer.begin_compact_archive(state, std::move(value), run, candidate, "UTC",
+                return writer.begin_compact_archive(&state, std::move(value), run, candidate, "UTC",
                                                     projection.next_preamble);
             });
         };
         auto install = [&](b::MemoryArchiveSource value) {
             return memory.write([&](b::ColdMemory& state) {
-                return writer.begin_install_compact_text(state, std::move(value), run, candidate,
+                return writer.begin_install_compact_text(&state, std::move(value), run, candidate,
                                                          document, timestamp);
             });
         };
@@ -808,10 +816,10 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
         check(!stale.installed && !stale.history_published &&
               stale.admission.code == Code::history && writer.view().sequence == 1);
         auto recaptured = memory.read([&](b::ColdMemory const& state) {
-            auto invalid = pr::validate_compact_source(*state.records, *state.cut, projection);
+            auto invalid = pr::validate_compact_source(&*state.records, &*state.cut, &projection);
             check(invalid && invalid->code == h::TableCode::stale);
             return std::get<pr::CompactProjection>(pr::capture_compact_projection(
-                *state.records, *state.cut, {}, false, authors("new fixed prompt"), next));
+                &*state.records, &*state.cut, {}, false, authors("new fixed prompt"), next));
         });
         check(recaptured.successor.value &&
               contains_id(recaptured.successor.value->ids, "right-user") != sampled &&
@@ -845,7 +853,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
         }));
         check(
             memory
-                .write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); })
+                .write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(&state); })
                 .code == Code::busy);
         wait_ready(installed.admission);
         auto durable = writer.take_save(installed.admission.ticket);
@@ -853,7 +861,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
               durable.reply.sequence == 2);
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_save(state, "resident_checkpoint");
+                      return writer.begin_save(&state, "resident_checkpoint");
                   })
                   .code == Code::archive);
         if (private_seed_root) {
@@ -877,14 +885,14 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
             check(bool(obstruction));
         }
         auto reconcile = memory.write(
-            [&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
+            [&](b::ColdMemory& state) { return writer.begin_archive_reconcile(&state); });
         wait_ready(reconcile);
         auto refused = writer.take_archive_reconcile(reconcile.ticket);
         check(refused.ready && refused.transport.ok() && refused.checkpoint.ok() &&
               refused.archive && refused.archive->stage != archive::ReconcileStage::complete);
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_save(state, "resident_checkpoint");
+                      return writer.begin_save(&state, "resident_checkpoint");
                   })
                   .code == Code::archive);
         std::filesystem::remove(calendar, error);
@@ -894,7 +902,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
             check(!error);
         }
         reconcile = memory.write(
-            [&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); });
+            [&](b::ColdMemory& state) { return writer.begin_archive_reconcile(&state); });
         wait_ready(reconcile);
         auto reconciled = writer.take_archive_reconcile(reconcile.ticket);
         check(reconciled.ready && reconciled.transport.ok() && reconciled.checkpoint.ok() &&
@@ -903,7 +911,7 @@ void active_tail_compact(std::optional<std::string> private_seed_root = {}, bool
               reconciled.archive->receipt.code == archive::Code::ok);
         memory.read([&](b::ColdMemory const& state) {
             auto now =
-                std::get<pr::EpochObservation>(pr::observe_epoch(*state.records, *state.cut));
+                std::get<pr::EpochObservation>(pr::observe_epoch(&*state.records, &*state.cut));
             check(!now.cold() && now.epoch != projection.epoch.epoch);
             auto preamble = state.records->preamble_batch(now.epoch, now.preamble);
             check(preamble.outcome && preamble.messages && preamble.messages->size() == 1);
@@ -974,7 +982,7 @@ void round_fifo() {
             return true;
         });
         auto q1 = memory.write([&](b::ColdMemory& state) {
-            return writer.begin_round_save_queued(state, "round", {});
+            return writer.begin_round_save_queued(&state, "round", {});
         });
         check(q1.code == Code::ok && q1.queued && !q1.ticket && q1.fd < 0 &&
               writer.round_queue_active() && writer.view().sequence == 1);
@@ -983,13 +991,13 @@ void round_fifo() {
             return true;
         });
         auto q2 = memory.write([&](b::ColdMemory& state) {
-            return writer.begin_round_save_queued(state, "round", {});
+            return writer.begin_round_save_queued(&state, "round", {});
         });
         check(q2.code == Code::ok && q2.queued && writer.view().sequence == 1);
         // Other physical save commands are fenced while the FIFO owns writes.
         check(
             memory
-                .write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(state); })
+                .write([&](b::ColdMemory& state) { return writer.begin_archive_reconcile(&state); })
                 .code == Code::busy);
         auto flush = writer.begin_round_flush();
         check(flush.code == Code::ok && flush.ticket && flush.fd >= 0);
@@ -1006,7 +1014,7 @@ void round_fifo() {
         });
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_round_save_queued(state, "round", {});
+                      return writer.begin_round_save_queued(&state, "round", {});
                   })
                   .queued);
         memory.write([](b::ColdMemory& state) {
@@ -1014,7 +1022,7 @@ void round_fifo() {
             return true;
         });
         auto barrier = memory.write(
-            [&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
+            [&](b::ColdMemory& state) { return writer.begin_save(&state, "resident_checkpoint"); });
         check(barrier.code == Code::ok && barrier.ticket && barrier.fd >= 0);
         wait_ready(barrier);
         auto closed = writer.take_save(barrier.ticket);
@@ -1065,7 +1073,7 @@ void round_fifo_failure() {
         });
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_round_save_queued(state, "round", {});
+                      return writer.begin_round_save_queued(&state, "round", {});
                   })
                   .queued);
         // The queued write observes the stale head; a flush reports the sticky
@@ -1080,7 +1088,7 @@ void round_fifo_failure() {
               writer.view().code == Code::ok);
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_save(state, "resident_checkpoint");
+                      return writer.begin_save(&state, "resident_checkpoint");
                   })
                   .code == Code::unobserved);
         check(other.close().ok());
@@ -1138,7 +1146,7 @@ int main(int argc, char** argv) {
         e::OwnerCell<b::ColdMemory> memory(fresh());
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_save(state, "resident_checkpoint");
+                      return writer.begin_save(&state, "resident_checkpoint");
                   })
                   .code == Code::unobserved);
         auto absent = restore(writer);
@@ -1152,10 +1160,10 @@ int main(int argc, char** argv) {
             next.cut_id = "first-cut";
             next.whole = 1;
             next.revision = 1;
-            auto prepared = state.cut->prepare(h::Change::promote, *current.stamp, next);
+            auto prepared = state.cut->prepare(h::Change::promote, &*current.stamp, next);
             check(prepared.status == h::Status::ok &&
                   state.cut->publish(prepared.ticket).status == h::Status::ok);
-            check(state.cut->open_run("private-abandoned-run", next) == h::Status::ok);
+            check(state.cut->open_run("private-abandoned-run", &next) == h::Status::ok);
             check(state.cut->ready_run("private-abandoned-run", "private-candidate") ==
                   h::Status::ok);
             epoch(state, 8);
@@ -1243,7 +1251,7 @@ int main(int argc, char** argv) {
         check(!writer.view().sequence && !writer.view().cursor.table);
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_save(state, "resident_checkpoint");
+                      return writer.begin_save(&state, "resident_checkpoint");
                   })
                   .code == Code::unobserved);
         auto current = restore(writer);
@@ -1251,7 +1259,7 @@ int main(int argc, char** argv) {
               writer.view().sequence == 3 && current.memory->metadata->read().context_epoch == 10);
         check(memory
                   .write([&](b::ColdMemory& state) {
-                      return writer.begin_save(state, "resident_checkpoint");
+                      return writer.begin_save(&state, "resident_checkpoint");
                   })
                   .code == Code::graph_mismatch);
         // The existing result protection owner has not been attached to this
@@ -1264,7 +1272,7 @@ int main(int argc, char** argv) {
             return true;
         });
         auto refused = with_ref.write(
-            [&](b::ColdMemory& state) { return writer.begin_save(state, "resident_checkpoint"); });
+            [&](b::ColdMemory& state) { return writer.begin_save(&state, "resident_checkpoint"); });
         check(refused.code == Code::reference_owner && !refused.ticket &&
               writer.view().sequence == 3);
         check(writer.close().ok());

@@ -43,7 +43,7 @@ def search_fixture_tool(
             do_not_use_when="another test tool is a closer match",
         ),
         execution=ToolExecutionSemantics(
-            lifecycle_access=LifecycleAccess.SHARED,
+            is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
             invocation_mode=mode,
             effect_kind=EffectKind.NONE,
             idempotency=Idempotency.IDEMPOTENT,

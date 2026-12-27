@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "model_failure.hpp"
 #include "shape_validation.hpp"
 #include <type_traits>
@@ -18,13 +20,8 @@ struct ExchangeHead {
     std::string request_id;
 };
 struct JsonExchangeMachine final : jacquard::JsonExchangePhase::Machine<JsonExchangeMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, JsonExchangeMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(JsonExchangeMachine::validate_rulebook());
 [[noreturn]] inline void json_exchange_invariant() noexcept {
@@ -51,7 +48,7 @@ class JsonExchange final : public JsonExchangeBase {
     static_assert(std::is_nothrow_move_constructible_v<Result>);
     static_assert(std::is_nothrow_invocable_r_v<Result, decltype(Decode), ir::Json>);
     JsonExchangeMachine phase_;
-    std::shared_ptr<HttpIo> io_;
+    IoPort<HttpIo> io_;
     http::RequestId id_{0};
     std::optional<unsigned> status_;
     std::string request_id_;
@@ -67,16 +64,16 @@ class JsonExchange final : public JsonExchangeBase {
                 : phase_.template dispatch<JsonExchangeMachine::Event::Unresolved>();
         if (!transitioned || !complete_)
             json_exchange_invariant();
-        auto callback = std::move(*complete_);
-        complete_.reset();
+        auto callback = *std::exchange(complete_, std::nullopt);
         if constexpr (has_head)
-            callback(std::move(result), joined, ExchangeHead{status_, std::move(request_id_)});
+            callback(transfer::move(result), joined,
+                     ExchangeHead{status_, std::exchange(request_id_, {})});
         else
-            callback(std::move(result), joined);
+            callback(transfer::move(result), joined);
     }
     bool next() noexcept {
         auto receiver = receiver_();
-        return receiver && io_->next(id_, std::move(receiver)) == http::NextAdmission::queued;
+        return receiver && io_->next(id_, transfer::move(receiver)) == http::NextAdmission::queued;
     }
     void pull() noexcept {
         if (next())
@@ -92,34 +89,35 @@ class JsonExchange final : public JsonExchangeBase {
         if (phase_.state() != JsonExchangeMachine::State::Rejecting) {
             if (!phase_.template dispatch<JsonExchangeMachine::Event::Reject>())
                 json_exchange_invariant();
-            rejected_.emplace(std::move(reason));
+            rejected_.emplace(transfer::move(reason));
         }
         (void)io_->cancel(id_);
     }
-    Result terminal(http::Observation&& value) noexcept {
+    Result terminal(http::Observation value) noexcept {
         if (auto* f = std::get_if<http::Failure>(&value))
             return lower_failure(*f);
         if (rejected_)
-            return std::move(*rejected_);
+            return *std::exchange(rejected_, std::nullopt);
         if (std::holds_alternative<http::Cancelled>(value))
             return failure(FailureKind::transport, status_ ? Extent::submitted : Extent::unknown);
         if (!status_)
             return failure(FailureKind::protocol, Extent::unknown);
         if (*status_ < 200 || *status_ >= 300) {
             auto f = failure(FailureKind::provider, Extent::submitted);
-            f.http_status = status_;
-            attach_provider_detail(f, ir::parse_json(body_));
+            f.http_status.emplace(*status_);
+            attach_provider_detail(&f, ir::parse_json(body_));
             return f;
         }
         auto parsed = ir::parse_json(body_);
-        if (auto* error = std::get_if<ir::Error>(&parsed))
-            return ir_protocol_failure(*error);
-        return Decode(std::get<0>(std::move(parsed)));
+        if (std::holds_alternative<ir::Error>(parsed))
+            return ir_protocol_failure(std::get<ir::Error>(parsed));
+        return Decode(std::get<0>(transfer::move(parsed)));
     }
 
   public:
-    JsonExchange(std::shared_ptr<HttpIo> io, Completion completion, ReceiverFactory receiver)
-        : io_(std::move(io)), complete_(std::move(completion)), receiver_(std::move(receiver)) {}
+    JsonExchange(IoPort<HttpIo> io, Completion completion, ReceiverFactory receiver)
+        : io_(transfer::move(io)), complete_(transfer::move(completion)),
+          receiver_(transfer::move(receiver)) {}
     ~JsonExchange() override {
         if constexpr (Sensitive)
             if (!body_.empty())
@@ -131,7 +129,7 @@ class JsonExchange final : public JsonExchangeBase {
     void start(http::RequestId id) noexcept override {
         if (id_.value || !id.value)
             json_exchange_invariant();
-        id_ = id;
+        id_.value = id.value;
         pull();
     }
     void resume(http::Observation value) noexcept override {
@@ -140,7 +138,7 @@ class JsonExchange final : public JsonExchangeBase {
         if (std::holds_alternative<http::End>(value) ||
             std::holds_alternative<http::Failure>(value) ||
             std::holds_alternative<http::Cancelled>(value)) {
-            settle(terminal(std::move(value)), JoinState::joined);
+            settle(terminal(transfer::move(value)), JoinState::joined);
             return;
         }
         if (phase_.state() != JsonExchangeMachine::State::Rejecting) {
@@ -149,12 +147,13 @@ class JsonExchange final : public JsonExchangeBase {
                     !phase_.template dispatch<JsonExchangeMachine::Event::Head>())
                     reject(failure(FailureKind::protocol, Extent::submitted));
                 else {
-                    status_ = head->status;
+                    status_.emplace(head->status);
                     if constexpr (has_head)
-                        for (auto const& field : head->headers) {
-                            if (field.name == "x-request-id" || field.name == "X-Request-ID" ||
-                                field.name == "X-Request-Id") {
-                                request_id_ = field.value;
+                        for (auto field = head->headers.begin(); field != head->headers.end();
+                             ++field) {
+                            if (field->name == "x-request-id" || field->name == "X-Request-ID" ||
+                                field->name == "X-Request-Id") {
+                                request_id_.assign(field->value);
                                 break;
                             }
                         }

@@ -1,3 +1,5 @@
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "package_artifact.hpp"
 #include "../persistence/io.hpp"
 #include "pal_native/json_values.hpp"
@@ -39,8 +41,7 @@ Failure cancelled() {
     return {"Package preparation cancelled", ECANCELED};
 }
 Bytes digest(std::string_view data) {
-    auto sum =
-        persistence::sha256({reinterpret_cast<unsigned char const*>(data.data()), data.size()});
+    auto sum = persistence::sha256_text(data);
     if (!sum.failure.ok())
         return Failure{"Package digest unavailable", EIO};
     return persistence::hex(sum.value);
@@ -97,49 +98,50 @@ struct Tree {
         Error error;
         while (!error) {
             if (stop.stop_requested()) {
-                error = cancelled();
+                error.emplace(cancelled());
                 break;
             }
             errno = 0;
             auto* entry = ::readdir(stream);
             if (!entry) {
                 if (errno)
-                    error = Failure{"Package directory read failed", errno};
+                    error.emplace(Failure{"Package directory read failed", errno});
                 break;
             }
             std::string name(entry->d_name);
             if (name == "." || name == "..")
                 continue;
             if (!safe_path(name) || ++entries > max_members) {
-                error = Failure{"Invalid package directory entry", EINVAL};
+                error.emplace(Failure{"Invalid package directory entry", EINVAL});
                 break;
             }
             struct stat info{};
             if (::fstatat(folder.get(), name.c_str(), &info, AT_SYMLINK_NOFOLLOW)) {
-                error = Failure{"Package entry stat failed", errno};
+                error.emplace(Failure{"Package entry stat failed", errno});
                 break;
             }
-            if (S_ISDIR(info.st_mode))
-                error = read(Descriptor(::openat(folder.get(), name.c_str(), dir_flags)),
-                             prefix + name + "/", depth + 1);
-            else if (S_ISREG(info.st_mode)) {
+            if (S_ISDIR(info.st_mode)) {
+                if (auto nested = read(Descriptor(::openat(folder.get(), name.c_str(), dir_flags)),
+                                       prefix + name + "/", depth + 1))
+                    error.emplace(*transfer::move(nested));
+            } else if (S_ISREG(info.st_mode)) {
                 auto result = read_file(
                     Descriptor(::openat(folder.get(), name.c_str(), file_flags)), remaining, stop);
-                if (auto* fault = std::get_if<Failure>(&result)) {
-                    error = std::move(*fault);
+                if (std::holds_alternative<Failure>(result)) {
+                    error.emplace(std::get<Failure>(transfer::move(result)));
                     break;
                 }
-                auto data = std::get<std::string>(std::move(result));
+                auto data = std::get<std::string>(transfer::move(result));
                 remaining -= data.size();
-                if (!files.emplace(prefix + name, std::move(data)).second)
-                    error = Failure{"Duplicate archive paths", EINVAL};
+                if (!files.emplace(prefix + name, transfer::move(data)).second)
+                    error.emplace(Failure{"Duplicate archive paths", EINVAL});
             } else
-                error = Failure{"Package entry must be a regular file or directory", EINVAL};
+                error.emplace(Failure{"Package entry must be a regular file or directory", EINVAL});
         }
         if (::closedir(stream) && !error)
-            error = Failure{"Package directory close failed", errno};
+            error.emplace(Failure{"Package directory close failed", errno});
         if (int rc = folder.close(); rc && !error)
-            error = Failure{"Package folder close failed", rc};
+            error.emplace(Failure{"Package folder close failed", rc});
         return error;
     }
 };
@@ -204,7 +206,7 @@ std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std:
         if (left)
             return Failure{"Incomplete ZIP payload", EIO};
         if (keep)
-            files.emplace(std::move(name), std::move(data));
+            files.emplace(transfer::move(name), transfer::move(data));
     }
     if (archive_read_close(reader.get()) != ARCHIVE_OK)
         return Failure{"Package ZIP close failed", EIO};
@@ -236,9 +238,9 @@ std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::sto
 }
 Error validate_wheel(std::string_view data, std::string_view version, std::stop_token stop) {
     auto decoded = unpack(data, true, stop);
-    if (auto* error = std::get_if<Failure>(&decoded))
-        return std::move(*error);
-    auto files = std::get<Files>(std::move(decoded));
+    if (std::holds_alternative<Failure>(decoded))
+        return std::get<Failure>(transfer::move(decoded));
+    auto files = std::get<Files>(transfer::move(decoded));
     if (files.size() != 1)
         return Failure{"Backend wheel must have one METADATA", EINVAL};
     std::string_view text = files.begin()->second;
@@ -266,21 +268,22 @@ Error validate_wheel(std::string_view data, std::string_view version, std::stop_
         return Failure{"Backend wheel version differs from package version", EINVAL};
     return {};
 }
-Error runtime(Snapshot const& snapshot) {
-    bool plugin = snapshot.target.kind == Kind::plugin;
-    auto file = snapshot.files.find(plugin ? "host/plugin.toml" : "host/provider.toml");
-    if (file == snapshot.files.end())
+Error runtime(Snapshot const* snapshot) {
+    bool plugin = snapshot->target.kind == Kind::plugin;
+    auto file = snapshot->files.find(plugin ? "host/plugin.toml" : "host/provider.toml");
+    if (file == snapshot->files.end())
         return Failure{"Missing runtime manifest", ENOENT};
     auto parsed = toml::parse(std::string_view(file->second));
     if (!parsed)
         return Failure{"Invalid runtime manifest TOML", EINVAL};
-    auto const& table = parsed.table();
-    if (table[plugin ? "plugin_id" : "provider_id"].value<std::string>() != snapshot.target.id ||
-        table["version"].value<std::string>() != snapshot.version)
+    auto const* table = &parsed.table();
+    if ((*table)[plugin ? "plugin_id" : "provider_id"].value<std::string>() !=
+            snapshot->target.id ||
+        (*table)["version"].value<std::string>() != snapshot->version)
         return Failure{"Package and runtime manifest identity/version differ", EINVAL};
-    if (plugin && table["lifecycle_protocol"].value<std::string>() != "raii.v1")
+    if (plugin && (*table)["lifecycle_protocol"].value<std::string>() != "raii.v1")
         return Failure{"Packaged plugins must implement raii.v1", EINVAL};
-    auto entry = table["entrypoint"].value<std::string>();
+    auto entry = (*table)["entrypoint"].value<std::string>();
     if (!entry || entry->empty())
         return Failure{"Runtime entrypoint is required", EINVAL};
     bool path = !plugin && entry->ends_with(".py");
@@ -289,8 +292,8 @@ Error runtime(Snapshot const& snapshot) {
     if (!safe_path(*entry))
         return Failure{"Invalid runtime entrypoint", EINVAL};
     auto base = "host/" + *entry;
-    if (!snapshot.files.contains(path ? base : base + ".py") &&
-        !(plugin && snapshot.files.contains(base + "/__init__.py")))
+    if (!snapshot->files.contains(path ? base : base + ".py") &&
+        !(plugin && snapshot->files.contains(base + "/__init__.py")))
         return Failure{"Runtime entrypoint must exist inside host payload", EINVAL};
     return {};
 }
@@ -300,9 +303,9 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
         return Failure{"Missing package manifest", ENOENT};
     auto decoded = ir::parse_json(manifest->second);
     auto* doc = std::get_if<ir::Json>(&decoded);
-    if (!doc || !doc->is_object() || ir::validate_wire_json(*doc))
+    if (!doc || !doc->is_object() || ir::validate_wire_json(&*doc))
         return Failure{"Invalid package manifest", EINVAL};
-    auto field = [&](char const* key) {
+    auto field = [doc](char const* key) {
         auto value = doc->find(key);
         return value != doc->end() && value->is_string() ? value->get<std::string>()
                                                          : std::string{};
@@ -312,7 +315,7 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
         return Failure{"Unsupported package protocol or kind", EINVAL};
     Snapshot snapshot{{kind == "plugin" ? Kind::plugin : Kind::provider, field("id")},
                       field("version"),
-                      std::move(sha),
+                      transfer::move(sha),
                       {},
                       {},
                       {}};
@@ -330,9 +333,9 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
             !files.contains(name))
             return Failure{std::string("Invalid ") + key + " path", EINVAL};
         if (key == std::string_view("wheel"))
-            snapshot.wheel = std::move(name);
+            snapshot.wheel.emplace(transfer::move(name));
         else
-            snapshot.hooks = std::move(name);
+            snapshot.hooks.emplace(transfer::move(name));
     }
     auto mode = field("python");
     if (mode != "venv" && mode != "host")
@@ -345,7 +348,8 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
     if (sums == doc->end() || !sums->is_object() || sums->size() != files.size() - 1)
         return Failure{"Package file checksums do not match", EINVAL};
     std::set<std::string_view> directories;
-    for (auto const& [name, bytes] : files) {
+    for (auto file = files.cbegin(); file != files.cend(); ++file) {
+        std::string_view name = file->first;
         if (stop.stop_requested())
             return cancelled();
         unsigned depth = 0;
@@ -359,20 +363,20 @@ Result inspect(Files files, std::string sha, std::optional<Record> expected, std
         }
         if (name == "package.json")
             continue;
-        auto sum = digest(bytes);
-        if (auto* error = std::get_if<Failure>(&sum))
-            return std::move(*error);
-        auto stored = sums->find(name);
+        auto sum = digest(file->second);
+        if (std::holds_alternative<Failure>(sum))
+            return std::get<Failure>(transfer::move(sum));
+        auto stored = sums->find(file->first);
         if (stored == sums->end() || *stored != std::get<std::string>(sum))
             return Failure{"Package file checksums do not match", EINVAL};
     }
-    snapshot.files = std::move(files);
-    if (auto error = runtime(snapshot))
-        return std::move(*error);
+    snapshot.files.merge(files);
+    if (auto error = runtime(&snapshot))
+        return Failure{error->diagnostic, error->system};
     if (snapshot.wheel)
         if (auto error = validate_wheel(snapshot.files.find(*snapshot.wheel)->second,
                                         snapshot.version, stop))
-            return std::move(*error);
+            return *transfer::move(error);
     return snapshot;
 }
 }
@@ -396,13 +400,13 @@ Result cached(CachedArtifact request) {
         Descriptor next(::openat(folder.get(), name, dir_flags));
         if (!next.valid())
             return Failure{"Cached package directory unavailable", errno};
-        folder = std::move(next);
+        folder.reset(transfer::move(next));
     }
     Tree tree{{}, max_bytes, 0, request.stop};
-    if (auto error = tree.read(std::move(folder), {}, 0))
-        return std::move(*error);
-    return inspect(std::move(tree.files), std::move(request.sha256), std::move(request.target),
-                   request.stop);
+    if (auto error = tree.read(transfer::move(folder), {}, 0))
+        return *transfer::move(error);
+    return inspect(transfer::move(tree).files, std::exchange(request.sha256, {}),
+                   std::exchange(request.target, {}), request.stop);
 }
 Result archive_file(std::string path, std::stop_token stop) {
     if (stop.stop_requested())
@@ -411,17 +415,17 @@ Result archive_file(std::string path, std::stop_token stop) {
         return Failure{"Expected a .palpkg", EINVAL};
     auto result =
         read_file(Descriptor(::open(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
-    if (auto* error = std::get_if<Failure>(&result))
-        return std::move(*error);
-    auto bytes = std::get<std::string>(std::move(result));
+    if (std::holds_alternative<Failure>(result))
+        return std::get<Failure>(transfer::move(result));
+    auto bytes = std::get<std::string>(transfer::move(result));
     auto sha = digest(bytes);
-    if (auto* error = std::get_if<Failure>(&sha))
-        return std::move(*error);
+    if (std::holds_alternative<Failure>(sha))
+        return std::get<Failure>(transfer::move(sha));
     auto decoded = unpack(bytes, false, stop);
-    if (auto* error = std::get_if<Failure>(&decoded))
-        return std::move(*error);
-    return inspect(std::get<Files>(std::move(decoded)), std::get<std::string>(std::move(sha)), {},
-                   stop);
+    if (std::holds_alternative<Failure>(decoded))
+        return std::get<Failure>(transfer::move(decoded));
+    return inspect(std::get<Files>(transfer::move(decoded)),
+                   std::get<std::string>(transfer::move(sha)), {}, stop);
 }
 }
 
@@ -441,28 +445,29 @@ std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_
         return Failure{"Invalid provider wheel path", EINVAL};
     auto input =
         read_file(Descriptor(::open(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
-    if (auto* error = std::get_if<Failure>(&input))
-        return std::move(*error);
-    auto bytes = std::get<std::string>(std::move(input));
+    if (std::holds_alternative<Failure>(input))
+        return std::get<Failure>(transfer::move(input));
+    auto bytes = std::get<std::string>(transfer::move(input));
     auto sha = digest(bytes);
-    if (auto* error = std::get_if<Failure>(&sha))
-        return std::move(*error);
+    if (std::holds_alternative<Failure>(sha))
+        return std::get<Failure>(transfer::move(sha));
     auto decoded = unpack(bytes, false, stop, true);
-    if (auto* error = std::get_if<Failure>(&decoded))
-        return std::move(*error);
-    auto files = std::get<Files>(std::move(decoded));
+    if (std::holds_alternative<Failure>(decoded))
+        return std::get<Failure>(transfer::move(decoded));
+    auto files = std::get<Files>(transfer::move(decoded));
     std::string manifest, metadata;
-    for (auto const& [name, data] : files) {
+    for (auto file = files.cbegin(); file != files.cend(); ++file) {
+        std::string_view name = file->first;
         if (name == "provider.toml" || name.ends_with("/provider.toml")) {
             if (!manifest.empty() || name == "provider.toml" ||
                 name.ends_with(".dist-info/provider.toml"))
                 return Failure{"Expected one provider payload manifest", EINVAL};
-            manifest = name;
+            manifest.assign(name);
         }
         if (name.ends_with(".dist-info/METADATA")) {
             if (!metadata.empty())
                 return Failure{"Expected one provider wheel METADATA", EINVAL};
-            metadata = name;
+            metadata.assign(name);
         }
     }
     if (manifest.empty() || metadata.empty())
@@ -471,8 +476,8 @@ std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_
     auto parsed = toml::parse(std::string_view(files.find(manifest)->second));
     if (!parsed)
         return Failure{"Invalid provider manifest TOML", EINVAL};
-    auto field = [&](char const* key) {
-        return trim_value(parsed.table()[key].value<std::string>().value_or(""));
+    auto field = [table = &parsed.table()](char const* key) {
+        return trim_value((*table)[key].value<std::string>().value_or(""));
     };
     auto id = field("provider_id"), version = field("version"), entry = field("entrypoint");
     if (!package_id(id) || version.empty() || !safe_path(entry))
@@ -487,12 +492,12 @@ std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_
         if (line.size() >= 5 && !::strncasecmp(line.data(), "Name:", 5)) {
             if (!distribution.empty())
                 return Failure{"Duplicate provider distribution", EINVAL};
-            distribution = trim_value(line.substr(5));
+            distribution.assign(trim_value(line.substr(5)));
         }
         if (line.size() >= 8 && !::strncasecmp(line.data(), "Version:", 8)) {
             if (!release.empty())
                 return Failure{"Duplicate provider version", EINVAL};
-            release = trim_value(line.substr(8));
+            release.assign(trim_value(line.substr(8)));
         }
         if (end == text.npos)
             break;
@@ -500,12 +505,13 @@ std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_
     }
     if (distribution.empty() || !ir::valid_utf8(distribution) || release != version)
         return Failure{"Provider wheel metadata differs from manifest", EINVAL};
-    ProviderWheel wheel{id, version, std::get<std::string>(std::move(sha)), {}};
-    for (auto& [name, data] : files) {
+    ProviderWheel wheel{id, version, std::get<std::string>(transfer::move(sha)), {}};
+    for (auto file = files.begin(); file != files.end(); ++file) {
+        std::string_view name = file->first;
         if (!name.starts_with(prefix) || name.ends_with(".pyc") ||
             name.find("/__pycache__/") != name.npos)
             continue;
-        wheel.host.emplace(name.substr(prefix.size()), std::move(data));
+        wheel.host.emplace(file->first.substr(prefix.size()), std::exchange(file->second, {}));
     }
     if (!wheel.host.contains(entry))
         return Failure{"Missing provider wheel entrypoint", EINVAL};
@@ -523,7 +529,7 @@ std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_
                         {"wheel_filename", path.substr(path.find_last_of('/') + 1)},
                         {"wheel_sha256", wheel.sha256},
                         {"installed_at", time}};
-    if (ir::validate_wire_json(receipt) ||
+    if (ir::validate_wire_json(&receipt) ||
         !wheel.host.emplace(".pal-provider-install.json", receipt.dump(2) + "\n").second)
         return Failure{"Invalid provider wheel receipt", EINVAL};
     return wheel;

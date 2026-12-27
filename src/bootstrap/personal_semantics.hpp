@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/json_values.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "../prompt/epoch.hpp"
@@ -9,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <span>
 #include <vector>
 
 namespace pal::native_v1::bootstrap::personal_semantics {
@@ -22,7 +25,8 @@ inline bool text_ok(std::string_view text) noexcept {
         return false;
     std::size_t size = 0;
     bool content = false;
-    for (unsigned char byte : text) {
+    for (char raw_byte : text) {
+        auto byte = static_cast<unsigned char>(raw_byte);
         if (byte < 0x20 && byte != '\n' && byte != '\t')
             return false;
         if ((byte & 0xc0) != 0x80)
@@ -49,23 +53,23 @@ struct PendingSettlement {
     bool durable = false;
 };
 
-inline std::optional<std::string> locate_evidence(ir::FrozenInput const& source,
+inline std::optional<std::string> locate_evidence(ir::FrozenInput const source,
                                                   std::string_view excerpt) {
     if (!source || excerpt.size() < 8 || excerpt.size() > 768 || !text_ok(excerpt))
         return {};
     std::optional<std::string> matched;
-    for (auto const& slice : source->slices())
-        for (auto const& message : slice.messages())
+    for (auto slice : source->slices())
+        for (auto message : slice.messages())
             if (!message.message_id.empty() && message.message_id.size() <= 256 &&
                 ir::valid_utf8(message.message_id) &&
                 message.message_id.find('\0') == message.message_id.npos &&
                 message.role == ir::Role::user && !message.replay &&
                 (message.semantic_kind == "user_request" ||
                  message.semantic_kind == "user_interjection"))
-                for (auto const& p : message.parts)
-                    if (auto* text = std::get_if<ir::Text>(&p);
+                for (auto p = message.parts.begin(); p != message.parts.end(); ++p)
+                    if (auto* text = std::get_if<ir::Text>(&*p);
                         text && text->text.find(excerpt) != std::string::npos) {
-                        matched = message.message_id;
+                        matched.emplace(message.message_id);
                         break;
                     }
     // The wire does not expose native IDs. Cite the last matching authored
@@ -73,44 +77,44 @@ inline std::optional<std::string> locate_evidence(ir::FrozenInput const& source,
     return matched;
 }
 
-inline std::optional<Proposal> parse(ir::Json const& value, Snapshot const& base,
-                                     ir::FrozenInput const& source) {
+inline std::optional<Proposal> parse(ir::Json value, Snapshot const* base, ir::FrozenInput source) {
     if (!value.is_object() || value.size() != 2)
         return {};
     auto body = value.find("text"), excerpt = value.find("source_excerpt");
     if (body == value.end() || !body->is_string() || excerpt == value.end() ||
         !excerpt->is_string())
         return {};
-    auto const& text = body->get_ref<std::string const&>();
-    auto const& quote = excerpt->get_ref<std::string const&>();
-    if (!text_ok(text) || text == base.text)
+    auto const* text = body->get_ptr<std::string const*>();
+    auto const* quote = excerpt->get_ptr<std::string const*>();
+    if (!text_ok(*text) || *text == base->text)
         return {};
-    auto key = locate_evidence(source, quote);
+    auto key = locate_evidence(transfer::move(source), *quote);
     if (!key)
         return {};
-    return Proposal{base.revision, text, std::move(*key), quote};
+    return Proposal{base->revision, *text, transfer::move(key).value(), *quote};
 }
 
+struct Extracted {
+    std::string document;
+    std::optional<Proposal> update;
+};
 // Extract the optional owner update before the exact continuity validator.
 // A bad update is discarded independently, not a reason to lose the recap.
-inline std::optional<Proposal> take_update(std::string& document, Snapshot const& base,
-                                           ir::FrozenInput const& source) {
+inline Extracted take_update(std::string document, Snapshot const* base, ir::FrozenInput source) {
     auto parsed = history::checkpoint::extract(document);
-    auto* payload = std::get_if<ir::Json>(&parsed);
-    if (!payload || !payload->is_object())
-        return {};
-    auto item = payload->find("personal_semantics_update");
-    if (item == payload->end())
-        return {};
-    auto update = parse(*item, base, source);
-    payload->erase(item);
-    document = payload->dump();
-    return update;
+    if (!std::holds_alternative<ir::Json>(parsed))
+        return {transfer::move(document), {}};
+    auto payload = std::get<ir::Json>(transfer::move(parsed));
+    if (!payload.is_object() || !payload.contains("personal_semantics_update"))
+        return {transfer::move(document), {}};
+    auto item = std::exchange(payload["personal_semantics_update"], ir::Json{});
+    payload.erase("personal_semantics_update");
+    return {payload.dump(), parse(transfer::move(item), base, transfer::move(source))};
 }
 
 // The JSON field is data, never another instruction. Escape delimiter-like
 // bytes on top of JSON escaping so saved text cannot close the data block.
-inline std::string rendered(std::string const& text) {
+inline std::string legacy_rendered(std::string_view text) {
     auto encoded = ir::Json{{"personal_semantics", text}}.dump(-1, ' ', true);
     std::string data;
     data.reserve(encoded.size());
@@ -131,47 +135,72 @@ inline std::string rendered(std::string const& text) {
            data + "</pal_personal_semantics>";
 }
 
+inline std::string background(std::string_view text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '<')
+            out += "&lt;";
+        else if (c == '>')
+            out += "&gt;";
+        else if (c == '&')
+            out += "&amp;";
+        else
+            out += c;
+    }
+    return prompt::trim_render_text(transfer::move(out));
+}
+inline std::string rendered(std::string_view text) {
+    return "<personal_context>\n" + background(text) + "\n</personal_context>";
+}
 // Both cold-start epochs and post-compact successor epochs inject the card
 // through the same canonical fixed_epoch prompt author contract.
-inline void add_author(std::vector<prompt::EpochContribution>& authors, Snapshot const& snapshot) {
-    if (snapshot.text.empty())
+inline void add_author(std::vector<prompt::EpochContribution>* authors, Snapshot const* snapshot) {
+    if (snapshot->text.empty())
         return;
-    authors.push_back(
-        {{"memory_guide", "developer", "Personal background data", "", 12, 0, true, false, false},
-         {"memory.personal-semantics.v1", "", false, false},
-         rendered(snapshot.text),
-         {},
-         prompt::ContributionLifetime::fixed_epoch});
+    authors->push_back({{"personal_context", "developer", "Personal background data", "", 12, 0,
+                         true, false, false},
+                        {"memory.personal-semantics.v1", "", false, false},
+                        background(snapshot->text),
+                        {},
+                        prompt::ContributionLifetime::fixed_epoch});
 }
 
-inline bool already_in_prefix(ir::FrozenInput const& prefix, std::string const& text) {
+// Resolve the old spelling only once per lookup, including checkpoints
+// with a developer preamble split over multiple messages.
+struct BackgroundMatch {
+    std::string current, legacy;
+    explicit BackgroundMatch(std::string_view text)
+        : current(rendered(text)), legacy(legacy_rendered(text)) {}
+    bool contains(std::span<ir::Part const> parts) const noexcept {
+        for (auto it = parts.begin(); it != parts.end(); ++it)
+            if (auto* data = std::get_if<ir::Text>(&*it);
+                data && (data->text.find(current) != std::string::npos ||
+                         data->text.find(legacy) != std::string::npos))
+                return true;
+        return false;
+    }
+};
+inline bool already_in_prefix(ir::FrozenInput prefix, std::string_view text) {
     if (!prefix || text.empty())
         return false;
-    auto card = rendered(text);
-    for (auto const& slice : prefix->slices())
-        for (auto const& message : slice.messages()) {
+    BackgroundMatch match{text};
+    for (auto slice : prefix->slices())
+        for (auto message : slice.messages()) {
             if (message.role != ir::Role::system && message.role != ir::Role::developer)
                 return false;
-            if (message.role != ir::Role::developer)
-                continue;
-            for (auto const& part : message.parts)
-                if (auto* owned = std::get_if<ir::Text>(&part);
-                    owned && owned->text.find(card) != std::string::npos)
-                    return true;
+            if (message.role == ir::Role::developer && match.contains(message.parts))
+                return true;
         }
     return false;
 }
 
-inline bool matches(ir::MessageBatch const& preamble, std::string const& text) {
+inline bool matches(ir::MessageBatch preamble, std::string_view text) {
     if (!preamble || text.empty())
         return false;
-    auto card = rendered(text);
-    for (auto const& m : *preamble)
-        if (m.role == ir::Role::developer)
-            for (auto const& p : m.parts)
-                if (auto* body = std::get_if<ir::Text>(&p);
-                    body && body->text.find(card) != std::string::npos)
-                    return true;
+    BackgroundMatch match{text};
+    for (auto it = preamble->cbegin(); it != preamble->cend(); ++it)
+        if (it->role == ir::Role::developer && match.contains(it->parts))
+            return true;
     return false;
 }
 
@@ -194,7 +223,7 @@ class Store {
     }
 
   public:
-    explicit Store(std::string path) : path_(std::move(path)) {
+    explicit Store(std::string path) : path_(transfer::move(path)) {
         (void)ensure_open();
     }
 
@@ -245,7 +274,7 @@ class Store {
         auto text = sqlite::column_text(q.get(), 1);
         if (revision <= 0 || !text.valid || !text.value || !text_ok(*text.value))
             return {};
-        return Snapshot{revision, std::move(*text.value)};
+        return Snapshot{revision, std::exchange(*text.value, {})};
     }
 
     std::optional<Pending> pending() {
@@ -265,25 +294,27 @@ class Store {
         if (!epoch.valid || !epoch.value || !doc.valid || !doc.value || !key.valid || !key.value ||
             !text_ok(*doc.value))
             return {};
-        return Pending{
-            {sqlite3_column_int64(q.get(), 0), std::move(*doc.value), std::move(*key.value), {}},
-            std::move(*epoch.value)};
+        return Pending{{sqlite3_column_int64(q.get(), 0),
+                        std::exchange(*doc.value, {}),
+                        std::exchange(*key.value, {}),
+                        {}},
+                       std::exchange(*epoch.value, {})};
     }
 
-    bool stage(Proposal const& value, std::string_view epoch) {
-        if (!ensure_open() || !text_ok(value.text) || epoch.empty() || value.message.empty() ||
-            value.base < 0 || value.base == std::numeric_limits<std::int64_t>::max())
+    bool stage(Proposal const* value, std::string_view epoch) {
+        if (!ensure_open() || !text_ok(value->text) || epoch.empty() || value->message.empty() ||
+            value->base < 0 || value->base == std::numeric_limits<std::int64_t>::max())
             return false;
         auto q = statement(
             db_.get(),
             "INSERT OR IGNORE INTO personal_semantic_pending "
             "(singleton,base_revision,epoch,document,source_message) SELECT 1,?,?,?,? "
             "WHERE coalesce((SELECT revision FROM personal_semantic_profile WHERE singleton=1),0)=?");
-        return q && sqlite3_bind_int64(q.get(), 1, value.base) == SQLITE_OK &&
+        return q && sqlite3_bind_int64(q.get(), 1, value->base) == SQLITE_OK &&
                sqlite::bind_text(q.get(), 2, epoch) == SQLITE_OK &&
-               sqlite::bind_text(q.get(), 3, value.text) == SQLITE_OK &&
-               sqlite::bind_text(q.get(), 4, value.message) == SQLITE_OK &&
-               sqlite3_bind_int64(q.get(), 5, value.base) == SQLITE_OK &&
+               sqlite::bind_text(q.get(), 3, value->text) == SQLITE_OK &&
+               sqlite::bind_text(q.get(), 4, value->message) == SQLITE_OK &&
+               sqlite3_bind_int64(q.get(), 5, value->base) == SQLITE_OK &&
                sqlite3_step(q.get()) == SQLITE_DONE && sqlite3_changes(db_.get()) == 1;
     }
 

@@ -45,7 +45,8 @@ int main() {
     echo.input = std::string("A\0B", 3);
     auto result = run(directory, std::move(echo));
     check(result.started && !result.error && result.status == 8 && !result.signalled);
-    check(view(result.out.data) == std::string_view("A\0B", 3) && view(result.err.data) == "error");
+    check(view(&result.out.data) == std::string_view("A\0B", 3) &&
+          view(&result.err.data) == "error");
     auto missing = request("false");
     missing.cwd = std::string(directory) + "/missing";
     auto refused = run(directory, std::move(missing));
@@ -54,7 +55,7 @@ int main() {
     check(exited.started && !exited.error && exited.status == 127);
     auto expired = run(directory, request("printf partial; exec sleep 15", 300));
     check(expired.signalled && expired.expired && !expired.cancelled &&
-          expired.status == -SIGKILL && view(expired.out.data) == "partial");
+          expired.status == -SIGKILL && view(&expired.out.data) == "partial");
     auto cancelled = run(directory, request("exec sleep 15"), true);
     check(cancelled.signalled && cancelled.cancelled && !cancelled.expired &&
           cancelled.status == -SIGKILL);

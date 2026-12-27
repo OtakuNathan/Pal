@@ -1,5 +1,5 @@
 #pragma once
-#include <sqlite3.h>
+#include "interop/sqlite/transient.hpp"
 #include <limits>
 #include <memory>
 #include <optional>
@@ -25,10 +25,10 @@ inline int bind_text(sqlite3_stmt* statement, int at, std::string_view text) noe
     if (text.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
         return SQLITE_TOOBIG;
     return sqlite3_bind_text(statement, at, text.data(), static_cast<int>(text.size()),
-                             SQLITE_TRANSIENT);
+                             copy_on_bind());
 }
 inline int bind_optional(sqlite3_stmt* statement, int at,
-                         std::optional<std::string> value) noexcept {
+                         std::optional<std::string_view> value) noexcept {
     return value ? bind_text(statement, at, *value) : sqlite3_bind_null(statement, at);
 }
 struct Column {
@@ -44,7 +44,6 @@ inline Column column_text(sqlite3_stmt* statement, int index) {
     auto* text = sqlite3_column_text(statement, index);
     if (!text)
         return {false, {}};
-    return {true, std::string(reinterpret_cast<char const*>(text),
-                              static_cast<std::size_t>(sqlite3_column_bytes(statement, index)))};
+    return {true, std::string(text, text + sqlite3_column_bytes(statement, index))};
 }
 }

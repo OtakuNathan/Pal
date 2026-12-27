@@ -1,4 +1,8 @@
 #pragma once
+#include <utility>
+#include <span>
+#include "../include/pal_native/read_range.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "review_state.hpp"
 
 namespace pal::native_v1::memory::review_state {
@@ -9,81 +13,88 @@ struct PanelFacts {
     bool append_notice, opening;
 };
 inline std::string_view field_label(std::string_view key) noexcept {
-    constexpr std::pair<std::string_view, std::string_view> labels[]{
+    static constexpr std::pair<std::string_view, std::string_view> labels[]{
         {"title", "Title"},   {"summary", "Body"},        {"search_text", "Search text"},
         {"topics", "Topics"}, {"situation", "Situation"}, {"task", "Task"},
         {"action", "Action"}, {"result", "Result"}};
-    for (auto [name, label] : labels)
-        if (key == name)
-            return label;
+    for (auto it = std::begin(labels); it != std::end(labels); ++it)
+        if (it->first == key)
+            return it->second;
     return {};
 }
-inline std::vector<std::string_view> panel_fields(bool is_case) {
-    std::vector<std::string_view> keys{"title", "summary", "search_text", "topics"};
-    if (is_case)
-        for (auto key : proposal::star_fields)
-            keys.push_back(key);
-    return keys;
+inline std::span<const std::string_view> panel_fields(bool is_case) {
+    static_assert(proposal::star_fields.size() == 4);
+    static constexpr std::string_view keys[]{"title",
+                                             "summary",
+                                             "search_text",
+                                             "topics",
+                                             proposal::star_fields[0],
+                                             proposal::star_fields[1],
+                                             proposal::star_fields[2],
+                                             proposal::star_fields[3]};
+    return std::span{keys}.first(is_case ? std::size(keys) : 4);
 }
 inline Json panel_button(std::string label, std::string decision, std::string candidate = {},
                          std::string field = {}) {
-    return Json{{"label", std::move(label)},
-                {"decision", std::move(decision)},
-                {"candidate", std::move(candidate)},
-                {"field", std::move(field)}};
+    return Json{{"label", transfer::move(label)},
+                {"decision", transfer::move(decision)},
+                {"candidate", transfer::move(candidate)},
+                {"field", transfer::move(field)}};
 }
-inline std::string join_topics(Json const& values, std::string_view separator) {
+inline std::string join_topics(Json const* values, std::string_view separator) {
     std::string result;
     bool first = true;
-    for (auto const& value : values) {
+    for (auto value = (*values).cbegin(); value != (*values).cend(); ++value) {
         if (!first)
             result += separator;
         first = false;
-        result += value.get<std::string>();
+        result += value->get<std::string>();
     }
     return result;
 }
 inline Reply project_panel(std::string raw, PanelFacts facts) {
-    auto state = decode(std::move(raw));
+    auto state = decode(transfer::move(raw));
     if (!state)
         return malformed();
     auto batch = state->value.at("batch_id").get<std::string>();
     std::string body, mode;
     Json rows = Json::array(), items = Json::array(), inputs = Json::array();
     auto diagnostics = state->value.at("diagnostics").size();
-    auto append_diagnostics = [&] {
+    auto append_diagnostics = [body = &body, diagnostics] {
         if (diagnostics)
-            body += "\nExtraction normalized or skipped " + std::to_string(diagnostics) +
-                    " format issues.";
+            *body += "\nExtraction normalized or skipped " + std::to_string(diagnostics) +
+                     " format issues.";
     };
-    auto const& result = state->value.at("result");
+    auto const* result = &state->value.at("result");
     if (state->phase == S::Completed) {
-        auto invalid = result.find("invalidated");
-        if (invalid != result.end() && proposal::truthy(*invalid))
-            body = "This proposal was invalidated by explicit forgetting; it was not submitted.";
+        auto invalid = result->find("invalidated");
+        if (invalid != result->end() && proposal::truthy(&*invalid))
+            body.assign(
+                "This proposal was invalidated by explicit forgetting; it was not submitted.");
         else {
             std::string accepted = "0", skipped = "0";
             for (auto [key, out] :
                  {std::pair{"accepted", &accepted}, std::pair{"skipped", &skipped}}) {
-                auto it = result.find(key);
-                if (it != result.end()) {
+                auto it = result->find(key);
+                if (it != result->end()) {
                     if (!it->is_number_integer())
                         return malformed();
-                    *out = it->dump();
+                    out->assign(it->dump());
                 }
             }
-            body = "Memory review complete: " + accepted + " accepted, " + skipped + " skipped.";
+            body.assign("Memory review complete: " + accepted + " accepted, " + skipped +
+                        " skipped.");
         }
         append_diagnostics();
-        mode = facts.opening ? "reply" : "interactive_resolve";
+        mode.assign(facts.opening ? "reply" : "interactive_resolve");
     } else {
-        auto pending = count(*state, "pending"), accepted = count(*state, "accepted"),
-             skipped = count(*state, "skipped");
-        auto const& drafts = state->value.at("drafts");
-        body =
+        auto pending = count(&*state, "pending"), accepted = count(&*state, "accepted"),
+             skipped = count(&*state, "skipped");
+        auto const* drafts = &state->value.at("drafts");
+        body.assign(
             "Memory proposals: " + std::to_string(pending) + " pending · " +
             std::to_string(accepted) + " accepted · " + std::to_string(skipped) +
-            " rejected\nReview one candidate at a time. Nothing is saved until final submission.";
+            " rejected\nReview one candidate at a time. Nothing is saved until final submission.");
         body += "\nBatch: " + batch + "\nReopen: /memory_review " + batch;
         if (!facts.source_label.empty())
             body += "\nSource: " + facts.source_label;
@@ -91,35 +102,42 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
         if (facts.append_notice)
             body += "\n" + facts.notice;
         bool editing = facts.view == "edit" || facts.view == "field";
-        auto selected = drafts.end();
-        if (editing || facts.view == "view")
-            selected = std::ranges::find_if(drafts, [&](auto const& item) {
-                return item.at("candidate_id") == facts.candidate;
-            });
-        if (selected == drafts.end())
-            selected = std::ranges::find_if(
-                drafts, [](auto const& item) { return item.at("decision") == "pending"; });
-        if (selected != drafts.end()) {
-            body += "\nCandidate " + std::to_string(std::distance(drafts.begin(), selected) + 1) +
-                    " of " + std::to_string(drafts.size());
-            auto const& content = selected->at("content");
-            auto title = content.at("title").get<std::string>();
+        auto requested = editing || facts.view == "view"
+                             ? read_range::first(drafts->begin(), drafts->end(),
+                                                 [candidate = std::string_view(facts.candidate)](
+                                                     Json const* item) {
+                                                     return item->at("candidate_id") == candidate;
+                                                 })
+                             : drafts->end();
+        auto selected = requested == drafts->end()
+                            ? read_range::first(drafts->begin(), drafts->end(),
+                                                [](Json const* item) {
+                                                    return item->at("decision") == "pending";
+                                                })
+                            : requested;
+        if (selected != drafts->end()) {
+            body += "\nCandidate " + std::to_string(std::distance(drafts->begin(), selected) + 1) +
+                    " of " + std::to_string(drafts->size());
+            auto const* content = &selected->at("content");
+            auto title = content->at("title").get<std::string>();
             auto cid = selected->at("candidate_id").get<std::string>();
-            auto fields = panel_fields(content.at("kind") == "case");
+            auto fields = panel_fields(content->at("kind") == "case");
             if (editing) {
                 if (facts.view == "field" &&
                     std::ranges::find(fields, facts.field) != fields.end()) {
                     std::string value;
                     if (facts.field == "topics")
-                        value = join_topics(content.at("topics"), "\n");
+                        value.assign(join_topics(&content->at("topics"), "\n"));
                     else if (std::ranges::any_of(proposal::star_fields,
-                                                 [&](auto key) { return facts.field == key; }))
-                        value = content.at("star").at(facts.field).get<std::string>();
+                                                 [field = std::string_view(facts.field)](auto key) {
+                                                     return field == key;
+                                                 }))
+                        value.assign(content->at("star").at(facts.field).get<std::string>());
                     else
-                        value = content.at(facts.field).get<std::string>();
+                        value.assign(content->at(facts.field).get<std::string>());
                     inputs.push_back(Json{{"input_id", "value"},
                                           {"label", field_label(facts.field)},
-                                          {"value", std::move(value)},
+                                          {"value", transfer::move(value)},
                                           {"submit", panel_button("Save changes", "save",
                                                                   facts.candidate, facts.field)}});
                 } else {
@@ -137,20 +155,20 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
                                                              : "Rejected";
                 if (selected->at("edited").get<bool>())
                     label += " · Edited";
-                auto task = std::move(facts.source_task);
+                auto task = std::exchange(facts.source_task, {});
                 if (task.empty()) {
-                    auto found = content.find("task_id");
-                    if (found != content.end() && proposal::truthy(*found)) {
+                    auto found = content->find("task_id");
+                    if (found != content->end() && proposal::truthy(&*found)) {
                         if (!found->is_string())
                             return malformed();
-                        task = found->get<std::string>();
+                        task.assign(found->get<std::string>());
                     }
                 }
                 std::string detail = task.empty() ? "Scope: system" : "Scope: task · " + task;
-                detail += "\n\n" + content.at("summary").get<std::string>() +
-                          "\n\nTopics: " + join_topics(content.at("topics"), ", ");
-                if (auto star = content.find("star");
-                    star != content.end() && proposal::truthy(*star)) {
+                detail += "\n\n" + content->at("summary").get<std::string>() +
+                          "\n\nTopics: " + join_topics(&content->at("topics"), ", ");
+                if (auto star = content->find("star");
+                    star != content->end() && proposal::truthy(&*star)) {
                     if (!star->is_object())
                         return malformed();
                     for (auto it = star->begin(); it != star->end(); ++it) {
@@ -160,20 +178,20 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
                         detail += "\n\n" + std::string(caption) + ":\n" + it->get<std::string>();
                     }
                 }
-                if (auto why = content.find("why_durable");
-                    why != content.end() && proposal::truthy(*why)) {
+                if (auto why = content->find("why_durable");
+                    why != content->end() && proposal::truthy(&*why)) {
                     if (!why->is_string())
                         return malformed();
                     detail += "\n\nReason to retain: " + why->get<std::string>();
                 }
-                detail += "\n\nSearch text:\n" + content.at("search_text").get<std::string>() +
+                detail += "\n\nSearch text:\n" + content->at("search_text").get<std::string>() +
                           "\n\nSource excerpt / retrieval context:\n" +
-                          content.at("source_excerpt").get<std::string>();
+                          content->at("source_excerpt").get<std::string>();
                 items.push_back(Json{
                     {"item_id", cid},
-                    {"title", cid + " · " + content.at("kind").get<std::string>() + " · " + title},
-                    {"text", std::move(detail)},
-                    {"state", std::move(label)},
+                    {"title", cid + " · " + content->at("kind").get<std::string>() + " · " + title},
+                    {"text", transfer::move(detail)},
+                    {"state", transfer::move(label)},
                     {"buttons", Json::array({Json::array({panel_button("Accept", "accept", cid),
                                                           panel_button("Reject", "skip", cid),
                                                           panel_button("Edit", "edit", cid)})})}});
@@ -185,20 +203,20 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
                 "\n\nFinal review — submit the accepted items together, or revisit a candidate.";
             rows.push_back(Json::array({panel_button(
                 accepted ? "Submit accepted items" : "Finish without saving", "submit")}));
-            for (auto const& draft : drafts) {
-                auto cid = draft.at("candidate_id").get<std::string>();
+            for (auto draft = (*drafts).cbegin(); draft != (*drafts).cend(); ++draft) {
+                auto cid = draft->at("candidate_id").get<std::string>();
                 body += "\n" + cid + " · " +
-                        (draft.at("decision") == "accepted" ? "Accepted" : "Rejected") + " · " +
-                        draft.at("content").at("title").get<std::string>();
+                        (draft->at("decision") == "accepted" ? "Accepted" : "Rejected") + " · " +
+                        draft->at("content").at("title").get<std::string>();
                 rows.push_back(Json::array({panel_button("Review " + cid, "view", cid)}));
             }
         }
-        mode = facts.opening ? "interactive_open" : "interactive_update";
+        mode.assign(facts.opening ? "interactive_open" : "interactive_update");
     }
-    Json panel{{"batch_id", std::move(batch)}, {"revision", std::to_string(state->revision)},
-               {"mode", std::move(mode)},      {"text", std::move(body)},
-               {"buttons", std::move(rows)},   {"items", std::move(items)},
-               {"inputs", std::move(inputs)}};
+    Json panel{{"batch_id", transfer::move(batch)}, {"revision", std::to_string(state->revision)},
+               {"mode", transfer::move(mode)},      {"text", transfer::move(body)},
+               {"buttons", transfer::move(rows)},   {"items", transfer::move(items)},
+               {"inputs", transfer::move(inputs)}};
     return {Code::ok, {}, panel.dump()};
 }
 }

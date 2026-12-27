@@ -135,8 +135,13 @@ Regular UTF-8 file reads, precise edits, and writes use `read_file`, `edit_file`
 Commands, tests, builds, scripts, and repository text search use `run_shell`; prefer `rg` for search,
 and `rg --files` for file enumeration.
 
-File tools preserve read-before-edit and version permissions; a delivered read result holds the corresponding grant
-until its L1 owner is retired by compact/reset. CRLF/CR line endings are not rewritten by display line numbers.
+Prefer `edit_file` for focused changes. Exact source text from rg, LSP or shell is sufficient.
+Use `read_file` when context is missing. All items match one fresh pre-image, and commit
+checks that version again. A positive one-based `line_hint` guides recovery only.
+Duplicate matches require unique surrounding text or explicit `replace_all`.
+Check the returned patch and retry only failed items. Overwriting an existing file with
+`write_file` still requires full current read coverage. Visibility follows delivered L1
+evidence until retirement. CRLF/CR line endings are not rewritten by display line numbers.
 Remote file routing and shell transport each go through explicit contracts; the client must not use shell
 to reimplement its own file read/write semantics.
 

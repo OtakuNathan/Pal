@@ -1,4 +1,5 @@
 #pragma once
+#include "host_pin.hpp"
 #include <memory>
 #include <cstdint>
 #include <optional>
@@ -11,7 +12,7 @@
 namespace pal::native_v1::model::replay {
 struct Binding {
     std::string shape, endpoint, model;
-    auto operator<=>(Binding const&) const = default;
+    friend auto operator<=>(Binding, Binding) = default;
 };
 struct CatalogBinding {
     std::uint64_t owner, generation;
@@ -34,17 +35,18 @@ struct Policy {
 };
 // Immutable detached route facts; copies retain the same configuration, not history authority.
 class PolicyPin {
-    std::shared_ptr<const Policy> value_;
+    flux_foundry::lite_ptr<const Policy> value_;
 
   public:
-    explicit PolicyPin(Policy value) : value_(std::make_shared<const Policy>(std::move(value))) {}
+    explicit PolicyPin(Policy value)
+        : value_(flux_foundry::make_lite_ptr<const Policy>(transfer::move(value))) {}
     bool valid() const noexcept {
         return value_ && !value_->target.shape.empty() && !value_->target.endpoint.empty() &&
                !value_->target.model.empty() && !value_->origin.empty();
     }
     // Owner-local synchronous read. The pin remains alive for the entire check.
-    Policy const& policy() const noexcept {
-        return *value_;
+    Policy const* policy() const noexcept {
+        return value_.get();
     }
 };
 struct GuardUse {

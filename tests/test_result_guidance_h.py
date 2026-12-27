@@ -291,12 +291,12 @@ class TestEndToEndSequence:
             # conditional diagnostic relation (H10).
             assert runtime.registry_generation.generation_hash == generation_hash_before
             record = runtime.registry_generation.indirect_aliases["prepare_lsp_workspace"]
-            assert "inspect_lsp_status" in record.compiled_description
+            assert "inspect_lsp_status" not in record.compiled_description
             assert "Failure next steps" not in record.compiled_description
         finally:
             core.close()
 
-    def test_read_tool_shows_relation_not_handbook(self, tmp_path):
+    def test_read_tool_omits_partial_status_recovery(self, tmp_path):
         core, handle = self._core(tmp_path)
         runtime = core.context.execution_runtime
         try:
@@ -306,22 +306,20 @@ class TestEndToEndSequence:
                 ),
                 turn_id="t",
             )
-            assert "inspect_lsp_status" in read.llm_text
+            assert "inspect_lsp_status" not in read.llm_text
             assert "Failure next steps" not in read.llm_text
             assert "before retrying" not in read.llm_text
         finally:
             core.close()
 
     def test_declared_hints_are_not_enumerated_into_results(self, tmp_path):
-        # H21: static hints exist on the record, but a ready result stays
-        # empty — the runtime never enumerates hints into affordances.
         core, handle = self._core(tmp_path)
         provider = handle.ports["lsp"]
         provider._request_or_error = lambda _m, p=None: dict(_payload_ready("/w/A"))  # type: ignore[method-assign]
         runtime = core.context.execution_runtime
         try:
             record = runtime.registry_generation.indirect_aliases["prepare_lsp_workspace"]
-            assert record.guidance.next_tool_hints
+            assert not record.guidance.next_tool_hints
             result = runtime.execute_tool(
                 new_tool_call(name='call_tool', args={'name': 'prepare_lsp_workspace', 'args': {'workspace_root': '/w/A'}}, call_id='h21'),
                 turn_id="t",

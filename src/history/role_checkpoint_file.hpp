@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "role_checkpoint_auth.hpp"
 #include "../persistence/io.hpp"
 
@@ -41,6 +43,11 @@ struct Receipt {
     p::Extent extent = p::Extent::not_applied;
     int cleanup{};
     std::string raw{};
+    void fail(Stage at, int error) noexcept {
+        code = Code::io;
+        stage = at;
+        system = error;
+    }
 };
 inline constexpr auto max_envelope = p::max_record * 4 / 3 + 4096;
 inline constexpr char current_name[] = "current.json";
@@ -67,23 +74,24 @@ inline Directory checkpoint_directory(std::string root, bool create) {
             return io(Stage::directory, child.failure.system);
         if (!child.value.valid())
             return Receipt{Code::absent, Stage::directory};
-        parent = std::move(child.value);
+        parent.reset(transfer::move(child).value);
     }
     return parent;
 }
 inline Directory session_directory(std::string root, std::string session, bool create) {
     if (!component(session))
         return Receipt{Code::invalid_path};
-    auto opened = checkpoint_directory(std::move(root), create);
-    if (auto* failed = std::get_if<Receipt>(&opened))
-        return std::move(*failed);
-    auto parent = std::get<p::Descriptor>(std::move(opened));
+    auto opened = checkpoint_directory(transfer::move(root), create);
+    if (std::holds_alternative<Receipt>(opened))
+        return std::get<Receipt>(transfer::move(opened));
+    auto parent = std::get<p::Descriptor>(transfer::move(opened));
     auto child = p::open_child(parent.get(), session.c_str(), create);
     if (!child.failure.ok())
         return io(Stage::directory, child.failure.system);
     if (!child.value.valid())
         return Receipt{Code::absent, Stage::directory};
-    return std::move(child.value);
+    parent.reset(transfer::move(child).value);
+    return parent;
 }
 inline Receipt admitted_record(std::string_view raw, std::string_view session) {
     auto admitted = auth::decode_envelope(raw);
@@ -108,8 +116,7 @@ inline Receipt read_record(p::Descriptor directory, RecordKind kind) {
     if (!before.value.size || before.value.size > max_envelope)
         return {Code::invalid_record, Stage::stat};
     std::string raw(static_cast<std::size_t>(before.value.size), '\0');
-    if (!p::read_all(input.get(),
-                     std::span(reinterpret_cast<unsigned char*>(raw.data()), raw.size())))
+    if (!p::read_bytes(input.get(), std::as_writable_bytes(std::span(raw))))
         return io(Stage::read);
     auto after = p::fingerprint(input.get(), 0);
     if (!after.failure.ok() || before.value != after.value)
@@ -128,17 +135,17 @@ inline Receipt read_record(p::Descriptor directory, RecordKind kind) {
         return io(Stage::close, error);
     if (auto error = directory.close())
         return io(Stage::close, error);
-    return {Code::ok, Stage::read, 0, p::Extent::not_applied, 0, std::move(raw)};
+    return {Code::ok, Stage::read, 0, p::Extent::not_applied, 0, transfer::move(raw)};
 }
 inline Receipt read(std::string root, std::string session) {
-    auto opened = session_directory(std::move(root), session, false);
-    if (auto* failed = std::get_if<Receipt>(&opened))
-        return std::move(*failed);
-    auto read = read_record(std::get<p::Descriptor>(std::move(opened)), RecordKind::current);
+    auto opened = session_directory(transfer::move(root), session, false);
+    if (std::holds_alternative<Receipt>(opened))
+        return std::get<Receipt>(transfer::move(opened));
+    auto read = read_record(std::get<p::Descriptor>(transfer::move(opened)), RecordKind::current);
     if (read.code != Code::ok)
         return read;
     auto admitted = admitted_record(read.raw, session);
-    return admitted.code == Code::ok ? std::move(read) : std::move(admitted);
+    return admitted.code == Code::ok ? transfer::move(read) : transfer::move(admitted);
 }
 inline Receipt read_selected_attempt(std::string root, std::string session, std::string attempt) {
     if (root.empty() || root.find('\0') != root.npos || !component(session) || !component(attempt))
@@ -153,9 +160,9 @@ inline Receipt read_selected_attempt(std::string root, std::string session, std:
             return io(Stage::directory, child.failure.system);
         if (!child.value.valid())
             return {Code::absent, Stage::directory};
-        opened = std::move(child.value);
+        opened.reset(transfer::move(child).value);
     }
-    return read_record(std::move(opened), RecordKind::continuation);
+    return read_record(transfer::move(opened), RecordKind::continuation);
 }
 inline Receipt publish(std::string root, std::string session, std::string raw) {
     if (!component(session))
@@ -163,10 +170,10 @@ inline Receipt publish(std::string root, std::string session, std::string raw) {
     auto admitted = admitted_record(raw, session);
     if (admitted.code != Code::ok)
         return admitted;
-    auto opened = session_directory(std::move(root), session, true);
-    if (auto* failed = std::get_if<Receipt>(&opened))
-        return std::move(*failed);
-    auto directory = std::get<p::Descriptor>(std::move(opened));
+    auto opened = session_directory(transfer::move(root), session, true);
+    if (std::holds_alternative<Receipt>(opened))
+        return std::get<Receipt>(transfer::move(opened));
+    auto directory = std::get<p::Descriptor>(transfer::move(opened));
     // Do not replace a non-file or a symlink. Existing directory custody is
     // held by the Manager transaction, not by this isolated storage effect.
     struct stat previous{};
@@ -186,21 +193,19 @@ inline Receipt publish(std::string root, std::string session, std::string raw) {
     if (!output.valid())
         return io(Stage::temporary);
     Receipt result;
-    if (::fchmod(output.get(), 0600) != 0 ||
-        !p::write_all(output.get(),
-                      std::span(reinterpret_cast<unsigned char const*>(raw.data()), raw.size()), 0))
-        result = io(Stage::write);
+    if (::fchmod(output.get(), 0600) != 0 || !p::write_text(output.get(), raw, 0))
+        result.fail(Stage::write, errno);
     if (result.code == Code::ok && ::fsync(output.get()) != 0)
-        result = io(Stage::file_sync);
+        result.fail(Stage::file_sync, errno);
     if (auto error = output.close(); error) {
         if (result.code == Code::ok)
-            result = io(Stage::close, error);
+            result.fail(Stage::close, error);
         else
             result.cleanup = error;
     }
     if (result.code == Code::ok &&
         ::renameat(directory.get(), temporary.c_str(), directory.get(), current_name) != 0)
-        result = io(Stage::replace);
+        result.fail(Stage::replace, errno);
     if (result.code != Code::ok) {
         if (::unlinkat(directory.get(), temporary.c_str(), 0) != 0 && errno != ENOENT &&
             !result.cleanup)
@@ -236,10 +241,10 @@ inline bool same_inode(struct stat a, struct stat b) noexcept {
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 inline InventoryReceipt inventory(std::string root) {
-    auto opened = checkpoint_directory(std::move(root), false);
-    if (auto* failed = std::get_if<Receipt>(&opened))
-        return {std::move(*failed), {}};
-    auto directory = std::get<p::Descriptor>(std::move(opened));
+    auto opened = checkpoint_directory(transfer::move(root), false);
+    if (std::holds_alternative<Receipt>(opened))
+        return {std::get<Receipt>(transfer::move(opened)), {}};
+    auto directory = std::get<p::Descriptor>(transfer::move(opened));
     int duplicate = ::fcntl(directory.get(), F_DUPFD_CLOEXEC, 0);
     if (duplicate < 0)
         return {io(Stage::inventory), {}};
@@ -248,7 +253,7 @@ inline InventoryReceipt inventory(std::string root) {
         auto result = io(Stage::inventory);
         if (::close(duplicate))
             result.cleanup = errno;
-        return {std::move(result), {}};
+        return {transfer::move(result), {}};
     }
     std::vector<std::string> sessions;
     while (true) {
@@ -282,7 +287,7 @@ inline InventoryReceipt inventory(std::string root) {
         if (::fstatat(child.get(), current_name, &current, AT_SYMLINK_NOFOLLOW) == 0) {
             if (!S_ISREG(current.st_mode))
                 return {{Code::invalid_path, Stage::inventory}, {}};
-            sessions.push_back(std::move(session));
+            sessions.push_back(transfer::move(session));
         } else if (errno != ENOENT)
             return {io(Stage::inventory), {}};
         if (auto error = child.close())
@@ -293,7 +298,7 @@ inline InventoryReceipt inventory(std::string root) {
     if (auto error = directory.close())
         return {io(Stage::close, error), {}};
     std::ranges::sort(sessions);
-    return {{Code::ok, Stage::inventory}, std::move(sessions)};
+    return {{Code::ok, Stage::inventory}, transfer::move(sessions)};
 }
 // Terminal authority is established by the existing Manager transaction.
 // This effect removes only the fixed file and, optionally, its empty
@@ -301,10 +306,10 @@ inline InventoryReceipt inventory(std::string root) {
 inline Receipt retire(std::string root, std::string session) {
     if (!component(session))
         return {Code::invalid_path};
-    auto opened = checkpoint_directory(std::move(root), false);
-    if (auto* failed = std::get_if<Receipt>(&opened))
-        return std::move(*failed);
-    auto parent = std::get<p::Descriptor>(std::move(opened));
+    auto opened = checkpoint_directory(transfer::move(root), false);
+    if (std::holds_alternative<Receipt>(opened))
+        return std::get<Receipt>(transfer::move(opened));
+    auto parent = std::get<p::Descriptor>(transfer::move(opened));
     p::Descriptor child(
         ::openat(parent.get(), session.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (!child.valid())

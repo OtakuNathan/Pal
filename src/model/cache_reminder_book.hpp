@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/cache_reminder_values.hpp"
 #include <algorithm>
 #include <cmath>
@@ -41,11 +42,11 @@ class Book {
 
   public:
     Receipt apply(Command command) {
-        auto& basis = command.basis;
+        auto* basis = &command.basis;
         if (!valid_time(command.now))
             return refused(Code::invalid);
         if (command.action == Action::renew) {
-            auto found = epochs_.find(basis.epoch);
+            auto found = epochs_.find(basis->epoch);
             if (found != epochs_.end()) {
                 auto record = records_.find(found->second);
                 if (record == records_.end())
@@ -54,27 +55,27 @@ class Book {
             }
             return {};
         }
-        if (basis.scope.empty() || basis.binding.empty())
+        if (basis->scope.empty() || basis->binding.empty())
             return refused(Code::invalid);
-        Key key{basis.scope, basis.binding};
+        Key key{basis->scope, basis->binding};
         auto found = records_.find(key);
         if (command.action == Action::snapshot) {
             if (found == records_.end())
                 return {};
-            auto const& record = found->second;
+            auto const* record = &found->second;
             auto remaining =
-                std::max(0., double(record.basis.ttl) - (command.now - record.returned));
-            return Receipt{Code::ok,     true,          remaining > 0, record.provider_tokens,
-                           record.basis, record.tokens, remaining,     record.utc};
+                std::max(0., double(record->basis.ttl) - (command.now - record->returned));
+            return Receipt{Code::ok,      true,           remaining > 0, record->provider_tokens,
+                           record->basis, record->tokens, remaining,     record->utc};
         }
-        if (command.action != Action::success || basis.epoch.empty() || basis.endpoint.empty() ||
-            basis.model.empty() || !basis.ttl || !valid_time(basis.planned) ||
-            basis.planned > command.now || command.utc.empty() || command.maximum > 4096)
+        if (command.action != Action::success || basis->epoch.empty() || basis->endpoint.empty() ||
+            basis->model.empty() || !basis->ttl || !valid_time(basis->planned) ||
+            basis->planned > command.now || command.utc.empty() || command.maximum > 4096)
             return refused(Code::invalid);
-        if (found != records_.end() && (found->second.basis.epoch == basis.epoch ||
-                                        found->second.basis.planned > basis.planned))
+        if (found != records_.end() && (found->second.basis.epoch == basis->epoch ||
+                                        found->second.basis.planned > basis->planned))
             return {};
-        if (epochs_.contains(basis.epoch))
+        if (epochs_.contains(basis->epoch))
             return refused(Code::invalid);
         if (!sequence_)
             return refused(Code::capacity);
@@ -84,11 +85,12 @@ class Book {
         while (records_.size() >= maximum)
             remove(recency_.begin()->second);
         auto serial = sequence_++;
-        auto tokens = command.input_reported ? command.input : basis.estimate;
-        epochs_.emplace(basis.epoch, key);
+        auto tokens = command.input_reported ? command.input : basis->estimate;
+        epochs_.emplace(basis->epoch, key);
         recency_.emplace(serial, key);
-        records_.emplace(std::move(key), Record{std::move(basis), serial, tokens, command.now,
-                                                std::move(command.utc), command.input_reported});
+        records_.emplace(transfer::move(key),
+                         Record{std::exchange(command.basis, {}), serial, tokens, command.now,
+                                std::exchange(command.utc, {}), command.input_reported});
         return {};
     }
 };

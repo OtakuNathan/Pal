@@ -33,6 +33,7 @@ from pal.bunshin.ipc import (
 )
 from pal.bunshin.paths import BunshinRuntimeBusy, bunshin_runtime_ownership
 from pal.bunshin.repository import BunshinRepository
+from pal.bunshin.triage_notice import TRIAGE_PACKET, matches_triage_entry
 
 from pal.bunshin.event_contracts import channel_result_requested, scheduled_terminal_presentation, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.workflow_capabilities import BunshinPublicProvider
@@ -317,6 +318,9 @@ class BunshinManagerProvider:
             if delivery_id:
                 self._locally_delivered_parts.pop(delivery_id, None)
 
+    def current_triage_entry(self, event: dict[str, Any]) -> bool:
+        return matches_triage_entry(self._event_repository, event)
+
     def may_send_event(self, event: dict[str, Any]) -> bool:
         if self._event_repository.deliveries.may_send_interaction_delivery(event):
             return True
@@ -402,10 +406,11 @@ class BunshinManagerProvider:
         task_id = str(item.get("task_id") or "")
         binding_row = self._event_repository.delivery_bindings.read_task_delivery(task_id)
         binding = dict(item.get("frozen_delivery_binding") or (binding_row or {}).get("current") or {})
-        if self.exclusive_attachment and self.native_model_service:
+        triage = item.get("event_kind") == TRIAGE_PACKET
+        if triage or (self.exclusive_attachment and self.native_model_service):
             # The native Hub checks current endpoint membership and the live
             # session. Never resolve the task against the latest active user.
-            if not binding:
+            if not binding and not triage:
                 return None
             item["payload"] = {**dict(item.get("payload") or {}), "route": {
                 "endpoint_id": binding.get("channel_id"), "channel_kind": binding.get("channel_kind"),

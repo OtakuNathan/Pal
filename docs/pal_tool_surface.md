@@ -117,7 +117,7 @@ and `inspect_plugin`. Including the subsequent 2026-10-15 tool consolidation, th
 
 Core workload and cache deadlines share `observe_core`; the mode-label setter is
 internal. `read_checklist` is the single checklist snapshot. File-cache diagnostics
-are internal; file edit failures retain the read-before-edit recovery path.
+are internal; exact edits check current text at execution and recheck the pre-image at commit.
 Parameterless `inspect_failure` combines counts and the latest 16 bounded report
 summaries. Complete returned reports and evidence use one read-only result snapshot
 file with L1 ownership; a failed save retains summaries and marks details unavailable.

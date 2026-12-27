@@ -4,6 +4,15 @@ This is the asynchronous transport used by the transitional native resident,
 not the fixture's blocking embedded interpreter owner. The same `Resident`
 uses the pinned FF executor and Jacquard phase relation in both transports.
 
+The live owner holds the immutable input and response handles. Its concrete
+effect types are aliases of `EffectPayloads` with those handles. Offline
+readers need only the value declarations in `fixture_contract.hpp` and
+`resident_trace.hpp`. They do not link an owner or import the Lease headers.
+The receipt relation in `receipt_validation.hpp` is shared. A build with the
+pinned headers runs the same receipt cases on both inline values and live
+handles. Rebuild C++ consumers together when these internal types change.
+The serialized corpus and Portal receipt version are unchanged.
+
 Build the opt-in Portal extension against the selected Pal Python interpreter:
 
 ```sh
@@ -108,9 +117,22 @@ owns the receiver and translates failed conversions into Python errors.
 The optional mixed regression extension uses `mixed_receipt_converters.hpp`
 to expose the same receipts through its existing Python backend.
 
-For imports, `bootstrap/python_import.hpp` invokes the selected Portal contract
-while the caller owns the GIL. A missing result retains the Python error for
-the boundary to consume. Check both conversion failures and Python exceptions
+The physical queue binds each free function in
+`bootstrap/human_queue_import.def` to a typed `CheckedPython::Binding<Symbol>`.
+The binding owns one callable and accepts values. Portal resolves the symbol
+and selects the overload from the declared signatures. Adding an import needs
+a declaration and converters for its value types. A call frame holds all
+converted arguments through vectorcall and receipt conversion. The caller
+holds the GIL for the whole operation, including destruction of the frame.
+
+A Python completion function owns its native reply port through a capsule.
+The first attempt consumes the port before conversion, including on a
+malformed receipt. A second call returns false. A retained function cannot
+settle a later call. Failure to obtain a receipt is handled by the original
+reply owner. The queue driver exercises duplicate, malformed and delayed
+callbacks across repeated mounts with `--queue-receipts`.
+
+A missing result retains the Python error for the boundary to consume. Check both conversion failures and Python exceptions
 before interpreting any result as a valid empty queue or successful receipt.
 Resolve required hooks before opening a provider. Release Python references
 before retiring the interpreter on its owner thread.
@@ -268,7 +290,10 @@ scores and evidence; no callback or sidecar payload is transferred.
 `scripts/export_file_core.py`. The Shell standalone Worker compiles these
 same Portal members, reducer and Lease cells on its own FF lane. This shares
 file-grant policy without embedding a resident or sharing cross-process
-addresses. Numeric codes 8/9/10 add allocation failure, indeterminate accepted
+addresses. Standalone builds include the exported `native/include` and
+`native/detail/atomic` directories alongside the execution headers. The
+export contains the same transfer utility for ordinary toolchains and
+the optional Limited C++ build. Numeric codes 8/9/10 add allocation failure, indeterminate accepted
 work and unavailable infrastructure; existing codes 0–7 are unchanged.
 The standalone lane can quarantine accepted STL failures. This does not
 make all linked resident code exception-free or migrate Python file I/O.

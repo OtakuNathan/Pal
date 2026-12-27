@@ -50,9 +50,9 @@ int main() {
         {std::get<ir::MessageSlice>(ir::MessageSlice::select(right, 0, 1))}));
     m::CountProjection layout;
     layout.active_input = active;
-    check(m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}, active));
-    check(!m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}, substituted));
-    check(!m::valid_measured_prefix(layout, m::LeftAccess{key, append.token}));
+    check(m::valid_measured_prefix(&layout, true, active));
+    check(!m::valid_measured_prefix(&layout, true, substituted));
+    check(!m::valid_measured_prefix(&layout, true));
     auto conflicting = std::get<ir::ActiveInput>(ir::NativeValues::seal_active_input(
         {std::get<ir::MessageSlice>(ir::MessageSlice::select(next, 0, 1))}));
     auto bad_active =
@@ -64,13 +64,13 @@ int main() {
     ir::Request input{tail};
     input.policy.max_output_tokens = 128;
     auto measured = std::get<ir::RequestRef>(ir::NativeValues::seal_request(std::move(input)));
-    layout.leading = {start, next};
+    layout.leading = ir::StableBatchList{start, next};
     auto wire = m::project_measured_input(measured, layout);
     check(std::holds_alternative<ir::RequestRef>(wire));
     auto request = std::get<ir::RequestRef>(wire);
     check(request->active_input == active && request->messages == measured->messages &&
           request->frozen_input->count == 2);
-    auto payload = std::get<ir::Json>(ir::encode_request(*request));
+    auto payload = std::get<ir::Json>(ir::encode_request(&*request.get()));
     check(payload["messages"].size() == 4 && payload["messages"][0]["message_id"] == "a" &&
           payload["messages"][1]["message_id"] == "b" &&
           payload["messages"][2]["message_id"] == "r" &&
@@ -103,7 +103,7 @@ int main() {
     namespace h = pal::native_v1::history;
     pal::native_v1::execution::OwnerCell<h::TurnTable> history(h::TableNumber{});
     auto record = [](std::string text, std::uint64_t revision) {
-        auto item = ir::encode_message((*batch("history", std::move(text)))[0]);
+        auto item = ir::encode_message(&((*batch("history", std::move(text)).get())[0]));
         check(std::holds_alternative<ir::Json>(item));
         ir::Json body = {{"turn_id", "turn"},
                          {"state", "settled"},
@@ -140,11 +140,12 @@ int main() {
     check(!repeated.facts.image && !repeated.facts.native_window &&
           repeated.facts.replay_bindings.empty());
     auto synced = owner.write([key, value = projected.messages](m::LeftTable& table) mutable {
-        return table.synchronize({{key, 0}, "[]", {std::move(value)}});
+        return table.synchronize({{key, 0}, "[]", ir::StableBatchList{std::move(value)}});
     });
     check(bool(synced) && synced.count == 1);
     auto same = owner.write([key, synced, value = repeated.messages](m::LeftTable& table) mutable {
-        return table.synchronize({{key, synced.token}, "[]", {std::move(value)}});
+        return table.synchronize(
+            {{key, synced.token}, "[]", ir::StableBatchList{std::move(value)}});
     });
     check(bool(same) && same.token == synced.token);
     auto new_history_token = publish(h::TableChange::replace, record("second", 2));
@@ -155,10 +156,11 @@ int main() {
     check(bool(newer.outcome) && newer.messages != projected.messages);
     auto new_recipe =
         owner.write([key, synced, value = newer.messages](m::LeftTable& table) mutable {
-            return table.synchronize({{key, synced.token}, "[]", {std::move(value)}});
+            return table.synchronize(
+                {{key, synced.token}, "[]", ir::StableBatchList{std::move(value)}});
         });
     check(bool(new_recipe) && new_recipe.token != synced.token);
     // Holding a native batch pin across record replacement preserves the
     // original semantic value without owning any table address.
-    check(std::get<ir::Text>((*projected.messages)[0].parts[0]).text == "first");
+    check(std::get<ir::Text>((*projected.messages.get())[0].parts[0]).text == "first");
 }

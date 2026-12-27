@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+
 #define SM_DEF "tool_delivery_phase.inc"
 #include "jacquard/machine.hpp"
 
@@ -6,7 +8,8 @@ namespace pal::native_v1::execution {
 struct ToolDelivery final : jacquard::ToolDeliveryPhase::Machine<ToolDelivery> {
     struct Rules {
         template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, ToolDelivery&) const noexcept {
+        constexpr bool operator()(trans_t<F, E, T>,
+                                  std::reference_wrapper<ToolDelivery const>) const noexcept {
             return true;
         }
     };

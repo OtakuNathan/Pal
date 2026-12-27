@@ -1,4 +1,5 @@
 #include "checkpoint.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "journal.hpp"
 #include "runtime_key.hpp"
 #include <cstdio>
@@ -52,13 +53,13 @@ persistence::Reply read_checkpoint(std::string root) noexcept {
         return {key.failure};
     if (!key.key)
         return {};
-    Journal owner(std::move(root), std::move(*key.key), true);
+    Journal owner(transfer::move(root), *transfer::move(key).key, true);
     auto receipt = owner.read(SnapshotReadView::durable);
     owner.close();
     return receipt;
 }
 int check_checkpoint(std::string root) {
-    auto receipt = read_checkpoint(std::move(root));
+    auto receipt = read_checkpoint(transfer::move(root));
     if (!receipt.failure.ok())
         return failure(receipt.failure);
     if (!receipt.sequence) {

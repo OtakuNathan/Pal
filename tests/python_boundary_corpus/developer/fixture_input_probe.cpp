@@ -4,7 +4,7 @@
 // usage: fixture_input_probe <select|enumerate> <script> <wire>
 // The packages directory comes from PAL_NATIVE_CORPUS_ROOT, as select_fixture does.
 
-#include "pal_native/python_edge.hpp"
+#include "pal_native/fixture_contract.hpp"
 
 #include <cstddef>
 #include <cstdlib>
@@ -95,7 +95,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         for (std::size_t index = 0;; ++index) {
-            std::optional<pal::native_v1::UserInput> const input = pal::native_v1::fixture_input(corpus, index);
+            std::optional<pal::native_v1::FixtureInput> const input = pal::native_v1::read_fixture_input(corpus, index);
             if (!input) {
                 std::cout << "end\n";
                 return 0;

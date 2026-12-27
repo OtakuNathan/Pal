@@ -14,15 +14,15 @@ int main() {
     messages[2].semantic_kind = "pal_prompt_context";
     messages[2].owner.context.fields = {{ir::ContextField::authored, true},
                                         {ir::ContextField::scope_turn, std::string{}}};
-    auto projected_owner = ir::projected_context_owner(messages[2]);
+    auto projected_owner = ir::projected_context_owner(&messages[2]);
     if (!projected_owner.context.fields.empty() || !projected_owner.context_projection)
         return 7;
     auto projected = messages[2];
     projected.owner = std::move(projected_owner);
-    if (!ir::authored_prompt_context(projected) || !ir::context_scope_empty(projected))
+    if (!ir::authored_prompt_context(&projected) || !ir::context_scope_empty(&projected))
         return 8;
     auto exported = ir::Json::object();
-    ir::export_context_identity(exported, projected.owner.context);
+    ir::export_context_identity(&exported, &projected.owner.context);
     if (!exported.empty())
         return 9;
     messages[3].message_id = "call";
@@ -38,14 +38,14 @@ int main() {
                                                                      {"message_id", "result"}};
     auto visit = [&](auto fn) {
         for (std::size_t i = 0; i < messages.size(); ++i)
-            fn(messages[i], i);
+            fn(&messages[i], i);
     };
-    auto settled = v::index(metadata, true, visit);
+    auto settled = v::index(&metadata, true, visit);
     if (settled.code != v::Code::ok || settled.messages.size() != 3 ||
         settled.messages[1].position != 3 || settled.results.size() != 1 ||
         settled.results[0].message != "result" || settled.coverage.size() != 1)
         return 1;
-    if (v::index(metadata, false, visit).messages.size() != 4)
+    if (v::index(&metadata, false, visit).messages.size() != 4)
         return 2;
     if (v::round_safety(visit).code != v::RoundCode::safe)
         return 3;
@@ -59,6 +59,6 @@ int main() {
         unpaired.unpaired != std::vector<std::string>{"c"})
         return 5;
     metadata["prompt_context_state"]["excluded"] = 123;
-    if (v::index(metadata, false, visit).code != v::Code::invalid_context)
+    if (v::index(&metadata, false, visit).code != v::Code::invalid_context)
         return 6;
 }

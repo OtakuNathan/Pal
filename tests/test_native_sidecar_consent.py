@@ -58,7 +58,7 @@ class Example(Plugin):
         return request["arguments"]["value"] != "policy"
 
 app = Example("fixture")
-@app.tool(alias="consent_test", canonical="fixture.consent", description="Test an approval",
+@app.tool(is_parallel_safe=False, alias="consent_test", canonical="fixture.consent", description="Test an approval",
           use_when="Checking a private connector", do_not_use_when="Acting on data",
           requires_approval=True, consent="MODE",
           input_schema={"type":"object", "properties":{"value":{"type":"string"}}, "required":["value"]})

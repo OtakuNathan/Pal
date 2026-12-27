@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pal.bunshin.event_contracts import channel_result_requested
+from pal.bunshin.scheduled_inputs import archive_identity
+from pal.bunshin.workspace_identity import managed_workspace, portable_workspace, resolve_workspace
 from pal.bunshin.workflow_request_values import _normalize_workspace as _normalize_workspace
 from pal.bunshin.workflow_request_values import _normalize_references as _normalize_references
 from pal.bunshin.workflow_request_values import _normalize_skill_refs as _normalize_skill_refs
@@ -126,7 +128,6 @@ class BunshinWorkflowService:
         primary_profile = self.catalog.profile(str(data.get("profile") or "").strip())
         primary_profile_id = primary_profile.canonical_profile_id
         family_id = primary_profile.profile_group.replace("/", ".")
-        from pal.bunshin.managed_workspace import managed_workspace
         workspace = managed_workspace(self.runtime_root, _normalize_workspace(data.get("workspace")), title, family_id)
         if not title or not objective or not workspace:
             raise ValueError("task requires title, objective, profile, and workspace")
@@ -269,7 +270,7 @@ class BunshinWorkflowService:
         title = str(data.get("title") or previous.get("title") or "").strip()
         objective = str(data.get("objective") or previous.get("objective") or "").strip()
         workspace = _normalize_workspace(data.get("workspace") or previous.get("workspace"))
-        if data.get("workspace") and (dict(previous.get("workspace") or {}).get("managed_git") or workspace.get("kind") == "managed_git"):
+        if data.get("workspace") and (dict(previous.get("workspace") or {}).get("managed_git") or workspace.get("kind") == "managed_git" or workspace.get("managed_git")):
             raise ValueError("managed workspace identity is immutable; create or select its Task")
         references = (
             _normalize_references(data["references"])
@@ -421,7 +422,7 @@ class BunshinWorkflowService:
         workflow_name = str(
             task_revision.get("title") or goal or "Bunshin workflow"
         ).strip()
-        workspace = _normalize_workspace(task_revision.get("workspace"))
+        workspace = resolve_workspace(self.runtime_root, _normalize_workspace(task_revision.get("workspace")))
         family_binding_ref = _artifact_ref_mapping((frozen_execution_source.payload if frozen_execution_source else task_payload).get("family_binding_ref"))
         if not family_binding_ref:
             raise WorkflowRequestRejected("Task has no pinned FamilyBindingArtifact")
@@ -580,14 +581,14 @@ class BunshinWorkflowService:
             "channel_delivery_requested": channel_delivery_requested,
             **({"scheduled_run_id": data["scheduled_run_id"], "scheduled_request_fingerprint": data.get("scheduled_request_fingerprint"), "scheduled_task_name": str(data.get("scheduled_task_name") or "__PROACTIVE__"), "frozen_delivery_binding": delivery_binding,
                 "discard_output": bool(data.get("discard_output"))} if data.get("scheduled_run_id") else {}),
-            **({"scheduled_archive_snapshot": data["scheduled_archive_snapshot"]} if data.get("scheduled_archive_snapshot") else {}),
+            **({"scheduled_archive_snapshot": archive_identity(data["scheduled_archive_snapshot"])} if data.get("scheduled_archive_snapshot") else {}),
             "goal": raw_goal,
             "workflow_name": workflow_name,
             "requirements_ref": requirements_ref,
             "constraints": data.get("constraints") or [],
             "approved_evidence": list(data.get("approved_evidence") or []),
             **({"skill_refs": skill_refs} if skill_refs else {}),
-            "workspace": workspace,
+            "workspace": portable_workspace(workspace),
             "references": references,
             "research_mode": research_mode.value,
             "input_artifact_ref": artifact_ref,
@@ -812,7 +813,6 @@ class BunshinWorkflowService:
         primary_profile_id = primary_profile.canonical_profile_id
         workspace = _normalize_workspace(data.get("workspace"))
         title = str(data.get("title") or goal or "Bunshin workflow").strip()
-        from pal.bunshin.managed_workspace import managed_workspace
         workspace = managed_workspace(self.runtime_root, workspace, title, primary_profile.profile_group)
         if not workspace:
             raise WorkflowRequestRejected("workspace is required when no existing Task is selected")
@@ -866,7 +866,7 @@ class BunshinWorkflowService:
                 "primary_profile_id": primary_profile_id,
                 "family_id": family_id,
                 "family_binding_ref": dict(family_binding_ref),
-                "workspace": dict(workspace),
+                "workspace": portable_workspace(workspace),
                 "references": list(references),
                 "policies": dict(policies),
             },
@@ -1906,7 +1906,7 @@ def workflow_request_from_snapshot(
     if not request_ref:
         raise ValueError("workflow has no request artifact")
     request = dict(service.artifacts.read_json(request_ref))
-    request["workspace"] = _normalize_workspace(request.get("workspace"))
+    request["workspace"] = resolve_workspace(service.runtime_root, _normalize_workspace(request.get("workspace")))
     request["references"] = _normalize_references(request.get("references"))
     request["skill_refs"] = _normalize_skill_refs(request.get("skill_refs"))
     return request
@@ -1970,6 +1970,8 @@ def _artifact_ref_mapping(value: Any) -> dict[str, Any]:
 
 
 def _workspace_key(workspace: Mapping[str, Any]) -> str:
+    if workspace.get("managed_git"):
+        return "managed_git:" + portable_workspace(workspace)["workspace_id"]
     for key in ("repo_path", "project_name", "root", "path"):
         value = str(workspace.get(key) or "").strip()
         if value:

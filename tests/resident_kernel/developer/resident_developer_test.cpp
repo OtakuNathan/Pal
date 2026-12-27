@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -39,16 +40,16 @@ void check(bool ok, char const* expression, char const* file, int line) {
 
 // Takes the next submitted effect and binds it to a typed request copy.
 #define TAKE(port, Op, var)                                                       \
-    Request<Op> var;                                                              \
-    {                                                                             \
+    auto var = [&]() -> Request<Op> {                                             \
         auto effect_ = (port).take();                                             \
         auto* request_ = effect_ ? std::get_if<Request<Op>>(&*effect_) : nullptr; \
         check(request_ != nullptr, "expected " #Op " request", __FILE__, __LINE__); \
-        if (request_) var = *request_;                                            \
-    }
+        if (!request_) std::abort();                                              \
+        return *request_;                                                         \
+    }()
 
 struct Recorder final : Observer {
-    void observe(Trace const& trace) noexcept override {
+    void observe(Trace trace) noexcept override {
         std::lock_guard<std::mutex> lock{mu_};
         traces.push_back(trace);
     }
@@ -80,9 +81,9 @@ struct BackgroundReceipts {
         receipts.push_back(std::move(receipt));
     }
     BackgroundOffer offer(std::string id, std::uint64_t ref) {
-        return {{std::move(id), ref}, [this](BackgroundReceipt receipt) {
+        return {{std::move(id), ref}, ::pal::native_v1::ReceiptSink<BackgroundReceipt>{[this](BackgroundReceipt receipt) {
             record(std::move(receipt));
-        }};
+        }}};
     }
     std::vector<BackgroundReceipt> copy() {
         std::lock_guard<std::mutex> lock{mu};
@@ -101,7 +102,7 @@ struct Port final : EffectPort {
         return Enqueue::queued;
     }
 
-    void cancel_generation(Ticket const& ticket) noexcept override {
+    void cancel_generation(Ticket ticket) noexcept override {
         std::lock_guard<std::mutex> lock{mu_};
         cancelled.push_back(ticket);
     }
@@ -239,26 +240,26 @@ std::vector<TraceOp> submitted_sequence(Recorder const& recorder) {
 void test_admission_table() {
     View view;
     view.phase = Idle{};
-    CHECK(admission(view, TurnKind::chat) == Admission::eligible);
+    CHECK(view.admission(TurnKind::chat) == Admission::eligible);
 
     view.pending_users = 2;
-    CHECK(admission(view, TurnKind::chat) == Admission::eligible);
-    CHECK(admission(view, TurnKind::background) == Admission::user_priority);
+    CHECK(view.admission(TurnKind::chat) == Admission::eligible);
+    CHECK(view.admission(TurnKind::background) == Admission::user_priority);
 
     view.other_work = true;
-    CHECK(admission(view, TurnKind::chat) == Admission::draining);
+    CHECK(view.admission(TurnKind::chat) == Admission::draining);
 
     view.barriers.insert("quiesce");
-    CHECK(admission(view, TurnKind::chat) == Admission::barrier);
-    CHECK(admission(view, TurnKind::background) == Admission::barrier);
+    CHECK(view.admission(TurnKind::chat) == Admission::barrier);
+    CHECK(view.admission(TurnKind::background) == Admission::barrier);
 
     view.barriers.clear();
     view.other_work = false;
     view.phase = Running{Lease{"t1", TurnKind::chat, 1}};
-    CHECK(admission(view, TurnKind::chat) == Admission::running);
+    CHECK(view.admission(TurnKind::chat) == Admission::running);
 
     view.phase = Finalizing{Lease{"t1", TurnKind::chat, 1}};
-    CHECK(admission(view, TurnKind::background) == Admission::finalizing);
+    CHECK(view.admission(TurnKind::background) == Admission::finalizing);
 }
 
 void test_invalid_limits() {
@@ -266,14 +267,14 @@ void test_invalid_limits() {
     Recorder recorder;
     bool threw = false;
     try {
-        Resident resident{Limits{0, 4, 4}, port, recorder};
+        Resident resident{Limits{0, 4, 4}, {port.bind_effects(), recorder.bind_observer()}};
     } catch (std::invalid_argument const&) {
         threw = true;
     }
     CHECK(threw);
     threw = false;
     try {
-        Resident resident{Limits{4, 4, 0}, port, recorder};
+        Resident resident{Limits{4, 4, 0}, {port.bind_effects(), recorder.bind_observer()}};
     } catch (std::invalid_argument const&) {
         threw = true;
     }
@@ -283,7 +284,7 @@ void test_invalid_limits() {
 void test_ingress_validation_and_capacity() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 4, 2}, port, recorder};
+    Resident resident{Limits{8, 4, 2}, {port.bind_effects(), recorder.bind_observer()}};
 
     CHECK(resident.post(UserInput{"", "text", "binding"}) == Enqueue::invalid);
     CHECK(resident.post(Barrier{"", true}) == Enqueue::invalid);
@@ -309,7 +310,7 @@ void test_ingress_validation_and_capacity() {
 void test_user_queue_bound() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{1, 4, 2}, port, recorder};
+    Resident resident{Limits{1, 4, 2}, {port.bind_effects(), recorder.bind_observer()}};
 
     CHECK(resident.post(Barrier{"maintenance", true}) == Enqueue::queued);
     CHECK(wait_until([&] { return !resident.snapshot().barriers.empty(); }));
@@ -344,7 +345,7 @@ void test_user_queue_bound() {
 void test_ordinary_turn() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -364,11 +365,13 @@ void test_ordinary_turn() {
 
     TAKE(port, Invoke, first_call);
     CHECK(first_call.input.batch.value == 3);
+    CHECK(first_call.input.position.valid() && first_call.input.position.index == 0 && first_call.input.position.count == 2);
     CHECK(first_call.input.id.value == "c1");
     if (first_call.finish) first_call.finish(Terminal<Invoke>{RecordedResult{CallId{"c1"}, true}});
 
     TAKE(port, Invoke, second_call);
     CHECK(second_call.input.id.value == "c2");
+    CHECK(second_call.input.position.valid() && second_call.input.position.index == 1 && second_call.input.position.sequence == 1);
     if (second_call.finish) second_call.finish(Terminal<Invoke>{RecordedResult{CallId{"c2"}, false}});
 
     TAKE(port, SealRound, first_seal);
@@ -421,7 +424,7 @@ void test_ordinary_turn() {
 void test_stop_before_accept() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -457,7 +460,7 @@ void test_stop_before_accept() {
 void test_stop_after_accept() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -510,7 +513,7 @@ void test_stop_after_accept() {
 void test_stale_receipts() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -543,7 +546,7 @@ void test_stale_receipts() {
 void test_barrier_refusal() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(Barrier{"quiesce", true}) == Enqueue::queued);
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
     CHECK(wait_until([&] { return refused_with(recorder, Admission::barrier); }));
@@ -574,7 +577,7 @@ void test_barrier_refusal() {
 void test_pending_close_fence() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -622,7 +625,7 @@ void test_pending_close_fence() {
 void test_unconfirmed_close_is_terminal() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -665,7 +668,7 @@ void test_unconfirmed_close_is_terminal() {
 void test_interjection_fold() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -730,7 +733,7 @@ void test_interjection_fold() {
 void test_stop_during_accept() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -771,7 +774,7 @@ void test_stop_during_accept() {
 void test_stop_and_join_finishes_accepted_batch() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -813,7 +816,7 @@ void test_stop_and_join_finishes_accepted_batch() {
 void test_mid_text_presentation() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -865,7 +868,7 @@ void test_mid_text_presentation() {
 void test_mid_text_presentation_survives_stop() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -907,7 +910,7 @@ void test_mid_text_presentation_survives_stop() {
 void test_unsupported_compaction() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     TAKE(port, Open, open);
@@ -931,7 +934,7 @@ void test_open_rejection_rolls_back() {
     Port port;
     Recorder recorder;
     port.reject = Enqueue::full;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"u1", "hello", "binding"}) == Enqueue::queued);
 
     CHECK(wait_until([&] { return idle(resident) && has_mark(recorder.marks(), Mark::released); }));
@@ -951,7 +954,7 @@ void test_background_runs_on_same_lease_and_does_not_fold_waiting_users() {
     Port port;
     Recorder recorder;
     BackgroundReceipts receipts;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(receipts.offer("", 5)) == Enqueue::invalid);
     CHECK(resident.post(receipts.offer("background", 0)) == Enqueue::invalid);
     CHECK(receipts.copy().empty());
@@ -1018,14 +1021,14 @@ void test_background_offer_denied_by_queued_user_and_shutdown_returns_transferre
     Port port;
     Recorder recorder;
     BackgroundReceipts held, refused;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(Barrier{"hold", true}) == Enqueue::queued);
     CHECK(wait_until([&] { return resident.snapshot().barriers.count("hold") != 0; }));
     std::mutex gate_mutex;
     std::condition_variable gate_cv;
     bool arrived = false, released = false;
-    auto block_offer = [&] {
-        return BackgroundOffer{{"held", 1}, [&](BackgroundReceipt receipt) {
+    auto block_offer = [&](bool admit_user) {
+        return BackgroundOffer{{"held", 1}, ::pal::native_v1::ReceiptSink<BackgroundReceipt>{[&, admit_user](BackgroundReceipt receipt) {
             held.record(std::move(receipt));
             // Test-only deterministic pause of the owner before the queued
             // events are reduced; real receipt sinks must never block.
@@ -1033,16 +1036,20 @@ void test_background_offer_denied_by_queued_user_and_shutdown_returns_transferre
             arrived = true;
             gate_cv.notify_all();
             gate_cv.wait(lock, [&] { return released; });
-        }};
+            // Sync ingress is admitted by the serial owner. Queue this user
+            // locally after the background offer was sent, before reducing
+            // it. A producer waiting here would block the paused owner.
+            if (admit_user)
+                CHECK(resident.post(UserInput{"user", "hello", "binding"}) == Enqueue::queued);
+        }}};
     };
-    CHECK(resident.post(block_offer()) == Enqueue::queued);
+    CHECK(resident.post(block_offer(true)) == Enqueue::queued);
     {
         std::unique_lock lock{gate_mutex};
         CHECK(gate_cv.wait_for(lock, 2s, [&] { return arrived; }));
     }
     CHECK(resident.post(Barrier{"hold", false}) == Enqueue::queued);
     CHECK(resident.post(refused.offer("background", 2)) == Enqueue::queued);
-    CHECK(resident.post(UserInput{"user", "hello", "binding"}) == Enqueue::queued);
     {
         std::lock_guard lock{gate_mutex};
         released = true;
@@ -1063,7 +1070,7 @@ void test_background_offer_denied_by_queued_user_and_shutdown_returns_transferre
         std::lock_guard lock{gate_mutex};
         arrived = released = false;
     }
-    CHECK(resident.post(block_offer()) == Enqueue::queued);
+    CHECK(resident.post(block_offer(false)) == Enqueue::queued);
     {
         std::unique_lock lock{gate_mutex};
         CHECK(gate_cv.wait_for(lock, 2s, [&] { return arrived; }));
@@ -1096,7 +1103,7 @@ void test_background_open_rejection_returns_joined_abort() {
     port.reject = Enqueue::full;
     Recorder recorder;
     BackgroundReceipts receipts;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(receipts.offer("background", 1)) == Enqueue::queued);
     CHECK(wait_until([&] { return receipts.copy().size() == 2; }));
     auto result = receipts.copy();
@@ -1111,7 +1118,7 @@ void test_background_stale_reference_does_not_close_unopened_l1() {
     Port port;
     Recorder recorder;
     BackgroundReceipts receipts;
-    Resident resident{Limits{8, 8, 4}, port, recorder};
+    Resident resident{Limits{8, 8, 4}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(receipts.offer("background", 1)) == Enqueue::queued);
     TAKE(port, OpenBackground, open);
     if (open.finish) open.finish(Fault{FaultKind::stale, Extent::not_applied, "consumed reference"});
@@ -1158,7 +1165,7 @@ void test_owner_scan_joins_transferred_refs_on_shutdown() {
     Port port;
     Recorder recorder;
     OwnerPort owner;
-    Resident resident{Limits{1, 2, 1}, port, recorder, &owner};
+    Resident resident{Limits{1, 2, 1}, {port.bind_effects(), recorder.bind_observer(), owner.bind_work()}};
     CHECK(resident.notify_sources());
     auto work = owner.take();
     auto* scan = work ? std::get_if<OwnerRequest<ScanSources>>(&*work) : nullptr;
@@ -1176,7 +1183,7 @@ void test_raw_owner_user_blocks_background_and_timer_withdrawal_joins() {
     Recorder recorder;
     OwnerPort owner;
     BackgroundReceipts background;
-    Resident resident{Limits{2, 3, 1}, port, recorder, &owner};
+    Resident resident{Limits{2, 3, 1}, {port.bind_effects(), recorder.bind_observer(), owner.bind_work()}};
     CHECK(resident.post_owner_event({1, OwnerEventKind::user}) == Enqueue::queued);
     auto work = owner.take();
     auto* dispatch = work ? std::get_if<OwnerRequest<DispatchOwnerEvent>>(&*work) : nullptr;
@@ -1188,9 +1195,9 @@ void test_raw_owner_user_blocks_background_and_timer_withdrawal_joins() {
     CHECK(refusal && std::holds_alternative<Admission>(refusal->reason)
         && std::get<Admission>(refusal->reason) == Admission::user_priority);
     std::atomic<bool> due{false};
-    CHECK(resident.schedule_timer({1, 0, [&](TimerReceipt receipt) {
+    CHECK(resident.schedule_timer({1, 0, ::pal::native_v1::ReceiptSink<TimerReceipt>{[&](TimerReceipt receipt) {
         due.store(receipt.disposition == TimerDisposition::due);
-    }}) == Enqueue::queued);
+    }}}) == Enqueue::queued);
     CHECK(wait_until([&] { return due.load(); }));
     CHECK(resident.cancel_timer(1));
     if (dispatch) dispatch->finish(OwnerDispatchResult{OwnerDispatchDisposition::settled, {{}, false, false}});
@@ -1205,12 +1212,12 @@ void test_raw_owner_user_blocks_background_and_timer_withdrawal_joins() {
 void test_control_hold_is_exact_and_release_remains_available_during_stop() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{1, 2, 1}, port, recorder};
+    Resident resident{Limits{1, 2, 1}, {port.bind_effects(), recorder.bind_observer()}};
     std::atomic<bool> claimed{false};
     auto lease = ControlLease{1, ControlWorkKind::memory_maintenance};
-    CHECK(resident.post(ControlOffer{lease, 0, [&](ControlClaimReceipt receipt) {
+    CHECK(resident.post(ControlOffer{lease, 0, ::pal::native_v1::ReceiptSink<ControlClaimReceipt>{[&](ControlClaimReceipt receipt) {
         claimed.store(std::holds_alternative<ControlClaimed>(receipt));
-    }}) == Enqueue::queued);
+    }}}) == Enqueue::queued);
     CHECK(wait_until([&] { return claimed.load(); }));
     CHECK(resident.post(Barrier{"memory_maintenance", false}) == Enqueue::queued);
     CHECK(resident.post(UserInput{"waiting", "hello", "binding"}) == Enqueue::queued);
@@ -1220,13 +1227,13 @@ void test_control_hold_is_exact_and_release_remains_available_during_stop() {
     resident.request_stop();
     std::atomic<bool> stale{false};
     CHECK(resident.release_control({ControlLease{1, ControlWorkKind::context_change},
-        [&](ControlReleaseDisposition result) { stale.store(result == ControlReleaseDisposition::stale); }}) == Enqueue::queued);
+        ::pal::native_v1::ReceiptSink<ControlReleaseDisposition>{[&](ControlReleaseDisposition result) { stale.store(result == ControlReleaseDisposition::stale); }}}) == Enqueue::queued);
     CHECK(wait_until([&] { return stale.load(); }));
     CHECK(resident.snapshot().control_hold.has_value());
     std::atomic<bool> released{false};
-    CHECK(wait_until([&] { return resident.release_control({lease, [&](ControlReleaseDisposition result) {
+    CHECK(wait_until([&] { return resident.release_control({lease, ::pal::native_v1::ReceiptSink<ControlReleaseDisposition>{[&](ControlReleaseDisposition result) {
         released.store(result == ControlReleaseDisposition::released);
-    }}) == Enqueue::queued; }));
+    }}}) == Enqueue::queued; }));
     CHECK(resident.stop_and_join().clean);
     CHECK(released.load());
     CHECK(!resident.snapshot().control_hold.has_value());
@@ -1235,10 +1242,10 @@ void test_control_hold_is_exact_and_release_remains_available_during_stop() {
 void test_lost_control_claim_receipt_fences_successors() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{1, 2, 1}, port, recorder};
-    CHECK(resident.post(ControlOffer{{1, ControlWorkKind::idle_operation}, 0, [](ControlClaimReceipt) {
+    Resident resident{Limits{1, 2, 1}, {port.bind_effects(), recorder.bind_observer()}};
+    CHECK(resident.post(ControlOffer{{1, ControlWorkKind::idle_operation}, 0, ::pal::native_v1::ReceiptSink<ControlClaimReceipt>{[](ControlClaimReceipt) {
         throw std::runtime_error("claim delivery lost");
-    }}) == Enqueue::queued);
+    }}}) == Enqueue::queued);
     CHECK(wait_until([&] { return resident.snapshot().other_work; }));
     CHECK(!resident.snapshot().control_hold.has_value());
     BackgroundReceipts receipts;
@@ -1254,7 +1261,7 @@ void test_lost_control_claim_receipt_fences_successors() {
 void test_shutdown_rejected_close_does_not_require_another_event() {
     Port port;
     Recorder recorder;
-    Resident resident{Limits{1, 2, 1}, port, recorder};
+    Resident resident{Limits{1, 2, 1}, {port.bind_effects(), recorder.bind_observer()}};
     CHECK(resident.post(UserInput{"opening", "hello", "binding"}) == Enqueue::queued);
     TAKE(port, Open, open);
     // The owner has disappeared after receiving Open. First stop observes

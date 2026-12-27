@@ -24,7 +24,7 @@ class Reply {
 class Operation {
   public:
     // Borrowed only for synchronous libuv registration on the FF worker.
-    virtual void start(uv_loop_s&, Query, std::unique_ptr<Reply>) noexcept = 0;
+    virtual void start(uv_loop_s*, Query, std::unique_ptr<Reply>) noexcept = 0;
     virtual ~Operation() = default;
 };
 }

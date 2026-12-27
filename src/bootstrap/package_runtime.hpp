@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "package_job_work.hpp"
 #include "package_completion.hpp"
 #include <deque>
@@ -54,12 +55,19 @@ class Service final {
     lease::access::shared_access<Access const> port_ =
         lease::access::make_ro(std::as_const(access_));
     struct Attempt {
+        Attempt(std::string key, Done delivered, Request request)
+            : owner{}, id(transfer::move(key)), reply(transfer::move(delivered)),
+              execute(std::exchange(request.execute, {})),
+              notify(std::exchange(request.notify, {})) {
+            if (request.stop)
+                stop.emplace(transfer::move(request).stop);
+        }
         job::Owner owner;
         std::string id;
         Done reply;
-        Execute execute;
+        std::optional<Execute> execute;
         Notify notify;
-        std::function<void()> stop;
+        std::optional<std::function<void()>> stop;
         std::uint64_t deadline{}, retry{}, ticket{};
         std::optional<job::Launch> launch;
     };
@@ -95,7 +103,7 @@ class Service final {
     void report(pkg::Failure failure);
 
   public:
-    explicit Service(Ports ports) : ports_(std::move(ports)) {}
+    explicit Service(Ports ports) : ports_(transfer::move(ports)) {}
     Service(Service const&) = delete;
     Service& operator=(Service const&) = delete;
     [[nodiscard]] bool busy() const noexcept {
@@ -111,7 +119,7 @@ class Service final {
     }
     [[nodiscard]] std::optional<package_completion::Observation>
     claim_notice(package_completion::Stamp stamp) {
-        return notices_.claim(std::move(stamp));
+        return notices_.claim(transfer::move(stamp));
     }
     void inspect(pkg::Jobs query, unsigned wait_ms, Done done);
     void stop();

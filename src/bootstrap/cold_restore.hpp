@@ -15,7 +15,7 @@ struct RetiredArtifactEvidence {
     RetiredArtifactReadCode code = RetiredArtifactReadCode::unobserved;
     int sqlite_code{};
     std::vector<std::string> ids{}; // sorted unique exact terminal IDs
-    [[nodiscard]] bool covers(std::vector<std::string> const& required) const noexcept;
+    [[nodiscard]] bool covers(std::vector<std::string> const* required) const noexcept;
 };
 struct PassiveArtifactDatabase {
     std::string path;
@@ -138,7 +138,7 @@ struct PrefixPromotion {
 };
 // Capture the actual closed prefix on the owner thread; no epoch/compact
 // generation changes and no external I/O in this publication.
-[[nodiscard]] PrefixPromotion promote_closed_prefix(ColdMemory&) noexcept;
+[[nodiscard]] PrefixPromotion promote_closed_prefix(ColdMemory*) noexcept;
 
 // Consume the actual durable read receipt, not a reconstructed JSON DTO.
 // Failure returns no candidate. No external effect or live publication.

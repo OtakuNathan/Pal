@@ -42,7 +42,7 @@ def mount_slow_sync_tool(runtime: ExecutionRuntime) -> None:
             do_not_use_when="outside this test",
         ),
         execution=ToolExecutionSemantics(
-            lifecycle_access=LifecycleAccess.SHARED,
+            is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
             invocation_mode=InvocationMode.DIRECT,
             effect_kind=EffectKind.NONE,
             idempotency=Idempotency.IDEMPOTENT,

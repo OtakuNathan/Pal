@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "snapshot_exact_io.hpp"
 
 namespace pal::native_v1::execution::snapshots::files {
@@ -14,13 +16,14 @@ struct RetractBatch {
 };
 
 inline Failure retract_files(RetractBatch request) noexcept {
-    Failure failure{};
-    for (auto& item : request.files) {
-        auto result = exact_io::retire(request.runtime, std::move(item));
+    std::optional<Failure> last_failure;
+    auto root = std::exchange(request.runtime, {});
+    for (auto item : transfer::Drain{transfer::move(request).files}) {
+        auto result = exact_io::retire(root, transfer::move(item));
         if (!result.failure.ok())
-            failure = result.failure;
+            last_failure.emplace(result.failure);
     }
-    return failure;
+    return last_failure.value_or(Failure{});
 }
 
 inline Outcome<Ref> copy_staged(int directory, int target, std::string root,
@@ -41,33 +44,35 @@ inline Outcome<Ref> copy_staged(int directory, int target, std::string root,
     Descriptor output_dir(::fcntl(target, F_DUPFD_CLOEXEC, 3));
     if (output_dir.get() < 0)
         return {system_failure(FileStage::directory)};
-    auto output = OpenWriter::open_in(std::move(output_dir),
-                                      {std::move(root), std::move(expected.id),
-                                       std::move(expected.origin), std::move(expected.coverage)});
+    auto planned = expected.size;
+    auto output = OpenWriter::open_in(transfer::move(output_dir),
+                                      {transfer::move(root), std::exchange(expected.id, {}),
+                                       std::exchange(expected.origin, {}),
+                                       transfer::move(expected).coverage});
     if (!output.failure.ok())
         return {output.failure};
-    auto cancel = [&](Failure fail) -> Outcome<Ref> {
-        auto cleanup = OpenWriter::abort(std::move(output.value));
+    auto cancel = [](Writer writer, Failure fail) -> Outcome<Ref> {
+        auto cleanup = OpenWriter::abort(transfer::move(writer));
         if (!cleanup.ok())
             fail.cleanup_error = cleanup.system_error ? cleanup.system_error : EIO;
         return {fail};
     };
-    for (auto left = expected.size; left;) {
+    for (auto left = planned; left;) {
         std::string buf(static_cast<std::size_t>(std::min<std::uint64_t>(left, 65536)), '\0');
         auto n = ::read(input.get(), buf.data(), buf.size());
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
-            return cancel(system_failure(FileStage::source_read, n == 0 ? EIO : errno));
+            return cancel(transfer::move(output).value,
+                          system_failure(FileStage::source_read, n == 0 ? EIO : errno));
         buf.resize(static_cast<std::size_t>(n));
-        output = OpenWriter::append(std::move(output.value), std::move(buf));
-        if (!output.failure.ok())
-            return {output.failure};
+        if (auto failure = output.value->write_chunk(buf); !failure.ok())
+            return {failure};
         left -= static_cast<std::uint64_t>(n);
     }
     if (auto err = input.close())
-        return cancel(system_failure(FileStage::source_close, err));
-    return OpenWriter::finish(std::move(output.value));
+        return cancel(transfer::move(output).value, system_failure(FileStage::source_close, err));
+    return OpenWriter::finish(transfer::move(output).value);
 }
 
 inline Outcome<RetractBatch> adopt_files(AdoptBatch batch) noexcept {
@@ -78,10 +83,10 @@ inline Outcome<RetractBatch> adopt_files(AdoptBatch batch) noexcept {
         return {{FileCode::invalid, FileStage::identity}};
     // Bound one attachment's transfer even if its claim includes a sparse file.
     std::uint64_t available = 256ull * 1024 * 1024;
-    for (auto const& ref : batch.expected) {
-        if (ref.size > available)
+    for (auto ref = batch.expected.cbegin(); ref != batch.expected.cend(); ++ref) {
+        if (ref->size > available)
             return {{FileCode::overflow, FileStage::source_range}};
-        available -= ref.size;
+        available -= ref->size;
     }
     constexpr int flags = O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_RDONLY;
     auto owned = exact_io::open_directory(batch.runtime);
@@ -109,22 +114,22 @@ inline Outcome<RetractBatch> adopt_files(AdoptBatch batch) noexcept {
         return {system_failure(FileStage::directory)};
     RetractBatch receipt{batch.runtime, {}};
     receipt.files.reserve(batch.expected.size());
-    auto refuse = [&](Failure failure) -> Outcome<RetractBatch> {
-        auto cleanup = retract_files(std::move(receipt));
+    auto refuse = [](RetractBatch receipt, Failure failure) -> Outcome<RetractBatch> {
+        auto cleanup = retract_files(transfer::move(receipt));
         if (!cleanup.ok())
             failure.cleanup_error = cleanup.system_error ? cleanup.system_error : EIO;
         return {failure};
     };
-    for (auto& ref : batch.expected) {
-        auto digest = std::move(ref.digest);
-        auto saved = copy_staged(staged.get(), target.get(),
-                                 batch.runtime + "/data/result-snapshots", std::move(ref));
+    auto destination = batch.runtime + "/data/result-snapshots";
+    for (auto ref : transfer::Drain{transfer::move(batch).expected}) {
+        auto digest = std::exchange(ref.digest, {});
+        auto saved = copy_staged(staged.get(), target.get(), destination, transfer::move(ref));
         if (!saved.failure.ok())
-            return refuse(saved.failure);
-        receipt.files.push_back(std::move(saved.value));
+            return refuse(transfer::move(receipt), saved.failure);
+        receipt.files.push_back(transfer::move(saved).value);
         if (receipt.files.back().digest != digest)
-            return refuse({FileCode::invalid, FileStage::digest});
+            return refuse(transfer::move(receipt), {FileCode::invalid, FileStage::digest});
     }
-    return {{}, std::move(receipt)};
+    return {{}, transfer::move(receipt)};
 }
 }

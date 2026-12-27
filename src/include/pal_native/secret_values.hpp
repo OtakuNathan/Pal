@@ -6,7 +6,7 @@ struct SecretRef {
 };
 struct SecretStoreSetup {
     std::string root, username, hostname;
-    bool operator==(SecretStoreSetup const&) const = default;
+    friend bool operator==(SecretStoreSetup, SecretStoreSetup) = default;
 };
 struct SecretIo;
 }

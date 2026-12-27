@@ -1,8 +1,12 @@
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "cold_restore.hpp"
 #include "checkpoint.hpp"
 #include "../persistence/values.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <algorithm>
+#include "pal_native/read_range.hpp"
 #include <array>
 #include <openssl/rand.h>
 
@@ -11,11 +15,12 @@
 #endif
 
 namespace pal::native_v1::bootstrap {
-bool RetiredArtifactEvidence::covers(std::vector<std::string> const& required) const noexcept {
-    return required.empty() || (code == RetiredArtifactReadCode::observed &&
-                                std::ranges::all_of(required, [&](auto const& id) {
-                                    return std::ranges::binary_search(ids, id);
-                                }));
+bool RetiredArtifactEvidence::covers(std::vector<std::string> const* required) const noexcept {
+    return required->empty() ||
+           (code == RetiredArtifactReadCode::observed &&
+            read_range::all(required->begin(), required->end(), [this](auto const* id) {
+                return std::ranges::binary_search(ids, *id);
+            }));
 }
 namespace {
 // This is a cold, read-only observation under the same exclusive package
@@ -70,19 +75,19 @@ WHERE a.artifact_id COLLATE BINARY=?1 AND a.scope_key COLLATE BINARY='pal:reside
         return failure(RetiredArtifactReadCode::schema, code);
     RetiredArtifactEvidence result{RetiredArtifactReadCode::observed};
     std::ranges::sort(ids);
-    for (auto const& id : ids) {
-        if ((code = sqlite::bind_text(prepared, 1, id)) != SQLITE_OK)
+    for (auto id = ids.cbegin(); id != ids.cend(); ++id) {
+        if ((code = sqlite::bind_text(prepared, 1, *id)) != SQLITE_OK)
             return failure(RetiredArtifactReadCode::storage, code);
         code = sqlite3_step(prepared);
         if (code == SQLITE_ROW) {
             auto row = sqlite::column_text(prepared, 0);
-            if (!row.valid || !row.value || *row.value != id)
+            if (!row.valid || !row.value || *row.value != *id)
                 return failure(RetiredArtifactReadCode::schema, SQLITE_MISMATCH);
             code = sqlite3_step(prepared);
             if (code == SQLITE_ROW)
                 return failure(RetiredArtifactReadCode::schema, SQLITE_CONSTRAINT);
             if (code == SQLITE_DONE)
-                result.ids.push_back(id);
+                result.ids.push_back(*id);
         }
         if (code != SQLITE_DONE)
             return failure(RetiredArtifactReadCode::storage, code);
@@ -114,7 +119,7 @@ using RosterChoice = std::variant<RosterAdmission, manifest::Receipt>;
 RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade,
                               std::string stored_digest) {
     if (upgrade == ColdRosterUpgrade::none)
-        return RosterAdmission{std::move(query)};
+        return RosterAdmission{transfer::move(query)};
     const auto full = installed_passive_roster();
     const auto core = declared_passive_roster(false);
     const bool supported =
@@ -132,50 +137,51 @@ RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade,
     // source descriptor/payload is authenticated by the existing owner.
     for (bool checklist : {false, true}) {
         for (bool execution : {false, true}) {
-            auto source = query;
-            source.current = declared_passive_roster(checklist);
+            manifest::Query source{query.host, declared_passive_roster(checklist), query.mode,
+                                   query.stored_digest, query.stored};
             if (!execution)
                 source.current.pop_back();
-            for (auto const& schema : source.current.front().readable) {
+            for (auto schema = source.current.front().readable.cbegin();
+                 schema != source.current.front().readable.cend(); ++schema) {
                 auto predecessor = source;
-                predecessor.current.front().schema = schema;
-                auto previous = manifest::plan(std::move(predecessor));
+                predecessor.current.front().schema.assign(*schema);
+                auto previous = manifest::plan(transfer::move(predecessor));
                 if (previous.code != manifest::Code::ok)
                     return previous;
                 if (stored_digest != previous.digest)
                     continue;
                 if (source.current == query.current)
-                    return RosterAdmission{std::move(query)};
-                return RosterAdmission{std::move(source), std::move(desired)};
+                    return RosterAdmission{transfer::move(query)};
+                return RosterAdmission{transfer::move(source), transfer::move(desired)};
             }
         }
     }
     // Unknown fingerprints still meet the normal exact recovery gate.
-    return RosterAdmission{std::move(query)};
+    return RosterAdmission{transfer::move(query)};
 }
 // The authenticated predecessor has already detached History. Known
 // passive additions create only empty state. Retirement may remove
 // only an exactly empty Checklist record, never a real saved plan.
-manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt& receipt,
-                                                manifest::Receipt target) {
-    auto decoded = decode_value(std::move(receipt.snapshot));
+manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt* receipt,
+                                                manifest::Receipt const* target) {
+    auto decoded = decode_value(std::exchange(receipt->snapshot, {}));
     if (!decoded.failure.ok() || !decoded.value.is_object())
         return manifest::RecoveryCode::invalid_header;
-    auto& shell = decoded.value;
+    auto shell = transfer::move(decoded).value;
     auto modules = shell.find("modules");
     if (modules == shell.end() || !modules->is_object() || !modules->contains("memory") ||
         modules->size() > 3)
         return manifest::RecoveryCode::invalid_manifest;
-    const bool checklist = std::ranges::find(target.order, "checklist") != target.order.end();
+    const bool checklist = std::ranges::find(target->order, "checklist") != target->order.end();
     if (checklist && !modules->contains("checklist"))
         modules->emplace("checklist",
                          Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}});
     else if (!checklist && modules->contains("checklist")) {
-        auto const& prior = (*modules)["checklist"];
-        if (prior != Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}}) {
-            receipt.manifest.code = manifest::Code::module_set;
-            receipt.manifest.module = "checklist";
-            receipt.manifest.extra = {"checklist"};
+        auto const* prior = &(*modules)["checklist"];
+        if (*prior != Json{{"schema_version", "1"}, {"payload", {{"plan", nullptr}}}}) {
+            receipt->manifest.code = manifest::Code::module_set;
+            receipt->manifest.module.assign("checklist");
+            receipt->manifest.extra.assign(1, "checklist");
             return manifest::RecoveryCode::invalid_manifest;
         }
         modules->erase("checklist");
@@ -186,16 +192,15 @@ manifest::RecoveryCode reconcile_passive_roster(manifest::RecoveryReceipt& recei
                                             {{"logical_execution", {{"sessions", Json::object()}}},
                                              {"turn_contexts", Json::object()},
                                              {"result_snapshots", {{"refs", Json::array()}}}}}});
-    if (modules->size() != target.order.size() ||
-        std::ranges::any_of(target.order, [&](auto const& id) { return !modules->contains(id); }))
+    if (modules->size() != target->order.size() ||
+        read_range::any(target->order.cbegin(), target->order.cend(),
+                        [modules](auto const* id) { return !modules->contains(*id); }))
         return manifest::RecoveryCode::invalid_manifest;
-    shell["runtime_spec_hash"] = target.digest;
-    auto packed = encode_value(shell);
-    if (!packed.failure.ok())
+    wire_json::put(&shell, "runtime_spec_hash", target->digest);
+    // The receipt already surrendered the old wire to decode_value.
+    if (pack_snapshot(&shell, &receipt->snapshot) != persistence::Code::ok)
         return manifest::RecoveryCode::encode_failure;
-    receipt.snapshot = std::move(packed.value);
-    receipt.manifest = std::move(target);
-    receipt.upgraded = true;
+    receipt->upgraded = true;
     return manifest::RecoveryCode::ok;
 }
 std::optional<std::string> random_identity(std::string prefix) noexcept {
@@ -215,198 +220,221 @@ std::variant<std::unique_ptr<ColdMemory>, ColdRestoreCode> empty_memory() noexce
     auto cut_id = random_identity("cut-");
     if (!incarnation || !cut_id)
         return ColdRestoreCode::cut_identity;
-    auto value = std::make_unique<ColdMemory>();
-    value->records = std::make_unique<history::TurnTable>(
-        history::TableNumber{}, history::HistoricalArtifactProjection::unavailable);
-    value->metadata = std::make_unique<persistence::memory_metadata::Owner>();
-    value->cut = std::make_unique<history::CutAuthority>(
-        history::OwnerStamp{std::move(*incarnation), std::move(*cut_id)});
-    return value;
+    return std::make_unique<ColdMemory>(
+        std::make_unique<history::TurnTable>(history::TableNumber{},
+                                             history::HistoricalArtifactProjection::unavailable),
+        std::make_unique<persistence::memory_metadata::Owner>(),
+        std::make_unique<history::CutAuthority>(
+            history::OwnerStamp{*transfer::move(incarnation), *transfer::move(cut_id)}));
 }
-PrefixPromotion promote_closed_prefix(ColdMemory& memory) noexcept {
+PrefixPromotion promote_closed_prefix(ColdMemory* memory) noexcept {
     using namespace history;
-    if (!memory.records || !memory.cut)
+    if (!memory->records || !memory->cut)
         return {{TableCode::invalid, "missing native history owner"}};
-    auto current = memory.cut->read();
+    auto current = memory->cut->read();
     if (current.status != Status::ok || !current.stamp)
         return {{}, current.status == Status::ok ? Status::invalid : current.status};
-    auto const& prior = *current.stamp;
-    SubmissionPosition start{prior.whole, prior.intra};
-    auto target = memory.records->promotable(start, false);
+    auto const* prior = &*current.stamp;
+    SubmissionPosition start{prior->whole, prior->intra};
+    auto target = memory->records->promotable(start, false);
     if (!target.outcome)
         return {target.outcome};
     if (target.position == start)
         return {};
-    if (prior.revision == std::numeric_limits<std::uint64_t>::max())
+    if (prior->revision == std::numeric_limits<std::uint64_t>::max())
         return {{}, Status::exhausted};
     auto identity = random_identity("cut-");
     if (!identity)
         return {{}, Status::invalid};
-    auto next = OwnerStamp{prior.incarnation,     std::move(*identity), target.position.whole,
-                           target.position.intra, prior.revision + 1,   prior.generation};
-    auto prepared = memory.cut->prepare(Change::promote, prior, std::move(next));
+    auto next = OwnerStamp{prior->incarnation,    *transfer::move(identity), target.position.whole,
+                           target.position.intra, prior->revision + 1,       prior->generation};
+    auto prepared = memory->cut->prepare(Change::promote, prior, transfer::move(next));
     if (prepared.status != Status::ok)
         return {{}, prepared.status};
-    auto published = memory.cut->publish(prepared.ticket);
+    auto published = memory->cut->publish(prepared.ticket);
     if (published.status != Status::ok)
-        return {{}, published.status, memory.cut->abort(prepared.ticket)};
+        return {{}, published.status, memory->cut->abort(prepared.ticket)};
     return {{}, Status::ok, {}, true};
+}
+namespace {
+using namespace history;
+using namespace persistence;
+auto fail_history(ColdRestoreResult partial, TableOutcome error,
+                  ColdRestoreCode code = ColdRestoreCode::history) -> ColdRestoreResult {
+    return {code,
+            partial.sequence,
+            partial.journal_failure,
+            partial.manifest_failure,
+            transfer::move(partial).manifest,
+            memory_metadata::Code::ok,
+            {},
+            error};
+}
+// The detached table is owned throughout recovery. On refusal it and all
+// other graph components are destroyed without publishing a replacement.
+struct DetachedRecovery {
+    std::unique_ptr<TurnTable> records =
+        std::make_unique<TurnTable>(TableNumber{}, HistoricalArtifactProjection::unavailable);
+    auto restore(std::unique_ptr<memory_metadata::Owner> metadata_owner,
+                 cold_record::RecoveryReferences references, ColdRestoreInput input,
+                 manifest::RecoveryReceipt admitted, ColdRestoreResult result)
+        -> ColdRestoreResult {
+        bool had_root = !admitted.history_root.empty();
+        auto history = prepare_detached_checkpoint_packed(
+            records.get(), std::exchange(admitted.history, {}),
+            std::exchange(input.repair_root, {}), std::exchange(admitted.history_root, {}));
+        if (!history.records.outcome)
+            return fail_history(transfer::move(result), history.records.outcome);
+        if (history.records.tokens.size() != admitted.history_count ||
+            bool(history.stamp) != had_root ||
+            bool(history.records.summary) != !history.records.summary_turn.empty())
+            return fail_history(transfer::move(result),
+                                {TableCode::invalid, "incomplete cold history receipt"});
+        // Publication into the detached table does not change the live graph.
+        auto published = records->publish(history.records.ticket);
+        if (!published)
+            return fail_history(transfer::move(result), published);
+        std::optional<RetiredArtifactEvidence> retired;
+        if (input.passive_artifacts) {
+            auto artifacts = records->compact_references<ir::ArtifactRef>();
+            if (!artifacts.outcome)
+                return fail_history(transfer::move(result), artifacts.outcome);
+            retired.emplace(observe_retired_artifacts(*transfer::move(input).passive_artifacts,
+                                                      transfer::move(artifacts).ids));
+        }
+        std::optional<std::unique_ptr<CutAuthority>> authority;
+        if (history.stamp) {
+            authority.emplace(
+                std::make_unique<CutAuthority>(*std::exchange(history.stamp, std::nullopt)));
+        } else {
+            // Explicit old-payload migration: derive the closed prefix from the
+            // restored physical table. Use the existing generated promotion relation.
+            result.code = ColdRestoreCode::cut_identity;
+            auto incarnation = random_identity("inc-");
+            auto cut_id = random_identity("cut-");
+            if (!incarnation || !cut_id)
+                return result;
+            OwnerStamp initial{*transfer::move(incarnation), *transfer::move(cut_id)};
+            authority.emplace(std::make_unique<CutAuthority>(initial));
+            auto position = records->promotable({}, false);
+            if (!position.outcome)
+                return fail_history(transfer::move(result), position.outcome);
+            if (position.position != SubmissionPosition{}) {
+                auto promoted_id = random_identity("cut-");
+                if (!promoted_id)
+                    return result;
+                result.code = ColdRestoreCode::cut;
+                auto next = OwnerStamp{initial.incarnation,
+                                       *transfer::move(promoted_id),
+                                       position.position.whole,
+                                       position.position.intra,
+                                       1,
+                                       0};
+                auto prepared =
+                    (*authority)->prepare(Change::promote, &initial, transfer::move(next));
+                result.cut_failure = prepared.status;
+                if (prepared.status != Status::ok)
+                    return result;
+                result.cut_failure = (*authority)->publish(prepared.ticket).status;
+                if (result.cut_failure != Status::ok)
+                    return result;
+            }
+        }
+        result.code = ColdRestoreCode::cut;
+        auto cut = (*authority)->read();
+        result.cut_failure = cut.status;
+        if (cut.status != Status::ok || !cut.stamp)
+            return result;
+
+        auto memory = std::make_unique<ColdMemory>(
+            std::exchange(records, {}), transfer::move(metadata_owner), *transfer::move(authority),
+            transfer::move(references), std::exchange(history.records.conversation_turns, {}),
+            transfer::move(retired).value_or(RetiredArtifactEvidence{}));
+        return {ColdRestoreCode::prepared,
+                result.sequence,
+                result.journal_failure,
+                result.manifest_failure,
+                transfer::move(result).manifest,
+                memory_metadata::Code::ok,
+                {},
+                {},
+                cut.status,
+                admitted.upgraded,
+                had_root,
+                transfer::move(admitted).snapshot,
+                transfer::move(memory)};
+    }
+};
 }
 ColdRestoreResult prepare_cold_restore(persistence::Reply journal,
                                        ColdRestoreInput input) noexcept {
     using namespace history;
     using namespace persistence;
-    ColdRestoreResult result{ColdRestoreCode::journal};
-    result.sequence = journal.sequence;
-    result.journal_failure = journal.failure;
     if (!journal.failure.ok())
-        return result;
+        return {ColdRestoreCode::journal, journal.sequence, journal.failure};
     manifest::Owner manifest_owner(1);
     if (!journal.sequence) {
-        result.manifest = manifest_owner.query(input.descriptors);
-        if (input.descriptors.mode != manifest::Mode::compile ||
-            result.manifest.code != manifest::Code::ok) {
-            result.code = ColdRestoreCode::manifest;
-            result.manifest_failure = manifest::RecoveryCode::invalid_manifest;
-            return result;
-        }
-        result.code = ColdRestoreCode::absent;
-        return result;
+        auto compiled = manifest_owner.query(input.descriptors);
+        bool valid = input.descriptors.mode == manifest::Mode::compile &&
+                     compiled.code == manifest::Code::ok;
+        return {valid ? ColdRestoreCode::absent : ColdRestoreCode::manifest, 0, journal.failure,
+                valid ? manifest::RecoveryCode::ok : manifest::RecoveryCode::invalid_manifest,
+                transfer::move(compiled)};
     }
-    auto choice = roster_admission(std::move(input.descriptors), input.roster_upgrade,
+    auto choice = roster_admission(std::exchange(input.descriptors, {}), input.roster_upgrade,
                                    journal.runtime_spec_hash);
-    result.code = ColdRestoreCode::manifest;
-    if (auto* refused = std::get_if<manifest::Receipt>(&choice)) {
-        result.manifest = std::move(*refused);
-        result.manifest_failure = manifest::RecoveryCode::invalid_manifest;
-        return result;
-    }
-    auto selected = std::get<RosterAdmission>(std::move(choice));
-    auto admitted = manifest_owner.admit_recovery({std::move(selected.query), journal.sequence,
-                                                   std::move(journal.runtime_spec_hash),
-                                                   std::move(journal.snapshot), true});
+    if (std::holds_alternative<manifest::Receipt>(choice))
+        return {ColdRestoreCode::manifest, journal.sequence, journal.failure,
+                manifest::RecoveryCode::invalid_manifest,
+                std::get<manifest::Receipt>(transfer::move(choice))};
+    auto selected = std::get<RosterAdmission>(transfer::move(choice));
+    auto admitted = manifest_owner.admit_recovery(
+        {std::exchange(selected.query, {}), journal.sequence,
+         std::exchange(journal.runtime_spec_hash, {}), std::exchange(journal.snapshot, {}), true});
     if (admitted.code == manifest::RecoveryCode::ok && selected.introduced)
-        admitted.code = reconcile_passive_roster(admitted, std::move(*selected.introduced));
-    result.manifest_failure = admitted.code;
-    result.manifest = std::move(admitted.manifest);
+        admitted.code = reconcile_passive_roster(&admitted, &*selected.introduced);
+    ColdRestoreResult result{ColdRestoreCode::manifest, journal.sequence, journal.failure,
+                             admitted.code,
+                             (admitted.code == manifest::RecoveryCode::ok && selected.introduced)
+                                 ? *transfer::move(selected).introduced
+                                 : std::exchange(admitted.manifest, {})};
     if (admitted.code != manifest::RecoveryCode::ok)
         return result;
-
-    auto candidate = std::make_unique<ColdMemory>();
-    candidate->metadata = std::make_unique<memory_metadata::Owner>();
-    auto metadata = candidate->metadata->restore(
-        {std::move(admitted.memory_metadata), memory_metadata::Projection::detached_retired});
+    auto metadata_owner = std::make_unique<memory_metadata::Owner>();
+    auto metadata = metadata_owner->restore({std::exchange(admitted.memory_metadata, {}),
+                                             memory_metadata::Projection::detached_retired});
     result.metadata_failure = metadata.code;
     if (metadata.code != memory_metadata::Code::ok) {
-        result.metadata_field = std::move(metadata.field);
+        result.metadata_field.assign(transfer::move(metadata).field);
         result.code = ColdRestoreCode::memory_metadata;
         return result;
     }
-    candidate->references = read_packed_recovery_references(admitted.history, true);
-    auto const& references = candidate->references; // local synchronous borrow
-    if (!references.outcome || references.count != admitted.history_count) {
-        result.code = ColdRestoreCode::reference_inventory;
-        result.history_failure =
-            references.outcome ? TableOutcome{TableCode::invalid, "cold reference count mismatch"}
-                               : references.outcome;
-        return result;
-    }
+    auto references = read_packed_recovery_references(admitted.history, true);
+    if (!references.outcome || references.count != admitted.history_count)
+        return fail_history(transfer::move(result),
+                            references.outcome
+                                ? TableOutcome{TableCode::invalid, "cold reference count mismatch"}
+                                : references.outcome,
+                            ColdRestoreCode::reference_inventory);
     // Do not discard legacy metadata or silently coerce it differently from
     // the explicit portable migration contract.
     if (references.legacy) {
         result.code = ColdRestoreCode::legacy_reference;
         return result;
     }
-    for (auto const& shape : references.replay_shapes)
-        if (std::ranges::find(input.replay_shapes, shape) == input.replay_shapes.end()) {
+    for (auto shape = references.replay_shapes.cbegin(); shape != references.replay_shapes.cend();
+         ++shape)
+        if (std::ranges::find(input.replay_shapes, *shape) == input.replay_shapes.end()) {
             result.code = ColdRestoreCode::replay_identity;
             return result;
         }
 
-    candidate->records =
-        std::make_unique<TurnTable>(TableNumber{}, HistoricalArtifactProjection::unavailable);
-    bool had_root = !admitted.history_root.empty();
-    auto history = prepare_detached_checkpoint_packed(
-        *candidate->records, std::move(admitted.history), std::move(input.repair_root),
-        std::move(admitted.history_root));
-    result.history_failure = history.records.outcome;
-    result.code = ColdRestoreCode::history;
-    if (!history.records.outcome)
-        return result;
-    if (history.records.tokens.size() != admitted.history_count ||
-        bool(history.stamp) != had_root ||
-        bool(history.records.summary) != !history.records.summary_turn.empty()) {
-        result.history_failure = {TableCode::invalid, "incomplete cold history receipt"};
-        return result;
-    }
-    // Publishing a detached table is not publication into the live graph.
-    result.history_failure = candidate->records->publish(history.records.ticket);
-    if (!result.history_failure)
-        return result;
-    candidate->conversation_turns = std::move(history.records.conversation_turns);
-    if (input.passive_artifacts) {
-        auto artifacts = candidate->records->compact_references<ir::ArtifactRef>();
-        if (!artifacts.outcome) {
-            result.history_failure = std::move(artifacts.outcome);
-            return result;
-        }
-        candidate->retired_artifacts = observe_retired_artifacts(
-            std::move(*input.passive_artifacts), std::move(artifacts.ids));
-    }
-
-    result.code = ColdRestoreCode::cut;
-    if (history.stamp) {
-        candidate->cut = std::make_unique<CutAuthority>(std::move(*history.stamp));
-    } else {
-        // Explicit old-payload migration: derive the closed prefix from the
-        // restored physical table. Use the existing generated promotion relation.
-        result.code = ColdRestoreCode::cut_identity;
-        auto incarnation = random_identity("inc-");
-        auto cut_id = random_identity("cut-");
-        if (!incarnation || !cut_id)
-            return result;
-        OwnerStamp initial{std::move(*incarnation), std::move(*cut_id)};
-        candidate->cut = std::make_unique<CutAuthority>(initial);
-        auto position = candidate->records->promotable({}, false);
-        if (!position.outcome) {
-            result.code = ColdRestoreCode::history;
-            result.history_failure = position.outcome;
-            return result;
-        }
-        if (position.position != SubmissionPosition{}) {
-            auto promoted_id = random_identity("cut-");
-            if (!promoted_id)
-                return result;
-            result.code = ColdRestoreCode::cut;
-            auto next = OwnerStamp{initial.incarnation,
-                                   std::move(*promoted_id),
-                                   position.position.whole,
-                                   position.position.intra,
-                                   1,
-                                   0};
-            auto prepared = candidate->cut->prepare(Change::promote, initial, std::move(next));
-            result.cut_failure = prepared.status;
-            if (prepared.status != Status::ok)
-                return result;
-            result.cut_failure = candidate->cut->publish(prepared.ticket).status;
-            if (result.cut_failure != Status::ok)
-                return result;
-        }
-    }
-    result.code = ColdRestoreCode::cut;
-    auto cut = candidate->cut->read();
-    result.cut_failure = cut.status;
-    if (cut.status != Status::ok || !cut.stamp)
-        return result;
-
-    result.code = ColdRestoreCode::prepared;
-    result.upgraded = admitted.upgraded;
-    result.persisted_cut = had_root;
-    result.module_shell = std::move(admitted.snapshot);
-    result.memory = std::move(candidate);
-    return result;
+    return DetachedRecovery{}.restore(transfer::move(metadata_owner), transfer::move(references),
+                                      transfer::move(input), transfer::move(admitted),
+                                      transfer::move(result));
 }
 ColdRestoreResult read_cold_restore(std::string runtime_root, ColdRestoreInput input) noexcept {
-    return prepare_cold_restore(read_checkpoint(std::move(runtime_root)), std::move(input));
+    return prepare_cold_restore(read_checkpoint(transfer::move(runtime_root)),
+                                transfer::move(input));
 }
 }

@@ -72,7 +72,7 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 
 - `model_import.inc` 是 Portal 投影，不是重复定义。
 - `Service` 的虚方法由同一个 `.def` 生成；每个方法的参数、结果仍有静态类型。
-- `ServiceAdapter<Backend>` 在 **image 内** 实例化，持有具体 backend context 和 Portal `bind_erased_async` view。返回 `portal::invocation<R>`；不是按 string method name 查表，也不把 IR 再序列化成 RPC JSON。
+- `ServiceAdapter<Backend>` 在镜像内实例化。Portal 负责按契约捕获命令和检查签名，`lane::Invocation<R>` 持有擦除后的调用，FF 通过 Portal 的 awaitable 接收结果。提交和完成都在同一条 owner lane 上执行。
 - host 的 `BoundInvocation<R>` 只添加 generation pin 与准入/回调生命周期保护。FF 消费这一 invocation，不再套一层等价的擦除或分配第二份 operation state。
 - `ModelAssembler::bind(EndpointConfig, IoPorts, unique_ptr<ShapeFactory>, StrategyAccess)` 消费配置并组合 shape；返回 `ServiceBinding`，成功是带正确 image destroy 函数的 owning Service，失败为 typed registry status。
 - `CommonStrategy` 用纯虚接口处理 typed facts；固定能力可在通用 image 实现，模型通过只读 `StrategyAccess` 复用。新的特化 policy 不需要重编 resident。
@@ -84,7 +84,7 @@ ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected
 ## 4. Ownership 与异步原则
 
 1. FF owner lane 是可变 model host/transport state 的单一拥有者；调用方投递 command，完成通过 awaitable/continuation 返回，不在热路径引入 mutex/CV、future、额外 event loop 或阻塞等待。
-2. `host_lane.hpp::invocation_flow<R>` 是 constexpr FF blueprint。按值提交命令；只有真正拥有状态的 invocation/operation ticket 才随任务传递。线程亲和由 owner lane/FF 保证。
+2. `host_lane.hpp::invocation_flow<R>` 每种结果类型只建一次，使用 FF 内置 inline executor。提交时由调用栈持有请求，异步提交成功后才将所有权交给完成槽。完成槽在调用回调之前取走接收权，允许回调重入或销毁自己的令牌。
 3. Lease 描述访问权限而不是对象所有权。稳定 mutable object 由明确 owner/unique_ptr 管理；owner-local 用 bare Lease，真正跨线程的只读共享使用相应 decorated shared Lease；同一 referent 不创建重叠的独立权限根。
 4. 冻结 `MessageBatch` 的 seal 含 immutable vector 与 **一个** shared read lineage；`MessageSlice`/ `MessageRange`/ `MessageView` 持有真实 batch pin 与坐标，metadata/replay 在同一 lineage 内读取。不能把 span/string_view 拿出其有效投影生命周期；local unsealed view 不可长于局部值。
 5. 对 generation、stream、独立 immutable payload 等确实可在原 owner entry 退休后存活的对象， lifetime pin 是必要的；不能拿 Lease 伪装成 lifetime owner。避免把 shared_ptr 当默认参数传递方案。
@@ -243,7 +243,7 @@ python scripts/native/spec/check_model_registry.py \
 - 在官方 OpenAI HTTP Responses API key 路线上，可显式选 `openai_responses`。其他路线仍校验协议、地址、传输与认证条件。`auto` 走 `semantic_checkpoint`。迁移时显式保存旧端点的实际选择。
 - 官方 Claude Messages 的 HTTP API key 端点可显式设置 `compaction_strategy="anthropic_messages"`。仅接受 `https://api.anthropic.com` 和其 `/v1` 路径。先核实模型支持 [on-demand compaction](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand)。策略会启用精确计数，显式关闭 `strategy_options.count_input` 会拒绝装配。网关、Gemini 和 DeepSeek 保持语义摘要。
 - 策略声明是否保留冻结工具目录。Messages 在压缩时保留工具定义和系统提示，禁用强制选工具，携带 `compact-2026-09-04`。只接收单个有签名的压缩块，回放时把原块放在首条消息中。用量按 `usage.iterations` 汇总，失败也可能计费。勿用顶层零值推断未提交。
-- 同步部署模型宿主 ABI 173 和模块 ABI 105 的整套镜像。先在私有目录运行 `test_native_endpoint_policies.py`、`test_native_historical_logical_retirement.py` 和 `test_native_active_tools.py -k manual_compact_at_round_fence`。回环专用 assembly 不得安装到线上。
+- 同步部署模型宿主 ABI 176 和模块 ABI 108 的整套镜像。先在私有目录运行 `test_native_endpoint_policies.py`、`test_native_historical_logical_retirement.py` 和 `test_native_active_tools.py -k manual_compact_at_round_fence`。回环专用 assembly 不得安装到线上。
 - 离线准入与在线刷新共用 `compile_endpoint_policies`。Registry 在策略镜像有效期内调用 `resolve`，返回值为 `BindingStrategyPlan`，不携带跨镜像回调。装配器收到计划再校验访问与挂载条件。独立调用装配器的兼容探针没有目录选择，使用内置解析器。
 - 修改配置后使用 `/refresh_llm_endpoint`。若某行策略解析失败，候选目录不会发布。替换镜像要遵守第 8 节的可信部署和代际规则。刷新数据库不能令未注册的动态库自动获得加载权。
 

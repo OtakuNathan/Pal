@@ -39,6 +39,7 @@ else
     exit 1
   fi
 fi
+"$python_bin" scripts/check_tool_scheduling.py
 mkdir -p "$output_dir"
 dist_dir="$(mktemp -d "$output_dir/.pal-package.XXXXXXXX")"
 wheel_source="$dist_dir/source"

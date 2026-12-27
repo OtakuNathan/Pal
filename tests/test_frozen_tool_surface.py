@@ -34,7 +34,7 @@ def constructor(request):
 def test_frozen_provider_surface_independent_of_live_routes(constructor):
     runtime = ExecutionRuntime()
     try:
-        direct = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE))
+        direct = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE(is_parallel_safe=False)))
         surface = ToolSurface(SimpleNamespace(execution_runtime=runtime))
         runtime.freeze_tool_surface(constructor)
         frozen = surface.build_llm_tool_contracts()
@@ -50,7 +50,7 @@ def test_frozen_provider_surface_independent_of_live_routes(constructor):
         assert runtime.registry_generation.record_for_alias("grown_tool") is not None
         assert surface.build_llm_tool_contracts() == frozen
         old = runtime.registry_generation
-        forbidden = build_test_capability_handle(**_kwargs("late_direct", execution=DIRECT_NONE))
+        forbidden = build_test_capability_handle(**_kwargs("late_direct", execution=DIRECT_NONE(is_parallel_safe=False)))
         with pytest.raises(SurfaceContractError) as error:
             runtime.mount_subtree(forbidden)
         assert error.value.code is SurfaceCode.NEW_DIRECT
@@ -60,7 +60,7 @@ def test_frozen_provider_surface_independent_of_live_routes(constructor):
         runtime.unmount_subtree(direct)
         assert not runtime.execute_tool(new_tool_call(name="static_tool", args={})).ok
         assert surface.build_llm_tool_contracts() == frozen
-        direct = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE, description="replacement"))
+        direct = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE(is_parallel_safe=True), description="replacement"))
         assert runtime.execute_tool(new_tool_call(name="static_tool", args={})).ok
         assert surface.build_llm_tool_contracts() == frozen
         runtime.unmount_subtree(indirect)
@@ -77,10 +77,10 @@ def test_incompatible_replacement_never_retires_active_route(constructor):
         value: str
     runtime = ExecutionRuntime()
     try:
-        direct = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE))
+        direct = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE(is_parallel_safe=False)))
         runtime.freeze_tool_surface(constructor)
         old = runtime.registry_generation
-        forbidden = build_test_capability_handle(**_kwargs("static_tool", execution=DIRECT_NONE, InputModel=ChangedInput), examples=({"value": "x"},))
+        forbidden = build_test_capability_handle(**_kwargs("static_tool", execution=DIRECT_NONE(is_parallel_safe=False), InputModel=ChangedInput), examples=({"value": "x"},))
         with pytest.raises(SurfaceContractError) as error:
             runtime.mount_subtree(forbidden)
         assert error.value.code is SurfaceCode.INCOMPATIBLE
@@ -125,7 +125,7 @@ def test_frozen_model_tools_preserve_budget_and_revoke_on_override(native_module
     runtime = ExecutionRuntime()
     host = NativeModelHost(native_module)
     try:
-        mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE, description="中文"))
+        mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE(is_parallel_safe=False), description="中文"))
         runtime.freeze_tool_surface(native_surface_constructor(native_module))
         frozen = runtime.frozen_tool_surface.native_tools
         user = LLMMessageIR(MessageRole.USER, (TextPartIR("hello"),), message_id="u")
@@ -164,10 +164,10 @@ def test_frozen_model_tools_preserve_budget_and_revoke_on_override(native_module
 def test_terminal_host_retirement_releases_frozen_surface_for_overlay_cleanup(constructor):
     runtime = ExecutionRuntime()
     try:
-        original = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE))
+        original = mount_test_capability(runtime, **_kwargs("static_tool", execution=DIRECT_NONE(is_parallel_safe=False)))
         runtime.freeze_tool_surface(constructor)
         incompatible = build_test_capability_handle(**_kwargs(
-            "late_direct", execution=DIRECT_NONE))
+            "late_direct", execution=DIRECT_NONE(is_parallel_safe=False)))
         # Runtime changes are still rejected before process retirement.
         with pytest.raises(SurfaceContractError):
             runtime.mount_subtree(incompatible)

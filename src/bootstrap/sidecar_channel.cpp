@@ -1,3 +1,7 @@
+#include "../include/pal_native/drain.hpp"
+#include "pal_native/read_range.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "sidecar_channel.hpp"
 #include "sidecar_catalogue.hpp"
 #include "../channel/endpoint_data.hpp"
@@ -8,13 +12,13 @@
 
 namespace pal::native_v1::bootstrap::sidecar_host {
 namespace {
-std::string key(std::string const& generation) {
-    return "channel:" + generation;
+std::string key(std::string const* generation) {
+    return "channel:" + *generation;
 }
-Json entries(channel::CommandMenu const& value) {
+Json entries(channel::CommandMenu const* value) {
     Json list = Json::array();
-    for (auto const& item : value.entries)
-        list.push_back(Json::array({item.name, item.description}));
+    for (auto item = value->entries.cbegin(); item != value->entries.cend(); ++item)
+        list.push_back(Json::array({item->name, item->description}));
     return list;
 }
 Json frame(channel::HumanFrame value) {
@@ -22,9 +26,9 @@ Json frame(channel::HumanFrame value) {
         [](auto v) -> Json {
             using T = decltype(v);
             if constexpr (std::is_same_v<T, channel::TextDelta>)
-                return Json::array({"text", std::move(v.text)});
+                return Json::array({"text", std::exchange(v.text, {})});
             else if constexpr (std::is_same_v<T, channel::ControlText>)
-                return Json::array({"text", std::move(v.human)});
+                return Json::array({"text", std::exchange(v.human, {})});
             else if constexpr (std::is_same_v<T, channel::Completed>)
                 return Json::array(
                     {"complete",
@@ -34,17 +38,18 @@ Json frame(channel::HumanFrame value) {
                 return Json::array(
                     {"failure",
                      v.kind == channel::FailureKind::terminal ? "terminal" : "generation",
-                     v.human.empty() ? std::move(v.diagnostic) : std::move(v.human)});
+                     v.human.empty() ? std::exchange(v.diagnostic, {})
+                                     : std::exchange(v.human, {})});
             else if constexpr (std::is_same_v<T, channel::InteractiveCard>)
                 return Json::array({"interaction",
                                     v.mode == channel::InteractionMode::open     ? "open"
                                     : v.mode == channel::InteractionMode::update ? "update"
                                                                                  : "resolve",
-                                    std::move(v.projection)});
+                                    std::exchange(v.projection, {})});
             else
                 return Json::array({"message_end"});
         },
-        std::move(value));
+        transfer::move(value));
 }
 Json projection(CacheNoticeProjection value) {
     return std::visit(
@@ -61,7 +66,7 @@ Json projection(CacheNoticeProjection value) {
             else
                 return Json::array({"withdraw", v.identity});
         },
-        std::move(value));
+        transfer::move(value));
 }
 Json content(TaskContent value) {
     return std::visit(
@@ -77,36 +82,37 @@ Json content(TaskContent value) {
             else
                 return Json::array({v.path, v.name, v.mime, v.caption, v.sha256});
         },
-        std::move(value));
+        transfer::move(value));
 }
 struct PhysicalRecord {
     Json row, bindings;
 };
-std::optional<PhysicalRecord> record(std::string const& root,
-                                     channel::ExternalChannelDeclaration const& endpoint) {
+std::optional<PhysicalRecord> record(std::string const* root,
+                                     channel::ExternalChannelDeclaration const* endpoint) {
     namespace data = channel::endpoint_data;
     data::Owner source;
-    if (!source.configure(root + "/pal.sqlite3").ok())
+    if (!source.configure(*root + "/pal.sqlite3").ok())
         return {};
-    auto reply = source.apply(data::Get{endpoint.endpoint});
+    auto reply = source.apply(data::Get{endpoint->endpoint});
     if (!reply.status.ok() || reply.rows.size() != 1)
         return {};
-    auto const& row = reply.rows.front();
-    if (row.id != endpoint.endpoint || row.kind != endpoint.kind || !row.enabled || row.detached)
+    auto const* row = &reply.rows.front();
+    if (row->id != endpoint->endpoint || row->kind != endpoint->kind || !row->enabled ||
+        row->detached)
         return {};
-    auto peers = source.apply(data::List{endpoint.kind, false});
+    auto peers = source.apply(data::List{endpoint->kind, false});
     if (!peers.status.ok())
         return {};
     auto bindings = Json::array();
-    for (auto const& peer : peers.rows)
-        bindings.push_back(Json::array({peer.id, peer.binding}));
+    for (auto peer = peers.rows.cbegin(); peer != peers.rows.cend(); ++peer)
+        bindings.push_back(Json::array({peer->id, peer->binding}));
     return PhysicalRecord{
-        Json::array({row.id, row.kind, row.binding, row.enabled,
-                     row.max_chars ? Json(*row.max_chars) : Json(nullptr),
-                     row.parse_mode ? Json(*row.parse_mode) : Json(nullptr), row.segment,
-                     row.preserve, row.typing, row.receipt, row.edit, row.metadata, row.policy,
-                     row.created, row.updated, nullptr}),
-        std::move(bindings)};
+        Json::array({row->id, row->kind, row->binding, row->enabled,
+                     row->max_chars ? Json(*row->max_chars) : Json(nullptr),
+                     row->parse_mode ? Json(*row->parse_mode) : Json(nullptr), row->segment,
+                     row->preserve, row->typing, row->receipt, row->edit, row->metadata,
+                     row->policy, row->created, row->updated, nullptr}),
+        transfer::move(bindings)};
 }
 std::optional<QueuedHumanInput> ingress(Json row) {
     if (!row.is_array() || row.size() != 4 || !row[0].is_string() || !row[1].is_string() ||
@@ -114,43 +120,45 @@ std::optional<QueuedHumanInput> ingress(Json row) {
         return {};
     QueuedHumanInput item{row[0].get<std::string>(), row[1].get<std::string>(), row[2].get<Id>(),
                           std::string{}};
-    auto& body = row[3];
-    if (body.is_string())
-        item.body = std::move(body.get_ref<std::string&>());
-    else if (!body.is_array())
+    auto* body = &row[3];
+    if (body->is_string())
+        item.body.emplace<std::string>(std::exchange(*body->get_ptr<std::string*>(), {}));
+    else if (!body->is_array())
         return {};
-    else if (body.size() == 4 && body[0].is_string()) {
+    else if (body->size() == 4 && (*body)[0].is_string()) {
         using K = HumanInteractionKind;
         constexpr std::pair<std::string_view, K> types[] = {
             {"interaction", K::memory_review}, {"model_confirmation", K::model_confirmation},
             {"cache_notice", K::cache_notice}, {"reset_confirmation", K::reset_confirmation},
             {"model_menu", K::model_menu},     {"control_panel", K::control_panel}};
-        auto found = std::ranges::find_if(
-            types, [&](auto const& choice) { return body[0] == choice.first; });
-        if (found == std::end(types) || !body[1].is_string() || !body[2].is_string() ||
-            (!body[3].is_null() && (!body[3].is_string() || found->second != K::memory_review)))
+        auto found =
+            read_range::first(std::begin(types), std::end(types),
+                              [body](auto const* choice) { return (*body)[0] == choice->first; });
+        if (found == std::end(types) || !(*body)[1].is_string() || !(*body)[2].is_string() ||
+            (!(*body)[3].is_null() &&
+             (!(*body)[3].is_string() || found->second != K::memory_review)))
             return {};
-        item.interaction = HumanInteractionSelection{
-            body[1].get<std::string>(), body[2].get<std::string>(), {}, found->second};
-        if (body[3].is_string())
-            item.interaction->input = body[3].get<std::string>();
+        item.interaction.emplace(HumanInteractionSelection{
+            (*body)[1].get<std::string>(), (*body)[2].get<std::string>(), {}, found->second});
+        if ((*body)[3].is_string())
+            item.interaction->input.emplace((*body)[3].get<std::string>());
     } else {
-        if (body.size() > history::human_part_limit)
+        if (body->size() > history::human_part_limit)
             return {};
         history::HumanBody rich;
-        for (auto& part : body) {
-            if (!part.is_array() || part.size() < 2 || !part[1].is_string())
+        for (auto part = (*body).begin(); part != (*body).end(); ++part) {
+            if (!part->is_array() || part->size() < 2 || !(*part)[1].is_string())
                 return {};
-            auto text = std::move(part[1].get_ref<std::string&>());
-            if (part[0] == "text" && part.size() == 2)
-                rich.parts.emplace_back(history::HumanText{std::move(text)});
-            else if (part[0] == "image" && part.size() == 3 && part[2].is_string())
+            auto text = std::exchange(*(*part)[1].get_ptr<std::string*>(), {});
+            if ((*part)[0] == "text" && part->size() == 2)
+                rich.parts.emplace_back(history::HumanText{transfer::move(text)});
+            else if ((*part)[0] == "image" && part->size() == 3 && (*part)[2].is_string())
                 rich.parts.emplace_back(
-                    history::HumanInlineImage{std::move(text), part[2].get<std::string>()});
+                    history::HumanInlineImage{transfer::move(text), (*part)[2].get<std::string>()});
             else
                 return {};
         }
-        item.body = std::move(rich);
+        item.body.emplace<history::HumanBody>(transfer::move(rich));
     }
     return item;
 }
@@ -173,32 +181,33 @@ class Queue final : public HumanQueuePort {
         if (!row.is_object())
             return false;
         if (row.contains("input") && row.contains("target")) {
-            auto input = ingress(std::move(row["input"]));
-            auto& target = row["target"];
-            if (!input || (!target.is_null() && !target.is_string()) || arrivals_.size() >= 128 ||
+            auto input = ingress(std::exchange(row["input"], {}));
+            auto* target = &row["target"];
+            if (!input || (!target->is_null() && !target->is_string()) || arrivals_.size() >= 128 ||
                 targets_.size() >= 256)
                 return false;
-            if (target.is_string() &&
+            if (target->is_string() &&
                 !targets_
                      .emplace(input->request,
-                              std::pair{input->route_token, target.get<std::string>()})
+                              std::pair{input->route_token, target->get<std::string>()})
                      .second)
                 return false;
-            arrivals_.push_back(std::move(*input));
+            arrivals_.push_back(*transfer::move(input));
             return true;
         }
         if (!row.contains("receipt"))
             return false;
-        auto const& r = row["receipt"];
-        if (!r.is_array() || r.size() != 3 ||
-            !std::ranges::all_of(r, [](auto const& v) { return v.is_number_unsigned(); }) ||
-            r[1] > 2 || receipts_.size() >= 128)
+        auto const* r = &row["receipt"];
+        if (!r->is_array() || r->size() != 3 ||
+            !read_range::all(r->begin(), r->end(),
+                             [](auto const* v) { return v->is_number_unsigned(); }) ||
+            (*r)[1] > 2 || receipts_.size() >= 128)
             return false;
-        receipts_.push_back({r[0].get<Id>(),
-                             r[1] == 0   ? LocalDeliveryCode::ok
-                             : r[1] == 2 ? LocalDeliveryCode::cleanup
-                                         : LocalDeliveryCode::io,
-                             r[2].get<size_t>()});
+        receipts_.push_back({(*r)[0].get<Id>(),
+                             (*r)[1] == 0   ? LocalDeliveryCode::ok
+                             : (*r)[1] == 2 ? LocalDeliveryCode::cleanup
+                                            : LocalDeliveryCode::io,
+                             (*r)[2].get<size_t>()});
         return true;
     }
     bool consume() {
@@ -206,29 +215,29 @@ class Queue final : public HumanQueuePort {
         if (!decoded || decoded.value.method != sidecar::Peer::id ||
             decoded.value.attachment != link_ || decoded.value.serial != last_ + 1)
             return false;
-        auto const& bytes = decoded.value.body;
-        if (bytes.empty() || bytes[0] < 0 || bytes[0] > 1 || bytes.size() > 524289 ||
-            (!bytes[0] && bytes.size() != 524289) ||
-            fragments_.size() + bytes.size() > 32 * 1024 * 1024 + 1)
+        auto const* bytes = &decoded.value.body;
+        if (bytes->empty() || (*bytes)[0] < 0 || (*bytes)[0] > 1 || bytes->size() > 524289 ||
+            (!(*bytes)[0] && bytes->size() != 524289) ||
+            fragments_.size() + bytes->size() > 32 * 1024 * 1024 + 1)
             return false;
-        fragments_.append(bytes.data() + 1, bytes.size() - 1);
-        if (bytes[0] == 0)
+        fragments_.append(bytes->data() + 1, bytes->size() - 1);
+        if ((*bytes)[0] == 0)
             return true;
         ++last_;
-        auto packet = Json::parse(fragments_, nullptr, false);
-        std::string{}.swap(fragments_);
-        return decode(std::move(packet));
+        auto packet = Json::parse(std::exchange(fragments_, {}), nullptr, false);
+        return decode(transfer::move(packet));
     }
     LocalDeliveryCode send(std::string op, Json data) const noexcept {
         if (!stream_)
             return LocalDeliveryCode::wrong_route;
-        auto body = Json{{"ticket", ticket_}, {"op", op}, {"data", std::move(data)}}.dump();
+        auto body = Json{{"ticket", ticket_}, {"op", op}, {"data", transfer::move(data)}}.dump();
         if (body.size() > 1048576)
             return LocalDeliveryCode::frame_limit;
-        bool posted = post_({name_, sidecar::Deliver::id, std::move(body)}, [](Reply reply) {
-            if (!reply || *reply != "0")
-                std::fputs("channel delivery admission not confirmed\n", stderr);
-        });
+        bool posted =
+            post_({name_, sidecar::Deliver::id, transfer::move(body)}, DeviceDone{[](Reply reply) {
+                      if (!reply || *reply != "0")
+                          std::fputs("channel delivery admission not confirmed\n", stderr);
+                  }});
         return posted ? LocalDeliveryCode::ok : LocalDeliveryCode::busy;
     }
     bool configure(std::string text) {
@@ -240,29 +249,30 @@ class Queue final : public HumanQueuePort {
         if (!info["echo"].get<bool>())
             echo_.reset();
         activity_ = info["activity"].get<bool>();
-        auth_ = info["auth"].get<std::string>();
-        auto const& flags = info["flags"];
-        if (!flags.is_array() || flags.size() > 10)
+        auth_.assign(info["auth"].get<std::string>());
+        auto const* flags = &info["flags"];
+        if (!flags->is_array() || flags->size() > 10)
             return false;
         bool* fields[] = {
             &opened_.interactive,  &opened_.sleep_notice,     &opened_.model_confirmation,
             &opened_.cache_notice, &opened_.cache_hot_result, &opened_.reset_confirmation,
             &opened_.model_menu,   &opened_.control_panel,    &opened_.task_notice};
-        for (std::size_t i = 0; i < std::min(flags.size(), std::size(fields)); ++i) {
-            if (!flags[i].is_boolean())
+        for (std::size_t i = 0; i < std::min(flags->size(), std::size(fields)); ++i) {
+            if (!(*flags)[i].is_boolean())
                 return false;
-            *fields[i] = flags[i].get<bool>();
+            *fields[i] = (*flags)[i].get<bool>();
         }
-        if (flags.size() == 10) {
-            auto const& d = flags.back();
-            if (!opened_.task_notice || !d.is_array() || d.size() != 2 || !d[0].is_string() ||
-                !d[1].is_string())
+        if (flags->size() == 10) {
+            auto const* d = &flags->back();
+            if (!opened_.task_notice || !d->is_array() || d->size() != 2 || !(*d)[0].is_string() ||
+                !(*d)[1].is_string())
                 return false;
-            auto scope = d[0].get<std::string>(), target = d[1].get<std::string>();
+            auto scope = (*d)[0].get<std::string>(), target = (*d)[1].get<std::string>();
             if (scope.empty() || target.empty() || scope.size() > 65536 || target.size() > 65536 ||
                 scope.find('\0') != scope.npos || target.find('\0') != target.npos)
                 return false;
-            opened_.task_default = HumanRouteFacts{std::move(target), std::move(scope)};
+            opened_.task_default.emplace(
+                HumanRouteFacts{transfer::move(target), transfer::move(scope)});
         }
         return (!opened_.cache_hot_result || opened_.cache_notice) &&
                (opened_.interactive || (!opened_.model_menu && !opened_.reset_confirmation &&
@@ -273,9 +283,9 @@ class Queue final : public HumanQueuePort {
   public:
     Queue(DevicePost post, LanguageRuntimeOptions runtime, std::string ticket,
           channel::CommandMenu menu, ChannelGeneration gen)
-        : post_(std::move(post)), runtime_(std::move(runtime)), ticket_(std::move(ticket)),
-          generation_(std::move(gen.first_ticket)), name_(key(generation_)),
-          menu_(std::move(menu)) {}
+        : post_(transfer::move(post)), runtime_(transfer::move(runtime)),
+          ticket_(transfer::move(ticket)), generation_(transfer::move(gen).first_ticket),
+          name_(key(&generation_)), menu_(transfer::move(menu)) {}
     ~Queue() {
         if (attempted_ && !close())
             std::fputs("physical queue release failed\n", stderr);
@@ -287,7 +297,7 @@ class Queue final : public HumanQueuePort {
         auto rc = std::from_chars(ticket_.data() + 9, end, link_);
         if (rc.ec != std::errc{} || rc.ptr != end || !link_)
             return false;
-        auto row = record(root, endpoint);
+        auto row = record(&root, &endpoint);
         if (!row)
             return false;
         auto launch = channel_launch(root, runtime_, endpoint.provider, endpoint.version);
@@ -298,8 +308,8 @@ class Queue final : public HumanQueuePort {
         auto stream = transport::open_pair(), echo = transport::open_pair(SOCK_DGRAM);
         if (std::holds_alternative<int>(stream) || std::holds_alternative<int>(echo))
             return false;
-        auto incoming = std::get<transport::Pair>(std::move(stream)),
-             signals = std::get<transport::Pair>(std::move(echo));
+        auto incoming = std::get<transport::Pair>(transfer::move(stream)),
+             signals = std::get<transport::Pair>(transfer::move(echo));
         Json request = {{"op", "open"},
                         {"endpoint", endpoint.endpoint},
                         {"kind", endpoint.kind},
@@ -307,19 +317,19 @@ class Queue final : public HumanQueuePort {
                         {"generation", generation_},
                         {"ticket", ticket_},
                         {"link", link_},
-                        {"menu", entries(menu_)},
-                        {"record", std::move(row->row)},
-                        {"bindings", std::move(row->bindings)}};
+                        {"menu", entries(&menu_)},
+                        {"record", std::exchange(row->row, {})},
+                        {"bindings", std::exchange(row->bindings, {})}};
         attempted_ = true;
         auto result =
-            lifecycle_request(post_, {name_, sidecar::Configure::id, request.dump(),
-                                      std::get<Declaration>(std::move(launch)),
-                                      std::move(incoming.child), std::move(signals.child), link_});
+            lifecycle_request(&post_, {name_, sidecar::Configure::id, request.dump(),
+                                       std::get<Declaration>(transfer::move(launch)),
+                                       incoming.child.take(), signals.child.take(), link_});
         if (!result)
             return false;
-        stream_ = std::move(incoming.host);
-        echo_ = std::move(signals.host);
-        return configure(std::move(*result));
+        stream_.reset(incoming.host.take());
+        echo_.reset(signals.host.take());
+        return configure(std::exchange(*result, {}));
     }
     bool framed_ingress() const noexcept override {
         return true;
@@ -397,8 +407,8 @@ class Queue final : public HumanQueuePort {
                       !fragments_.empty()))
             return IngressFence::busy;
         auto value = lifecycle_request(
-            post_, {name_, sidecar::Configure::id,
-                    Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()});
+            &post_, {name_, sidecar::Configure::id,
+                     Json{{"op", "fence"}, {"ticket", ticket_}, {"pause", pause}}.dump()});
         return !value          ? IngressFence::failed
                : *value == "0" ? IngressFence::ready
                : *value == "1" ? IngressFence::busy
@@ -407,7 +417,7 @@ class Queue final : public HumanQueuePort {
     QueuedHumanIngress take_input() noexcept override {
         if (arrivals_.empty())
             return QueueRead::empty;
-        auto value = std::move(arrivals_.front());
+        auto value = std::exchange(arrivals_.front(), {});
         arrivals_.pop_front();
         return value;
     }
@@ -429,12 +439,12 @@ class Queue final : public HumanQueuePort {
     }
     LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
         Json frames = Json::array();
-        for (auto& item : value.frames)
-            frames.push_back(frame(std::move(item)));
+        for (auto item : transfer::Drain{std::exchange(value.frames, {})})
+            frames.push_back(frame(transfer::move(item)));
         auto result =
             send("present",
-                 Json::array({value.ticket, value.request, value.route_token, std::move(frames),
-                              value.extent,
+                 Json::array({value.ticket, value.request, value.route_token,
+                              transfer::move(frames), value.extent,
                               value.kind == LocalDeliveryKind::terminal ? "terminal" : "preview"}));
         if (value.kind == LocalDeliveryKind::terminal && result == LocalDeliveryCode::ok)
             targets_.erase(value.request);
@@ -442,11 +452,11 @@ class Queue final : public HumanQueuePort {
     }
     LocalDeliveryCode submit_task_notice(QueuedTaskNotice v) noexcept override {
         return send("task", Json::array({v.ticket, v.scope, v.reply_target, v.delivery_id,
-                                         content(std::move(v.content))}));
+                                         content(std::exchange(v.content, {}))}));
     }
     LocalDeliveryCode submit_cache_notice(QueuedCacheNotice v) noexcept override {
         return send("cache", Json::array({v.ticket, v.request, v.reply_target,
-                                          projection(std::move(v.projection))}));
+                                          projection(std::exchange(v.projection, {}))}));
     }
     LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice v) noexcept override {
         return send("sleep", Json::array({v.ticket, v.request, v.reply_target}));
@@ -454,8 +464,8 @@ class Queue final : public HumanQueuePort {
     bool close() noexcept override {
         if (!std::exchange(attempted_, false))
             return true;
-        auto value = lifecycle_request(post_, {name_, sidecar::Configure::id,
-                                               Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
+        auto value = lifecycle_request(&post_, {name_, sidecar::Configure::id,
+                                                Json{{"op", "close"}, {"ticket", ticket_}}.dump()});
         stream_.reset();
         echo_.reset();
         return value && *value == "0";
@@ -465,24 +475,25 @@ class Queue final : public HumanQueuePort {
 std::unique_ptr<HumanQueuePort> channel_port(DevicePost post, LanguageRuntimeOptions runtime,
                                              std::string ticket, channel::CommandMenu menu,
                                              ChannelGeneration generation) noexcept {
-    return std::make_unique<Queue>(std::move(post), std::move(runtime), std::move(ticket),
-                                   std::move(menu), std::move(generation));
+    return std::make_unique<Queue>(transfer::move(post), transfer::move(runtime),
+                                   transfer::move(ticket), transfer::move(menu),
+                                   transfer::move(generation));
 }
 bool channel_menu(DevicePost post, ChannelGeneration generation,
                   channel::CommandMenu menu) noexcept {
     auto receipt = lifecycle_request(
-        post, {key(generation.first_ticket), sidecar::Menu::id,
-               Json{{"generation", generation.first_ticket}, {"menu", entries(menu)}}.dump()});
+        &post, {key(&generation.first_ticket), sidecar::Menu::id,
+                Json{{"generation", generation.first_ticket}, {"menu", entries(&menu)}}.dump()});
     return receipt && *receipt == "0";
 }
 ChannelRelease channel_release(DevicePost post, ChannelGeneration generation) noexcept {
-    auto name = key(generation.first_ticket);
+    auto name = key(&generation.first_ticket);
     auto answer = lifecycle_request(
-        post, {name, sidecar::Configure::id,
-               Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()});
+        &post, {name, sidecar::Configure::id,
+                Json{{"op", "release"}, {"generation", generation.first_ticket}}.dump()});
     if (answer && *answer == "1")
         return ChannelRelease::busy;
-    auto retired = lifecycle_request(post, {name, 0});
+    auto retired = lifecycle_request(&post, {name, 0});
     return answer && *answer == "0" && retired ? ChannelRelease::released : ChannelRelease::failed;
 }
 }

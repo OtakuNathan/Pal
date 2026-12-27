@@ -57,7 +57,7 @@ class ResultPolicy final {
                !(policy_.kind == EffectKind::none &&
                  policy_.idempotency != Idempotency::idempotent);
     }
-    [[nodiscard]] static constexpr bool valid_facts(ResultFacts const& facts) noexcept {
+    [[nodiscard]] static constexpr bool valid_facts(ResultFacts facts) noexcept {
         if (!in_domain(facts.source, ResultSource::returned, ResultSource::prevalidated_complete))
             return false;
         if (facts.receipt && !in_domain(*facts.receipt, Effect::none, Effect::unknown))
@@ -109,7 +109,7 @@ class ResultPolicy final {
     [[nodiscard]] constexpr ResultRuleCode status() const noexcept {
         return valid_policy() ? ResultRuleCode::ok : ResultRuleCode::invalid_policy;
     }
-    [[nodiscard]] constexpr ResultPlan decide(ResultFacts const& facts) const noexcept {
+    [[nodiscard]] constexpr ResultPlan decide(ResultFacts facts) const noexcept {
         if (!valid_policy())
             return {ResultRuleCode::invalid_policy};
         if (!valid_facts(facts))

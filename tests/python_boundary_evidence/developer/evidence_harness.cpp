@@ -9,8 +9,8 @@
 //       assert the per-Mark resident projection of typed Trace values
 
 #include "evidence_format.hpp"
-#include "pal_native/python_edge.hpp"
-#include "pal_native/resident.hpp"
+#include "pal_native/fixture_contract.hpp"
+#include "pal_native/resident_trace.hpp"
 
 #include <exception>
 #include <iostream>

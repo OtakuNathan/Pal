@@ -8,7 +8,7 @@
 #include <string>
 
 namespace pal::native_v1 {
-class ForegroundLoop;
+class ForegroundPin;
 }
 namespace pal::native_v1::live {
 
@@ -24,7 +24,7 @@ class LiveSession final {
     LiveSession(unsigned queued_users, unsigned queued_events, bool owner_work);
     LiveSession(unsigned queued_users, unsigned queued_events, bool owner_work,
                 bool persistence_required);
-    LiveSession(unsigned, unsigned, bool, bool, std::shared_ptr<ForegroundLoop>);
+    LiveSession(unsigned, unsigned, bool, bool, ForegroundPin);
     ~LiveSession();
     LiveSession(LiveSession const&) = delete;
     LiveSession& operator=(LiveSession const&) = delete;

@@ -1,6 +1,8 @@
 #pragma once
+#include "transfer.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/model_diagnostics.hpp"
+#include "pal_native/io_port.hpp"
 #include "pal_native/model_strategy.hpp"
 #include "pal_native/model_continuation.hpp"
 #include "pal_native/anthropic_cache_evidence.hpp"
@@ -143,6 +145,19 @@ struct Failure {
     DiagnosticFramesPin diagnostic_frames{};
     std::optional<AccessFailureEvidence> access{};
 };
+// A decoder publishes final provider evidence only after its last observation.
+// Retain transport diagnostics, submission extent and access details as-is.
+[[nodiscard]] inline Failure reported_failure(Failure issue, ProviderResponseEvidence evidence) {
+    return {issue.kind,
+            issue.extent,
+            std::exchange(issue.diagnostic, {}),
+            issue.http_status,
+            std::exchange(issue.provider_detail, nullptr),
+            issue.ir_error,
+            transfer::move(evidence),
+            std::exchange(issue.diagnostic_frames, {}),
+            transfer::move(issue).access};
+}
 enum class CacheMarkerRoot : std::uint8_t { input, messages };
 enum class CacheMarkerLabel : std::uint8_t { stable, anchor_fixed, tail_current, tail_previous };
 struct CacheMarkerPoint {
@@ -303,14 +318,10 @@ class ReplayReviewSlot {
     ReplayReviewSlot(ReplayReviewSlot const& other)
         : value_(other.value_ ? other.value_->clone() : nullptr) {}
     ReplayReviewSlot(ReplayReviewSlot&&) noexcept = default;
-    ReplayReviewSlot& operator=(ReplayReviewSlot const& other) {
-        if (this != &other)
-            value_ = other.value_ ? other.value_->clone() : nullptr;
-        return *this;
-    }
-    ReplayReviewSlot& operator=(ReplayReviewSlot&&) noexcept = default;
+    ReplayReviewSlot& operator=(ReplayReviewSlot const&) = delete;
+    ReplayReviewSlot& operator=(ReplayReviewSlot&&) = delete;
     ir::Status consume(ReplayReviewInput input) noexcept {
-        return value_ ? value_->consume(std::move(input)) : ir::Status{};
+        return value_ ? value_->consume(transfer::move(input)) : ir::Status{};
     }
     ir::Status finish() const noexcept {
         return value_ ? value_->finish() : ir::Status{};
@@ -319,7 +330,7 @@ class ReplayReviewSlot {
         return bool(value_);
     }
     void bind(std::unique_ptr<ReplayReview> value) noexcept {
-        value_ = std::move(value);
+        value_.reset(value.release());
     }
 };
 // The shape decodes both effective and diagnostic source payloads into
@@ -423,9 +434,9 @@ struct WireStorage {
     virtual ~WireStorage() = default;
 };
 struct IoPorts {
-    std::shared_ptr<HttpIo> http{};
-    std::shared_ptr<WebSocketIo> websocket{};
-    std::shared_ptr<WireStorage> wire_storage{};
-    std::shared_ptr<security::SecretIo> secrets{};
+    IoPort<HttpIo> http{};
+    IoPort<WebSocketIo> websocket{};
+    IoPort<WireStorage> wire_storage{};
+    IoPort<security::SecretIo> secrets{};
 };
 }

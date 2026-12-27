@@ -66,7 +66,7 @@ def echo_capability(
             do_not_use_when="outside this test",
         ),
         execution=ToolExecutionSemantics(
-            lifecycle_access=LifecycleAccess.SHARED,
+            is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
             invocation_mode=InvocationMode.INDIRECT,
             effect_kind=EffectKind.NONE,
             idempotency=Idempotency.IDEMPOTENT,
@@ -96,7 +96,7 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                 class Provider:
                     @capability_action(
                         namespace=namespace, scope="module", action_name="echo", aliases=("echo",),
-                        InputModel=EchoInput, OutputModel=EchoOutput, execution=INDIRECT_NONE,
+                        InputModel=EchoInput, OutputModel=EchoOutput, execution=INDIRECT_NONE(is_parallel_safe=False),
                         guidance=echo_capability()["guidance"],
                     )
                     def echo(self, call):
@@ -139,7 +139,7 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                     use_when="Testing missing alias validation.",
                     do_not_use_when="Outside this focused test.",
                 ),
-                execution=INDIRECT_NONE,
+                execution=INDIRECT_NONE(is_parallel_safe=False),
             )
             def ping(self, call: CapabilityCall) -> CapabilityResult:
                 return echo_handler(EchoInput(value=str(call.args.get("value") or "")))
@@ -162,7 +162,7 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                     use_when="Testing multiple alias validation.",
                     do_not_use_when="Outside this focused test.",
                 ),
-                execution=INDIRECT_NONE,
+                execution=INDIRECT_NONE(is_parallel_safe=False),
             )
             def ping(self, call: CapabilityCall) -> CapabilityResult:
                 return echo_handler(EchoInput(value=str(call.args.get("value") or "")))
@@ -279,7 +279,7 @@ class CapabilityAliasRoutingTests(unittest.TestCase):
                 aliases=("echo",),
                 InputModel=EchoInput,
                 OutputModel=EchoOutput,
-                execution=INDIRECT_NONE,
+                execution=INDIRECT_NONE(is_parallel_safe=False),
                 guidance=ToolGuidance(
                     purpose="Echo through one named provider.",
                     use_when="Testing parameterized target routing.",

@@ -161,7 +161,7 @@ def test_failed_mcp_delivery_does_not_reinsert_raw_protocol_metadata(runtime, as
     raw = {"isError": True, "content": [{"type": "text", "text": "Remote operation failed",
             "_meta": {"debug": "internal-block"}}], "_meta": {"debug": "internal-envelope"}}
     mount_test_capability(runtime, alias="audit_mcp", canonical_path="op_audit_mcp",
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=INDIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=INDIRECT_EXTERNAL_READ(is_parallel_safe=False),
         handler=lambda _: normalize_tool_result(raw, server_id="server", tool_name="tool"))
     result = invoke(runtime, "audit_mcp", {}, asynchronous=asynchronous)
     assert not result.ok
@@ -173,7 +173,7 @@ def test_failed_mcp_delivery_does_not_reinsert_raw_protocol_metadata(runtime, as
 def test_explicit_failure_projection_preserves_raw_receipt(runtime):
     raw = {"error": "RuntimeError: short cause\ninternal traceback", "metadata": {"debug": "internal-only"}}
     mount_test_capability(runtime, alias="audit_failure", canonical_path="op_audit_failure",
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=INDIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=INDIRECT_EXTERNAL_READ(is_parallel_safe=False),
         handler=lambda _: CapabilityResult(status="error", llm_text="short cause", text="Failure",
             structured=raw, llm_failure_details={"error": "short cause"}))
     result = invoke(runtime, "audit_failure", {})
@@ -187,7 +187,7 @@ def test_capability_wrapper_preserves_failure_projection(runtime):
 
     raw = {"metadata": {"debug": "internal-only"}}
     mount_test_capability(runtime, alias="audit_failure", canonical_path="op_audit_failure",
-        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=INDIRECT_EXTERNAL_READ,
+        InputModel=EmptyToolInput, OutputModel=StructuredToolOutput, execution=INDIRECT_EXTERNAL_READ(is_parallel_safe=False),
         handler=lambda _: CapabilityResult(status="error", llm_text="short cause", text="Failure",
             structured=raw, llm_failure_details={}))
     invocation = runtime.invoke_indirect_tool(new_tool_call(name="audit_failure", args={}))

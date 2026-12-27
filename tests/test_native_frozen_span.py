@@ -202,13 +202,15 @@ def test_frozen_compact_projects_continuity_like_portable_after_retirement(nativ
     source = snapshot.native_source
     assert source is not None
     root.reset()
-    assert source.project_compact_input((), True) is None  # Cold semantic requires every source record.
-    view = source.project_compact_input((replace(stable, parts=(TextPartIR("new"),)),), False)
-    assert view is not None and not view.materialized and source._turns is None
-    assert view.batch.facts.has_native_window == window
-    assert view.message_ids() == ("s", "continuity:seed", "u")
-    assert tuple(view) == (stable, Continuity.from_message(seed, {}).standalone_message(), user)
-    assert source._turns is None
+    # Cold coverage counts visible records. Neither mode may resurrect a
+    # superseded prompt, the summary reference or a one-turn instruction.
+    for preamble, full_cut in (((), True), ((replace(stable, parts=(TextPartIR("new"),)),), False)):
+        view = source.project_compact_input(preamble, full_cut)
+        assert view is not None and not view.materialized and source._turns is None
+        assert view.batch.facts.has_native_window == window
+        assert view.message_ids() == ("s", "continuity:seed", "u")
+        assert tuple(view) == (stable, Continuity.from_message(seed, {}).standalone_message(), user)
+        assert source._turns is None
 
 
 def test_unanchored_semantic_compact_appends_instruction_to_full_frozen_cut(native_module, monkeypatch):

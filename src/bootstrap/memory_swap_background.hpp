@@ -11,10 +11,13 @@ class Background final {
   public:
     using Idle = std::function<void()>;
     using Diagnostic = std::function<void(memory::l3_inventory::SwapWorkerFault)>;
-    Background(uv_loop_s&, std::string root, Idle, Diagnostic);
+    Background(uv_loop_s*, std::string root, Idle, Diagnostic);
     ~Background();
     Background(Background const&) = delete;
     Background& operator=(Background const&) = delete;
+    [[nodiscard]] bool valid() const noexcept {
+        return bool(impl_);
+    }
     [[nodiscard]] bool busy() const noexcept;
     [[nodiscard]] bool running(std::string_view id) const noexcept;
     [[nodiscard]] Enqueue start(std::string id, std::unique_ptr<memory::index_refresh::Operation>,

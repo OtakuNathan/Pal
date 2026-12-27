@@ -1,4 +1,6 @@
+#include <utility>
 #include <fcntl.h>
+#include "../../../src/bootstrap/tool_group_abort.hpp"
 #include "../../../src/bootstrap/tool_failure.hpp"
 #include <sqlite3.h>
 #include "../../../src/bootstrap/dialogue.hpp"
@@ -292,7 +294,7 @@ struct RunOut {
 
 struct Trace final : n::Observer {
     std::atomic<unsigned> releases{0};
-    void observe(n::Trace const& value) noexcept override {
+    void observe(n::Trace value) noexcept override {
         if (std::holds_alternative<n::TraceEvent<n::Mark::released, n::Lease>>(value.observation))
             releases.fetch_add(1, std::memory_order_release);
     }
@@ -334,7 +336,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root,
             : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)),
               shape(std::move(s)), build_options(std::move(fn)) {}
 
-        bool attach(uv_loop_s& loop) noexcept override {
+        bool attach(uv_loop_s* loop) noexcept override {
             auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
             check(key.failure.ok() && key.key);
             auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key),
@@ -379,7 +381,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root,
             check(port.attach(loop, std::move(owner), std::move(recipe),
                               std::make_unique<Sink>(out)));
             auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
-                b::NativeToolExecutionHost::create(&loop,
+                b::NativeToolExecutionHost::create(loop,
                                                    build_options(std::this_thread::get_id())));
             check(host->has_tools());
             check(port.bind_tool_port(std::move(host)));
@@ -390,8 +392,8 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root,
         }
     } service(effects, out, root, lib_dir, server_url, std::move(shape), std::move(build_options));
 
-    auto resident = take<std::unique_ptr<n::Resident>>(
-        n::Resident::create({16, 32, 2}, effects, trace, nullptr, &service));
+    auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create(
+        {16, 32, 2}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()}));
     check(resident->post(n::UserInput{"turn-1", std::string{"use native tools"}, "binding-1"}) ==
           n::Enqueue::queued);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
@@ -447,7 +449,8 @@ void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
             "native_ping",
             "Ping directly",
             {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
-        opts.native_tools.push_back({std::move(ping_def),
+        opts.native_tools.push_back({b::ToolSchedule::serial,
+                                     std::move(ping_def),
                                      "native:net.ping",
                                      "net",
                                      "Direct ping",
@@ -469,7 +472,8 @@ void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
             "Add two integers",
             {{"type", "object"},
              {"properties", {{"a", {{"type", "integer"}}}, {"b", {{"type", "integer"}}}}}}};
-        opts.native_tools.push_back({std::move(calc_def),
+        opts.native_tools.push_back({b::ToolSchedule::serial,
+                                     std::move(calc_def),
                                      "native:math.calc",
                                      "math",
                                      "Add two integers",
@@ -632,7 +636,8 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
             "Load a manual",
             {{"type", "object"}, {"properties", {{"name", {{"type", "string"}}}}}}};
         opts.native_tools.push_back(
-            {std::move(manual_def),
+            {b::ToolSchedule::serial,
+             std::move(manual_def),
              "native:skill.manual",
              "skill",
              "Load a manual",
@@ -657,7 +662,8 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
             "native_ping",
             "Ping directly",
             {{"type", "object"}, {"properties", {{"msg", {{"type", "string"}}}}}}};
-        opts.native_tools.push_back({std::move(ping_def),
+        opts.native_tools.push_back({b::ToolSchedule::serial,
+                                     std::move(ping_def),
                                      "native:net.ping",
                                      "net",
                                      "Direct ping",
@@ -706,12 +712,12 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
     std::size_t contexts = 0, results = 0;
     auto const& view = **messages;
     for (auto it = view.begin(); it != view.end(); ++it) {
-        auto const& message = *it;
-        if (message.message_id.rfind("tool-context:", 0) == 0) {
+        auto const* message = *it;
+        if (message->message_id.rfind("tool-context:", 0) == 0) {
             ++contexts;
-            context = &message;
+            context = message;
         }
-        for (auto const& part : message.parts)
+        for (auto const& part : message->parts)
             if (std::holds_alternative<ir::ToolResult>(part))
                 ++results;
     }
@@ -736,6 +742,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         bool transport_ok = true, commit_ok = true, abort_ok = true, deferred = false;
         std::thread::id worker_thread{};
         std::atomic<unsigned> invocations{0};
+        b::ToolReplyOwner pending;
         std::atomic<bool> same_worker{true};
     } stats;
 
@@ -757,9 +764,23 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
             m.catalog.domains = "[]";
             ir::ToolDefinition def{"big_facet", "Returns large text", {{"type", "object"}}};
             m.provider_tools.push_back(def);
-            m.success_hints.emplace(
-                "big_facet",
-                R"hint([{"name":"inspect","signature":"inspect()","use_when":"Inspect the retained data."}])hint");
+            m.success_hints["big_facet"] = {{"absent", "Not mounted."},
+                                            {"inspect", "Inspect the retained data."}};
+            m.dispatch.bindings.push_back({"plugin:inspect", std::string(ex::singleton), 2});
+            m.dispatch.aliases.push_back(
+                {"inspect", "plugin:inspect", ex::Mode::indirect, false, 2});
+            m.surface.rows.push_back({"inspect", "sig-inspect", ""});
+            m.catalog.rows.push_back(
+                {"inspect",
+                 "inspect",
+                 "io",
+                 "",
+                 "",
+                 "python",
+                 {},
+                 R"({"alias":"inspect"})",
+                 "",
+                 R"({"alias":"inspect","input_schema":{"properties":{"limit":{"type":"integer","default":7},"path":{"type":"string"}},"required":["path"]}})"});
             m.surface.rows.push_back({"big_facet", "sig-big", "big_facet"});
             m.dispatch.bindings.push_back({"plugin:big.read", std::string(ex::singleton), 1});
             m.dispatch.aliases.push_back(
@@ -775,6 +796,20 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
                                       "sig-big",
                                       R"({"alias":"big_facet"})"});
             return m;
+        }
+        void start(b::ToolFacetInvokeRequest req, b::ToolReplyOwner reply) noexcept override {
+            if (req.call_id == "delayed") {
+                check(!stats_.pending);
+                stats_.pending = std::move(reply);
+                return;
+            }
+            if (req.call_id == "inline-twice") {
+                req.call_id.assign("no-delivery");
+                reply->finish(invoke(std::move(req)));
+                reply->finish({});
+                return;
+            }
+            b::ToolFacet::start(std::move(req), std::move(reply));
         }
         b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
             if (req.call_id == "cf1")
@@ -880,6 +915,9 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
                 ++hints;
                 check(message["tool_call_id"] == "cf1" && meta["details"]["page"] == 1 &&
                       meta["next_tool_hints"][0]["name"] == "inspect");
+                check(meta["next_tool_hints"].size() == 1);
+                check(meta["next_tool_hints"][0]["signature"] ==
+                      R"hint(call_tool(name="inspect", args={path: string, limit?: integer}))hint");
                 check(content.substr(0, pos).find("[truncated by native execution]") !=
                       std::string::npos);
             }
@@ -965,6 +1003,68 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         check(reused.committed == 4 && reused.acked == 4 && reused.aborted == 2);
         check(reused.invocations.load() == 6 && reused.same_worker.load() &&
               reused.ran_off_loop.load());
+        host.reset();
+        check(uv_loop_close(&loop) == 0);
+    }
+    // Both requests use one physical worker. Receiving the second reply
+    // proves that the first submission has returned. Its port alone keeps
+    // the original generation pinned while the owner is quiescing.
+    for (bool drop : {false, true}) {
+        Stats delayed;
+        uv_loop_t loop;
+        check(uv_loop_init(&loop) == 0);
+        b::NativeToolHostOptions options;
+        options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), delayed);
+        auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
+            b::NativeToolExecutionHost::create(&loop, std::move(options)));
+        unsigned calls = 0;
+        bool barrier = false, joined = false;
+        check(host->submit_call(
+                  {"reply", "delayed", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
+                  [&](b::ToolCallOutcome value) {
+                      check(barrier && !joined && calls == 0);
+                      ++calls;
+                      if (drop) {
+                          auto fault = take<n::Fault>(std::move(value));
+                          check(fault.kind == n::FaultKind::transport &&
+                                fault.extent == n::Extent::uncertain);
+                          check(fault.diagnostic == "tool completion missing or malformed");
+                      } else {
+                          auto out = take<b::ToolCallResult>(std::move(value));
+                          check(out.result.value.ok && out.result.value.content == "late");
+                      }
+                  }) == n::Enqueue::queued);
+        check(host->submit_call(
+                  {"reply", "inline-twice", "big_facet", ir::Json::object(), 1, {0, 1, 0}, true},
+                  [&](b::ToolCallOutcome value) {
+                      check(!barrier && !joined &&
+                            take<b::ToolCallResult>(std::move(value)).result.value.ok);
+                      barrier = true;
+                  }) == n::Enqueue::queued);
+        while (!barrier)
+            check(uv_run(&loop, UV_RUN_ONCE) != 0);
+        check(delayed.pending && calls == 0);
+        host->quiesce([&] {
+            check(!joined && calls == 1 && delayed.destroyed.load() == 1);
+            joined = true;
+        });
+        check(!joined && delayed.destroyed.load() == 0);
+        if (!drop) {
+            b::ToolFacetInvokeReply value;
+            value.transport_ok = true;
+            value.ok = true;
+            value.status = "ok";
+            value.content = "late";
+            delayed.pending->finish(std::move(value));
+        } else
+            delayed.pending.reset();
+        uv_run(&loop, UV_RUN_DEFAULT);
+        check(calls == 1 && joined);
+        // A spent port may outlive the job. Never touch its retired mailbox.
+        if (!drop) {
+            delayed.pending->finish({});
+            delayed.pending.reset();
+        }
         host.reset();
         check(uv_loop_close(&loop) == 0);
     }
@@ -1288,7 +1388,8 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
         opts.snapshot_root = snap_dir;
         opts.max_inline_chars = 180;
         ir::ToolDefinition dump_def{"big_dump", "Emit oversized payload", {{"type", "object"}}};
-        opts.native_tools.push_back({std::move(dump_def),
+        opts.native_tools.push_back({b::ToolSchedule::serial,
+                                     std::move(dump_def),
                                      "native:io.dump",
                                      "io",
                                      "Dump data",
@@ -1315,10 +1416,13 @@ void test_snapshot_spill_and_native_read_result_snapshot(std::string const& lib_
     check(shell.failure.ok());
     auto refs = shell.value["modules"]["execution"]["payload"]["result_snapshots"]["refs"];
     check(refs.size() == 1);
-    auto expected =
-        b::snapshot_row({captured_id, snap_dir + "/" + captured_id + ".txt",
-                         "18dddc2bca7538080ba73116e9b6f06580da6227226aedd43e602dc25b20ab3f",
-                         payload.size(), "cs1", "full"});
+    ir::SnapshotRef captured_ref{captured_id,
+                                 snap_dir + "/" + captured_id + ".txt",
+                                 "18dddc2bca7538080ba73116e9b6f06580da6227226aedd43e602dc25b20ab3f",
+                                 payload.size(),
+                                 "cs1",
+                                 "full"};
+    auto expected = b::snapshot_row(&captured_ref);
     check(refs[0] == expected);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
@@ -1428,7 +1532,8 @@ void test_all_four_shapes_active_tool_roundtrip(std::string const& lib_dir) {
                     "shape_echo",
                     "Echo across shapes",
                     {{"type", "object"}, {"properties", {{"v", {{"type", "string"}}}}}}};
-                opts.native_tools.push_back({std::move(def),
+                opts.native_tools.push_back({b::ToolSchedule::serial,
+                                             std::move(def),
                                              "native:shape.echo",
                                              "shape",
                                              "Shape echo",
@@ -1577,6 +1682,9 @@ class ReloadFacet : public b::ToolFacet {
     static b::ToolFacetManifest manifest(std::uint64_t generation, bool weather) {
         auto m = take<b::ToolFacetManifest>(RankedFacet(0).describe());
         m.generation = m.catalog.generation = m.dispatch.generation = generation;
+        m.success_hints["facet_math"] = {{"facet_weather", "Check the forecast."}};
+        m.catalog.rows.back().contract =
+            R"({"alias":"facet_weather","input_schema":{"type":"object"}})";
         if (weather)
             m.transform_routes.push_back({"facet_weather", "plugin:weather.report", {512, 0.7}});
         else {
@@ -1964,7 +2072,7 @@ void test_live_registry() {
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(
         b::NativeToolExecutionHost::create(&loop, std::move(options)));
     auto frozen = host->frozen_tools();
-    auto identity = ir::tool_definitions(frozen).data();
+    auto identity = ir::tool_definitions(&frozen).data();
     check(identity && host->generation() == 1 && host->begin_turn("live"));
     std::vector<std::uint64_t> drained;
     auto retire = [&](std::uint64_t generation) { drained.push_back(generation); };
@@ -1999,12 +2107,13 @@ void test_live_registry() {
     check(!host->publish_routes(1, ReloadFacet::manifest(2, false), retire));
     check(host->generation() == 2 && drained.empty() && host->indirect_tool_count() == 0);
     auto current = host->frozen_tools();
-    check(ir::tool_definitions(current).data() == identity);
+    check(ir::tool_definitions(&current).data() == identity);
     auto absent = take<b::ToolCallResult>(invoke(weather("absent")));
     check(!absent.result.value.ok && old && old->result.value.content == "1");
     auto direct = take<b::ToolCallResult>(
         invoke({"live", "direct", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
-    check(direct.result.value.content == "2" && old->commit_delivery() && old->acknowledge());
+    check(!direct.success_hint && direct.result.value.content == "2" && old->commit_delivery() &&
+          old->acknowledge());
     old.reset();
     check(drained.empty());
     auto resume = weather("transform");
@@ -2017,6 +2126,9 @@ void test_live_registry() {
     check(take<n::Fault>(invoke(std::move(resume))).kind == n::FaultKind::stale);
     check(!host->publish_routes(2, ReloadFacet::manifest(3, true), retire));
     check(take<b::ToolCallResult>(invoke(weather("new"))).result.value.content == "3");
+    auto restored = take<b::ToolCallResult>(
+        invoke({"live", "restored", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
+    check(restored.success_hint.has_value());
     check(std::holds_alternative<b::ToolTransform>(invoke(weather("transform"))));
     check(!host->publish_routes(3, ReloadFacet::manifest(4, false), retire));
     check(drained == std::vector<std::uint64_t>({1, 2}));
@@ -2302,8 +2414,81 @@ void test_invocation_failures() {
 }
 } // namespace
 
+void test_native_schedule_single_source() {
+    for (auto key : {"is_parallel_safe", "lifecycle_access"}) {
+        uv_loop_t loop;
+        check(uv_loop_init(&loop) == 0);
+        b::NativeToolHostOptions options;
+        b::NativeToolSpec spec{b::ToolSchedule::exclusive};
+        spec.definition.name = "test_tool";
+        spec.definition.description = "Check scheduling";
+        spec.definition.input_schema = {{"type", "object"}};
+        spec.canonical = "native:test";
+        spec.domain = "test";
+        spec.handler = [](b::ToolCallRequest const&) -> b::ToolCallOutcome {
+            return b::ToolCallResult{};
+        };
+        auto& facts = spec.discovery.emplace();
+        facts.module = "test";
+        facts.name_space = "operation";
+        facts.rank.alias = facts.rank.lower_alias = spec.definition.name;
+        facts.rank.domain = spec.domain;
+        if (std::string_view(key) == "is_parallel_safe")
+            facts.contract["execution"][key] = true;
+        else
+            facts.contract["execution"][key] = "shared";
+        options.native_tools.push_back(std::move(spec));
+        auto error =
+            take<b::ToolHostError>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
+        check(error.code == b::ToolHostCode::invalid_manifest &&
+              error.diagnostic.find("ToolSchedule") != std::string::npos);
+        check(uv_loop_close(&loop) == 0);
+    }
+}
+
+void test_group_abort() {
+    auto merge = [](n::Fault primary, b::ToolCallOutcome pending) {
+        b::merge_group_abort(&primary, &pending);
+        return primary;
+    };
+    using enum n::Extent;
+    auto failure = [] { return n::Fault{n::FaultKind::schema, n::Extent::not_applied, "first"}; };
+    for (auto extent : {not_applied, applied, uncertain}) {
+        auto combined = merge(failure(), n::Fault{n::FaultKind::transport, extent, "second"});
+        check(combined.kind == n::FaultKind::schema && combined.diagnostic.find("first") == 0 &&
+              combined.diagnostic.find("second") != std::string::npos);
+        check(combined.extent == (extent == not_applied ? not_applied : uncertain));
+        check(merge(std::move(combined), failure()).extent ==
+              (extent == not_applied ? not_applied : uncertain));
+    }
+    b::ToolCallResult slot;
+    check(merge(failure(), slot).extent == uncertain);
+    slot.receipt = b::InvocationReceipt{b::InvocationKind::complete, ir::Effect::none};
+    check(merge(failure(), slot).extent == not_applied);
+    slot.result.value.effect = ir::Effect::applied;
+    check(merge(failure(), slot).extent == uncertain);
+    slot.result.value.effect = ir::Effect::none;
+    slot.receipt->effect = ir::Effect::unknown;
+    check(merge(failure(), slot).extent == uncertain);
+}
+
 int main(int argc, char** argv) {
+    test_native_schedule_single_source();
+    test_group_abort();
     check(argc >= 2);
+    static_assert(!std::is_default_constructible_v<b::NativeToolSpec>);
+    ir::Json declaration = {{"lifecycle_access", "shared"}};
+    check(!b::scheduling_valid(&declaration));
+    declaration["is_parallel_safe"] = 1;
+    check(!b::scheduling_valid(&declaration));
+    declaration["is_parallel_safe"] = true;
+    check(b::scheduling_valid(&declaration));
+    declaration["lifecycle_access"] = "exclusive";
+    check(!b::scheduling_valid(&declaration));
+    declaration["is_parallel_safe"] = false;
+    check(b::scheduling_valid(&declaration));
+    declaration["search_contract"]["execution"]["is_parallel_safe"] = true;
+    check(!b::scheduling_valid(&declaration));
     test_invocation_failures();
     std::string lib_dir = argv[1];
     test_pure_native_discovery_and_execution(lib_dir);

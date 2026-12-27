@@ -32,6 +32,16 @@ void check(bool ok, std::source_location location = std::source_location::curren
         std::abort();
     }
 }
+template <class Decoder>
+auto feed_frame(Decoder* decoder, m::EndpointConfig const* config, http::SseEvent event) {
+    return decoder->feed(config, &event);
+}
+auto draft_identity(s::SemanticDraftCore* draft, ir::Json value) {
+    return draft->identity_result(&value);
+}
+auto dump_sample(ir::Json value) {
+    return s::dump_wire(&value);
+}
 struct Io final : m::HttpIo {
     std::optional<http::ReceiverPin> pending;
     unsigned refusals = 0, cancels = 0;
@@ -75,7 +85,7 @@ struct TestExchangeOwner {
         value->resume(std::move(observation));
     }
 };
-auto exchange(std::shared_ptr<Io> io, std::shared_ptr<Settlement> settled) {
+auto exchange(flux_foundry::lite_ptr<Io> io, std::shared_ptr<Settlement> settled) {
     auto owner = std::make_unique<TestExchangeOwner>();
     auto complete = [settled](m::CountResult value, s::JoinState state) noexcept {
         check(!settled->result);
@@ -88,7 +98,7 @@ auto exchange(std::shared_ptr<Io> io, std::shared_ptr<Settlement> settled) {
     };
     owner->value = std::make_unique<
         s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>>(
-        std::move(io), std::move(complete), std::move(receiver));
+        m::IoPort<m::HttpIo>(std::move(io)), std::move(complete), std::move(receiver));
     return owner;
 }
 namespace rw = s::responses_wire;
@@ -257,7 +267,7 @@ void legacy_extension_contract() {
         check(std::holds_alternative<ir::Json>(value));
         ir::Json delta = {
             {"text", "x"}, {"type", "text_delta"}, {"future", std::get<ir::Json>(value)}};
-        const auto permitted = !s::require_fields_result(delta, {"text", "type"});
+        const auto permitted = !s::require_fields_result(&delta, {"text", "type"});
         ir::Json a = {{"type", "content_block_delta"}, {"index", 0}, {"delta", delta}};
         check(std::holds_alternative<aw::Event>(aw::parse(a.dump())) == permitted);
         delta["type"] = "text";
@@ -431,16 +441,16 @@ struct TokenTrace final : ir::JsonTokenSink {
     bool number_unsigned(number_unsigned_t v) override {
         return add(3, v);
     }
-    bool number_float(number_float_t v, std::string const& lexical) override {
-        return add(4, std::bit_cast<std::uint64_t>(v), lexical);
+    bool number_float(number_float_t v, std::string_view lexical) override {
+        return add(4, std::bit_cast<std::uint64_t>(v), std::string(lexical));
     }
-    bool string(std::string& v) override {
+    bool string(std::string v) override {
         return add(5, 0, std::move(v));
     }
     bool start_object(std::size_t) override {
         return add(6);
     }
-    bool key(std::string& v) override {
+    bool key(std::string v) override {
         return add(7, 0, std::move(v));
     }
     bool end_object() override {
@@ -459,12 +469,12 @@ struct TokenTrace final : ir::JsonTokenSink {
 void compare_tokens(std::string_view wire) {
     compare_dom_scanners(wire);
     TokenTrace expected;
-    auto reference = ir::scan_json(wire, expected, ScanMode::reference);
+    auto reference = ir::scan_json(wire, expected.writer(), ScanMode::reference);
     for (auto mode : scanner_modes) {
         if (!ir::json_scan_available(mode) || mode == ScanMode::reference)
             continue;
         TokenTrace actual;
-        auto result = ir::scan_json(wire, actual, mode);
+        auto result = ir::scan_json(wire, actual.writer(), mode);
         if (bool(reference) != bool(result) || (!reference && actual.tokens != expected.tokens)) {
             std::fprintf(stderr, "JSON token parity mismatch mode=%d bytes=%zu\n", int(mode),
                          wire.size());
@@ -476,12 +486,12 @@ void compare_tokens(std::string_view wire) {
 // diagnostic as the scalar grammar, even if another string shares it.
 void compare_utf8_block(std::string_view wire) {
     TokenTrace expected;
-    auto reference = ir::scan_json(wire, expected, ScanMode::scalar);
+    auto reference = ir::scan_json(wire, expected.writer(), ScanMode::scalar);
     for (auto mode : {ScanMode::avx512, ScanMode::neon, ScanMode::automatic}) {
         if (!ir::json_scan_available(mode))
             continue;
         TokenTrace actual;
-        auto result = ir::scan_json(wire, actual, mode);
+        auto result = ir::scan_json(wire, actual.writer(), mode);
         check(bool(result) == bool(reference));
         if (result)
             check(result->kind == reference->kind && result->diagnostic == reference->diagnostic);
@@ -531,7 +541,7 @@ void response_scanner_contract() {
 #else
     check(!ir::json_scan_available(ScanMode::neon));
     TokenTrace unavailable;
-    auto refusal = ir::scan_json("{}", unavailable, ScanMode::neon);
+    auto refusal = ir::scan_json("{}", unavailable.writer(), ScanMode::neon);
     check(refusal && refusal->kind == ir::ErrorKind::schema && unavailable.tokens.empty());
 #endif
     utf8_block_contract();
@@ -887,7 +897,7 @@ int terminal_facts_benchmark() {
                     semantics += value->semantic.at("message").at("parts").size();
                     wire += value->semantic.dump().size();
                 } else {
-                    auto encoded = ir::encode_response(**pin);
+                    auto encoded = ir::encode_response(&*(*pin).get());
                     auto* value = std::get_if<ir::Json>(&encoded);
                     check(value);
                     semantics += value->at("message").at("parts").size();
@@ -987,20 +997,22 @@ void anthropic_compact_contract() {
         ac::CompactBoundary{{ac::Root::messages, 0, 1}, ac::Ttl::five_minutes, "prefix"};
     next = old;
     next.points[2] = ac::CompactBoundary{{ac::Root::messages, 1, 0}, ac::Ttl::hour, "later"};
+    http::ChunkBody empty_wire{};
     // Empty manifests deliberately cannot be parsed: this proves that
     // the unchanged canonical fast path never reads them.
-    check(std::get<bool>(ac::prove_compact(old, next, {}, {})));
+    check(std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
     next.points[1]->ttl = ac::Ttl::hour;
-    check(!std::get<bool>(ac::prove_compact(old, next, {}, {})));
+    check(!std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
     next = old;
     next.session = "different";
-    check(!std::get<bool>(ac::prove_compact(old, next, {}, {})));
+    check(!std::get<bool>(ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
     next = old;
     next.raw_controls = true;
-    check(std::holds_alternative<m::Failure>(ac::prove_compact(old, next, {}, {})));
+    check(std::holds_alternative<m::Failure>(
+        ac::prove_compact(&old, &next, &empty_wire, &empty_wire)));
     next = old;
     next.points[1]->fingerprint = "different";
-    check(ac::compare_compact_boundaries(old, next) == ac::CompactProof::inspect_wire);
+    check(ac::compare_compact_boundaries(&old, &next) == ac::CompactProof::inspect_wire);
     auto previous = Json::parse(
         R"({"model":"m","max_tokens":128,"tools":[{"name":"t","input_schema":{"cache_control":"user data"}}],"messages":[{"role":"assistant","content":[{"type":"text","text":"old","cache_control":{"ttl":"5m"}},{"type":"thinking","thinking":"sig","cache_control":{"ttl":"1h"}}]},{"role":"user","content":"tail"}]})");
     auto later = previous;
@@ -1017,11 +1029,11 @@ void anthropic_compact_contract() {
     later = previous;
     later["model"] = "other";
     check(!ac::compact_detail::compare(previous, later));
-    check(!ac::compact_detail::value_equal(Json::parse("18446744073709551615"), Json::parse("-1")));
-    check(!ac::compact_detail::value_equal(Json::parse("9007199254740993"),
-                                           Json::parse("9007199254740992.0")));
-    check(ac::compact_detail::value_equal(Json::parse("1"), Json::parse("1.0")));
-    check(ac::compact_detail::value_equal(Json::parse("true"), Json::parse("1")));
+    auto sample_equal = [](Json a, Json b) { return ac::compact_detail::value_equal(&a, &b); };
+    check(!sample_equal(Json::parse("18446744073709551615"), Json::parse("-1")));
+    check(!sample_equal(Json::parse("9007199254740993"), Json::parse("9007199254740992.0")));
+    check(sample_equal(Json::parse("1"), Json::parse("1.0")));
+    check(sample_equal(Json::parse("true"), Json::parse("1")));
     auto system = Json::parse(
         R"({"model":"m","system":[{"type":"text","text":"old","cache_control":{"ttl":"1h"}}],"messages":[{"role":"user","content":"a"}]})");
     later = system;
@@ -1048,7 +1060,7 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
         if (auto* commit = std::get_if<m::ItemCommitted>(&value);
             commit && commit->kind == m::ItemKind::tool_call)
             ++tool_commits;
-        if (s::semantic_terminal(value)) {
+        if (s::semantic_terminal(&value)) {
             check(!terminal);
             terminal.emplace(std::move(value));
         }
@@ -1059,16 +1071,16 @@ template <class Decoder> ir::Json sdk_fixture(m::EndpointConfig config, ir::Json
             event.value("event", std::string{}), {}, event.at("data").get<std::string>(), {}};
         if (terminal)
             break;
-        auto batch = decoder.feed(config, frame);
+        auto batch = decoder.feed(&config, &frame);
         consume(std::move(batch.first));
         for (auto& item : batch.tail)
             consume(std::move(item));
     }
     if (!terminal)
-        consume(std::move(decoder).finish(config));
+        consume(decoder.finish(&config));
     check(bool(terminal));
     if (auto* done = std::get_if<m::Completed>(&*terminal)) {
-        auto encoded = ir::encode_response(*done->response);
+        auto encoded = ir::encode_response(&*done->response.get());
         check(std::holds_alternative<ir::Json>(encoded));
         return {{"status", "completed"},
                 {"response", std::move(std::get<ir::Json>(encoded))},
@@ -1215,17 +1227,18 @@ int main(int argc, char** argv) {
                   !std::is_move_constructible_v<s::SemanticDraftCore>);
     {
         s::SemanticDraftCore draft("assistant");
-        check(!draft.identity_result({{"id", "generation"}}));
-        check(draft.identity_result({{"model", "m"}, {"service_tier", 17}}).has_value());
+        check(!draft_identity(&draft, {{"id", "generation"}}));
+        check(draft_identity(&draft, {{"model", "m"}, {"service_tier", 17}}).has_value());
         check(draft.generation_id() == "generation");
-        check(!draft.identity_result({{"model", "different"},
-                                      {"service_tier", "auto"},
-                                      {"provider", "fixture"}})); // no partial publication
-        check(!draft.identity_result({{"service_tier", "default"}}));
+        check(!draft_identity(&draft, {{"model", "different"},
+                                       {"service_tier", "auto"},
+                                       {"provider", "fixture"}})); // no partial publication
+        check(!draft_identity(&draft, {{"service_tier", "default"}}));
         check(
-            draft.identity_result({{"model", "other"}, {"service_tier", "priority"}}).has_value());
-        check(draft.identity_result({{"provider", "other"}, {"service_tier", "flex"}}).has_value());
-        check(draft.identity_result({{"id", "different"}}).has_value());
+            draft_identity(&draft, {{"model", "other"}, {"service_tier", "priority"}}).has_value());
+        check(
+            draft_identity(&draft, {{"provider", "other"}, {"service_tier", "flex"}}).has_value());
+        check(draft_identity(&draft, {{"id", "different"}}).has_value());
         check(std::holds_alternative<m::Observation>(draft.append_result("hello")));
         ir::ToolCall tool{"call", "test", ir::Json::object()};
         check(std::holds_alternative<m::ToolDelta>(draft.call_result(tool)));
@@ -1242,23 +1255,23 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<ir::Error>(draft.append_result("after")));
         check(std::holds_alternative<ir::Error>(
             draft.call_result({"another", "test", ir::Json::object()})));
-        auto result = std::move(draft).seal_result(config, ir::Json::object(), {});
+        auto result = std::move(draft).seal_result(&config, ir::Json::object(), {});
         auto* value = std::get_if<ir::ResponseRef>(&result);
         check(value && (*value)->finish_reason == ir::Finish::tool_calls &&
               (*value)->message.parts.size() == 2);
         check((*value)->provider_generation_id == "generation" &&
               (*value)->returned_model == "different" && (*value)->service_tier == "default" &&
               (*value)->actual_provider == "fixture");
-        check(draft.identity_result({{"id", "generation"}}).has_value());
+        check(draft_identity(&draft, {{"id", "generation"}}).has_value());
         check(draft.mark_result(ir::Finish::tool_calls).has_value());
         check(std::holds_alternative<ir::Error>(draft.commit_result("late", m::ItemKind::message)));
         check(std::holds_alternative<ir::Error>(
-            std::move(draft).seal_result(config, ir::Json::object(), {})));
+            std::move(draft).seal_result(&config, ir::Json::object(), {})));
     }
     {
         s::SemanticDraftCore draft("empty");
         check(!draft.mark_result(ir::Finish::length));
-        auto result = std::move(draft).seal_empty_length_result(config, nullptr, {});
+        auto result = std::move(draft).seal_empty_length_result(&config, nullptr, {});
         auto* value = std::get_if<ir::ResponseRef>(&result);
         check(value && (*value)->finish_reason == ir::Finish::length &&
               (*value)->message.parts.empty() && !(*value)->message.replay);
@@ -1267,7 +1280,7 @@ int main(int argc, char** argv) {
         s::SemanticDraftCore draft("early");
         check(std::holds_alternative<m::Observation>(draft.append_result("partial")));
         check(std::holds_alternative<ir::Error>(
-            std::move(draft).seal_result(config, ir::Json::object(), {})));
+            std::move(draft).seal_result(&config, ir::Json::object(), {})));
         check(draft.mark_result(ir::Finish::stop).has_value()); // Refused cannot reopen
     }
     {
@@ -1276,7 +1289,7 @@ int main(int argc, char** argv) {
             draft.call_result({"call", "test", ir::Json::object()})));
         check(!draft.mark_result(ir::Finish::stop));
         check(std::holds_alternative<ir::Error>(
-            std::move(draft).seal_result(config, ir::Json::object(), {})));
+            std::move(draft).seal_result(&config, ir::Json::object(), {})));
     }
     {
         s::SemanticDraftCore draft("length-tool");
@@ -1285,7 +1298,7 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<m::ItemCommitted>(
             draft.commit_result("item", m::ItemKind::tool_call, "call")));
         check(!draft.mark_result(ir::Finish::length));
-        auto result = std::move(draft).seal_result(config, ir::Json::object(), {});
+        auto result = std::move(draft).seal_result(&config, ir::Json::object(), {});
         auto* value = std::get_if<ir::ResponseRef>(&result);
         check(value && (*value)->finish_reason == ir::Finish::length &&
               (*value)->message.parts.size() == 1);
@@ -1306,21 +1319,21 @@ int main(int argc, char** argv) {
     };
     {
         s::CompletionDecoder decoder("assistant");
-        auto first = decoder.feed(
-            config,
+        auto first = feed_frame(
+            &decoder, &config,
             frame(
                 R"({"id":"g","choices":[{"index":0,"delta":{"role":"assistant","content":"hel"}}]})"));
         check(std::get<m::Activity>(first.first).evidence.generation_id == "g" &&
               first.tail.size() == 1);
         check(std::get<m::TextDelta>(first.tail[0]).text == "hel");
-        auto last = decoder.feed(
-            config,
+        auto last = feed_frame(
+            &decoder, &config,
             frame(
                 R"({"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}})"));
         check(std::get<m::Activity>(last.first).evidence.usage->input_tokens == 12 &&
               last.tail.size() == 1);
         check(std::get<m::TextDelta>(last.tail[0]).text == "lo");
-        auto end = decoder.feed(config, frame("[DONE]"));
+        auto end = feed_frame(&decoder, &config, frame("[DONE]"));
         auto* done = std::get_if<m::Completed>(&end.first);
         check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" &&
               done->response->usage.input_tokens == 12);
@@ -1331,7 +1344,7 @@ int main(int argc, char** argv) {
               view->replay.shape.value == "openai_completion" &&
               view->replay.endpoint_id == "endpoint" && view->replay.model_id == "model" &&
               !view->replay.has_source);
-        auto full = ir::encode_response(*done->response);
+        auto full = ir::encode_response(&*done->response.get());
         auto* complete = std::get_if<ir::Json>(&full);
         check(complete && complete->at("message").at("replay").is_object());
         (*complete)["message"]["replay"] = nullptr;
@@ -1344,7 +1357,7 @@ int main(int argc, char** argv) {
         check(
             std::get<std::string>(ir::read_terminal_text<ir::Reasoning>(done->response, 0, capture))
                 .empty());
-        auto mixed = *done->response;
+        auto mixed = *done->response.get();
         mixed.message.parts = {ir::Text{std::string("a\0", 2)}, ir::Reasoning{"一"}, ir::Text{"界"},
                                ir::Reasoning{"二", true}, ir::Text{""}};
         std::string replay_key("界\0x", 5);
@@ -1369,7 +1382,7 @@ int main(int argc, char** argv) {
         check(
             std::get<Presentation>(ir::present_terminal_text(mixed_pin, 5, false, render)).second ==
             "tool_calls");
-        auto silent = *done->response;
+        auto silent = *done->response.get();
         silent.message.parts = {ir::Reasoning{"private"}};
         auto silent_pin =
             std::get<ir::ResponseRef>(ir::NativeValues::seal_response(std::move(silent)));
@@ -1386,7 +1399,7 @@ int main(int argc, char** argv) {
         };
         check(classified(mixed_pin).has_nonblank_answer &&
               !classified(silent_pin).has_nonblank_answer);
-        auto spaced = *done->response;
+        auto spaced = *done->response.get();
         spaced.message.parts = {ir::Text{"　"}, ir::Reasoning{"private"}, ir::Text{"\t\n\x1c"},
                                 ir::Text{" "}};
         check(!classified(std::get<ir::ResponseRef>(ir::NativeValues::seal_response(spaced)))
@@ -1417,17 +1430,17 @@ int main(int argc, char** argv) {
     }
     {
         s::CompletionDecoder decoder("assistant");
-        auto first = decoder.feed(
-            config,
+        auto first = feed_frame(
+            &decoder, &config,
             frame(
                 R"({"id":"g","choices":[{"delta":{"extra_array":[],"role":"assistant","content":null,"extra_null":null,"reasoning_content":null,"extra_object":{}}}]})"));
         check(std::holds_alternative<m::Activity>(first.first));
-        auto next = decoder.feed(
-            config,
+        auto next = feed_frame(
+            &decoder, &config,
             frame(
                 R"({"choices":[{"delta":{"content":"hello","extra_array":[],"extra_null":null},"finish_reason":"stop"}]})"));
         check(std::get<m::TextDelta>(next.first).text == "hello");
-        auto terminal = decoder.feed(config, frame("[DONE]"));
+        auto terminal = feed_frame(&decoder, &config, frame("[DONE]"));
         auto* done = std::get_if<m::Completed>(&terminal.first);
         check(done && done->response->message.replay);
         auto const& message = done->response->message.replay->payload.at("message");
@@ -1442,14 +1455,14 @@ int main(int argc, char** argv) {
     {
         s::CompletionDecoder decoder("assistant");
         auto wire = R"({"choices":[null,{}],"id":false,"error":{"message":"provider error"}})";
-        auto outcome = decoder.feed(config, frame(wire));
+        auto outcome = feed_frame(&decoder, &config, frame(wire));
         auto* failure = std::get_if<m::Failure>(&outcome.first);
         check(failure && failure->kind == m::FailureKind::provider &&
               failure->provider_detail.dump() == wire);
     }
     {
         auto result = s::CompletionDecoder::decode(
-            config,
+            &config,
             parse(
                 R"({"id":"g","choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":{"name":"run","arguments":"{\"x\": 1}"}}]},"finish_reason":"tool_calls"}]})"),
             "assistant");
@@ -1476,7 +1489,7 @@ int main(int argc, char** argv) {
          R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":null}]},"finish_reason":"tool_calls"}]})",
          R"({"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c","function":{"name":"run","arguments":"["}}]},"finish_reason":"tool_calls"}]})",
          R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":7}]})"})
-        check(protocol(s::CompletionDecoder::decode(config, parse(bad), "assistant")));
+        check(protocol(s::CompletionDecoder::decode(&config, parse(bad), "assistant")));
     for (
         auto bad :
         {R"(null)", R"({"choices":false})", R"({"choices":[null]})",
@@ -1486,11 +1499,11 @@ int main(int argc, char** argv) {
          R"({"choices":[{"delta":{"tool_calls":[{"id":"c","index":0,"function":{"arguments":7}}]}}]})",
          R"({"choices":[{"delta":{},"finish_reason":false}]})"}) {
         s::CompletionDecoder decoder("assistant");
-        check(protocol(decoder.feed(config, frame(bad)).first));
+        check(protocol(feed_frame(&decoder, &config, frame(bad)).first));
     }
     {
         auto result = s::CompletionDecoder::decode(
-            config,
+            &config,
             parse(
                 R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":-1}})"),
             "assistant");
@@ -1498,15 +1511,15 @@ int main(int argc, char** argv) {
         check(done && done->response->usage.input_tokens == 0 &&
               done->response->usage.usage_anomaly == "negative:prompt_tokens");
         s::CompletionDecoder decoder("assistant");
-        auto batch = decoder.feed(
-            config,
+        auto batch = feed_frame(
+            &decoder, &config,
             frame(
                 R"({"choices":[],"usage":{"prompt_tokens":"bad"},"prompt_cache_diagnostics":{"reason":"partial","other":"drop"}})"));
         auto* activity = std::get_if<m::Activity>(&batch.first);
         check(activity && activity->evidence.usage &&
               activity->evidence.usage->usage_anomaly == "invalid:prompt_tokens");
-        auto error = decoder.feed(
-            config,
+        auto error = feed_frame(
+            &decoder, &config,
             frame(
                 R"({"error":{"message":"failed"},"prompt_cache_diagnostics":{"reason":"refused"}})"));
         auto* failed = std::get_if<m::Failure>(&error.first);
@@ -1516,18 +1529,19 @@ int main(int argc, char** argv) {
     }
     {
         s::CompletionDecoder decoder("assistant");
-        decoder.feed(
-            config, frame(R"({"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]})"));
+        feed_frame(&decoder, &config,
+                   frame(R"({"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]})"));
         check(protocol(
-            decoder.feed(config, frame(R"({"choices":[{"delta":{"content":"late"}}]})")).first));
+            feed_frame(&decoder, &config, frame(R"({"choices":[{"delta":{"content":"late"}}]})"))
+                .first));
     }
     {
         auto config2 = config;
         config2.shape = ir::ShapeId{"anthropic_messages"};
         {
             s::AnthropicDecoder malformed("assistant");
-            auto batch = malformed.feed(
-                config2,
+            auto batch = feed_frame(
+                &malformed, &config2,
                 frame(
                     R"({"type":"message_start","message":{"role":"assistant","content":[],"id":"g",
                                            "usage":{"input_tokens":5,"service_tier":17}}})"));
@@ -1538,7 +1552,7 @@ int main(int argc, char** argv) {
         }
         {
             auto truncated = s::AnthropicDecoder::decode(
-                config2, parse(R"({"role":"assistant","id":"g","stop_reason":"max_tokens",
+                &config2, parse(R"({"role":"assistant","id":"g","stop_reason":"max_tokens",
         "content":[{"type":"tool_use","id":"call-fixture","name":"fixture","input":{"partial":true}}],"usage":{"output_tokens":4}})"),
                 "assistant");
             auto* receipt = std::get_if<m::Completed>(&truncated);
@@ -1551,29 +1565,29 @@ int main(int argc, char** argv) {
         auto start =
             R"({"type":"message_start","message":{"role":"assistant","content":[],"id":"g","usage":{"input_tokens":5}}})";
         s::AnthropicDecoder decoder("assistant");
-        check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(start)).first));
         check(std::holds_alternative<m::Activity>(
-            decoder
-                .feed(
-                    config2,
-                    frame(
-                        R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})"))
+            feed_frame(&decoder, &config2, frame(start)).first));
+        check(std::holds_alternative<m::Activity>(
+            feed_frame(
+                &decoder, &config2,
+                frame(
+                    R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})"))
                 .first));
-        auto delta = decoder.feed(
-            config2,
+        auto delta = feed_frame(
+            &decoder, &config2,
             frame(
                 R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}})"));
         check(std::get<m::TextDelta>(delta.first).text == "hello");
-        auto closed = decoder.feed(config2, frame(R"({"type":"content_block_stop","index":0})"));
+        auto closed =
+            feed_frame(&decoder, &config2, frame(R"({"type":"content_block_stop","index":0})"));
         check(std::holds_alternative<m::ItemCommitted>(closed.first));
         check(std::holds_alternative<m::Activity>(
-            decoder
-                .feed(
-                    config2,
-                    frame(
-                        R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}})"))
+            feed_frame(
+                &decoder, &config2,
+                frame(
+                    R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}})"))
                 .first));
-        auto result = decoder.feed(config2, frame(R"({"type":"message_stop"})"));
+        auto result = feed_frame(&decoder, &config2, frame(R"({"type":"message_stop"})"));
         auto* done = std::get_if<m::Completed>(&result.first);
         check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hello" &&
               done->response->usage.input_tokens == 5);
@@ -1583,7 +1597,7 @@ int main(int argc, char** argv) {
              R"({"type":"message_start","message":null})", R"({"type":7})",
              R"({"type":"message_stop"})"}) {
             s::AnthropicDecoder invalid("assistant");
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1593,8 +1607,8 @@ int main(int argc, char** argv) {
              R"({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"a","name":"f","input":7}})",
              R"({"type":"message_start","message":{"role":"assistant","content":[]}})"}) {
             s::AnthropicDecoder invalid("assistant");
-            invalid.feed(config2, frame(start));
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            feed_frame(&invalid, &config2, frame(start));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1603,22 +1617,22 @@ int main(int argc, char** argv) {
              R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"bad"}})",
              R"({"type":"content_block_stop","index":0})", R"({"type":"message_stop"})"}) {
             s::AnthropicDecoder invalid("assistant");
-            invalid.feed(config2, frame(start));
-            invalid.feed(
-                config2,
+            feed_frame(&invalid, &config2, frame(start));
+            feed_frame(
+                &invalid, &config2,
                 frame(
                     R"({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}})"));
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         auto overflow = s::AnthropicDecoder::decode(
-            config2,
+            &config2,
             parse(
                 R"({"role":"assistant","content":[{"type":"text","text":"x"}],"stop_reason":"end_turn",
                     "usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":1}})"),
             "assistant");
         check(protocol(overflow));
         auto rejected = s::AnthropicDecoder::decode(
-            config2,
+            &config2,
             parse(
                 R"({"type":"error","error":{"type":"overloaded_error"},"usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":1}})"),
             "assistant");
@@ -1631,7 +1645,7 @@ int main(int argc, char** argv) {
             {R"(null)", R"({"role":"assistant","content":null})",
              R"({"role":"assistant","content":[{"type":"thinking","thinking":"ok"}],"stop_reason":"end_turn"})",
              R"({"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":[]}],"stop_reason":"tool_use"})"})
-            check(protocol(s::AnthropicDecoder::decode(config2, parse(bad), "assistant")));
+            check(protocol(s::AnthropicDecoder::decode(&config2, parse(bad), "assistant")));
     }
     {
         auto config2 = config;
@@ -1654,20 +1668,23 @@ int main(int argc, char** argv) {
             R"({"type":"response.completed","response":{"id":"g","status":"completed","output":[{"type":"message","id":"m","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hi"}]}]}})";
         s::ResponsesDecoder decoder("assistant");
         for (auto wire : {created, item, block})
-            check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(wire)).first));
-        auto text = decoder.feed(config2, frame(delta));
+            check(std::holds_alternative<m::Activity>(
+                feed_frame(&decoder, &config2, frame(wire)).first));
+        auto text = feed_frame(&decoder, &config2, frame(delta));
         check(std::get<m::TextDelta>(text.first).text == "hi");
-        check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(text_done)).first));
-        check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(block_done)).first));
+        check(std::holds_alternative<m::Activity>(
+            feed_frame(&decoder, &config2, frame(text_done)).first));
+        check(std::holds_alternative<m::Activity>(
+            feed_frame(&decoder, &config2, frame(block_done)).first));
         check(std::holds_alternative<m::ItemCommitted>(
-            decoder.feed(config2, frame(item_done)).first));
-        auto result = decoder.feed(config2, frame(completed));
+            feed_frame(&decoder, &config2, frame(item_done)).first));
+        auto result = feed_frame(&decoder, &config2, frame(completed));
         auto* done = std::get_if<m::Completed>(&result.first);
         check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hi");
         for (auto bad : {item, block, delta, R"({"type":"response.created","response":null})",
                          R"({"type":7})", R"([])"}) {
             s::ResponsesDecoder invalid("assistant");
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1676,8 +1693,8 @@ int main(int argc, char** argv) {
              R"({"type":"response.output_item.added","output_index":0,"item":{"type":"message","content":null}})",
              R"({"type":"response.in_progress","sequence_number":1,"response":{"id":"g"}})"}) {
             s::ResponsesDecoder invalid("assistant");
-            invalid.feed(config2, frame(created));
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            feed_frame(&invalid, &config2, frame(created));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1687,8 +1704,8 @@ int main(int argc, char** argv) {
              item_done, completed}) {
             s::ResponsesDecoder invalid("assistant");
             for (auto wire : {created, item, block})
-                invalid.feed(config2, frame(wire));
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+                feed_frame(&invalid, &config2, frame(wire));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1696,7 +1713,7 @@ int main(int argc, char** argv) {
              R"({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":7}]}]})",
              R"({"status":"completed","output":[{"type":"function_call","call_id":"a","name":"b","arguments":false}]})",
              R"({"status":"completed","output":null})", R"({"status":false})"})
-            check(protocol(s::ResponsesDecoder::decode(config2, parse(bad), "assistant")));
+            check(protocol(s::ResponsesDecoder::decode(&config2, parse(bad), "assistant")));
     }
     {
         auto config2 = config;
@@ -1711,18 +1728,20 @@ int main(int argc, char** argv) {
             R"({"event_type":"interaction.completed","interaction":{"id":"g","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}})";
         s::GeminiDecoder decoder("assistant");
         for (auto wire : {created, start})
-            check(std::holds_alternative<m::Activity>(decoder.feed(config2, frame(wire)).first));
-        auto text = decoder.feed(config2, frame(delta));
+            check(std::holds_alternative<m::Activity>(
+                feed_frame(&decoder, &config2, frame(wire)).first));
+        auto text = feed_frame(&decoder, &config2, frame(delta));
         check(std::get<m::TextDelta>(text.first).text == "hi");
-        check(std::holds_alternative<m::ItemCommitted>(decoder.feed(config2, frame(stop)).first));
-        auto result = decoder.feed(config2, frame(complete));
+        check(std::holds_alternative<m::ItemCommitted>(
+            feed_frame(&decoder, &config2, frame(stop)).first));
+        auto result = feed_frame(&decoder, &config2, frame(complete));
         auto* done = std::get_if<m::Completed>(&result.first);
         check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hi");
         for (
             auto raw :
             {R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f"}]})",
              R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f","arguments":null}]})"}) {
-            auto outcome = s::GeminiDecoder::decode(config2, parse(raw), "assistant");
+            auto outcome = s::GeminiDecoder::decode(&config2, parse(raw), "assistant");
             auto* done = std::get_if<m::Completed>(&outcome);
             check(done && done->replay == m::ReplayProof::exact && done->response->message.replay);
             auto const& replay = *done->response->message.replay;
@@ -1733,16 +1752,16 @@ int main(int argc, char** argv) {
             check(std::get<ir::ResponseFacts>(facts).replay.has_source);
         }
         auto length = s::GeminiDecoder::decode(
-            config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant");
+            &config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant");
         check(std::get<m::Completed>(length).response->finish_reason == ir::Finish::length);
         auto provider = s::GeminiDecoder::decode(
-            config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant");
+            &config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant");
         check(std::get<m::Failure>(provider).kind == m::FailureKind::provider);
         for (auto bad :
              {start, delta, stop, R"({"event_type":"interaction.created","interaction":null})",
               R"({"event_type":5})"}) {
             s::GeminiDecoder invalid("assistant");
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1751,8 +1770,8 @@ int main(int argc, char** argv) {
              R"({"event_type":"step.start","index":0,"step":{"type":"thought","summary":7}})",
              R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":false}})"}) {
             s::GeminiDecoder invalid("assistant");
-            invalid.feed(config2, frame(created));
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+            feed_frame(&invalid, &config2, frame(created));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         for (
             auto bad :
@@ -1762,22 +1781,21 @@ int main(int argc, char** argv) {
              complete}) {
             s::GeminiDecoder invalid("assistant");
             for (auto wire : {created, start})
-                invalid.feed(config2, frame(wire));
-            check(protocol(invalid.feed(config2, frame(bad)).first));
+                feed_frame(&invalid, &config2, frame(wire));
+            check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
         }
         {
             s::GeminiDecoder invalid("assistant");
-            invalid.feed(config2, frame(created));
-            invalid.feed(
-                config2,
+            feed_frame(&invalid, &config2, frame(created));
+            feed_frame(
+                &invalid, &config2,
                 frame(
                     R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":"existing"}})"));
             check(protocol(
-                invalid
-                    .feed(
-                        config2,
-                        frame(
-                            R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"changed"}})"))
+                feed_frame(
+                    &invalid, &config2,
+                    frame(
+                        R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"changed"}})"))
                     .first));
         }
         for (
@@ -1786,27 +1804,27 @@ int main(int argc, char** argv) {
              R"({"status":"completed","steps":[{"type":"model_output","content":false}]})",
              R"({"status":"completed","steps":[{"type":"function_call","id":"c","name":"f","arguments":[]} ]})",
              R"({"status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":null}]}]})"})
-            check(protocol(s::GeminiDecoder::decode(config2, parse(bad), "assistant")));
+            check(protocol(s::GeminiDecoder::decode(&config2, parse(bad), "assistant")));
     }
     {
         for (auto invalid : {std::string("\xc0\x80", 2), std::string("\xed\xa0\x80", 3),
                              std::string("\xf4\x90\x80\x80", 4), std::string("\xe2\x82", 2)}) {
             check(!s::valid_utf8(invalid));
-            check(std::holds_alternative<m::Failure>(s::dump_wire(ir::Json(invalid))));
+            check(std::holds_alternative<m::Failure>(dump_sample(ir::Json(invalid))));
             auto object = ir::Json::object();
             object[invalid] = 1;
-            check(std::holds_alternative<m::Failure>(s::dump_wire(object)));
+            check(std::holds_alternative<m::Failure>(s::dump_wire(&object)));
         }
-        auto valid = s::dump_wire(ir::Json{{"中文", "🐔\n"}});
+        auto valid = dump_sample(ir::Json{{"中文", "🐔\n"}});
         check(std::holds_alternative<std::string>(valid) &&
               parse(std::get<0>(valid)) == ir::Json({{"中文", "🐔\n"}}));
         check(std::holds_alternative<m::Failure>(
-            s::dump_wire(ir::Json(std::numeric_limits<double>::quiet_NaN()))));
-        check(std::holds_alternative<m::Failure>(s::dump_wire(ir::Json::binary({1, 2}))));
+            dump_sample(ir::Json(std::numeric_limits<double>::quiet_NaN()))));
+        check(std::holds_alternative<m::Failure>(dump_sample(ir::Json::binary({1, 2}))));
         ir::Json deep = 0;
         for (unsigned i = 0; i < 130; ++i)
             deep = ir::Json::array({std::move(deep)});
-        auto limit = s::dump_wire(deep);
+        auto limit = s::dump_wire(&deep);
         check(std::get<m::Failure>(limit).ir_error == ir::ErrorKind::limit);
         struct RefusingStorage final : m::WireStorage {
             unsigned calls = 0;
@@ -1817,16 +1835,17 @@ int main(int argc, char** argv) {
         } storage;
         s::WireArray candidate;
         candidate.tail.push_back({{"role", "user"}, {"content", "ok"}});
-        auto failure = candidate.freeze(storage);
+        auto failure = candidate.freeze(&storage);
         check(failure && failure->kind == m::FailureKind::unavailable && candidate.frozen.empty() &&
               candidate.frozen_items == 0);
         s::WireWriter writer(lease::access::make_rw(static_cast<m::WireStorage&>(storage)));
-        writer.root(ir::Json{{"field", "ok"}}, {});
+        ir::Json sample = {{"field", "ok"}};
+        writer.root(&sample, {});
         auto refusal = std::move(writer).finish();
         check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable &&
               storage.calls == 2);
     }
-    auto absent = s::validate_basic(config, {});
+    auto absent = s::validate_basic(&config, {});
     check(absent && absent->kind == m::FailureKind::invalid_request &&
           absent->ir_error == ir::ErrorKind::schema);
     ir::Message msg;
@@ -1840,10 +1859,10 @@ int main(int argc, char** argv) {
     request.policy.max_output_tokens = 1;
     auto valid = ir::NativeValues::seal_request(request);
     check(std::holds_alternative<ir::RequestRef>(valid) &&
-          !s::validate_basic(config, std::get<ir::RequestRef>(valid)));
+          !s::validate_basic(&config, std::get<ir::RequestRef>(valid)));
     request.request_instructions = "unsupported root instructions";
     auto invalid = ir::NativeValues::seal_request(std::move(request));
-    auto refused = s::validate_basic(config, std::get<ir::RequestRef>(invalid));
+    auto refused = s::validate_basic(&config, std::get<ir::RequestRef>(invalid));
     check(refused && refused->kind == m::FailureKind::unsupported &&
           refused->extent == m::Extent::not_submitted);
     for (auto value :
@@ -1853,7 +1872,7 @@ int main(int argc, char** argv) {
         check(f && f->kind == m::FailureKind::protocol && f->ir_error == ir::ErrorKind::schema);
     }
     {
-        auto io = std::make_shared<Io>();
+        auto io = flux_foundry::make_lite_ptr<Io>();
         auto state = std::make_shared<Settlement>();
         auto op = exchange(io, state);
         op->start({1});
@@ -1865,7 +1884,7 @@ int main(int argc, char** argv) {
               std::get<m::Counted>(*state->result).input_tokens == 13);
     }
     {
-        auto io = std::make_shared<Io>();
+        auto io = flux_foundry::make_lite_ptr<Io>();
         auto state = std::make_shared<Settlement>();
         auto op = exchange(io, state);
         op->start({1});
@@ -1876,7 +1895,7 @@ int main(int argc, char** argv) {
               std::get<m::Failure>(*state->result).kind == m::FailureKind::protocol);
     }
     {
-        auto io = std::make_shared<Io>();
+        auto io = flux_foundry::make_lite_ptr<Io>();
         io->refusals = 1;
         auto state = std::make_shared<Settlement>();
         auto op = exchange(io, state);
@@ -1887,7 +1906,7 @@ int main(int argc, char** argv) {
               std::get<m::Failure>(*state->result).kind == m::FailureKind::unavailable);
     }
     {
-        auto io = std::make_shared<Io>();
+        auto io = flux_foundry::make_lite_ptr<Io>();
         io->refusals = 2;
         auto state = std::make_shared<Settlement>();
         auto op = exchange(io, state);

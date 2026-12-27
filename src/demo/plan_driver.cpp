@@ -231,7 +231,7 @@ DriveOutcome drive(Resident& resident, PythonEdge& edge, TraceForwarder const& t
             continue;
         }
         if (auto const* probe = std::get_if<ProbeAdmission>(&step)) {
-            Admission const actual = admission(resident.snapshot(), probe->kind);
+            Admission const actual = resident.snapshot().admission(probe->kind);
             if (actual != probe->expected) {
                 return fail(std::string{"local admission probe returned '"} +
                             std::string{admission_name(actual)} + "' instead of '" +

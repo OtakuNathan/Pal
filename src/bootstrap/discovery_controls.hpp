@@ -1,4 +1,5 @@
 #pragma once
+#include <pal_native/transfer.hpp>
 #include "tool_facet.hpp"
 
 namespace pal::native_v1::bootstrap::discovery_controls {
@@ -9,57 +10,71 @@ struct Entry {
     execution::search::Record rank;
 };
 enum class Control { call, manual, search };
-inline Entry describe(Control control, ir::ToolDefinition def, std::string provider) {
+using Words = execution::search::Words;
+struct Guide {
     execution::search::Record rank;
-    rank.alias = rank.lower_alias = def.name;
-    rank.domain = "execution";
-    rank.objects = {"tool", "tools", "capability", "capabilities", "alias", "aliases"};
-    std::string purpose, use, avoid;
-    std::string family = control == Control::call ? "exec" : "discovery";
-    ir::Json effect = {{"effect_kind", "none"},
+    std::string_view description, use, avoid;
+};
+inline Guide describe_guide(std::string alias, Words alias_words, Words purpose_words,
+                            Words objects, Words vocabulary, std::string_view purpose,
+                            std::string_view use, std::string_view avoid) {
+    Words action{alias_words.front()}, primary{purpose_words.front()};
+    vocabulary.insert(vocabulary.end(), objects.begin(), objects.end());
+    auto domain_base = purpose_words;
+    domain_base.insert(domain_base.end(), vocabulary.begin(), vocabulary.end());
+    execution::search::Record rank{.alias = alias,
+                                   .lower_alias = alias,
+                                   .domain = "execution",
+                                   .alias_words = transfer::move(alias_words),
+                                   .alias_action = transfer::move(action),
+                                   .objects = transfer::move(objects),
+                                   .vocabulary = transfer::move(vocabulary),
+                                   .purpose = transfer::move(purpose_words),
+                                   .primary = transfer::move(primary),
+                                   .domain_base = transfer::move(domain_base)};
+
+    return {transfer::move(rank), purpose, use, avoid};
+}
+inline Guide guide(Control control, std::string alias) {
+    if (control == Control::call)
+        return describe_guide(
+            transfer::move(alias), {"call", "tool"},
+            {"invoke", "one", "indirect", "capability", "by", "its", "exact", "alias"},
+            {"tool", "tools", "capability", "capabilities", "alias", "aliases"}, {},
+            "Invoke one indirect capability by its exact alias.",
+            "Invoke a known indirect alias with the arguments you judge appropriate.",
+            "For direct capabilities — they must be invoked directly and are rejected here.");
+    if (control == Control::manual)
+        return describe_guide(
+            transfer::move(alias), {"man", "tool"},
+            {"read", "the", "full", "capability", "contract", "for", "an", "execution",
+             "capability", "by", "exact", "alias"},
+            {"tool", "tools", "contract", "contracts", "capability", "capabilities"},
+            {"schema", "definition", "inspect"},
+            "Read the full capability contract for an execution capability by exact alias.",
+            "When the capability contract is absent, changed, or insufficient for correct arguments and execution semantics. Reuse a valid contract already in context; do not read it before every call.",
+            "Searching for capabilities by query (use search_tools). Browsing a domain directory (use search_tools with domain only).");
+    return describe_guide(
+        transfer::move(alias), {"search", "tools"},
+        {"find", "callable", "tools", "by", "task", "or", "exact", "alias", "or", "browse", "their",
+         "owner", "domains"},
+        {"tool", "tools", "capability", "capabilities", "alias", "aliases"}, {},
+        "Find callable tools by task or exact alias, or browse their owner domains.",
+        "When a callable alias is unknown, use a short affirmative English query and its owner domain if known. Omit namespace unless you need a registry filter. Pass domain alone to browse, or no arguments to list domains. Review full candidate contracts against the task; invoke directly if suitable.",
+        "When you already know a callable alias and its contract in context, or to repeat an unchanged search.");
+}
+inline Entry describe(Control control, ir::ToolDefinition def, std::string provider) {
+    auto terms = guide(control, def.name);
+    auto family = control == Control::call ? "exec" : "discovery";
+    ir::Json effect =
+        control == Control::call
+            ? ir::Json{{"inherits", "target_alias"},
+                       {"guidance",
+                        "Use the target alias's execution semantics from its search hit or man_tool."}}
+            : ir::Json{{"effect_kind", "none"},
                        {"idempotency", "idempotent"},
-                       {"lifecycle_access", "shared"},
                        {"paging", "supported"},
                        {"retry_policy", "automatic"}};
-    switch (control) {
-    case Control::call:
-        rank.alias_words = {"call", "tool"};
-        rank.purpose = {"invoke", "one", "indirect", "capability", "by", "its", "exact", "alias"};
-        purpose = "Invoke one indirect capability by its exact alias.";
-        use = "Invoke a known indirect alias with the arguments you judge appropriate.";
-        avoid = "For direct capabilities — they must be invoked directly and are rejected here.";
-        effect = {{"inherits", "target_alias"},
-                  {"guidance",
-                   "Use the target alias's execution semantics from its search hit or man_tool."}};
-        break;
-    case Control::manual:
-        rank.alias_words = {"man", "tool"};
-        rank.objects = {"tool", "tools", "contract", "contracts", "capability", "capabilities"};
-        rank.vocabulary = {"schema", "definition", "inspect"};
-        rank.purpose = {"read", "the",       "full",       "capability", "contract", "for",
-                        "an",   "execution", "capability", "by",         "exact",    "alias"};
-        purpose = "Read the full capability contract for an execution capability by exact alias.";
-        use =
-            "When the capability contract is absent, changed, or insufficient for correct arguments and execution semantics. Reuse a valid contract already in context; do not read it before every call.";
-        avoid =
-            "Searching for capabilities by query (use search_tools). Browsing a domain directory (use search_tools with domain only).";
-        break;
-    case Control::search:
-        rank.alias_words = {"search", "tools"};
-        rank.purpose = {"find",  "callable", "tools",  "by",    "task",  "or",     "exact",
-                        "alias", "or",       "browse", "their", "owner", "domains"};
-        purpose = "Find callable tools by task or exact alias, or browse their owner domains.";
-        use =
-            "When a callable alias is unknown, use a short affirmative English query and its owner domain if known. Omit namespace unless you need a registry filter. Pass domain alone to browse, or no arguments to list domains. Review full candidate contracts against the task; invoke directly if suitable.";
-        avoid =
-            "When you already know a callable alias and its contract in context, or to repeat an unchanged search.";
-        break;
-    }
-    rank.alias_action = {rank.alias_words.front()};
-    rank.primary = {rank.purpose.front()};
-    rank.vocabulary.insert(rank.vocabulary.end(), rank.objects.begin(), rank.objects.end());
-    rank.domain_base = rank.purpose;
-    rank.domain_base.insert(rank.domain_base.end(), rank.vocabulary.begin(), rank.vocabulary.end());
     ir::Json hit = {{"alias", def.name},
                     {"module_id", "execution"},
                     {"domain", "execution"},
@@ -67,24 +82,23 @@ inline Entry describe(Control control, ir::ToolDefinition def, std::string provi
                     {"namespace", "operation"},
                     {"tags", ir::Json::array()},
                     {"invocation_mode", "direct"},
-                    {"execution", std::move(effect)},
-                    {"purpose", std::move(purpose)},
-                    {"use_when", std::move(use)},
-                    {"do_not_use_when", std::move(avoid)},
+                    {"execution", transfer::move(effect)},
+                    {"purpose", terms.description},
+                    {"use_when", terms.use},
+                    {"do_not_use_when", terms.avoid},
                     {"input_contract", def.input_schema}};
-    ir::Json contract = {{"alias", def.name},
-                         {"description", def.description},
-                         {"input_schema", std::move(def.input_schema)}};
+    ir::Json contract = {
+        {"alias", def.name}, {"description", def.description}, {"input_schema", def.input_schema}};
     return {{def.name,
              def.name,
              "execution",
              "operation",
-             std::move(family),
+             family,
              "execution",
              {},
              hit.dump(),
-             std::move(provider),
+             transfer::move(provider),
              contract.dump()},
-            std::move(rank)};
+            transfer::move(terms).rank};
 }
 }

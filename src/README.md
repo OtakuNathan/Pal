@@ -13,6 +13,66 @@ the optional differential driver are isolated from the production launch.
 See the [cutover plan](../docs/native_resident_cutover_plan.md) for the
 release gates and [MIGRATION.md](MIGRATION.md) for the early prototype.
 
+## Limited C++ migration
+
+Use a separate Ninja build with Clang 19 and the same pinned native
+dependencies as the normal bundle. Follow the [SDK setup](model/README.md#optional-limited-c-check-for-compact-admission).
+Setting `PAL_NATIVE_LIMITED_CPP_DIR` enables the SDK transfer primitive
+and the checked Compact admission and archive redaction targets. The identity
+projection test compiles the header with the same checks. Only the PCRE2
+byte-view adapter receives the reinterpretation capability. Leaving the
+directory unset retains a normal C++ build without the SDK.
+
+For a full check, configure another native bootstrap build with both
+`-DPAL_NATIVE_LIMITED_CPP_DIR=/absolute/path/to/limited_cpp` and
+`-DPAL_NATIVE_LIMITED_CPP_ALL=ON`. This mode is experimental. It enables
+the plugin and all four strict warnings across Pal targets. CCTZ is built
+as an external dependency. Full checks grant allocation and construction
+only to the fallible unique-owner factories in `include/pal_native/storage`.
+The remaining reinterpretation sites are confined to the SQLite, byte
+and POSIX interoperability directories. The separately packaged Telegram
+provider has its own build.
+
+Run `python3 scripts/native/spec/check_lane_protocols.py --jacquard <source>
+--jar <tla2tools.jar> --output <results>` to regenerate the checked atomic
+relations in memory, compare their configurations and run TLC, including
+the existing per-ticket and publication safety models. The finite models
+do not prove C++ memory ordering or the runtime incarnation comparison.
+The blocking-reply driver also tests exact ticket reuse, rejection of stale
+and duplicate publication, type mismatches, and concurrent consumers.
+The tool completion driver exercises inline and delayed replies, concurrent
+submission and reply, duplicate arrivals and the libuv send return fence.
+The last distinct arrival publishes both payloads to the loop owner.
+
+```sh
+python3 scripts/native/check_limited_cpp.py build/strict -j 4
+cmake --build build/strict --target pal-native-bundle -j 4
+```
+
+For migration comparisons, add `--reference-build build/ordinary` to the
+audit command. Point it at a normal Ninja bundle configured with the same
+options, even in another checkout. The audit compares translation units,
+target ownership, exception flags, Lease checks and assertion settings.
+It checks multiplicity so compiling a different source twice cannot replace
+a missing unit.
+
+The all-target option requires a Limited C++ checkout with **LCPP019**.
+The SDK checks for discarded `std::exchange` results in the same pass as
+object assignment. Use extraction to take a pending value or call a detached
+callback. For replacement alone, construct a new value, fill a vacant slot
+or use the owning type's state transition. Both the strict build and the
+audit compile [positive and negative examples](../scripts/native/limited_cpp/contract.cpp)
+with Clang's diagnostic verifier. If the expected LCPP019 errors are missing,
+point `PAL_NATIVE_LIMITED_CPP_DIR` at an SDK containing that rule.
+
+The first command compiles each production translation unit in the bundle
+graph even if one of its link dependencies fails. It requires a freshly
+configured Ninja build tree and runs the generated header commands from
+that tree. Do not build in that directory concurrently. Objects and
+diagnostics go under `limited-audit/`. A failed check exits nonzero. The
+second command is the actual bundle build. A successful audit alone does
+not cover linking, behavior, or runtime activation.
+
 ## Differential testing
 
 The optional [live Portal transport](live/README.md) and the
@@ -30,7 +90,7 @@ then reads both evidence artifacts and compares them field for field.
 
 | Component | Revision | Role |
 | --- | --- | --- |
-| Flux Foundry | `fb44a2a4d2e7d9a298a176bc99e6938b40e276d3` | bounded FF/libuv loop (not a second event loop) |
+| Flux Foundry | `08300b3fc7240a810651549ecfa4fa898b99f027` | bounded FF/libuv loop (not a second event loop) |
 | Jacquard | `1a5176486bb1bb6396ec03733e823d937f370933` | generated production DSL (`smgen`) |
 | Lease | `f99738a73fdfef0fcd3684b6e63e746273283345` | resident access handles |
 | Portal | `18a6752d07e89c9ef96e1b1076dff4e148371c1f` | typed in-process Python calls and callbacks |
@@ -167,8 +227,11 @@ python -m tests.isolated_demo.developer.audit_legacy_provider "$output"
 The first command returns 1 when the projection differs. Keep that result.
 The second command reads a complete 13-case matrix and checks the reference
 revision for every process, including both restart processes. It reconstructs
-the expected request and prefix using the reviewed repository guidance and
-the read_tool to man_tool rename. The revoked-tool continuation also requires
+the expected request and prefix using the reviewed repository guidance,
+the read_tool to man_tool rename, both file-editing and search instructions
+from `52813311` and the durable-memory guidance from `bd1d6cc3`. Each old
+passage must occur exactly once. The auditor pins both versions independently
+of the runtime. The revoked-tool continuation also requires
 the exact do-not-retry guidance. It accounts for the private archive path,
 generated request IDs and the native-only routing handle. It fails on other
 decoded request changes. It does not compare raw traces, streaming, terminal

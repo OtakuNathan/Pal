@@ -67,11 +67,11 @@ inline PyObject* argument(ir::Json const& value) noexcept {
     return result.release();
 }
 
-inline PyObject* read(ir::ToolCall const& call) noexcept {
-    Ref name(string(call.name), owned);
+inline PyObject* read(ir::ToolCall const* call) noexcept {
+    Ref name(string(call->name), owned);
     if (!name.get())
         return nullptr;
-    Ref arguments(argument(call.arguments), owned);
+    Ref arguments(argument(call->arguments), owned);
     if (!arguments.get())
         return nullptr;
     return PyTuple_Pack(2, name.get(), arguments.get());

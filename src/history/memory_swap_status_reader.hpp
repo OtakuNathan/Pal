@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "l3_inventory.hpp"
 #include "memory_swap_store.hpp"
 
@@ -19,7 +21,7 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     const bool pausing = query.action == SwapControl::pause;
     if (pausing && query.stamp.empty())
         return Fault{Stage::swap_job, SQLITE_MISUSE};
-    auto open = [&]() -> std::variant<sqlite::Database, Fault> {
+    auto open = [pausing, root = transfer::move(root)]() -> std::variant<sqlite::Database, Fault> {
         // This read runs on the storage lane, not the resident. A bounded
         // SQLite read admission tolerates the background catalogue commit/WAL
         // transition without turning an ordinary status poll into a failure.
@@ -44,41 +46,44 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     auto opened = open();
     if (auto* fault = std::get_if<Fault>(&opened))
         return *fault;
-    auto db = std::get<sqlite::Database>(std::move(opened));
-    bool possible_write = false, committed = false;
-    auto fail = [&](Fault fault) -> Outcome {
-        if (pausing && db) {
-            if (!sqlite3_get_autocommit(db.get())) {
-                auto rollback = sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr);
-                if (rollback != SQLITE_OK) {
-                    fault.cleanup = rollback;
-                    if (possible_write)
-                        fault.extent = p::Extent::unknown;
-                }
-            } else if (committed)
-                fault.extent = p::Extent::committed;
-            else if (possible_write)
-                fault.extent = p::Extent::unknown;
-            if (auto cleanup = generation::detail::close(db); cleanup && !fault.cleanup)
-                fault.cleanup = cleanup;
+    struct Transaction {
+        sqlite::Database db;
+        bool pausing, possible_write = false, committed = false;
+        Outcome fail(Fault fault) {
+            if (pausing && db) {
+                if (!sqlite3_get_autocommit(db.get())) {
+                    auto rollback = sqlite3_exec(db.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+                    if (rollback != SQLITE_OK) {
+                        fault.cleanup = rollback;
+                        if (possible_write)
+                            fault.extent = p::Extent::unknown;
+                    }
+                } else if (committed)
+                    fault.extent = p::Extent::committed;
+                else if (possible_write)
+                    fault.extent = p::Extent::unknown;
+                if (auto cleanup = generation::detail::close(&db); cleanup && !fault.cleanup)
+                    fault.cleanup = cleanup;
+            }
+            return fault;
         }
-        return fault;
-    };
-    auto exact_scope = [&] {
-        return detail::same_entry(directory.get(), "memory", memory.get()) &&
-               detail::same_entry(memory.get(), "archive.sqlite3", catalog_file.get());
+    } tx{std::get<sqlite::Database>(transfer::move(opened)), pausing};
+    auto exact_scope = [directory = directory.get(), memory = memory.get(),
+                        catalog_file = catalog_file.get()] {
+        return detail::same_entry(directory, "memory", memory) &&
+               detail::same_entry(memory, "archive.sqlite3", catalog_file);
     };
     if (!exact_scope())
-        return fail({Stage::catalogue, 0, ESTALE});
-    auto binding = detail::committed_binding(db.get());
+        return tx.fail({Stage::catalogue, 0, ESTALE});
+    auto binding = detail::committed_binding(tx.db.get());
     if (auto* fault = std::get_if<Fault>(&binding))
-        return fail(*fault);
-    auto loaded = swap::detail::read_job(db.get(), std::move(query.job_id), true);
+        return tx.fail(*fault);
+    auto loaded = swap::detail::read_job(tx.db.get(), std::exchange(query.job_id, {}), true);
     if (auto* error = std::get_if<int>(&loaded))
-        return fail({Stage::swap_job, *error});
-    auto job = std::get<std::optional<swap::detail::Job>>(std::move(loaded));
+        return tx.fail({Stage::swap_job, *error});
+    auto job = std::get<std::optional<swap::detail::Job>>(transfer::move(loaded));
     if (!job)
-        return fail({Stage::swap_job, SQLITE_NOTFOUND});
+        return tx.fail({Stage::swap_job, SQLITE_NOTFOUND});
     // The configuration response uses bounded MsgPack scalars. Refuse
     // out-of-range integer lexemes instead of silently rounding them.
     struct ExactNumbers final : ir::JsonTokenSink {
@@ -95,17 +100,17 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
         bool number_unsigned(number_unsigned_t) override {
             return true;
         }
-        bool number_float(number_float_t, string_t const& lexical) override {
+        bool number_float(number_float_t, std::string_view lexical) override {
             refused = lexical.find_first_of(".eE") == lexical.npos;
             return !refused;
         }
-        bool string(string_t&) override {
+        bool string(string_t) override {
             return true;
         }
         bool start_object(std::size_t) override {
             return true;
         }
-        bool key(string_t&) override {
+        bool key(string_t) override {
             return true;
         }
         bool end_object() override {
@@ -126,45 +131,47 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
     } exact;
     if (!std::holds_alternative<ir::JsonObjectMembers>(
             ir::split_json_object_strict(job->original)) ||
-        ir::scan_json(job->original, exact))
-        return fail({Stage::swap_job, SQLITE_CORRUPT});
+        ir::scan_json(job->original, exact.writer()))
+        return tx.fail({Stage::swap_job, SQLITE_CORRUPT});
     bool changed = false;
     if (pausing) {
-        possible_write = true;
-        auto paused = swap::detail::pause_loaded(db.get(), std::move(*job), std::move(query.stamp));
+        tx.possible_write = true;
+        auto paused = swap::detail::pause_loaded(tx.db.get(), *std::exchange(job, {}),
+                                                 transfer::move(query).stamp);
         if (auto* error = std::get_if<int>(&paused))
-            return fail({Stage::swap_job, *error});
-        auto value = std::get<swap::detail::PausedJob>(std::move(paused));
+            return tx.fail({Stage::swap_job, *error});
+        auto value = std::get<swap::detail::PausedJob>(transfer::move(paused));
         changed = value.changed;
-        possible_write = changed;
-        job = std::move(value.job);
+        tx.possible_write = changed;
+        job.emplace(transfer::move(value).job);
     }
-    auto selected = std::get<ProviderSnapshot>(std::move(binding));
-    auto generation = std::move(selected.generation);
+    auto selected = std::get<ProviderSnapshot>(transfer::move(binding));
+    auto generation = std::exchange(selected.generation, {});
     auto activated = generation == job->candidate;
-    auto failed = !job->value["error"].get_ref<std::string const&>().empty();
+    auto failed = !job->value["error"].get_ptr<const std::string*>()->empty();
+    auto response = SwapStatusSnapshot{std::exchange(job->original, {}),
+                                       transfer::move(generation),
+                                       transfer::move(selected).provider,
+                                       activated,
+                                       failed,
+                                       changed,
+                                       std::exchange(job->id, {})};
     if (!exact_scope())
-        return fail({Stage::catalogue, 0, ESTALE});
+        return tx.fail({Stage::catalogue, 0, ESTALE});
     if (pausing) {
-        auto code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr);
+        auto code = sqlite3_exec(tx.db.get(), "COMMIT", nullptr, nullptr, nullptr);
         if (code != SQLITE_OK)
-            return fail({Stage::swap_job, code});
-        committed = changed;
-        if (auto cleanup = generation::detail::close(db); cleanup)
+            return tx.fail({Stage::swap_job, code});
+        tx.committed = changed;
+        if (auto cleanup = generation::detail::close(&tx.db); cleanup)
             return Fault{Stage::close, cleanup, 0, 0,
-                         committed ? p::Extent::committed : p::Extent::not_applied};
-    } else if (auto fault = detail::close_read(std::move(db)))
+                         tx.committed ? p::Extent::committed : p::Extent::not_applied};
+    } else if (auto fault = detail::close_read(std::exchange(tx.db, {})))
         return *fault;
     for (auto* fd : {&catalog_file, &memory, &directory})
         if (auto error = fd->close())
             return Fault{Stage::close, 0, error, 0,
-                         committed ? p::Extent::committed : p::Extent::not_applied};
-    return SwapStatusSnapshot{std::move(job->original),
-                              std::move(generation),
-                              std::move(selected.provider),
-                              activated,
-                              failed,
-                              committed,
-                              std::move(job->id)};
+                         tx.committed ? p::Extent::committed : p::Extent::not_applied};
+    return response;
 }
 }

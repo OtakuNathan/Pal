@@ -1,4 +1,8 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/endpoint_declaration_values.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/json_values.hpp"
@@ -20,8 +24,8 @@ inline bool slug(std::string_view s) noexcept {
     return !s.empty() && ascii_lower(s.front()) &&
            std::ranges::all_of(s, [](char c) { return ascii_lower(c) || digit(c) || c == '_'; });
 }
-inline bool exact_nonempty(std::string const& value) {
-    return !value.empty() && ir::valid_utf8(value) && strip(value) == value &&
+inline bool exact_nonempty(std::string_view value) {
+    return !value.empty() && ir::valid_utf8(value) && strip(std::string(value)) == value &&
            std::ranges::none_of(value, [](unsigned char c) { return c < 32 || c == 127; });
 }
 inline bool image_name(std::string_view s) noexcept {
@@ -55,88 +59,89 @@ inline std::optional<std::vector<std::string>> strings(std::string_view encoded,
         return {};
     std::vector<std::string> out;
     std::set<std::string, std::less<>> seen;
-    for (auto const& item : *value) {
+    for (auto item = (*value).cbegin(); item != (*value).cend(); ++item) {
         // The persisted repository already canonicalizes these declarations
         // into string arrays. A malformed manual edit is not a new policy.
-        if (!item.is_string())
+        if (!item->is_string())
             return {};
-        auto name = strip(item.get<std::string>());
+        auto name = strip(item->get<std::string>());
         if (levels) {
-            for (char& c : name)
-                if (c >= 'A' && c <= 'Z')
-                    c = static_cast<char>(c - 'A' + 'a');
+            std::ranges::transform(name, name.begin(), [](char c) {
+                return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            });
             if (!name.empty() && !policy::level_index(name))
                 return {};
         }
         if (!name.empty() && seen.insert(name).second)
-            out.push_back(std::move(name));
+            out.push_back(transfer::move(name));
     }
     return out;
 }
-inline std::optional<ImageDeclaration> image(ir::Json const& value) {
-    if (!value.is_object())
+inline std::optional<ImageDeclaration> image(ir::Json const* value) {
+    if (!value->is_object())
         return {};
-    for (auto it = value.begin(); it != value.end(); ++it)
+    for (auto it = value->begin(); it != value->end(); ++it)
         if (it.key() != "assembly" && it.key() != "common_strategy" &&
             it.key() != "replay_contract" && it.key() != "features" && it.key() != "options")
             return {};
-    auto assembly = value.find("assembly"), contract = value.find("replay_contract"),
-         strategy = value.find("common_strategy");
-    if (assembly == value.end() || !assembly->is_string() || contract == value.end() ||
-        !contract->is_string() || (strategy != value.end() && !strategy->is_string()))
+    auto assembly = value->find("assembly"), contract = value->find("replay_contract"),
+         strategy = value->find("common_strategy");
+    if (assembly == value->end() || !assembly->is_string() || contract == value->end() ||
+        !contract->is_string() || (strategy != value->end() && !strategy->is_string()))
         return {};
     ImageDeclaration out{assembly->get<std::string>(),
-                         strategy == value.end() ? "common_strategies"
-                                                 : strategy->get<std::string>(),
+                         strategy == value->end() ? "common_strategies"
+                                                  : strategy->get<std::string>(),
                          contract->get<std::string>(),
                          {},
                          ir::Json::object()};
     if (!image_name(out.assembly) || !image_name(out.common_strategy) ||
         !replay_contract(out.replay_contract))
         return {};
-    if (auto features = value.find("features"); features != value.end()) {
+    if (auto features = value->find("features"); features != value->end()) {
         if (!features->is_array())
             return {};
         std::set<std::string, std::less<>> seen;
-        for (auto const& item : *features) {
-            if (!item.is_string())
+        for (auto item = (*features).cbegin(); item != (*features).cend(); ++item) {
+            if (!item->is_string())
                 return {};
-            auto feature = item.get<std::string>();
+            auto feature = item->get<std::string>();
             if ((feature != "unsigned_reasoning" && feature != "private_recovery_replay" &&
                  feature != "subscription_access" && feature != "response_continuation") ||
                 !seen.insert(feature).second)
                 return {};
-            out.features.push_back(std::move(feature));
+            out.features.push_back(transfer::move(feature));
         }
     }
-    if (auto options = value.find("options"); options != value.end()) {
+    if (auto options = value->find("options"); options != value->end()) {
         if (!options->is_object())
             return {};
-        out.options = *options;
+        wire_json::replace(&out.options, *options);
     }
     return out;
 }
-inline bool positive(ir::Json const& value) {
-    if (value.is_number_unsigned())
-        return value.get<std::uint64_t>() > 0;
-    return value.is_number_integer() && value.get<std::int64_t>() > 0;
+inline bool positive(ir::Json const* value) {
+    if (value->is_number_unsigned())
+        return value->get<std::uint64_t>() > 0;
+    return value->is_number_integer() && value->get<std::int64_t>() > 0;
 }
-inline std::optional<ir::Json> policy_document(std::string const& encoded) {
-    if (strip(encoded) == "null")
+inline std::optional<ir::Json> policy_document(std::string_view encoded) {
+    if (strip(std::string(encoded)) == "null")
         return ir::Json::object();
     auto split = ir::split_json_object(encoded);
     auto* members = std::get_if<ir::JsonObjectMembers>(&split);
     if (!members)
         return {};
     auto result = ir::Json::object();
-    for (auto& member : *members) {
-        if (discovery(member.key))
+    for (auto member = (*members).begin(); member != (*members).end(); ++member) {
+        if (discovery(member->key))
             continue;
-        auto parsed = ir::parse_json(member.value);
+        auto parsed = ir::parse_json(member->value);
         auto* value = std::get_if<ir::Json>(&parsed);
         if (!value)
             return {};
-        result[std::move(member.key)] = std::move(*value);
+        wire_json::put(&result, std::exchange(member->key, {}),
+                       std::get<ir::Json>(transfer::move(parsed)));
     }
     return result;
 }
@@ -161,9 +166,9 @@ inline std::variant<Declaration, DeclarationField> decode_declaration(Row row) {
         return DeclarationField::capacity;
     auto levels = strings(row.thinking_levels_blob, true);
     auto default_level = strip(row.default_thinking_level);
-    for (char& c : default_level)
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c - 'A' + 'a');
+    std::ranges::transform(default_level, default_level.begin(), [](char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    });
     if (!levels || levels->empty() || std::ranges::find(*levels, default_level) == levels->end())
         return DeclarationField::levels;
     auto inputs = strings(row.input_modalities_blob, false),
@@ -174,7 +179,7 @@ inline std::variant<Declaration, DeclarationField> decode_declaration(Row row) {
     if (!capabilities)
         return DeclarationField::capabilities;
     if (auto physical = capabilities->find("physical_context_window");
-        physical != capabilities->end() && !physical->is_null() && !positive(*physical))
+        physical != capabilities->end() && !physical->is_null() && !positive(&*physical))
         return DeclarationField::capacity;
     if (auto pricing = capabilities->find("allow_long_context_pricing");
         pricing != capabilities->end() && !pricing->is_boolean())
@@ -182,9 +187,10 @@ inline std::variant<Declaration, DeclarationField> decode_declaration(Row row) {
     std::optional<ImageDeclaration> model;
     if (auto declared = capabilities->find("native_model");
         declared != capabilities->end() && !declared->is_null()) {
-        model = image(*declared);
-        if (!model)
+        auto resolved = image(&*declared);
+        if (!resolved)
             return DeclarationField::image;
+        model.emplace(*transfer::move(resolved));
     }
     if (auto aliases = capabilities->find("replay_endpoint_aliases");
         aliases != capabilities->end()) {
@@ -194,26 +200,27 @@ inline std::variant<Declaration, DeclarationField> decode_declaration(Row row) {
             if (strip(it.key()).empty() || !it->is_string() || !origin(it->get<std::string>()))
                 return DeclarationField::replay_aliases;
     }
-    return Declaration{std::move(row),      std::move(*levels),       std::move(*inputs),
-                       std::move(*outputs), std::move(default_level), std::move(*capabilities),
-                       std::move(model)};
+    return Declaration{transfer::move(row),           *transfer::move(levels),
+                       *transfer::move(inputs),       *transfer::move(outputs),
+                       transfer::move(default_level), *transfer::move(capabilities),
+                       transfer::move(model)};
 }
 inline DeclarationInventory decode_declarations(Inventory input) {
     if (!input)
-        return {input.code, input.sqlite_code, std::move(input.diagnostic)};
+        return {input.code, input.sqlite_code, std::exchange(input.diagnostic, {})};
     DeclarationInventory result;
     result.rows.reserve(input.rows.size());
     std::set<std::string, std::less<>> seen;
-    for (auto& row : input.rows) {
+    for (auto row : transfer::Drain{transfer::move(input).rows}) {
         auto identity = row.endpoint_id;
         if (!seen.insert(identity).second)
             return {settings::Code::invalid, 0, "duplicate endpoint declaration",
-                    DeclarationField::identity, std::move(identity)};
-        auto decoded = decode_declaration(std::move(row));
+                    DeclarationField::identity, transfer::move(identity)};
+        auto decoded = decode_declaration(transfer::move(row));
         if (auto* failure = std::get_if<DeclarationField>(&decoded))
             return {settings::Code::invalid, 0, "invalid native endpoint declaration", *failure,
-                    std::move(identity)};
-        result.rows.push_back(std::get<Declaration>(std::move(decoded)));
+                    transfer::move(identity)};
+        result.rows.push_back(std::get<Declaration>(transfer::move(decoded)));
     }
     return result;
 }

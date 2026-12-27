@@ -20,7 +20,7 @@ template <class T> struct Writer<file_text::List<T>> {
         py_backend::object_ref result(checked(PyTuple_New(values.size)),
                                       py_backend::ref_policy::owned);
         for (std::size_t i = 0; i < values.size; ++i)
-            PyTuple_SET_ITEM(result.get(), i, checked(write(ctx, values[i])));
+            PyTuple_SET_ITEM(result.get(), i, checked(write(ctx, values.items()[i])));
         return result.release();
     }
 };
@@ -36,7 +36,7 @@ template <> struct Writer<file_read::Array<file_text::EditFailure>> {
         py_backend::object_ref result(checked(PyTuple_New(values.size)),
                                       py_backend::ref_policy::owned);
         for (std::size_t i = 0; i < values.size; ++i)
-            PyTuple_SET_ITEM(result.get(), i, checked(write(ctx, values[i])));
+            PyTuple_SET_ITEM(result.get(), i, checked(write(ctx, values.data[i])));
         return result.release();
     }
 };
@@ -82,7 +82,7 @@ template <> struct Writer<file_mutation::Result> {
         auto const& parents = result.grant ? result.grant->result_ids : empty;
         return pack(ctx, static_cast<std::uint64_t>(result.failure),
                     static_cast<std::uint64_t>(result.owner_code), result.created, result.effect,
-                    result.plan, result.request.text.covered, parents,
+                    result.plan, *result.coverage(), parents,
                     static_cast<std::uint64_t>(result.observation.stage),
                     static_cast<std::int64_t>(result.observation.error));
     }

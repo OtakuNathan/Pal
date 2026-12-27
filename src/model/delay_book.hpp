@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
+#include "pal_native/interop/uv/handle.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "async_observation.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
@@ -26,13 +29,8 @@ template <> struct async_submission_failed_error<pal::native_v1::model::DelayFlo
 }
 namespace pal::native_v1::model {
 struct DelayMachine final : jacquard::ModelDelayPhase::Machine<DelayMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, DelayMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(DelayMachine::validate_rulebook());
 
@@ -48,6 +46,8 @@ class DelayBook {
         uv_timer_t* active = nullptr; // libuv handle borrowed only on its owner lane
         DelayOutcome outcome = DelayOutcome::failed;
         int system = 0;
+        explicit Entry(std::function<void(HostNumber, DelayTaken)> callback)
+            : completion(transfer::move(callback)) {}
         void close_as(DelayOutcome value, int error = 0) noexcept {
             bool advanced = value == DelayOutcome::elapsed     ? phase.dispatch<Event::Expire>()
                             : value == DelayOutcome::cancelled ? phase.dispatch<Event::Cancel>()
@@ -83,14 +83,14 @@ class DelayBook {
             auto* self = static_cast<Awaitable*>(timer->data);
             self->plan_->entry->close_as(DelayOutcome::elapsed);
             uv_timer_stop(timer);
-            uv_close(reinterpret_cast<uv_handle_t*>(timer), closed);
+            uv_close(interop::uv_handle(timer), closed);
         }
 
       public:
         using async_result_type = flux_foundry::result_t<DelayOutcome, FlowError>;
-        explicit Awaitable(flux_foundry::result_t<Plan, FlowError>&& input) noexcept {
+        explicit Awaitable(flux_foundry::result_t<Plan, FlowError> input) noexcept {
             if (input.has_value())
-                plan_ = std::move(input.value());
+                plan_.emplace(transfer::move(input).value());
         }
         bool available() const noexcept {
             return bool(plan_);
@@ -108,7 +108,7 @@ class DelayBook {
             status = uv_timer_start(&timer_, fired, plan_->ms, 0);
             if (status) {
                 entry->close_as(DelayOutcome::failed, status);
-                uv_close(reinterpret_cast<uv_handle_t*>(&timer_), closed);
+                uv_close(interop::uv_handle(&timer_), closed);
             }
             return 0;
         }
@@ -117,37 +117,37 @@ class DelayBook {
                 std::terminate();
             entry->close_as(DelayOutcome::cancelled);
             uv_timer_stop(entry->active);
-            uv_close(reinterpret_cast<uv_handle_t*>(entry->active), closed);
+            uv_close(interop::uv_handle(entry->active), closed);
         }
     };
-    static constexpr auto flow = flux_foundry::make_blueprint<Plan, FlowError>() |
-                                 ff_static::await_inline<Awaitable>() | flux_foundry::end();
+    inline static const auto flow = flux_foundry::make_blueprint<Plan, FlowError>() |
+                                    ff_static::await_inline<Awaitable>() | flux_foundry::end();
     using Entries = std::map<std::uint64_t, std::unique_ptr<Entry>>;
     uv_loop_t* loop_;
     std::size_t capacity_;
     Entries entries_;
     std::uint64_t next_ = 1;
     bool draining_ = false;
-    std::function<void()> drained_;
+    std::optional<std::function<void()>> drained_;
     struct Receiver {
         using value_type = flux_foundry::result_t<DelayOutcome, FlowError>;
         DelayBook* owner;
         std::uint64_t id;
-        void emplace(value_type&& value) noexcept {
-            owner->joined(id, std::move(value));
+        void emplace(value_type value) noexcept {
+            owner->joined(id, transfer::move(value));
         }
     };
     void finish_drain() {
         if (!draining_ || !drained_)
             return;
-        for (auto const& [id, entry] : entries_)
-            if (entry->phase.state() != State::Ready)
+        for (auto item = entries_.begin(); item != entries_.end(); ++item)
+            if (item->second->phase.state() != State::Ready)
                 return;
-        for (auto const& [id, entry] : entries_)
-            if (!entry->phase.dispatch<Event::Consume>())
+        for (auto item = entries_.begin(); item != entries_.end(); ++item)
+            if (!item->second->phase.dispatch<Event::Consume>())
                 std::terminate();
         entries_.clear();
-        auto callback = std::move(drained_);
+        auto callback = *std::exchange(drained_, std::nullopt);
         callback();
     }
     void joined(std::uint64_t id, flux_foundry::result_t<DelayOutcome, FlowError> value) noexcept {
@@ -167,7 +167,7 @@ class DelayBook {
                 std::terminate();
         }
         if (entry->completion) {
-            auto done = std::move(entry->completion);
+            auto done = std::exchange(entry->completion, {});
             DelayTaken result{{}, entry->outcome, entry->system};
             if (!entry->phase.dispatch<Event::Consume>())
                 std::terminate();
@@ -194,21 +194,21 @@ class DelayBook {
             return {{PollCode::refused}};
         if (!next_ || entries_.size() >= capacity_)
             return {{PollCode::overflow}};
-        auto entry = std::unique_ptr<Entry>(new (std::nothrow) Entry);
+        auto entry = storage::try_owner<Entry>(transfer::move(completion));
         if (!entry)
             return {{PollCode::unavailable}};
-        entry->completion = std::move(completion);
         if (!entry->completion) {
             entry->wake.emplace();
             if (!entry->wake->status())
                 return {entry->wake->status()};
         }
-        auto* value = entry.get();
-        auto fd = value->wake ? value->wake->fd() : -1;
+        auto fd = entry->wake ? entry->wake->fd() : -1;
         auto id = next_++;
-        entries_.emplace(id, std::move(entry));
+        auto inserted = entries_.emplace(id, transfer::move(entry));
+        if (!inserted.second)
+            std::terminate();
         auto runner = flux_foundry::make_fast_runner_view(flow, Receiver{this, id});
-        runner(Plan{loop_, value, delay.value});
+        runner(Plan{loop_, inserted.first->second.get(), delay.value});
         return {{}, HostNumber{id}, fd};
     }
     PollStatus cancel(HostNumber id) noexcept {
@@ -242,10 +242,11 @@ class DelayBook {
         if (draining_)
             std::terminate();
         draining_ = true;
-        drained_ = std::move(done);
-        for (auto const& [id, entry] : entries_)
-            if (entry->phase.state() == State::Scheduled)
-                Awaitable::cancel(entry.get());
+        if (done)
+            drained_.emplace(transfer::move(done));
+        for (auto item = entries_.begin(); item != entries_.end(); ++item)
+            if (item->second->phase.state() == State::Scheduled)
+                Awaitable::cancel(item->second.get());
         finish_drain();
     }
 };

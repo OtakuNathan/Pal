@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "endpoint_declaration.hpp"
 #include "settings_store.hpp"
 
@@ -12,6 +15,17 @@ struct InventoryFault {
 struct PersistedInventory {
     std::optional<std::string> active;
     std::vector<Row> rows;
+    void sort() {
+        std::ranges::sort(rows, {}, &Row::order_key);
+    }
+    bool matches(PersistedInventory const* other) const noexcept {
+        if (active != other->active || rows.size() != other->rows.size())
+            return false;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (!rows[i].matches(&other->rows[i]))
+                return false;
+        return true;
+    }
 };
 using InventoryOutcome = std::variant<PersistedInventory, InventoryFault>;
 
@@ -31,7 +45,7 @@ inline InventoryFault storage(InventoryStage stage, int code) {
 // All required columns use the same .def as the actual row reader.
 inline std::optional<InventoryFault> schema(sqlite3* db) {
     auto invalid = InventoryFault{InventoryStage::schema, settings::Code::invalid, 0};
-    auto failure = [&] { return storage(InventoryStage::schema, sqlite3_extended_errcode(db)); };
+    auto failure = [db] { return storage(InventoryStage::schema, sqlite3_extended_errcode(db)); };
     std::set<std::string, std::less<>> names;
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(db, "PRAGMA table_info('llm_endpoints')", -1, &raw, nullptr);
@@ -40,7 +54,7 @@ inline std::optional<InventoryFault> schema(sqlite3* db) {
         return failure();
     while ((code = sqlite3_step(columns.get())) == SQLITE_ROW) {
         auto name = sqlite::column_text(columns.get(), 1);
-        if (!name.valid || !name.value || !names.insert(std::move(*name.value)).second)
+        if (!name.valid || !name.value || !names.insert(std::exchange(*name.value, {})).second)
             return invalid;
     }
     if (code != SQLITE_DONE)
@@ -130,21 +144,22 @@ inline InventoryOutcome read_inventory(sqlite3* db, bool all) {
     auto catalogue = read_catalog(db, {false});
     if (!catalogue)
         return InventoryFault{Stage::catalogue, catalogue.code, catalogue.sqlite_code};
-    PersistedInventory result;
+    std::vector<Row> rows;
     // Validate all rows including disabled rows. The native declaration
     // contract is data-only; this does not claim that any endpoint is usable.
-    for (auto& row : catalogue.rows) {
-        auto decoded = decode_declaration(std::move(row));
+    for (auto row : transfer::Drain{transfer::move(catalogue).rows}) {
+        auto decoded = decode_declaration(transfer::move(row));
         auto* declaration = std::get_if<Declaration>(&decoded);
         if (!declaration)
             return InventoryFault{Stage::catalogue, settings::Code::invalid};
         if (all || declaration->persisted.enabled)
-            result.rows.push_back(std::move(declaration->persisted));
+            rows.push_back(std::get<Declaration>(transfer::move(decoded)).persisted);
     }
     auto active = settings::read_persisted(db, {{settings::Kind::active, ""}});
     if (!active)
         return InventoryFault{Stage::active, active.code, active.sqlite_code};
-    result.active = settings::detail::normalized_active(std::move(active.value));
+    PersistedInventory result{settings::detail::normalized_active(transfer::move(active).value),
+                              transfer::move(rows)};
     if (result.active && !ir::valid_utf8(*result.active))
         return InventoryFault{Stage::active, settings::Code::invalid};
     return result;
@@ -166,7 +181,7 @@ inline InventoryOutcome inspect_persisted(std::string path, bool all) {
         return inventory_detail::storage(Stage::open, code);
     if ((code = sqlite3_exec(db.get(), "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
         return inventory_detail::storage(Stage::begin, sqlite3_extended_errcode(db.get()));
-    auto result = read_inventory(db.get(), all);
+    auto result = read_inventory(raw, all);
     if (std::holds_alternative<InventoryFault>(result))
         return result;
     if ((code = sqlite3_exec(db.get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)

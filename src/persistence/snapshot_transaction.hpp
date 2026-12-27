@@ -5,7 +5,9 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
+#include "../include/pal_native/thread_affinity.hpp"
+#include <string_view>
+#include <utility>
 #include <vector>
 #define SM_DEF "snapshot_transaction.inc"
 #include "jacquard/machine.hpp"
@@ -40,13 +42,7 @@ struct Ack {
     bool continue_after_failure = false;
 };
 struct Machine final : jacquard::ResidentSnapshotTransaction::Machine<Machine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Machine::validate_rulebook());
 
@@ -60,9 +56,9 @@ class Transaction {
     std::uint64_t next_ticket_ = 1;
     std::optional<Step> pending_;
     Code rejected_ = Code::ok;
-    const std::thread::id owner_ = std::this_thread::get_id();
+    const ThreadAffinity owner_{};
     bool on_owner() const noexcept {
-        return owner_ == std::this_thread::get_id();
+        return owner_.here();
     }
     bool terminal() const noexcept {
         return phase_.state() == State::Done || phase_.state() == State::Failed;
@@ -97,9 +93,9 @@ class Transaction {
     }
 
   public:
-    explicit Transaction(Query query) : modules_(std::move(query.modules)) {
-        std::set<std::string> identities;
-        for (auto const& id : modules_)
+    explicit Transaction(Query query) : modules_(std::exchange(query.modules, {})) {
+        std::set<std::string_view> identities;
+        for (std::string_view id : modules_)
             if (id.empty() || id.find('\0') != std::string::npos || !identities.insert(id).second)
                 rejected_ = Code::invalid;
         if (rejected_ == Code::ok) {
@@ -136,8 +132,8 @@ class Transaction {
         if (!next_ticket_)
             return {Code::exhausted};
         auto index = action() == Action::reset ? modules_.size() - 1 - position_ : position_;
-        pending_ = Step{Code::ok, action(), next_ticket_++, index, modules_[index], {}};
-        return *pending_;
+        return pending_.emplace(
+            Step{Code::ok, action(), next_ticket_++, index, modules_[index], {}});
     }
     [[nodiscard]] Ack acknowledge(Receipt receipt) {
         if (!on_owner())

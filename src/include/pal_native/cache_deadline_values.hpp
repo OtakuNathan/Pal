@@ -10,7 +10,7 @@ enum class DeadlineRefusal { invalid, disabled, absent, expired, insufficient_co
 struct DeadlineKey {
     std::uint64_t catalogue;
     std::string scope, binding, epoch, endpoint;
-    bool operator==(DeadlineKey const&) const = default;
+    friend bool operator==(DeadlineKey, DeadlineKey) = default;
 };
 struct DeadlinePlan {
     DeadlineKey key;

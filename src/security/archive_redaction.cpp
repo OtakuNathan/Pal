@@ -1,6 +1,8 @@
 #include "archive_redaction.hpp"
 #include "archive_unicode.inc"
+#include "../include/pal_native/interop/octets/character.hpp"
 #include <array>
+#include "../include/pal_native/transfer.hpp"
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -80,29 +82,31 @@ using Code = std::unique_ptr<pcre2_code, CodeDrop>;
 using Match = std::unique_ptr<pcre2_match_data, decltype(&pcre2_match_data_free)>;
 using Context = std::unique_ptr<pcre2_match_context, decltype(&pcre2_match_context_free)>;
 
-struct Rules {
-    std::array<Code, patterns.size()> values = [] {
-        std::array<Code, patterns.size()> result{};
-        for (std::size_t i = 0; i < patterns.size(); ++i) {
-            int error = 0;
-            PCRE2_SIZE at = 0;
-            result[i].reset(
-                pcre2_compile(reinterpret_cast<PCRE2_SPTR>(patterns[i].text), PCRE2_ZERO_TERMINATED,
-                              PCRE2_UTF | PCRE2_UCP | patterns[i].flags, &error, &at, nullptr));
-        }
-        return result;
-    }();
+// PCRE2 writes the failure location synchronously. Its returned code owns
+// separate storage and is released exclusively by CodeDrop.
+struct CompiledPattern {
+    int error{};
+    PCRE2_SIZE at{};
+    Code code;
+    explicit CompiledPattern(Pattern pattern)
+        : code(pcre2_compile(interop::octets(pattern.text), PCRE2_ZERO_TERMINATED,
+                             PCRE2_UTF | PCRE2_UCP | pattern.flags, &error, &at, nullptr)) {}
 };
+template <std::size_t... I> auto compile_rules(std::index_sequence<I...>) {
+    return std::array{CompiledPattern(patterns[I])...};
+}
 // All matches consume at least one byte. Use an independent output buffer;
 // do not repeatedly revalidate UTF-8 or move the remainder of a long input.
 struct Masker {
-    std::string text;
+    std::string* text; // Synchronous, scoped to the owning call.
+    std::optional<Failure> diagnostic(unsigned depth);
+    std::optional<Failure> service();
     Match match{pcre2_match_data_create(2, nullptr), pcre2_match_data_free};
     Context context{pcre2_match_context_create(nullptr), pcre2_match_context_free};
 
     template <class Replace> std::optional<Failure> apply(Rule rule, Replace replace) {
-        static const Rules rules;
-        auto* code = rules.values[static_cast<std::size_t>(rule)].get();
+        static const auto rules = compile_rules(std::make_index_sequence<patterns.size()>{});
+        auto* code = rules[static_cast<std::size_t>(rule)].code.get();
         if (!code || !match || !context)
             return Failure::pattern_unavailable;
         // Explicit refusal rather than emitting a partially masked archive.
@@ -112,9 +116,8 @@ struct Masker {
         std::size_t at = 0;
         bool found = false;
         for (;;) {
-            auto count =
-                pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(text.data()), text.size(), at,
-                            found ? PCRE2_NO_UTF_CHECK : 0, match.get(), context.get());
+            auto count = pcre2_match(code, interop::octets(text->data()), text->size(), at,
+                                     found ? PCRE2_NO_UTF_CHECK : 0, match.get(), context.get());
             if (count == PCRE2_ERROR_NOMATCH)
                 break;
             if (count <= 0) {
@@ -125,23 +128,23 @@ struct Masker {
             }
             auto* pair = pcre2_get_ovector_pointer(match.get());
             const auto begin = pair[0], end = pair[1];
-            if (begin < at || end <= begin || end > text.size())
+            if (begin < at || end <= begin || end > text->size())
                 return Failure::invalid_text;
             if (!found)
-                output.reserve(text.size());
+                output.reserve(text->size());
             found = true;
-            output.append(text, at, begin - at);
-            auto group = count > 1 ? std::string_view(text).substr(pair[2], pair[3] - pair[2])
+            output.append(*text, at, begin - at);
+            auto group = count > 1 ? std::string_view(*text).substr(pair[2], pair[3] - pair[2])
                                    : std::string_view{};
-            auto replacement = replace(std::string_view(text).substr(begin, end - begin), group);
+            auto replacement = replace(std::string_view(*text).substr(begin, end - begin), group);
             if (auto* failure = std::get_if<Failure>(&replacement))
                 return *failure;
             output.append(std::get<std::string>(replacement));
             at = end;
         }
         if (found) {
-            output.append(text, at, text.size() - at);
-            text = std::move(output);
+            output.append(*text, at, text->size() - at);
+            text->assign(transfer::move(output));
         }
         return {};
     }
@@ -171,12 +174,11 @@ bool contains_surrogate_escape(std::string_view encoded) noexcept {
     }
     return false;
 }
-ArchiveRedaction diagnostic_mask(std::string text, unsigned depth) {
+std::optional<Failure> Masker::diagnostic(unsigned depth) {
     if (depth == 64)
         return Failure::resource_limit;
-    Masker mask{std::move(text)};
-    if (mask.text.find('\\') != std::string::npos) {
-        auto error = mask.apply(
+    if (text->find('\\') != std::string::npos) {
+        auto error = apply(
             Rule::escaped, [depth](std::string_view encoded, std::string_view) -> ArchiveRedaction {
                 if (encoded.find('\\') == std::string_view::npos)
                     return std::string(encoded);
@@ -190,54 +192,57 @@ ArchiveRedaction diagnostic_mask(std::string text, unsigned depth) {
                     return std::string(encoded);
                 }
                 auto original = decoded.get<std::string>();
-                auto nested = diagnostic_mask(original, depth + 1);
-                if (auto* failure = std::get_if<Failure>(&nested))
-                    return *failure;
-                auto value = std::move(std::get<std::string>(nested));
-                if (value == original)
+                Masker nested{decoded.get_ptr<std::string*>()};
+                if (auto error = nested.diagnostic(depth + 1))
+                    return *error;
+                if (original == *nested.text)
                     return std::string(encoded);
-                return nlohmann::json(std::move(value)).dump();
+                return decoded.dump();
             });
         if (error)
             return *error;
     }
-    if (auto error = mask.replace(Rule::bearer, "[redacted]"))
+    if (auto error = replace(Rule::bearer, "[redacted]"))
         return *error;
-    if (auto error = mask.replace(Rule::assignment, "[redacted]"))
+    if (auto error = replace(Rule::assignment, "[redacted]"))
         return *error;
-    if (auto error = mask.replace(Rule::uri, "[redacted]@"))
+    if (auto error = replace(Rule::uri, "[redacted]@"))
         return *error;
-    return std::move(mask.text);
+    return {};
+}
+
+std::optional<Failure> Masker::service() {
+    if (auto error = replace(Rule::telegram_url, "<redacted>"))
+        return *error;
+    if (auto error = replace(Rule::telegram_token, "bot<redacted>", false))
+        return *error;
+    if (auto error = replace(Rule::service_bearer, "<redacted>"))
+        return *error;
+    if (auto error = replace(Rule::query, "<redacted>"))
+        return *error;
+    return {};
 }
 }
 
 ArchiveRedaction redact_service_log(std::string text) {
-    Masker mask{std::move(text)};
-    if (auto error = mask.replace(Rule::telegram_url, "<redacted>"))
+    Masker mask{&text};
+    if (auto error = mask.service())
         return *error;
-    if (auto error = mask.replace(Rule::telegram_token, "bot<redacted>", false))
-        return *error;
-    if (auto error = mask.replace(Rule::service_bearer, "<redacted>"))
-        return *error;
-    if (auto error = mask.replace(Rule::query, "<redacted>"))
-        return *error;
-    return std::move(mask.text);
+    return text;
 }
 
 ArchiveRedaction redact_archive_text(std::string text) {
-    auto diagnostic = diagnostic_mask(std::move(text), 0);
-    if (auto* failure = std::get_if<Failure>(&diagnostic))
-        return *failure;
-    auto service = redact_service_log(std::move(std::get<std::string>(diagnostic)));
-    if (auto* failure = std::get_if<Failure>(&service))
-        return *failure;
-    Masker mask{std::move(std::get<std::string>(service))};
+    Masker mask{&text};
+    if (auto error = mask.diagnostic(0))
+        return *error;
+    if (auto error = mask.service())
+        return *error;
     if (auto error = mask.replace(Rule::pem, "[redacted private key]", false))
         return *error;
     if (auto error = mask.replace(Rule::token, "[redacted credential]", false))
         return *error;
     if (auto error = mask.replace(Rule::header, "[redacted]"))
         return *error;
-    return std::move(mask.text);
+    return text;
 }
 }

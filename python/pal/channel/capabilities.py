@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 from pal.foundation.diagnostics import exception_reason
 
 from pal.execution.tool_semantics import (
@@ -187,7 +188,7 @@ class ChannelIntrospectionProvider:
         return endpoint.endpoint_id
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="show",
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="show",
         guidance=ToolGuidance(
             search_domain="channel",
             search_domain_description="Send messages or attachments and manage channel connections.",
@@ -214,7 +215,7 @@ class ChannelIntrospectionProvider:
                                    llm_text=render_diagnostic_record_for_llm("Channel hub", payload))
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="list",
         guidance=ToolGuidance(
@@ -275,7 +276,7 @@ class ChannelIntrospectionProvider:
         aliases=("send_channel_attachment",),
         InputModel=ChannelCapabilitiesChannelIntrospectionProviderSendAttachmentInput,
         OutputModel=ChannelCapabilitiesChannelIntrospectionProviderSendAttachmentOutput,
-        execution=INDIRECT_EXTERNAL_WRITE,
+        execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
     )
     async def send_attachment(self, call: IntrospectionCall) -> IntrospectionResult:
         execution_runtime = (
@@ -312,7 +313,7 @@ class ChannelIntrospectionProvider:
                 "target addressing."
             ),
         ),
-        execution=INDIRECT_EXTERNAL_WRITE,
+        execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
         metadata={"tags": ("active", "proactive", "telegram", "websocket", "peer")},
         examples=(
             {
@@ -444,7 +445,7 @@ class ChannelIntrospectionProvider:
         ),
         aliases=("manage_channel_endpoint",),
         InputModel=ChannelCapabilitiesChannelIntrospectionProviderManageEndpointInput,
-        execution=INDIRECT_LIFECYCLE,
+        execution=INDIRECT_LIFECYCLE(is_parallel_safe=False),
         examples=({"name": "telegram-main", "operation": "restart"},),
     )
     def manage_endpoint(self, call: IntrospectionCall) -> IntrospectionResult | CapabilityResult:
@@ -502,7 +503,7 @@ class ChannelIntrospectionProvider:
         return self._restart_endpoint(str(call.args.get("name") or "").strip())
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="endpoint",
         action_name="inspect",
         guidance=ToolGuidance(search_intents=('check endpoint connection health and pending messages', 'inspect channel endpoint authentication'),
@@ -571,7 +572,7 @@ class ChannelIntrospectionProvider:
         ),
         InputModel=ChannelCapabilitiesChannelIntrospectionProviderSetAuthMaterialInput,
         aliases=("set_channel_endpoint_auth_material",),
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
     )
     def set_auth_material(self, call: IntrospectionCall) -> IntrospectionResult:
         target = self._require_target(call)

@@ -1,9 +1,10 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../kernel/module_roster.hpp"
 #include "l3_provider_id.hpp"
 #include <string>
 #include <string_view>
-#include <thread>
+#include <pal_native/thread_affinity.hpp>
 #include <utility>
 #define SM_DEF "l3_binding_phase.inc"
 #include "jacquard/machine.hpp"
@@ -85,20 +86,20 @@ struct CatalogReceipt {
     CatalogCode code;
 };
 template <bool affine> class L3CatalogIdentity final {
-    const std::thread::id thread_ = std::this_thread::get_id();
+    const ThreadAffinity thread_{};
     std::optional<std::string> path_;
 
   public:
     [[nodiscard]] CatalogReceipt observe(CatalogPath value) {
         if constexpr (affine)
-            if (std::this_thread::get_id() != thread_)
+            if (!thread_.here())
                 return {CatalogCode::foreign_owner};
         if (!valid_catalog_path(value.bytes))
             return {CatalogCode::invalid};
         if (path_ && *path_ != value.bytes)
             return {CatalogCode::conflict};
         if (value.record && !path_)
-            path_ = std::move(value.bytes);
+            path_.emplace(transfer::move(value).bytes);
         return {CatalogCode::ok};
     }
 };
@@ -110,7 +111,7 @@ using SerializedL3CatalogIdentity = L3CatalogIdentity<false>;
 // value independent of membership: a committed provider may be temporarily
 // absent; reads must not fall back to an unrelated provider.
 template <bool affine> class L3Directory final {
-    const std::thread::id thread_ = std::this_thread::get_id();
+    const ThreadAffinity thread_{};
     kernel::ModuleRoster<affine> roster_;
     std::string selected_ = "null_l3";
     BindingPhase::State phase_ = BindingPhase::State::Idle;
@@ -121,7 +122,7 @@ template <bool affine> class L3Directory final {
     std::optional<Pending> pending_;
     [[nodiscard]] bool on_owner() const noexcept {
         if constexpr (affine)
-            return std::this_thread::get_id() == thread_;
+            return thread_.here();
         return true;
     }
 
@@ -131,7 +132,7 @@ template <bool affine> class L3Directory final {
             return {ModuleCode::foreign_owner};
         if (!valid_provider_id(id))
             return {ModuleCode::invalid};
-        auto current = roster_.lookup(std::move(id));
+        auto current = roster_.lookup(transfer::move(id));
         if (current.code != ModuleCode::ok)
             return current;
         if (kernel::module_name_target(current.ticket ? kernel::ModuleNameRelation::State::Other
@@ -148,13 +149,13 @@ template <bool affine> class L3Directory final {
             return {ModuleCode::invalid};
         if (phase_ != BindingPhase::State::Idle)
             return {ModuleCode::busy};
-        return roster_.claim(std::move(value));
+        return roster_.claim(transfer::move(value));
     }
     [[nodiscard]] ModuleReceipt release(ModuleRelease value) {
-        return roster_.release(std::move(value));
+        return roster_.release(transfer::move(value));
     }
     [[nodiscard]] ModuleReceipt lookup(std::string id) const {
-        return roster_.lookup(std::move(id));
+        return roster_.lookup(transfer::move(id));
     }
     [[nodiscard]] ModuleView read() const {
         return roster_.read();
@@ -201,10 +202,10 @@ template <bool affine> class L3Directory final {
             return {BindingCode::exhausted};
         if (held.code != ModuleCode::ok || !held.token)
             return {BindingCode::invalid};
-        pending_.emplace(
-            Pending{{BindingCode::ok, held.token, mount.ticket, mount.payload,
-                     std::move(value.facts.provider), std::move(value.facts.generation)},
-                    std::move(value.catalog_path)});
+        pending_.emplace(Pending{{BindingCode::ok, held.token, mount.ticket, mount.payload,
+                                  std::exchange(value.facts.provider, {}),
+                                  std::exchange(value.facts.generation, {})},
+                                 transfer::move(value).catalog_path});
         phase_ = *next;
         return pending_->identity;
     }
@@ -213,23 +214,23 @@ template <bool affine> class L3Directory final {
             return {BindingCode::foreign_owner};
         if (!pending_ || phase_ != BindingPhase::State::Binding)
             return {BindingCode::stale};
-        auto const& pin = pending_->identity;
-        auto const& receipt = value.identity;
-        if (receipt.code != BindingCode::ok || receipt.operation != pin.operation ||
-            receipt.mount != pin.mount || receipt.payload != pin.payload ||
-            receipt.provider != pin.provider || receipt.generation != pin.generation)
+        auto const* pin = &pending_->identity;
+        auto const* receipt = &value.identity;
+        if (receipt->code != BindingCode::ok || receipt->operation != pin->operation ||
+            receipt->mount != pin->mount || receipt->payload != pin->payload ||
+            receipt->provider != pin->provider || receipt->generation != pin->generation)
             return {BindingCode::stale};
-        auto mounted = roster_.lookup(pin.provider);
-        if (mounted.code != ModuleCode::ok || mounted.ticket != pin.mount ||
-            mounted.payload != pin.payload)
+        auto mounted = roster_.lookup(pin->provider);
+        if (mounted.code != ModuleCode::ok || mounted.ticket != pin->mount ||
+            mounted.payload != pin->payload)
             return {BindingCode::stale};
         auto status = BindingCode::ok;
         if (value.success) {
             if (value.catalog_path != pending_->catalog_path ||
-                value.catalog_provider != pin.provider ||
-                value.catalog_generation != pin.generation)
+                value.catalog_provider != pin->provider ||
+                value.catalog_generation != pin->generation)
                 status = BindingCode::catalog_changed;
-            else if (value.repository_generation != pin.generation)
+            else if (value.repository_generation != pin->generation)
                 status = BindingCode::effect_mismatch;
             else if (!value.backend_ready)
                 status = BindingCode::backend_unready;
@@ -240,14 +241,14 @@ template <bool affine> class L3Directory final {
         if (!next)
             return {BindingCode::invalid};
         // Prepare return/selection values before releasing the exact work gate.
-        auto result = pin;
+        auto result = *pin;
         result.code = status;
         auto closed =
-            roster_.background({pin.mount, kernel::ModuleWorkAction::close, pin.operation});
+            roster_.background({pin->mount, kernel::ModuleWorkAction::close, pin->operation});
         if (closed.code != ModuleCode::ok || closed.active != 0)
             return {BindingCode::invalid};
         if (commit)
-            selected_ = std::move(pending_->identity.provider);
+            selected_.assign(std::exchange(pending_->identity.provider, {}));
         pending_.reset();
         phase_ = *next;
         return result;
@@ -258,7 +259,7 @@ template <bool affine> class L3Directory final {
         if (phase_ != BindingPhase::State::Idle)
             return {ModuleCode::busy, {}};
         if (!value.if_default || (selected_ == "null_l3" && value.id != "null_l3"))
-            selected_ = std::move(value.id);
+            selected_.assign(transfer::move(value).id);
         return selection();
     }
 };

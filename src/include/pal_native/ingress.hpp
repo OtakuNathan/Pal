@@ -1,6 +1,10 @@
 #pragma once
 #include "pal_native/human_body.hpp"
-#include <memory>
+#if __has_include(<flux_foundry/memory/lite_ptr.h>)
+#include <flux_foundry/memory/lite_ptr.h>
+#else
+#include <memory/lite_ptr.h>
+#endif
 #include <string>
 #include <variant>
 
@@ -20,5 +24,5 @@ struct RegisteredIngress {
     InterjectionMember message;
 };
 // FF admission, a detached prefix and a cold channel reader can outlive one another.
-using RegisteredBody = std::shared_ptr<const RegisteredIngress>;
+using RegisteredBody = flux_foundry::lite_ptr<const RegisteredIngress>;
 }

@@ -547,7 +547,7 @@ class FailureFlowTests(unittest.TestCase):
                     use_when="the failure flow needs a side-effect-free diagnostic",
                     do_not_use_when="the runtime is not in this failure-flow test",
                 ),
-                execution=DIRECT_NONE,
+                execution=DIRECT_NONE(is_parallel_safe=False),
                 handler=safe_probe,
         )
         draft = core.failure_recovery.current.runtime.begin_draft(

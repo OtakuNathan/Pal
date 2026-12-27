@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/json_values.hpp"
 #include <charconv>
 #include <limits>
@@ -19,26 +20,26 @@ inline ir::Error limit() noexcept {
 inline ir::Error schema(std::string_view diagnostic) noexcept {
     return {ir::ErrorKind::schema, diagnostic};
 }
-inline bool add(std::uint64_t& a, std::uint64_t b) noexcept {
-    if (b > std::numeric_limits<std::uint64_t>::max() - a)
+inline bool add(std::uint64_t* a, std::uint64_t b) noexcept {
+    if (b > std::numeric_limits<std::uint64_t>::max() - *a)
         return false;
-    a += b;
+    *a += b;
     return true;
 }
-inline ir::Status sum(Size& a, Size b) noexcept {
-    if (b.chars > std::numeric_limits<std::uint64_t>::max() - a.chars ||
-        b.native_tokens > std::numeric_limits<std::uint64_t>::max() - a.native_tokens)
+inline ir::Status sum(Size* a, Size b) noexcept {
+    if (b.chars > std::numeric_limits<std::uint64_t>::max() - a->chars ||
+        b.native_tokens > std::numeric_limits<std::uint64_t>::max() - a->native_tokens)
         return limit();
-    a.chars += b.chars;
-    a.native_tokens += b.native_tokens;
-    a.image = a.image || b.image;
-    a.native_window = a.native_window || b.native_window;
+    a->chars += b.chars;
+    a->native_tokens += b.native_tokens;
+    a->image = a->image || b.image;
+    a->native_window = a->native_window || b.native_window;
     return {};
 }
 inline ir::Result<std::uint64_t> token_count(Size size, bool nonempty = true) noexcept {
     if (!nonempty)
         return std::uint64_t{0};
-    if (!add(size.native_tokens, size.chars / 4 + (size.chars % 4 != 0)))
+    if (!add(&size.native_tokens, size.chars / 4 + (size.chars % 4 != 0)))
         return limit();
     return std::max<std::uint64_t>(1, size.native_tokens);
 }
@@ -46,8 +47,8 @@ inline ir::Result<std::uint64_t> unicode_length(std::string_view text) noexcept 
     if (!ir::valid_utf8(text))
         return schema("invalid budget UTF-8");
     std::uint64_t n = 0;
-    for (unsigned char c : text)
-        if ((c & 0xc0) != 0x80)
+    for (char c : text)
+        if ((static_cast<unsigned char>(c) & 0xc0) != 0x80)
             ++n;
     return n;
 }
@@ -55,13 +56,14 @@ inline ir::Result<std::uint64_t> string_json_bytes(std::string_view text) noexce
     if (!ir::valid_utf8(text))
         return schema("invalid budget UTF-8");
     std::uint64_t n = 2;
-    for (unsigned char c : text) {
+    for (char raw_byte : text) {
+        auto c = static_cast<unsigned char>(raw_byte);
         auto amount =
             c == '"' || c == '\\' || c == '\b' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
-                ? 2
-            : c < 0x20 ? 6
-                       : 1;
-        if (!add(n, amount))
+                ? 2u
+            : c < 0x20 ? 6u
+                       : 1u;
+        if (!add(&n, amount))
             return limit();
     }
     return n;
@@ -85,7 +87,7 @@ inline ir::Result<std::uint64_t> python_float_bytes(double value) noexcept {
                                 std::chars_format::scientific);
     if (result.ec != std::errc{})
         return limit();
-    std::string_view rendered(buffer, result.ptr - buffer);
+    std::string_view rendered(buffer, result.ptr);
     auto e = rendered.find('e');
     if (e == rendered.npos)
         return schema("invalid budget float representation");
@@ -116,53 +118,52 @@ inline ir::Result<std::uint64_t> python_float_bytes(double value) noexcept {
                   std::max<std::uint64_t>(2, decimal_bytes(std::abs(exponent)));
     return length;
 }
-inline ir::Result<std::uint64_t> json_bytes(ir::Json const& value, std::size_t depth = 0) noexcept {
+inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t depth = 0) noexcept {
     if (depth >= 128)
         return ir::Error{ir::ErrorKind::limit, "native budget JSON depth"};
-    if (value.is_string())
-        return string_json_bytes(value.get_ref<std::string const&>());
-    if (value.is_number_unsigned())
-        return decimal_bytes(value.get<std::uint64_t>());
-    if (value.is_number_integer())
-        return decimal_bytes(value.get<std::int64_t>());
-    if (value.is_number_float())
-        return python_float_bytes(value.get<double>());
-    if (value.is_null())
+    if (value->is_string())
+        return string_json_bytes(value->get_ref<std::string const&>());
+    if (value->is_number_unsigned())
+        return decimal_bytes(value->get<std::uint64_t>());
+    if (value->is_number_integer())
+        return decimal_bytes(value->get<std::int64_t>());
+    if (value->is_number_float())
+        return python_float_bytes(value->get<double>());
+    if (value->is_null())
         return std::uint64_t{4};
-    if (value.is_boolean())
-        return std::uint64_t(value.get<bool>() ? 4 : 5);
-    if (!value.is_object() && !value.is_array())
+    if (value->is_boolean())
+        return std::uint64_t(value->get<bool>() ? 4 : 5);
+    if (!value->is_object() && !value->is_array())
         return schema("invalid budget JSON value");
     std::uint64_t n = 2;
     bool first = true;
-    for (auto it = value.begin(); it != value.end(); ++it) {
-        if (!first && !add(n, 2))
+    for (auto it = value->begin(); it != value->end(); ++it) {
+        if (!first && !add(&n, 2))
             return limit();
         first = false;
-        if (value.is_object()) {
+        if (value->is_object()) {
             auto key = string_json_bytes(it.key());
-            if (auto* error = std::get_if<ir::Error>(&key))
-                return *error;
-            if (!add(n, std::get<0>(key)) || !add(n, 2))
+            if (std::holds_alternative<ir::Error>(key))
+                return std::get<ir::Error>(transfer::move(key));
+            if (!add(&n, std::get<0>(key)) || !add(&n, 2))
                 return limit();
         }
-        auto child = json_bytes(*it, depth + 1);
-        if (auto* error = std::get_if<ir::Error>(&child))
-            return *error;
-        if (!add(n, std::get<0>(child)))
+        auto child = json_bytes(&*it, depth + 1);
+        if (std::holds_alternative<ir::Error>(child))
+            return std::get<ir::Error>(transfer::move(child));
+        if (!add(&n, std::get<0>(child)))
             return limit();
     }
     return n;
 }
 inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
     Size result;
-    result.image = std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
-        return std::holds_alternative<ir::Image>(part);
-    });
+    result.image = std::ranges::find(message.parts, ir::Part{ir::Image{}}.index(),
+                                     &ir::Part::index) != message.parts.end();
     if (message.replay)
-        return message.read_replay([&](ir::Replay const& replay) -> ir::Result<Size> {
-            auto const& payload = replay.payload;
-            if (auto marker = payload.find("_pal_compaction"); marker != payload.end()) {
+        return message.read_replay([result](ir::Replay const* replay) mutable -> ir::Result<Size> {
+            auto const* payload = &replay->payload;
+            if (auto marker = payload->find("_pal_compaction"); marker != payload->end()) {
                 result.native_window = true;
                 if (!marker->is_object())
                     return schema("invalid budget compact marker");
@@ -178,39 +179,39 @@ inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
                 return result;
             }
             auto chars = json_bytes(payload);
-            if (auto* error = std::get_if<ir::Error>(&chars))
-                return *error;
+            if (std::holds_alternative<ir::Error>(chars))
+                return std::get<ir::Error>(transfer::move(chars));
             result.chars = std::get<0>(chars);
             return result;
         });
     result.chars = 16;
-    for (auto const& part : message.parts) {
-        if (auto* text = std::get_if<ir::Text>(&part)) {
+    for (auto part = message.parts.begin(); part != message.parts.end(); ++part) {
+        if (auto* text = std::get_if<ir::Text>(&*part)) {
             if (!ir::valid_utf8(text->text))
                 return schema("invalid budget UTF-8");
-            if (!add(result.chars, text->text.size()))
+            if (!add(&result.chars, text->text.size()))
                 return limit();
-        } else if (auto* reason = std::get_if<ir::Reasoning>(&part)) {
+        } else if (auto* reason = std::get_if<ir::Reasoning>(&*part)) {
             if (!ir::valid_utf8(reason->text))
                 return schema("invalid budget UTF-8");
-            if (!add(result.chars, reason->text.size()))
+            if (!add(&result.chars, reason->text.size()))
                 return limit();
-        } else if (auto* tool = std::get_if<ir::ToolResult>(&part)) {
+        } else if (auto* tool = std::get_if<ir::ToolResult>(&*part)) {
             if (!ir::valid_utf8(tool->content))
                 return schema("invalid budget UTF-8");
-            if (!add(result.chars, tool->content.size()))
+            if (!add(&result.chars, tool->content.size()))
                 return limit();
-        } else if (std::holds_alternative<ir::Image>(part)) {
-            if (!add(result.native_tokens, 2048))
+        } else if (std::holds_alternative<ir::Image>(*part)) {
+            if (!add(&result.native_tokens, 2048))
                 return limit();
-        } else if (auto* call = std::get_if<ir::ToolCall>(&part)) {
+        } else if (auto* call = std::get_if<ir::ToolCall>(&*part)) {
             auto name = unicode_length(call->name);
-            if (auto* error = std::get_if<ir::Error>(&name))
-                return *error;
-            auto args = json_bytes(call->arguments);
-            if (auto* error = std::get_if<ir::Error>(&args))
-                return *error;
-            if (!add(result.chars, std::get<0>(name)) || !add(result.chars, std::get<0>(args)))
+            if (std::holds_alternative<ir::Error>(name))
+                return std::get<ir::Error>(transfer::move(name));
+            auto args = json_bytes(&call->arguments);
+            if (std::holds_alternative<ir::Error>(args))
+                return std::get<ir::Error>(transfer::move(args));
+            if (!add(&result.chars, std::get<0>(name)) || !add(&result.chars, std::get<0>(args)))
                 return limit();
         }
     }
@@ -221,18 +222,18 @@ inline ir::Result<Size> measure_tools(std::span<ir::ToolDefinition const> tools,
     if (!ir::valid_utf8(instructions))
         return schema("invalid budget UTF-8");
     Size result{instructions.size(), 0, false, false};
-    for (auto const& tool : tools) {
-        auto name = unicode_length(tool.name);
-        if (auto* error = std::get_if<ir::Error>(&name))
-            return *error;
-        auto desc = unicode_length(tool.description);
-        if (auto* error = std::get_if<ir::Error>(&desc))
-            return *error;
-        auto json = json_bytes(tool.input_schema);
-        if (auto* error = std::get_if<ir::Error>(&json))
-            return *error;
-        if (!add(result.chars, std::get<0>(name)) || !add(result.chars, std::get<0>(desc)) ||
-            !add(result.chars, std::get<0>(json)))
+    for (auto tool = tools.begin(); tool != tools.end(); ++tool) {
+        auto name = unicode_length(tool->name);
+        if (std::holds_alternative<ir::Error>(name))
+            return std::get<ir::Error>(transfer::move(name));
+        auto desc = unicode_length(tool->description);
+        if (std::holds_alternative<ir::Error>(desc))
+            return std::get<ir::Error>(transfer::move(desc));
+        auto json = json_bytes(&tool->input_schema);
+        if (std::holds_alternative<ir::Error>(json))
+            return std::get<ir::Error>(transfer::move(json));
+        if (!add(&result.chars, std::get<0>(name)) || !add(&result.chars, std::get<0>(desc)) ||
+            !add(&result.chars, std::get<0>(json)))
             return limit();
     }
     return result;
@@ -240,40 +241,41 @@ inline ir::Result<Size> measure_tools(std::span<ir::ToolDefinition const> tools,
 inline bool user_boundary(ir::MessageView message) noexcept {
     return message.role == ir::Role::user || message.role == ir::Role::tool;
 }
-inline ir::Result<Size> measure_messages(ir::MessageBatch const& messages) noexcept {
-    if (!messages)
+inline ir::Result<Size> measure_messages(ir::MessageBatch const* messages) noexcept {
+    if (!*messages)
         return schema("missing native budget batch");
     std::size_t last_user = 0;
-    for (std::size_t i = 0; i < messages->size(); ++i)
-        if (user_boundary((*messages)[i]))
+    for (std::size_t i = 0; i < (*messages)->size(); ++i)
+        if (user_boundary(ir::MessageRange(*messages)[i]))
             last_user = i;
     Size result;
-    for (std::size_t i = 0; i < messages->size(); ++i) {
-        auto const& message = (*messages)[i];
+    for (std::size_t i = 0; i < (*messages)->size(); ++i) {
+        auto message = ir::MessageRange(*messages)[i];
         if (i < last_user && message.instruction_scope == ir::Scope::next_user_message)
             continue;
         auto measured = measure_message(message);
-        if (auto* error = std::get_if<ir::Error>(&measured))
-            return *error;
-        if (auto error = sum(result, std::get<0>(measured)))
-            return *error;
+        if (std::holds_alternative<ir::Error>(measured))
+            return std::get<ir::Error>(transfer::move(measured));
+        if (sum(&result, std::get<0>(measured)))
+            return limit();
     }
     return result;
 }
-inline ir::Result<std::uint64_t> estimate(ir::Request const& request) noexcept {
+inline ir::Result<std::uint64_t> estimate(ir::Request const* request) noexcept {
     // Split requests are admitted through the separate exact recipe ledger,
     // never measured as R alone.
-    if (request.has_prefix())
+    if (request->has_prefix())
         return schema("split budget requires exact recipe");
-    auto messages = measure_messages(request.messages);
-    if (auto* error = std::get_if<ir::Error>(&messages))
-        return *error;
-    auto tools = measure_tools(ir::tool_definitions(request.tools), request.request_instructions);
-    if (auto* error = std::get_if<ir::Error>(&tools))
-        return *error;
+    auto messages = measure_messages(&request->messages);
+    if (std::holds_alternative<ir::Error>(messages))
+        return std::get<ir::Error>(transfer::move(messages));
+    auto tools =
+        measure_tools(ir::tool_definitions(&request->tools), request->request_instructions);
+    if (std::holds_alternative<ir::Error>(tools))
+        return std::get<ir::Error>(transfer::move(tools));
     auto total = std::get<0>(messages);
-    if (auto error = sum(total, std::get<0>(tools)))
-        return *error;
+    if (sum(&total, std::get<0>(tools)))
+        return limit();
     return token_count(total);
 }
 }

@@ -1,3 +1,7 @@
+#include "../../include/pal_native/storage/owner.hpp"
+#include "../../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "builtin_binding_policy.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "../strategy/parent_book.hpp"
@@ -11,9 +15,9 @@ class SubscriptionWire final : public ModelWirePolicy {
         if (!value.is_object())
             return ir::Error{ir::ErrorKind::schema, "subscription input item is not an object"};
         if (value.contains("role") && value.at("role") == "system")
-            value["role"] = "developer";
+            wire_json::put(&value, "role", "developer");
         if (value.contains("type") && value.at("type") == "function_call")
-            value["namespace"] = "pal";
+            wire_json::put(&value, "namespace", "pal");
         return value;
     }
     ir::Result<ir::Json> request_root(ir::Json value) const noexcept override {
@@ -24,29 +28,26 @@ class SubscriptionWire final : public ModelWirePolicy {
               "moderation", "multi_agent", "prompt", "prompt_cache_retention", "safety_identifier",
               "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"})
             value.erase(field);
-        value["store"] = false;
+        wire_json::put(&value, "store", false);
         if (auto tools = value.find("tools"); tools != value.end()) {
             if (!tools->is_array())
                 return ir::Error{ir::ErrorKind::schema, "subscription tools are not an array"};
-            auto entries = std::move(*tools);
-            *tools = ir::Json::array({{{"type", "namespace"},
-                                       {"name", "pal"},
-                                       {"description", "Pal tools"},
-                                       {"tools", std::move(entries)}}});
+            auto entries = std::exchange(*tools, {});
+            wire_json::replace(&*tools, ir::Json::array({{{"type", "namespace"},
+                                                          {"name", "pal"},
+                                                          {"description", "Pal tools"},
+                                                          {"tools", transfer::move(entries)}}}));
         }
         return value;
     }
     ir::Status validate_response_item(
         lease::access::shared_access<ir::Json const> value) const noexcept override {
-        return value.read([](auto const& item) -> ir::Status {
-            if (!item.is_object())
-                return ir::Error{ir::ErrorKind::schema,
-                                 "subscription response item is not an object"};
-            auto field = item.find("namespace");
-            if (field != item.end() && !field->is_null() && *field != "pal")
-                return ir::Error{ir::ErrorKind::schema, "unexpected subscription tool namespace"};
-            return {};
-        });
+        if (!value->is_object())
+            return ir::Error{ir::ErrorKind::schema, "subscription response item is not an object"};
+        auto field = value->find("namespace");
+        if (field != value->end() && !field->is_null() && *field != "pal")
+            return ir::Error{ir::ErrorKind::schema, "unexpected subscription tool namespace"};
+        return {};
     }
     bool requires_completed_event() const noexcept override {
         return true;
@@ -71,16 +72,16 @@ class ResponseParentFactory final : public ContinuationFactory {
 class SubscriptionAssembler final : public ModelAssembler {
   public:
     BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
-        return assembly::binding::compile(std::move(query), true, false);
+        return assembly::binding::compile(transfer::move(query), true, false);
     }
     CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override {
-        return assembly::builtin_cache_lifetime(std::move(query));
+        return assembly::builtin_cache_lifetime(transfer::move(query));
     }
 
     PreparedAccessSelection on_user_selected(ColdAccessSelection input,
                                              IoPorts io) noexcept override {
         if (input.auth != "oauth")
-            return ModelAssembler::on_user_selected(std::move(input), std::move(io));
+            return ModelAssembler::on_user_selected(transfer::move(input), transfer::move(io));
         constexpr std::string_view prefix = "pal.chatgpt:";
         while (input.url.ends_with('/'))
             input.url.pop_back();
@@ -96,8 +97,8 @@ class SubscriptionAssembler final : public ModelAssembler {
             return AccessSelectionResult(subscription::access_failure(
                 "invalid_access_selection", FailureKind::invalid_request));
         // Resume only mutates the local pause bit; no HTTP authority is needed.
-        auto access = std::make_shared<subscription::SubscriptionAccess>(
-            std::move(io.secrets), nullptr, std::move(account));
+        auto access = flux_foundry::make_lite_ptr<subscription::SubscriptionAccess>(
+            transfer::move(io).secrets, IoPort<HttpIo>{}, transfer::move(account));
         return access->user_selected();
     }
     ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape,
@@ -135,11 +136,11 @@ class SubscriptionAssembler final : public ModelAssembler {
         }
         if (continuation && config.generation_transport == GenerationTransport::websocket) {
             static const ResponseParentFactory parents;
-            static const auto parents_root =
-                lease::access::make_ro(static_cast<ContinuationFactory const&>(parents));
+            ContinuationFactory const* parents_view = &parents;
+            static const auto parents_root = lease::access::make_ro(*parents_view);
             config.continuation.emplace(parents_root);
         }
-        std::shared_ptr<subscription::SubscriptionAccess> access;
+        std::optional<flux_foundry::lite_ptr<subscription::SubscriptionAccess>> access;
         if (auto account = config.model_options.find("access_account");
             account != config.model_options.end()) {
             if (!account->is_string() || account->get_ref<std::string const&>().empty() ||
@@ -147,29 +148,33 @@ class SubscriptionAssembler final : public ModelAssembler {
                 config.generation_transport != GenerationTransport::websocket ||
                 config.base_url != subscription::api_url || !config.headers.empty())
                 return {{RegistryCode::bind_refused}};
-            access = std::make_shared<subscription::SubscriptionAccess>(
-                io.secrets, io.http, account->get<std::string>());
+            access.emplace(flux_foundry::in_place, io.secrets, io.http,
+                           account->get<std::string>());
             config.model_options.erase(account);
         }
         static const SubscriptionWire policy;
-        static const auto policy_root =
-            lease::access::make_ro(static_cast<ModelWirePolicy const&>(policy));
-        config.strategy.emplace(std::move(strategy));
+        ModelWirePolicy const* policy_view = &policy;
+        static const auto policy_root = lease::access::make_ro(*policy_view);
+        config.strategy.emplace(transfer::move(strategy));
         config.wire_policy.emplace(policy_root);
-        auto bound = shape->bind(std::move(config), std::move(io));
+        auto bound = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config),
+                                 transfer::move(io));
         if (!bound || !access)
             return bound;
+        auto instance = storage::try_owner<subscription::AccessService>(transfer::move(bound).value,
+                                                                        *transfer::move(access));
+        if (!instance)
+            return {{RegistryCode::capacity}};
         return {
             {},
-            OwnedService(new subscription::AccessService(std::move(bound.value), std::move(access)),
-                         ServiceDestroy{subscription::destroy_access_service})};
+            OwnedService(instance.release(), ServiceDestroy{subscription::destroy_access_service})};
     }
 };
 ModelAssembler* create() noexcept {
-    return new SubscriptionAssembler;
+    return storage::try_owner<SubscriptionAssembler>().release();
 }
 void destroy(ModelAssembler* value) noexcept {
-    delete value;
+    std::unique_ptr<ModelAssembler> retired(value);
 }
 }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "cache_deadline.hpp"
 #include "pal_native/paid_cache_deadline_values.hpp"
 
@@ -41,8 +42,9 @@ namespace pal::native_v1::model::keepalive {
         capped_lead(settings.lead_seconds, static_cast<double>(account.terms.ttl / 5));
     if (lead <= 0.)
         return DeadlineRefusal::no_action;
-    return DeadlinePlan{std::move(key),  account.decision, std::max(now, account.expires - lead),
-                        account.expires, account.target,   account.attempts,
-                        account.renewals};
+    return DeadlinePlan{
+        transfer::move(key), account.decision, std::max(now, account.expires - lead),
+        account.expires,     account.target,   account.attempts,
+        account.renewals};
 }
 }

@@ -6,14 +6,10 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::persistence {
+struct ResetStorageReceipt;
 struct ResetCommitMachine final : jacquard::ResidentResetCommit::Machine<ResetCommitMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, ResetCommitMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    [[nodiscard]] ResetStorageReceipt reject(ResetStorageReceipt result) noexcept;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(ResetCommitMachine::validate_rulebook());
 // Owned by a single FF storage task. All source membership and the
@@ -36,10 +32,10 @@ struct ResetStorageReceipt {
     std::optional<Reply> saved;
     std::optional<snapshot_retirement::Settlement> cleanup;
 };
-inline bool reset_archive_complete(archive_outbox::ReconcileReceipt const& value) noexcept {
-    return value.stage == archive_outbox::ReconcileStage::complete &&
-           value.receipt.code == archive_outbox::Code::ok && !value.receipt.system &&
-           !value.receipt.cleanup;
+inline ResetStorageReceipt ResetCommitMachine::reject(ResetStorageReceipt result) noexcept {
+    (void)dispatch<Event::Fail>();
+    result.phase = state();
+    return result;
 }
 inline bool reset_archive_committed(archive_outbox::Receipt value) noexcept {
     return value.code == archive_outbox::Code::ok &&

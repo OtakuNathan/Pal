@@ -4,10 +4,10 @@
 #include <cmath>
 namespace pal::native_v1::model {
 inline std::optional<std::vector<keepalive::Terms>>
-declared_paid_terms(ir::Json const& cache) noexcept {
+declared_paid_terms(ir::Json const* cache) noexcept {
     std::vector<keepalive::Terms> result;
-    auto prices = cache.find("paid_terms");
-    if (prices == cache.end())
+    auto prices = cache->find("paid_terms");
+    if (prices == cache->end())
         return result;
     if (!prices->is_object())
         return {};

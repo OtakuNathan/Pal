@@ -318,7 +318,6 @@ def test_native_maintenance_manual_and_provider_example(tmp_path, monkeypatch):
         tools = {item["alias"]: item for item in json.loads(facet.describe_tool_facet(root))["tools"]}
         assert tools["demo_status"]["next_tool_hints"] == [{
             "name": "demo_details", "use_when": "Check the version of a ready demo.",
-            "signature": 'call_tool(name="demo_details", args={section: string})',
         }]
         reply = _invoke(root, 1, "demo_status", {})
         assert reply[1] and reply[3] == "Demo is ready."

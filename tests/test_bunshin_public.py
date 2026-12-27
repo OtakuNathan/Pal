@@ -4391,7 +4391,6 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
                 "bind its future delivery to the channel that owns the current turn.",
             )
             self.assertIn("Reuse known skill contracts", start_descriptor.guidance.use_when)
-            self.assertIn("man_tool is needed only for missing contract information", start_descriptor.guidance.use_when)
             self.assertIn("ask whether to provide them", start_descriptor.guidance.use_when)
             self.assertIn("explicitly approved names in skill_refs", start_descriptor.guidance.use_when)
             self.assertIn("as described by their fields", start_descriptor.guidance.use_when)
@@ -4400,11 +4399,9 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             self.assertIn("including every final newline", task_spec_description)
             self.assertIn("cannot substitute for the full task specification", start_descriptor.guidance.use_when)
             self.assertIn("Do not inspect or implement", start_descriptor.guidance.do_not_use_when)
-            self.assertIn("do not poll status", start_descriptor.guidance.do_not_use_when)
-            self.assertIn("Clarification and review use callbacks", start_descriptor.guidance.do_not_use_when)
-            self.assertIn("final results follow result_recipient", start_descriptor.guidance.do_not_use_when)
             self.assertIn("result_recipient", start_schema["properties"])
-            self.assertIn("read_bunshin_task_result", start_descriptor.guidance.use_when)
+            self.assertNotIn("read_bunshin_task_result", start_descriptor.guidance.use_when)
+            self.assertNotIn("poll status", start_descriptor.guidance.do_not_use_when)
             self.assertIn("identity-light executor work", start_descriptor.guidance.use_when)
             self.assertIn("not by prose length or step count", start_descriptor.guidance.use_when)
             self.assertIn("strongly bound to Pal's relationship with the user", start_descriptor.guidance.do_not_use_when)
@@ -7006,7 +7003,8 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
                 idempotency_key="cancel-recovery:resolve-triage",
             )
         )
-        asyncio.run(failing.process_once(limit=1))
+        # Claim the superseded notice and the replayed cancel together.
+        self.assertEqual(asyncio.run(failing.process_once(limit=2))["claimed"], 2)
         retriaged = service.repository.snapshots.read_snapshot(
             AggregateType.ARCHITECTURE_REVISION,
             "arch_cancel_recovery",
@@ -7028,7 +7026,7 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
             service,
             semantic_effects=SemanticOrchestrator(service),
         )
-        asyncio.run(recovery.process_once(limit=1))
+        self.assertEqual(asyncio.run(recovery.process_once(limit=2))["claimed"], 2)
         cancelled = service.repository.snapshots.read_snapshot(
             AggregateType.ARCHITECTURE_REVISION,
             "arch_cancel_recovery",
@@ -7159,7 +7157,8 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
         )
 
         processor = BunshinOutboxProcessor(service, semantic_effects=_NoopSemanticEffects())
-        asyncio.run(processor.process_once(limit=1))
+        # The notification and freeze have no ordering dependency.
+        self.assertEqual(asyncio.run(processor.process_once(limit=2))["completed"], 2)
 
         epoch = repository.snapshots.read_snapshot(
             AggregateType.EXECUTION_EPOCH,
@@ -7911,3 +7910,14 @@ class BunshinPublicSurfaceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_workflow_acceptance_guidance_follows_recipient():
+    from pal.bunshin.workflow_capabilities import workflow_created_result
+
+    resident = workflow_created_result({"result_recipient": "resident"}).llm_text
+    channel = workflow_created_result({"result_recipient": "channel"}).llm_text
+    for reply in (resident, channel):
+        assert "Do not poll status" in reply and "Clarification and review use callbacks" in reply
+    assert "read_bunshin_task_result" in resident
+    assert "originating channel" in channel and "read_bunshin_task_result" not in channel

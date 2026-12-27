@@ -4,6 +4,8 @@
 #include "../config/plugin_roster.hpp"
 #include "../config/channel_provider_roster.hpp"
 #include <set>
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include <lease/lease.hpp>
 
 namespace pal::native_v1::channel {
@@ -17,11 +19,11 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
                           std::optional<InstalledChannelRoster> installed = {}) {
     using C = LocalSelectionCode;
     std::set<std::string> kinds;
-    for (auto const& entry : external)
-        if (entry.kind == "socket" || entry.kind == "null" ||
-            !configuration::valid_identity(entry.kind) ||
-            !configuration::valid_identity(entry.provider) || !kinds.insert(entry.kind).second ||
-            (source == ExternalProviderSource::declared_manifest && entry.version.empty()))
+    for (auto entry = external.cbegin(); entry != external.cend(); ++entry)
+        if (entry->kind == "socket" || entry->kind == "null" ||
+            !configuration::valid_identity(entry->kind) ||
+            !configuration::valid_identity(entry->provider) || !kinds.insert(entry->kind).second ||
+            (source == ExternalProviderSource::declared_manifest && entry->version.empty()))
             return LocalSelectionFailure{C::unsupported};
     sqlite3* raw = nullptr;
     auto code =
@@ -35,44 +37,51 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
     auto inventory = configuration::read(raw);
     if (auto* failure = std::get_if<configuration::Fault>(&inventory))
         return LocalSelectionFailure{C::storage, failure->sqlite_code};
-    auto rows = std::get<configuration::Inventory>(std::move(inventory));
+    auto rows = std::get<configuration::Inventory>(transfer::move(inventory));
     ConfiguredChannelPlan selected;
     std::optional<bool> sink_enabled;
     namespace plugins = config::plugins;
     bool default_sink = false;
     NullSinkDeclaration sink{"null"};
     if (installed) {
-        for (auto const& item : (*installed)->rows) {
-            auto const& plugin = item.manifest;
-            if (plugin.id != "null_channel" && plugin.module != "null_channel" &&
-                std::ranges::find(plugin.channel_types, "null") == plugin.channel_types.end())
+        const auto count = (*installed)->rows.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            if ((*installed)->rows[i].manifest.id != "null_channel" &&
+                (*installed)->rows[i].manifest.module != "null_channel" &&
+                !(*installed)->rows[i].manifest.provides_channel("null"))
                 continue;
-            if (plugin.source != plugins::Source::first_party || plugin.id != "null_channel" ||
-                plugin.module != "null_channel" || plugin.version != "1.0.0" ||
-                plugin.channel_types.size() != 1 || plugin.channel_types.front() != "null" ||
-                !plugin.requires_plugins.empty() || plugin.requires_ports.size() != 1 ||
-                plugin.requires_ports.front() != "channel:provider_manager" || plugin.native_memory)
+            // Keep an owned declaration for the SQL preference read. No iterators
+            // or addresses into the installed roster escape its read lease.
+            const auto item = (*installed)->rows[i];
+            auto* plugin = &item.manifest;
+            if (plugin->source != plugins::Source::first_party || plugin->id != "null_channel" ||
+                plugin->module != "null_channel" || plugin->version != "1.0.0" ||
+                plugin->channel_types.size() != 1 || plugin->channel_types.front() != "null" ||
+                !plugin->requires_plugins.empty() || plugin->requires_ports.size() != 1 ||
+                plugin->requires_ports.front() != "channel:provider_manager" ||
+                plugin->native_memory)
                 return LocalSelectionFailure{C::provider_manifest};
-            auto preference = plugins::first_party_preference(raw, plugin.id);
+            auto preference = plugins::first_party_preference(raw, plugin->id);
             if (auto* failure = std::get_if<plugins::Fault>(&preference))
                 return LocalSelectionFailure{C::storage, failure->sqlite_code};
-            sink_enabled =
-                !item.removal_pending &&
-                std::get<plugins::Preference>(preference).enabled.value_or(plugin.enabled_default);
+            sink_enabled.emplace(!item.removal_pending &&
+                                 std::get<plugins::Preference>(preference)
+                                     .enabled.value_or(plugin->enabled_default));
             if (*sink_enabled != (item.enabled && !item.removal_pending))
                 return LocalSelectionFailure{C::provider_registration};
             if (item.removal_pending)
                 continue;
-            sink.installed_version = plugin.version;
+            sink.installed_version.assign(plugin->version);
             sink.enabled = *sink_enabled;
-            sink.default_enabled = plugin.enabled_default;
+            sink.default_enabled = plugin->enabled_default;
             // A persisted declaration, including a detached or disabled one, always wins.
             // Never alias a different endpoint occupying the reserved identity.
             default_sink = true;
-            for (auto const& endpoint : rows) {
-                if (endpoint.id == "null" && endpoint.kind != "null")
+            for (auto endpoint_it = (rows).begin(); endpoint_it != (rows).end(); ++endpoint_it) {
+                auto* endpoint = &*endpoint_it;
+                if (endpoint->id == "null" && endpoint->kind != "null")
                     return LocalSelectionFailure{C::binding};
-                if (endpoint.kind == "null")
+                if (endpoint->kind == "null")
                     default_sink = false;
             }
         }
@@ -80,20 +89,16 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
     std::optional<plugins::Roster> roster;
     std::optional<plugins::RuntimeChannelRoster> provider_roster;
     std::set<std::string> bindings, disabled_providers;
-    for (auto& row : rows) {
+    for (auto row : transfer::Drain{transfer::move(rows)}) {
         const bool dormant = !row.enabled || row.detached;
+        auto adapter = std::ranges::find(external, row.kind, &ExternalChannelKind::kind);
         if (dormant && !(installed && row.kind == "socket") &&
             !(row.kind == "null" && !sink.installed_version.empty()) &&
-            (source != ExternalProviderSource::declared_manifest ||
-             std::ranges::none_of(external, [&](auto const& item) {
-                 return item.kind == row.kind &&
-                        item.module == "pal.channel.native_installed_provider";
-             })))
+            (source != ExternalProviderSource::declared_manifest || adapter == external.end() ||
+             adapter->module != "pal.channel.native_installed_provider"))
             continue;
         if (row.kind != "socket" && row.kind != "null") {
             bool enabled = true;
-            auto adapter = std::ranges::find_if(
-                external, [&](auto const& item) { return item.kind == row.kind; });
             if (source == ExternalProviderSource::declared_manifest) {
                 if (!roster) {
                     // Observe the plugin preferences in the exact same SQLite
@@ -104,47 +109,47 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
                     if (auto* fault = std::get_if<plugins::Fault>(&preferences))
                         return LocalSelectionFailure{C::storage, fault->sqlite_code,
                                                      static_cast<int>(fault->stage)};
-                    for (auto const& bundle : std::get<plugins::Snapshot>(preferences).bundles)
-                        if (!bundle.enabled)
-                            disabled_providers.insert(bundle.id);
+                    auto* snapshot = &std::get<plugins::Snapshot>(preferences);
+                    for (auto bundle = snapshot->bundles.cbegin();
+                         bundle != snapshot->bundles.cend(); ++bundle)
+                        if (!bundle->enabled)
+                            disabled_providers.insert(bundle->id);
                     auto observed = plugins::observe_roster(
-                        root, std::get<plugins::Snapshot>(std::move(preferences)));
+                        root, std::get<plugins::Snapshot>(transfer::move(preferences)));
                     if (auto* fault = std::get_if<plugins::RosterFault>(&observed))
                         return LocalSelectionFailure{C::provider_manifest, 0,
                                                      static_cast<int>(fault->stage), fault->system};
-                    roster.emplace(std::get<plugins::Roster>(std::move(observed)));
+                    roster.emplace(std::get<plugins::Roster>(transfer::move(observed)));
                     auto physical = plugins::observe_channel_provider_roster(root);
                     if (auto* fault = std::get_if<plugins::RosterFault>(&physical))
                         return LocalSelectionFailure{C::provider_manifest, 0,
                                                      static_cast<int>(fault->stage), fault->system};
                     provider_roster.emplace(
-                        std::get<plugins::RuntimeChannelRoster>(std::move(physical)));
+                        std::get<plugins::RuntimeChannelRoster>(transfer::move(physical)));
                 }
                 // A disabled or pending-removal provider stays unmounted even if
                 // a factory exists. Conflicting declarations are not resolved by
                 // arbitrary iteration order, including disabled declarations.
-                auto claimant = roster->rows.end();
+                plugins::RosterRow const* claimant = nullptr;
                 for (auto item = roster->rows.begin(); item != roster->rows.end(); ++item) {
-                    if (std::ranges::find(item->manifest.channel_types, row.kind) ==
-                        item->manifest.channel_types.end())
+                    if (!item->manifest.provides_channel(row.kind))
                         continue;
-                    if (claimant != roster->rows.end())
+                    if (claimant)
                         return LocalSelectionFailure{C::ambiguous};
-                    claimant = item;
+                    claimant = &*item;
                 }
-                auto physical = provider_roster->end();
+                plugins::RuntimeChannelManifest const* physical = nullptr;
                 for (auto item = provider_roster->begin(); item != provider_roster->end(); ++item) {
                     if (std::ranges::find(item->channel_types, row.kind) ==
                         item->channel_types.end())
                         continue;
-                    if (physical != provider_roster->end() || claimant != roster->rows.end())
+                    if (physical || claimant)
                         return LocalSelectionFailure{C::ambiguous};
-                    physical = item;
+                    physical = &*item;
                 }
-                if (physical != provider_roster->end()) {
-                    if (std::ranges::any_of(roster->rows, [&](auto const& item) {
-                            return item.manifest.id == physical->id;
-                        }))
+                if (physical) {
+                    if (std::ranges::find(roster->rows, physical->id,
+                                          &plugins::RosterRow::identity) != roster->rows.end())
                         return LocalSelectionFailure{C::ambiguous};
                     // The selected adapter must match the installed provider's
                     // exact Native contract, not an arbitrary same-kind module.
@@ -163,7 +168,7 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
                         enabled = false;
                     }
                 } else {
-                    if (claimant == roster->rows.end())
+                    if (!claimant)
                         return LocalSelectionFailure{
                             adapter == external.end() ? C::unsupported : C::provider_manifest};
                     if (!claimant->enabled || claimant->removal_pending) {
@@ -187,8 +192,9 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
                 max_local_endpoints)
                 return LocalSelectionFailure{C::ambiguous};
             // The generic owner does not materialize private binding or credentials.
-            selected.external.push_back({std::move(row.id), std::move(row.kind), adapter->provider,
-                                         adapter->version, enabled, row.enabled, row.detached});
+            selected.external.push_back({std::exchange(row.id, {}), std::exchange(row.kind, {}),
+                                         adapter->provider, adapter->version, enabled, row.enabled,
+                                         row.detached});
             continue;
         }
         if (row.kind == "null") {
@@ -200,8 +206,9 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
                 auto preference = config::plugins::first_party_preference(raw, "null_channel");
                 if (auto* failure = std::get_if<config::plugins::Fault>(&preference))
                     return LocalSelectionFailure{C::storage, failure->sqlite_code};
-                sink_enabled = std::get<config::plugins::Preference>(std::move(preference))
-                                   .enabled.value_or(true);
+                sink_enabled.emplace(
+                    std::get<config::plugins::Preference>(transfer::move(preference))
+                        .enabled.value_or(true));
             }
             if (!*sink_enabled) {
                 ++selected.unmounted;
@@ -236,13 +243,13 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
         if ((code = sqlite3_finalize(query.release())) != SQLITE_OK)
             return LocalSelectionFailure{C::storage, code};
         if (row.kind == "socket")
-            selected.sockets.push_back(
-                {root, std::move(row.id), std::move(*binding.value), 0, row.enabled, row.detached});
+            selected.sockets.push_back({root, std::exchange(row.id, {}),
+                                        *transfer::move(binding).value, 0, row.enabled,
+                                        row.detached});
         else {
-            sink.endpoint = std::move(row.id);
-            sink.accepts = row.enabled;
-            sink.detached = row.detached;
-            selected.sinks.push_back(std::move(sink));
+            selected.sinks.push_back({std::exchange(row.id, {}), sink.installed_version,
+                                      sink.enabled, sink.default_enabled, row.enabled,
+                                      row.detached});
         }
     }
     if (default_sink) {
@@ -250,7 +257,7 @@ configured_local_endpoint(std::string root, std::vector<ExternalChannelKind> ext
             return LocalSelectionFailure{C::ambiguous};
         if (!sink.enabled)
             ++selected.unmounted;
-        selected.sinks.push_back(std::move(sink));
+        selected.sinks.push_back(transfer::move(sink));
     }
     if (std::ranges::none_of(selected.sockets, &LocalSocketDeclaration::opens) &&
         std::ranges::none_of(selected.external, &ExternalChannelDeclaration::opens))

@@ -44,7 +44,7 @@ struct LocalImmediateRequest {
     LocalSocketMessage message;
     HumanImmediateControl command;
 };
-enum class LocalSocketError { pending, again, stopped, listener_failed };
+enum class LocalSocketError { pending, again, stopped, listener_failed, receipt_failed };
 enum class LocalDeliveryCode {
     ok,
     wrong_route,
@@ -183,12 +183,17 @@ class HumanPhysicalTransport {
 };
 struct ChannelGeneration {
     std::string first_ticket;
-    bool operator==(ChannelGeneration const&) const = default;
+    bool matches(std::string_view ticket) const noexcept {
+        return first_ticket == ticket;
+    }
+    bool operator==(ChannelGeneration other) const noexcept {
+        return matches(other.first_ticket);
+    }
 };
 enum class ChannelRelease { released, busy, stale, unsupported, failed };
 class ExternalChannelFactoryPort {
   public:
-    virtual std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s&,
+    virtual std::unique_ptr<HumanPhysicalTransport> create(uv_loop_s*,
                                                            channel::ExternalChannelDeclaration,
                                                            std::uint64_t scope_prefix) noexcept = 0;
     virtual std::optional<ChannelGeneration> generation(std::string) const noexcept {
@@ -254,7 +259,7 @@ class LocalHumanSocket final {
                                                                 InterjectionAccess);
     [[nodiscard]] std::optional<LocalImmediateRequest>
     take_immediate(bool interrupt_allowed, bool side_allowed = false,
-                   HumanImmediateResolver const& resolver = {});
+                   HumanImmediateResolver resolver = {});
     [[nodiscard]] std::size_t buffered_messages() const;
     [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id,
                                                            channel::HumanFrames frames);

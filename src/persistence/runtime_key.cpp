@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "runtime_key.hpp"
 #include "io.hpp"
 #include "../security/fernet.hpp"
@@ -26,17 +27,19 @@ Outcome<Descriptor> create_runtime_root(std::string_view root) noexcept {
             auto name = std::string(component);
             auto child = open_child(parent.get(), name.c_str(), component != "..");
             if (!child.failure.ok())
-                return child;
+                return {child.failure};
             if (!child.value.valid())
                 return {io_failure(ENOENT)};
-            parent = std::move(child.value);
+            if (auto err = parent.close())
+                return {io_failure(err)};
+            parent.reset(transfer::move(child).value);
         }
         if (slash == std::string_view::npos)
             break;
         root.remove_prefix(slash + 1);
     }
     // open_child has synchronized each newly linked directory in its parent.
-    return {{}, std::move(parent)};
+    return {{}, transfer::move(parent)};
 }
 Outcome<Descriptor> security_directory(std::string root, bool create) noexcept {
     if (root.empty() || root.find('\0') != root.npos)
@@ -46,7 +49,7 @@ Outcome<Descriptor> security_directory(std::string root, bool create) noexcept {
         auto created = create_runtime_root(root);
         if (!created.failure.ok())
             return created;
-        parent = std::move(created.value);
+        parent.reset(transfer::move(created).value);
     }
     if (!parent.valid())
         return errno == ENOENT && !create ? Outcome<Descriptor>{}
@@ -138,7 +141,7 @@ Outcome<bool> archive_evidence(int core) noexcept {
     return error ? Outcome<bool>{io_failure(error)} : Outcome<bool>{{}, found};
 }
 Outcome<bool> resident_evidence(std::string root, bool include_archive) noexcept {
-    auto core = persistence::directory(std::move(root), false);
+    auto core = persistence::directory(transfer::move(root), false);
     if (!core.failure.ok() || !core.value.valid())
         return {core.failure, false};
     auto head = entry_exists(core.value.get(), head_name);
@@ -168,11 +171,12 @@ Result create_key(int directory) noexcept {
     fern::Cleansed encoded(std::array<unsigned char, 45>{});
     if (EVP_EncodeBlock(encoded.value.data(), secret.value.data(), secret.value.size()) != 44)
         return {{Code::unavailable}, {}};
-    for (auto& ch : encoded.value) {
+    for (auto it = encoded.value.begin(); it != encoded.value.end(); ++it) {
+        auto ch = *it;
         if (ch == '+')
-            ch = '-';
+            *it = '-';
         else if (ch == '/')
-            ch = '_';
+            *it = '_';
     }
     auto nonce = random_hash();
     if (!nonce.failure.ok())
@@ -182,27 +186,27 @@ Result create_key(int directory) noexcept {
                                O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!output.valid())
         return {io_failure(), {}};
-    Failure failure;
+    std::optional<Failure> failure;
     if (!write_all(output.get(), std::span(encoded.value).first(44), 0) ||
         ::fsync(output.get()) != 0)
-        failure = io_failure();
-    if (auto error = output.close(); error && failure.ok())
-        failure = io_failure(error);
+        failure.emplace(io_failure());
+    if (auto error = output.close(); error && !failure)
+        failure.emplace(io_failure(error));
     bool linked = false;
-    if (failure.ok()) {
+    if (!failure) {
         // Never replace an existing deployment key. A concurrent portable or
         // native winner is read back after joining the directory receipt.
         if (::linkat(directory, temporary.c_str(), directory, key_name, 0) == 0)
             linked = true;
         else if (errno != EEXIST)
-            failure = io_failure();
+            failure.emplace(io_failure());
     }
     int cleanup = 0;
     if (::unlinkat(directory, temporary.c_str(), 0) != 0 && errno != ENOENT)
         cleanup = errno;
-    if (!failure.ok()) {
-        failure.cleanup = cleanup;
-        return {failure, {}};
+    if (failure.has_value()) {
+        failure->cleanup = cleanup;
+        return {*failure, {}};
     }
     if (::fsync(directory) != 0)
         return {{Code::io, errno, Extent::unknown, cleanup}, {}};
@@ -233,8 +237,8 @@ Result resolve(std::string root, Policy policy) noexcept {
         return existing;
     if (existing.key)
         return policy == Policy::create_if_pristine
-                   ? join_existing(directory.value.get(), std::move(existing))
-                   : std::move(existing);
+                   ? join_existing(directory.value.get(), transfer::move(existing))
+                   : transfer::move(existing);
     if (policy == Policy::require_existing)
         return {missing_key(), {}};
     // Resident journal and archive share this key. Neither may rekey an
@@ -251,17 +255,17 @@ Result resolve(std::string root, Policy policy) noexcept {
         auto winner = read_key(reopened.value.get());
         if (!winner.failure.ok())
             return winner;
-        return winner.key ? join_existing(reopened.value.get(), std::move(winner))
+        return winner.key ? join_existing(reopened.value.get(), transfer::move(winner))
                           : Result{missing_key(), {}};
     }
-    auto writable = security_directory(std::move(root), true);
+    auto writable = security_directory(transfer::move(root), true);
     if (!writable.failure.ok())
         return {writable.failure, {}};
     auto winner = read_key(writable.value.get());
     if (!winner.failure.ok())
         return winner;
     if (winner.key)
-        return join_existing(writable.value.get(), std::move(winner));
+        return join_existing(writable.value.get(), transfer::move(winner));
     return create_key(writable.value.get());
 }
 }

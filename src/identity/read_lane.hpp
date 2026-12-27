@@ -1,5 +1,8 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "read_values.hpp"
+#include "pal_native/thread_affinity.hpp"
+#include "../execution/owner_cell.hpp"
 #include "../persistence/async_slot.hpp"
 #if __has_include(<flux_foundry/executor/uv_executor.h>)
 #include <flux_foundry/executor/uv_executor.h>
@@ -13,60 +16,80 @@ namespace pal::native_v1::identity {
 // The independent resident has no identity write authority. One native FF
 // producer owns the read-only repository and its published projection.
 class ReadLane final {
-    using Cell = execution::OwnerCell<ResidentIdentityOwner>;
+    struct OpenReadOnly {
+        std::string path;
+    };
+    struct Startup {
+        StorageReply storage;
+        ArchiveTimezoneRead timezone{{StorageCode::unavailable}, {}};
+    };
+    struct Reader {
+        ResidentIdentityOwner owner;
+        Startup apply(OpenReadOnly open) {
+            auto storage = owner.configure(transfer::move(open).path, Access::read_only);
+            if (!storage)
+                return {transfer::move(storage)};
+            // Detach the cold archive policy on the SQLite owner thread.
+            return {transfer::move(storage), owner.archive_timezone()};
+        }
+        ServiceReply apply(ReadOperation operation) {
+            switch (operation) {
+            case ReadOperation::inspect:
+                return owner.apply(ReadProjection{});
+            case ReadOperation::refresh:
+                return owner.apply(RefreshIdentity{});
+            case ReadOperation::prompt:
+                return owner.apply(RefreshPrompt{});
+            }
+            return {{StorageCode::invalid}};
+        }
+    };
+    using Cell = execution::OwnerCell<Reader>;
     using Executor = flux_foundry::uv_executor;
     using Task = flux_foundry::task_wrapper_sbo;
-    const std::thread::id consumer_ = std::this_thread::get_id();
-    std::optional<std::string> path_;
+    const ThreadAffinity consumer_{};
+    std::string path_;
     persistence::TypedAsyncTransport<ServiceReply> receipts_;
     uv_loop_t loop_{};
     uv_thread_t thread_{};
     std::binary_semaphore ready_{0};
     std::optional<Executor> executor_;
-    std::unique_ptr<Cell> owner_;
-    persistence::Failure init_{persistence::Code::unavailable};
-    StorageReply storage_{StorageCode::unavailable};
-    ArchiveTimezoneRead archive_timezone_{{StorageCode::unavailable}, {}};
+    std::optional<Cell> owner_;
+    std::optional<persistence::Failure> init_{persistence::Failure{persistence::Code::unavailable}};
+    std::optional<Startup> startup_;
     int producer_cleanup_ = 0;
     bool started_ = false;
 
     bool on_consumer() const noexcept {
-        return consumer_ == std::this_thread::get_id();
+        return consumer_.here();
     }
     static void entry(void* raw) noexcept {
         static_cast<ReadLane*>(raw)->run();
     }
     void run() noexcept {
-        owner_ = std::make_unique<Cell>();
-        storage_ = owner_->write([path = std::move(*path_)](ResidentIdentityOwner& owner) mutable {
-            return owner.configure(std::move(path), Access::read_only);
-        });
-        path_.reset();
-        if (!storage_) {
+        owner_.emplace();
+        startup_.emplace(owner_->apply(OpenReadOnly{std::exchange(path_, {})}));
+        if (!startup_->storage) {
             owner_.reset();
             ready_.release();
             return;
         }
-        // Capture once on the actual SQLite owner thread. The initialization
-        // receipt publishes this detached policy independently of prompt reads.
-        archive_timezone_ =
-            owner_->write([](ResidentIdentityOwner& owner) { return owner.archive_timezone(); });
         if (auto error = uv_loop_init(&loop_); error != 0) {
-            init_.system = error;
+            init_->system = error;
             owner_.reset();
             ready_.release();
             return;
         }
         executor_.emplace(std::nothrow, &loop_, 32, 16);
         if (executor_->error() != 0) {
-            init_.system = executor_->error();
+            init_->system = executor_->error();
             executor_.reset();
             producer_cleanup_ = uv_loop_close(&loop_);
             owner_.reset();
             ready_.release();
             return;
         }
-        init_ = {};
+        init_.emplace();
         ready_.release();
         (void)uv_run(&loop_, UV_RUN_DEFAULT);
         owner_.reset();
@@ -81,7 +104,7 @@ class ReadLane final {
                 std::terminate();
             }
             started_ = false;
-            init_ = {persistence::Code::unavailable};
+            init_.emplace(persistence::Failure{persistence::Code::unavailable});
         }
         return producer_cleanup_
                    ? persistence::Failure{persistence::Code::cleanup, producer_cleanup_}
@@ -89,13 +112,13 @@ class ReadLane final {
     }
 
   public:
-    explicit ReadLane(std::string path) : path_(std::move(path)) {
+    explicit ReadLane(std::string path) : path_(transfer::move(path)) {
         if (auto status = receipts_.status(); !status.ok()) {
-            init_ = status;
+            init_.emplace(status);
             return;
         }
         if (auto error = uv_thread_create(&thread_, entry, this); error != 0) {
-            init_.system = error;
+            init_->system = error;
             return;
         }
         started_ = true;
@@ -110,14 +133,14 @@ class ReadLane final {
         receipts_.after_producer_join();
     }
     [[nodiscard]] persistence::Failure status() const noexcept {
-        return init_;
+        return *init_;
     }
     [[nodiscard]] StorageReply storage_status() const {
-        return storage_;
+        return startup_ ? startup_->storage : StorageReply{StorageCode::unavailable};
     }
     [[nodiscard]] ArchiveTimezoneRead archive_timezone() const {
-        return on_consumer() ? archive_timezone_
-                             : ArchiveTimezoneRead{{StorageCode::unavailable}, {}};
+        return on_consumer() && startup_ ? startup_->timezone
+                                         : ArchiveTimezoneRead{{StorageCode::unavailable}, {}};
     }
     [[nodiscard]] int wake_fd() const noexcept {
         return receipts_.fd();
@@ -125,25 +148,14 @@ class ReadLane final {
     [[nodiscard]] persistence::Admission submit(ReadOperation operation) noexcept {
         if (!on_consumer())
             return {{persistence::Code::unavailable}};
-        if (!init_.ok())
-            return {init_};
+        if (!init_->ok())
+            return {*init_};
         auto admission = receipts_.preview();
         if (!admission.failure.ok())
             return admission;
         auto ticket = admission.ticket;
         Task task{[this, ticket, operation]() mutable noexcept {
-            auto value = owner_->write([operation](ResidentIdentityOwner& owner) -> ServiceReply {
-                switch (operation) {
-                case ReadOperation::inspect:
-                    return owner.apply(ReadProjection{});
-                case ReadOperation::refresh:
-                    return owner.apply(RefreshIdentity{});
-                case ReadOperation::prompt:
-                    return owner.apply(RefreshPrompt{});
-                }
-                return {{StorageCode::invalid}};
-            });
-            receipts_.complete(ticket, std::move(value));
+            receipts_.complete(ticket, owner_->apply(operation));
         }};
         if (executor_->try_dispatch_batch(&task, 1) != 1)
             return {{persistence::Code::busy}};
@@ -162,18 +174,17 @@ class ReadLane final {
         if (!on_consumer())
             return {{persistence::Code::unavailable}};
         // Refuse a stale target before touching the actual producer.
-        auto take = receipts_.take(ticket);
-        if (!take.transport.ok() && !take.ready)
-            return {take.transport};
+        auto first = receipts_.take(ticket);
+        if (!first.transport.ok() && !first.ready)
+            return {first.transport};
         auto cleanup = stop_producer();
-        if (!take.ready)
-            take = receipts_.take(ticket);
+        auto take = first.ready ? transfer::move(first) : receipts_.take(ticket);
         auto closed = receipts_.close();
         return {{persistence::Code::io, system, persistence::Extent::not_applied,
                  !cleanup.ok()  ? cleanup.system
                  : !closed.ok() ? closed.system
                                 : take.transport.system},
-                take.ready ? std::optional<StorageReply>(std::move(take.reply.storage))
+                take.ready ? std::optional<StorageReply>(transfer::move(take).reply.storage)
                            : std::nullopt};
     }
     [[nodiscard]] persistence::Failure close() noexcept {

@@ -4,7 +4,7 @@ template <class Callback>
                                                                                     Callback& callback) {
   namespace c = ::pal::native_v1::memory::review_coordinator;
   Unlock unlock;
-  return c::run(*lane_, std::move(input), [&](c::FacetRequest request) {
+  return c::run(lane_.get(), std::move(input), [&](c::FacetRequest request) {
     // Mandatory scoped Python ABI borrow; this call is synchronous and
     // the callback and interpreter state never escape to the FF lane.
     struct Reenter {

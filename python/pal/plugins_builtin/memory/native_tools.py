@@ -26,7 +26,7 @@ class _MemoryDeclaration:
     @capability_action(
         namespace=OPERATION_NAMESPACE, scope="module", family="recall", action_name="recall",
         aliases=("recall_memory",), metadata={"omit_family_in_canonical": True},
-        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderRecallInput, execution=DIRECT_LOCAL_READ,
+        InputModel=MemoryCapabilitiesMemoryIntrospectionProviderRecallInput, execution=DIRECT_LOCAL_READ(is_parallel_safe=False),
         guidance=ToolGuidance(
             search_objects=("memory", "memories", "record", "records"),
             search_terms=("search", "find", "retrieve", "lookup", "read"),

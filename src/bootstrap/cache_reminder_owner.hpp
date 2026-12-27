@@ -1,9 +1,11 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "cache_notice_lifetime.hpp"
 #include "cache_notice_projection.hpp"
 #include "cache_paid_deadline_owner.hpp"
 #include "../channel/user_route.hpp"
 #include "pal_native/model_host_values.hpp"
+#include <pal_native/thread_affinity.hpp>
 #include <array>
 #include <chrono>
 #include <limits>
@@ -50,7 +52,7 @@ class Owner final {
     Present present_;
     Report report_;
     HotPresent hot_present_;
-    const std::thread::id owner_ = std::this_thread::get_id();
+    const ThreadAffinity owner_{};
     std::optional<channel::UserRoute> latest_;
     std::string latest_turn_;
     bool latest_hot_capable_ = false;
@@ -64,7 +66,7 @@ class Owner final {
         CacheNoticeFallback reason;
     };
     std::optional<FailedRenewal> failed_renewal_;
-    std::unique_ptr<Entry> entry_;
+    std::optional<Entry> entry_;
     std::optional<Probe> query_;
     std::optional<std::optional<Observation>> query_receipt_;
     std::deque<TimerReceipt> timers_;
@@ -73,7 +75,7 @@ class Owner final {
     std::uint64_t revision_ = 1, next_physical_ = 1;
     bool requested_ = false, stopping_ = false, clean_ = true;
     bool on_owner() const noexcept {
-        return std::this_thread::get_id() == owner_;
+        return owner_.here();
     }
     static double now() noexcept {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -96,20 +98,21 @@ class Owner final {
         if (unresolved)
             clean_ = false;
         if (report_)
-            report_(std::move(text));
+            report_(transfer::move(text));
     }
     std::optional<std::uint64_t> offer(double at) {
         const auto delay = std::ceil(std::max(0., at - now()) * 1000.);
         if (!std::isfinite(delay) || delay >= std::ldexp(1., 64))
             return {};
-        auto result =
-            schedule_(static_cast<std::uint64_t>(delay), [this](TimerReceipt receipt) noexcept {
-                // The kernel callback only transfers its exact receipt.
-                if (!on_owner())
-                    return ReceiptDelivery::refused;
-                timers_.push_back(receipt);
-                return ReceiptDelivery::delivered;
-            });
+        auto result = schedule_(static_cast<std::uint64_t>(delay),
+                                ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{
+                                    [this](TimerReceipt receipt) noexcept {
+                                        // The kernel callback only transfers its exact receipt.
+                                        if (!on_owner())
+                                            return ReceiptDelivery::refused;
+                                        timers_.push_back(receipt);
+                                        return ReceiptDelivery::delivered;
+                                    }});
         if (result.outcome != Enqueue::queued || !result.identity)
             return {};
         return result.identity;
@@ -177,9 +180,9 @@ class Owner final {
             return;
         }
         CacheNoticeCard card{"cache_warm_" + *id,
-                             std::move(*compact),
-                             std::move(*dismiss),
-                             std::move(*disable),
+                             transfer::move(compact).value(),
+                             transfer::move(dismiss).value(),
+                             transfer::move(disable).value(),
                              plan.context_tokens,
                              1,
                              fallback};
@@ -196,15 +199,14 @@ class Owner final {
         }
         auto admitted =
             Lifetime::admit({route.scope, card.identity}, plan, {*notice, *expiry}, now());
-        auto* life = std::get_if<std::unique_ptr<Lifetime>>(&admitted);
-        if (!life) {
+        if (!std::holds_alternative<std::unique_ptr<Lifetime>>(admitted)) {
             orphan(*notice);
             orphan(*expiry);
             warn("Cache reminder lifetime refused.");
             return;
         }
-        entry_ = std::make_unique<Entry>(
-            Entry{std::move(route), std::move(plan), std::move(card), std::move(*life)});
+        entry_.emplace(Entry{transfer::move(route), transfer::move(plan), transfer::move(card),
+                             std::get<std::unique_ptr<Lifetime>>(transfer::move(admitted))});
     }
     void retry() {
         if (!entry_ || entry_->life->state() != S::Due)
@@ -227,10 +229,10 @@ class Owner final {
         }
     }
     void request(Probe probe) {
-        query_.emplace(std::move(probe));
+        query_.emplace(transfer::move(probe));
         auto result = observe_([this](std::optional<Observation> observed) {
             if (on_owner() && query_ && !query_receipt_)
-                query_receipt_.emplace(std::move(observed));
+                query_receipt_.emplace(transfer::move(observed));
             else
                 warn("Cache reminder observation receipt mismatch.", true);
         });
@@ -274,7 +276,8 @@ class Owner final {
         const auto remaining =
             std::ceil(std::min(entry_->plan.expires_at, fresh.expires_at) - current);
         if (!ticket || remaining <= 0. || remaining >= std::ldexp(1., 64) ||
-            entry_->life->deliver(*ticket, {std::move(fresh.key), fresh.mode, fresh.expires_at},
+            entry_->life->deliver(*ticket,
+                                  {std::exchange(fresh.key, {}), fresh.mode, fresh.expires_at},
                                   current) != Code::ok) {
             retire();
             return;
@@ -309,10 +312,8 @@ class Owner final {
     void joined_query(bool idle) {
         if (!query_receipt_ || !query_)
             return;
-        auto receipt = std::move(*query_receipt_);
-        query_receipt_.reset();
-        auto request = std::move(*query_);
-        query_.reset();
+        auto receipt = std::exchange(query_receipt_, {}).value();
+        auto request = std::exchange(query_, {}).value();
         if (stopping_ || request.revision != revision_)
             return;
         if (!receipt || !receipt->configuration.storage || !receipt->reminder ||
@@ -331,8 +332,9 @@ class Owner final {
             // Failure of one exact, physically joined payment is not authority
             // to retry it, nor to move an estimated reminder to a new epoch.
             auto failure = std::exchange(failed_renewal_, {});
-            auto policy = fresh ? notice_policy(fresh->mode, std::move(receipt->paid_deadline))
-                                : std::nullopt;
+            auto policy =
+                fresh ? notice_policy(fresh->mode, std::exchange(receipt->paid_deadline, {}))
+                      : std::nullopt;
             if (!fresh || fresh->key != failure->key ||
                 policy != CacheNoticeFallback::no_eligible_keepalive_anchor)
                 return;
@@ -341,9 +343,12 @@ class Owner final {
             if (fresh->expires_at - fresh->notice_at < 1.)
                 return;
             if (idle && !entry_)
-                open(std::move(request.route), std::move(*fresh), failure->reason);
+                open(transfer::move(request).route,
+                     std::get<model::reminder::DeadlinePlan>(
+                         transfer::move(receipt).value().deadline.value()),
+                     failure->reason);
             else if (!entry_) {
-                failed_renewal_ = std::move(failure);
+                failed_renewal_.emplace(transfer::move(failure).value());
                 requested_ = true;
             }
             return;
@@ -367,19 +372,23 @@ class Owner final {
                 if (!paid_ ||
                     (paid->action == model::keepalive::Decision::compact && !hot_present_))
                     return warn("Paid cache deadline admission refused.");
-                auto opened = paid_->open(std::move(*paid));
+                auto opened = paid_->open(std::get<model::keepalive::DeadlinePlan>(
+                    transfer::move(receipt).value().paid_deadline.value()));
                 if (paid_->busy())
-                    paid_route_ = std::move(request.route);
+                    paid_route_.emplace(transfer::move(request).route);
                 if (!opened)
                     warn("Paid cache deadline admission refused.");
                 return;
             }
         }
-        auto policy =
-            fresh ? notice_policy(fresh->mode, std::move(receipt->paid_deadline)) : std::nullopt;
+        auto policy = fresh ? notice_policy(fresh->mode, std::exchange(receipt->paid_deadline, {}))
+                            : std::nullopt;
         if (request.initial) {
             if (fresh && policy && idle && !entry_)
-                open(std::move(request.route), std::move(*fresh), *policy);
+                open(transfer::move(request).route,
+                     std::get<model::reminder::DeadlinePlan>(
+                         transfer::move(receipt).value().deadline.value()),
+                     *policy);
             else if (fresh && policy && !entry_)
                 requested_ = true;
             return;
@@ -399,7 +408,8 @@ class Owner final {
             retry();
             return;
         }
-        show(std::move(*fresh));
+        show(std::get<model::reminder::DeadlinePlan>(
+            transfer::move(receipt).value().deadline.value()));
     }
     void timer(TimerReceipt receipt) {
         cancelling_.erase(receipt.identity);
@@ -435,7 +445,7 @@ class Owner final {
     }
 
     void publish_hot(channel::UserRoute route, cache_paid::Owner::Joined joined) {
-        auto receipt = std::move(joined.hot);
+        auto receipt = std::exchange(joined.hot, {});
         auto current = latest_ && *latest_ == route && latest_turn_ == joined.plan.key.turn;
         // A cancelled action never manufactures a successful Compact. A
         // late demand cannot hide an already durable commit.
@@ -451,16 +461,16 @@ class Owner final {
         auto id = token();
         if (!id || !hot_present_ || hot_publication_)
             return warn("Paid hot Compact result admission unavailable.", true);
-        hot_publication_ = "cache_warm_" + *id;
+        hot_publication_.emplace("cache_warm_" + *id);
         auto admitted =
-            hot_present_(std::move(route), CacheHotResult{*hot_publication_, outcome, {}},
-                         receipt ? std::move(receipt->proposal) : std::nullopt,
+            hot_present_(transfer::move(route), CacheHotResult{*hot_publication_, outcome, {}},
+                         receipt ? transfer::move(receipt).value().proposal : std::nullopt,
                          [this, id = *hot_publication_](bool confirmed) {
                              if (!on_owner())
                                  return;
                              if (hot_publication_ != id || hot_receipt_)
                                  return warn("Paid hot Compact result receipt mismatch.", true);
-                             hot_receipt_ = confirmed;
+                             hot_receipt_.emplace(confirmed);
                          });
         if (admitted != CacheNoticeSubmission::accepted) {
             hot_publication_.reset();
@@ -473,12 +483,12 @@ class Owner final {
           cache_paid::Owner::Run run = {}, cache_paid::Owner::Cancel cancel_paid = {},
           cache_paid::Owner::HotRun hot_run = {}, cache_paid::Owner::HotCancel hot_cancel = {},
           HotPresent hot_present = {})
-        : schedule_(std::move(schedule)), cancel_(std::move(cancel)), observe_(std::move(observe)),
-          present_(std::move(present)), report_(std::move(report)),
-          hot_present_(std::move(hot_present)) {
+        : schedule_(transfer::move(schedule)), cancel_(transfer::move(cancel)),
+          observe_(transfer::move(observe)), present_(transfer::move(present)),
+          report_(transfer::move(report)), hot_present_(transfer::move(hot_present)) {
         if (run && cancel_paid)
-            paid_.emplace(schedule_, cancel_, std::move(run), std::move(cancel_paid), report_,
-                          std::move(hot_run), std::move(hot_cancel));
+            paid_.emplace(schedule_, cancel_, transfer::move(run), transfer::move(cancel_paid),
+                          report_, transfer::move(hot_run), transfer::move(hot_cancel));
     }
     Owner(Owner const&) = delete;
     Owner& operator=(Owner const&) = delete;
@@ -504,8 +514,8 @@ class Owner final {
         if (!on_owner() || stopping_)
             return;
         invalidate(true);
-        latest_ = std::move(route);
-        latest_turn_ = std::move(turn);
+        latest_.emplace(transfer::move(route));
+        latest_turn_.assign(transfer::move(turn));
         latest_hot_capable_ = hot_capable;
         requested_ = true;
     }
@@ -540,37 +550,37 @@ class Owner final {
                 auto route = std::exchange(paid_route_, {});
                 if (joined->plan.action == model::keepalive::Decision::compact) {
                     if (route)
-                        publish_hot(std::move(*route), std::move(*joined));
+                        publish_hot(transfer::move(route).value(), transfer::move(joined).value());
                     else
                         warn("Paid hot Compact saved route unavailable.", true);
                 } else if (!joined->retired && latest_ && latest_turn_ == joined->plan.key.turn &&
                            !stopping_ && joined->outcome) {
-                    auto& receipt = *joined->outcome;
-                    if (receipt.code == model::PaidHeartbeatCode::renewed &&
-                        receipt.account.id == joined->plan.key.account &&
-                        receipt.account.accepted && receipt.accounted &&
-                        receipt.accounting == model::usage::Code::ok && !receipt.physical_cleanup &&
-                        !receipt.carrier_cleanup &&
-                        receipt.account.renewals > joined->plan.renewals &&
-                        receipt.account.expires > joined->plan.expires_at)
+                    auto const* receipt = &*joined->outcome;
+                    if (receipt->code == model::PaidHeartbeatCode::renewed &&
+                        receipt->account.id == joined->plan.key.account &&
+                        receipt->account.accepted && receipt->accounted &&
+                        receipt->accounting == model::usage::Code::ok &&
+                        !receipt->physical_cleanup && !receipt->carrier_cleanup &&
+                        receipt->account.renewals > joined->plan.renewals &&
+                        receipt->account.expires > joined->plan.expires_at)
                         requested_ = true;
-                    else if (receipt.code == model::PaidHeartbeatCode::not_due &&
-                             receipt.extent == model::Extent::not_submitted)
+                    else if (receipt->code == model::PaidHeartbeatCode::not_due &&
+                             receipt->extent == model::Extent::not_submitted)
                         requested_ = true;
                     else {
                         warn("Paid cache renewal did not confirm a new deadline.");
-                        if (receipt.code == model::PaidHeartbeatCode::stopped &&
-                            receipt.account.code == model::keepalive::Code::ok &&
-                            receipt.account.id == joined->plan.key.account &&
-                            !receipt.account.accepted && !receipt.account.in_flight &&
-                            receipt.account.release_carrier &&
-                            receipt.account.attempts > joined->plan.attempts && receipt.accounted &&
-                            receipt.accounting == model::usage::Code::ok &&
-                            !receipt.physical_cleanup && !receipt.carrier_cleanup &&
+                        if (receipt->code == model::PaidHeartbeatCode::stopped &&
+                            receipt->account.code == model::keepalive::Code::ok &&
+                            receipt->account.id == joined->plan.key.account &&
+                            !receipt->account.accepted && !receipt->account.in_flight &&
+                            receipt->account.release_carrier &&
+                            receipt->account.attempts > joined->plan.attempts &&
+                            receipt->accounted && receipt->accounting == model::usage::Code::ok &&
+                            !receipt->physical_cleanup && !receipt->carrier_cleanup &&
                             joined->plan.expires_at - now() >= 1.) {
                             failed_renewal_.emplace(FailedRenewal{
-                                std::move(joined->plan.key.anchor), joined->plan.expires_at,
-                                receipt.account.stopped == "reasoning_removed"
+                                std::exchange(joined->plan.key.anchor, {}), joined->plan.expires_at,
+                                receipt->account.stopped == "reasoning_removed"
                                     ? CacheNoticeFallback::reasoning_removed
                                     : CacheNoticeFallback::renewal_not_confirmed});
                             requested_ = true;
@@ -610,13 +620,13 @@ class Owner final {
             return {};
         std::optional<Action> action;
         if (token == entry_->card.compact)
-            action = Action::compact;
+            action.emplace(Action::compact);
         else if (token == entry_->card.dismiss)
-            action = Action::dismiss;
+            action.emplace(Action::dismiss);
         else if (token == entry_->card.disable)
-            action = Action::disable;
-        if (!action || !std::holds_alternative<Claim>(
-                           entry_->life->claim({route.scope, std::move(identity)}, *action, now())))
+            action.emplace(Action::disable);
+        if (!action || !std::holds_alternative<Claim>(entry_->life->claim(
+                           {route.scope, transfer::move(identity)}, *action, now())))
             return {};
         invalidate(true);
         return action;

@@ -1,6 +1,7 @@
 #pragma once
 #include "../execution/output_geometry.hpp"
 #include "plugin_change.hpp"
+#include <pal_native/storage/owner.hpp>
 #include "plugin_membership.hpp"
 #include <pal_native/replay_policy_values.hpp>
 #include "../history/memory_mutation_facet.hpp"
@@ -83,6 +84,7 @@ struct ControlReviewBinding {
     ControlReviewSchedule schedule;
 };
 struct NativeToolHostOptions {
+    [[nodiscard]] std::variant<ToolFacetManifest, std::string> describe() const noexcept;
     std::vector<NativeToolSpec> native_tools;
     std::unique_ptr<ToolFacet> facet{};
     bool expose_discovery_builtins = false;
@@ -127,6 +129,12 @@ class NativeToolExecutionHost final : public ToolExecutionPort {
     std::unique_ptr<Impl> impl_;
     std::unique_ptr<Management> management_;
     explicit NativeToolExecutionHost(std::unique_ptr<Impl>) noexcept;
+    friend std::unique_ptr<NativeToolExecutionHost>
+        storage::try_owner<NativeToolExecutionHost, std::unique_ptr<Impl>>(
+            std::unique_ptr<Impl>) noexcept;
+    std::optional<std::vector<std::string>> catalog_routes(std::string) const;
+    void notify_deadline_write() const noexcept;
+    Enqueue defer_attachment(std::string, std::function<void(ToolPluginReceipt)>) const;
 
   public:
     using CreateResult = std::variant<std::unique_ptr<NativeToolExecutionHost>, ToolHostError>;
@@ -186,10 +194,11 @@ class NativeToolExecutionHost final : public ToolExecutionPort {
     [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept override;
     [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute> = {},
                                   channel::TaskDestinations = {}) noexcept override;
-    void seal_batch(std::string const& turn_id) noexcept override;
-    void interrupt_turn(std::string const& turn_id) noexcept override;
-    void end_turn(std::string const& turn_id) noexcept override;
+    void seal_batch(std::string turn_id) noexcept override;
+    void interrupt_turn(std::string turn_id) noexcept override;
+    void end_turn(std::string turn_id) noexcept override;
     void quiesce(std::function<void()> joined) noexcept override;
+    std::uint64_t parallel_generation(ReadToolCall) const noexcept override;
     std::size_t source_width(std::string_view name) const noexcept override {
         return name == "read_file" ? 4 : 1;
     }

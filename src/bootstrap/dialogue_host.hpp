@@ -32,7 +32,8 @@ enum class HumanStartupStage {
     endpoint_migration,
     memory_inspection,
     configuration_directory,
-    configured_channel
+    configured_channel,
+    allocation
 };
 using HumanStartupEvidence =
     std::variant<std::monostate, config::DialogueConfigFailure, persistence::Failure, DialogueFault,
@@ -56,7 +57,9 @@ struct HumanStartupFailure {
 // A scope must not be reused for a different connection/actor lifetime.
 struct HumanReplyRoute {
     std::uint64_t scope, request;
-    bool operator==(HumanReplyRoute const&) const = default;
+    bool operator==(HumanReplyRoute other) const noexcept {
+        return scope == other.scope && request == other.request;
+    }
 };
 struct HumanEnvelope {
     HumanReplyRoute route;
@@ -86,27 +89,31 @@ using HumanHostTextTransfer = std::variant<HumanHostTextGraph, HumanRefused, Hum
 class HumanDialogueHost final : public ConfigurationPort {
     class Impl;
     std::unique_ptr<Impl> impl_;
-    HumanDialogueHost();
+    class Construction {
+        friend class HumanDialogueHost;
+        explicit Construction() = default;
+    };
 
   public:
+    explicit HumanDialogueHost(Construction);
     ~HumanDialogueHost();
     HumanDialogueHost(HumanDialogueHost const&) = delete;
     HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
     // Only a complete startup may publish an owning host. A refusal retains
     // the failed operation evidence and the physical cleanup result.
     [[nodiscard]] static HumanHostStartup open(
-        std::string root, std::optional<std::string> manifest, DialogueJoiner&, bool stream = false,
+        std::string root, std::optional<std::string> manifest, DialogueJoiner*, bool stream = false,
         channel::LocalMountMode mode = channel::LocalMountMode::recovery,
         std::vector<channel::ExternalChannelKind> external = {},
         channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest,
         bool review = false, std::optional<RuntimeRootLease> admitted = {},
         std::optional<InstalledOwnerRoster> installed = {},
         prompt::ToolGuidanceSource tool_guidance = {});
-    [[nodiscard]] HumanDelivery consume(DialogueJoiner&, HumanEnvelope);
+    [[nodiscard]] HumanDelivery consume(DialogueJoiner*, HumanEnvelope);
     // Resume only an exact, previously admitted side receipt after the
     // ordinary reply has been independently published.
-    [[nodiscard]] HumanReply finish_side(DialogueJoiner&, DialogueWait);
-    [[nodiscard]] HumanHostTextTransfer transfer_text_graph(DialogueJoiner&);
+    [[nodiscard]] HumanReply finish_side(DialogueJoiner*, DialogueWait);
+    [[nodiscard]] HumanHostTextTransfer transfer_text_graph(DialogueJoiner*);
     [[nodiscard]] std::optional<channel::CommandMenu> cold_command_menu();
     [[nodiscard]] bool join_text_graph(std::uint64_t ticket, DialogueClose);
     // The retained human controller is reachable only through the exact
@@ -156,17 +163,17 @@ class HumanDialogueHost final : public ConfigurationPort {
     [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
     [[nodiscard]] bool physical_admission_current() const noexcept;
     [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery,
-                                                   IdentityReceiptJoiner&) override;
+                                                   IdentityReceiptJoiner*) override;
     [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery,
-                                                        IdentityReceiptJoiner&) override;
+                                                        IdentityReceiptJoiner*) override;
 
   private:
     [[nodiscard]] ConfigurationReply
-    read_configuration(ConfigurationQuery, IdentityReceiptJoiner&,
+    read_configuration(ConfigurationQuery, IdentityReceiptJoiner*,
                        std::optional<memory::l3_inventory::SwapStatusQuery>);
 
   public:
     [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch,
-                                                         DialogueJoiner&) override;
+                                                         DialogueJoiner*) override;
 };
 }

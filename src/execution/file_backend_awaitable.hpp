@@ -1,7 +1,9 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "logical_state.hpp"
 #include "file_cancellation.hpp"
-#include <uv.h>
+#include "../include/pal_native/interop/uv/handle.hpp"
 #if __has_include(<flux_foundry/flow/flow.h>)
 #include <flux_foundry/flow/flow.h>
 #else
@@ -11,15 +13,49 @@ namespace pal::native_v1::execution::file_backend {
 struct FlowFailure {
     file_cancellation::Kind cancellation = file_cancellation::Kind::none;
 };
+// One allocation holds the physical state for the whole FF handoff.
+// The lease exposes operations, never a pointer to the leased state.
+template <class Operation> class Frame {
+    using Request = typename Operation::Request;
+    typename Operation::State state;
+
+  public:
+    explicit Frame(flux_foundry::inplace_t<Request>* pending) : state(pending->steal()) {}
+    void queue() noexcept {
+        Operation::queue(&state);
+    }
+    void refused(int code) noexcept {
+        Operation::refused(&state, code);
+    }
+    void perform() noexcept {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+        try {
+#endif
+            Operation::perform(&state);
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+        } catch (...) {
+            Operation::allocation_failed(&state);
+        }
+#endif
+    }
+    void joined(int status) noexcept {
+        Operation::joined(&state, status);
+    }
+    typename Operation::Result consume(file_cancellation::Kind reason) noexcept {
+        if (reason != file_cancellation::Kind::none)
+            Operation::cancelled(&state, reason);
+        return Operation::consume(&state);
+    }
+};
 template <class Operation> struct Job {
     uv_loop_t* loop;
-    std::unique_ptr<typename Operation::State> owner;
-    lease::access::exclusive_access<typename Operation::State> access;
+    std::unique_ptr<Frame<Operation>> owner;
+    lease::access::exclusive_access<Frame<Operation>> access;
     file_cancellation::Control control;
-    Job(uv_loop_t* lane, std::unique_ptr<typename Operation::State> state,
+    Job(uv_loop_t* lane, std::unique_ptr<Frame<Operation>> state,
         file_cancellation::Control cancellation)
-        : loop(lane), owner(std::move(state)), access(lease::access::make_rw(*owner)),
-          control(std::move(cancellation)) {}
+        : loop(lane), owner(transfer::move(state)), access(lease::access::make_rw(*owner)),
+          control(transfer::move(cancellation)) {}
     Job(Job&&) noexcept = default;
     Job(Job const&) = delete;
 };
@@ -30,42 +66,31 @@ template <class Operation>
 class Awaitable final
     : public flux_foundry::awaitable_base<Awaitable<Operation>, Job<Operation>, FlowFailure> {
     using Base = flux_foundry::awaitable_base<Awaitable<Operation>, Job<Operation>, FlowFailure>;
-    Job<Operation> job_;
+    flux_foundry::inplace_t<Job<Operation>> job_;
     uv_work_t work_{};
     static void work(uv_work_t* request) noexcept {
         auto* self = static_cast<Awaitable*>(request->data);
-        if (file_cancellation::kind(self->job_.control) != file_cancellation::Kind::none)
+        if (file_cancellation::kind(&self->job_.get().control) != file_cancellation::Kind::none)
             return;
-        self->job_.access.write([](typename Operation::State& state) noexcept {
-#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
-            try {
-#endif
-                Operation::perform(state);
-#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
-            } catch (...) {
-                Operation::allocation_failed(state);
-            }
-#endif
-        });
+        self->job_.get().access->perform();
     }
     static void joined(uv_work_t* request, int status) noexcept {
         auto* self = static_cast<Awaitable*>(request->data);
-        self->job_.access.write([status](typename Operation::State& state) noexcept {
-            Operation::joined(state, status);
-        });
-        self->resume(Completion<Operation>(flux_foundry::value_tag, std::move(self->job_)));
+        self->job_.get().access->joined(status);
+        self->resume(Completion<Operation>(flux_foundry::value_tag, self->job_.steal()));
         self->release();
     }
 
   public:
     using async_result_type = Completion<Operation>;
     static constexpr bool support_cancel = true;
-    explicit Awaitable(Completion<Operation>&& input) noexcept : job_(std::move(input).value()) {}
+    explicit Awaitable(Completion<Operation> input) noexcept
+        : job_(transfer::move(input).value()) {}
     bool available() const noexcept {
         return true;
     }
     void cancel() noexcept {
-        (void)uv_cancel(reinterpret_cast<uv_req_t*>(&work_));
+        (void)uv_cancel(interop::uv_request(&work_));
     }
     // FF owns the cancel flag and serializes the handler with submission. This
     // backend hook requests cancellation without treating it as physical join.
@@ -91,53 +116,50 @@ class Awaitable final
     }
     int submit() noexcept {
         this->retain();
-        job_.access.write(
-            [](typename Operation::State& state) noexcept { Operation::queue(state); });
+        job_.get().access->queue();
         work_.data = this;
-        const auto code = job_.loop ? uv_queue_work(job_.loop, &work_, work, joined) : UV_EINVAL;
+        const auto code =
+            job_.get().loop ? uv_queue_work(job_.get().loop, &work_, work, joined) : UV_EINVAL;
         if (code) {
-            job_.access.write([code](typename Operation::State& state) noexcept {
-                Operation::refused(state, code);
-            });
-            this->resume(Completion<Operation>(flux_foundry::value_tag, std::move(job_)));
+            job_.get().access->refused(code);
+            this->resume(Completion<Operation>(flux_foundry::value_tag, job_.steal()));
             this->release();
         }
         return 0;
     }
 };
+
 inline constinit flux_foundry::flow_impl::inline_executor inline_resume{};
-template <class Operation> inline constexpr auto blueprint() noexcept {
-    // Collect the owning physical result directly at end(). A cancel-sensitive
-    // node after await could replace an applied write's value with a bare error.
-    return flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() |
-           flux_foundry::via(&inline_resume) |
-           flux_foundry::await<Awaitable<Operation>>(&inline_resume) | flux_foundry::end();
-}
+// Collect the owning physical result directly at end(). A cancel-sensitive
+// node after await could replace an applied write's value with a bare error.
+template <class Operation>
+inline constexpr auto blueprint =
+    flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() |
+    flux_foundry::via(&inline_resume) | flux_foundry::await<Awaitable<Operation>>(&inline_resume) |
+    flux_foundry::end();
 template <class Operation, class Receiver>
 void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver,
            file_cancellation::Control control = {}) noexcept {
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     try {
 #endif
-        if (!control)
-            control = file_cancellation::make();
-        if (!control) {
-            receiver.emplace(flux_foundry::error_t<FlowFailure>{FlowFailure{}});
-            return;
-        }
-        receiver.control = control;
-        auto state = Operation::prepare(std::move(request));
+        auto controller = control ? transfer::move(control) : file_cancellation::make();
+        flux_foundry::inplace_t<typename Operation::Request> pending(transfer::move(request));
+        auto state = controller ? storage::try_construct<Frame<Operation>>(&pending) : nullptr;
         if (!state) {
+            if constexpr (requires { Operation::unallocated(&pending.get()); })
+                Operation::unallocated(&pending.get());
             receiver.emplace(flux_foundry::error_t<FlowFailure>{FlowFailure{}});
             return;
         }
-        Job<Operation> job(loop, std::move(state), control);
-        static constexpr auto plan = blueprint<Operation>();
-        using View = decltype(flux_foundry::runner_impl::borrow_blueprint(plan));
-        flux_foundry::flow_runner<std::remove_cv_t<decltype(plan)>, Receiver,
+        Job<Operation> job(loop, transfer::move(state), controller);
+
+        using View = decltype(flux_foundry::runner_impl::borrow_blueprint(blueprint<Operation>));
+        flux_foundry::flow_runner<std::remove_cv_t<decltype(blueprint<Operation>)>, Receiver,
                                   file_cancellation::Control, View>
-            runner(flux_foundry::runner_impl::borrow_blueprint(plan), std::move(control), receiver);
-        if (!runner(std::move(job)))
+            runner(flux_foundry::runner_impl::borrow_blueprint(blueprint<Operation>),
+                   transfer::move(controller), receiver);
+        if (!runner(transfer::move(job)))
             receiver.emplace(flux_foundry::error_t<FlowFailure>{FlowFailure{}});
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     } catch (...) {
@@ -148,8 +170,7 @@ void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiv
 template <class Operation, class Sink> struct Receiver {
     using value_type = Completion<Operation>;
     Sink sink;
-    file_cancellation::Control control{};
-    void emplace(Completion<Operation>&& input) noexcept {
+    void emplace(Completion<Operation> input) noexcept {
         using R = logical::Receipt<typename Operation::Result>;
         if (input.has_error()) {
             const auto cancelled = input.error().cancellation;
@@ -158,14 +179,10 @@ template <class Operation, class Sink> struct Receiver {
             else
                 sink(R{logical::Code::allocation_failed});
         } else {
-            auto job = std::move(input).value();
-            const auto cancelled = file_cancellation::kind(control);
-            auto value = job.access.write([cancelled](typename Operation::State& state) noexcept {
-                if (cancelled != file_cancellation::Kind::none)
-                    Operation::cancelled(state, cancelled);
-                return Operation::consume(state);
-            });
-            sink(R{logical::Code::ok, std::move(value)});
+            auto job = transfer::move(input).value();
+            const auto cancelled = file_cancellation::kind(&job.control);
+            auto value = job.access->consume(cancelled);
+            sink(R{logical::Code::ok, transfer::move(value)});
         }
     }
 };

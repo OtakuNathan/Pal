@@ -301,9 +301,12 @@ class Provider:
                 "alias": "read_checklist", "arguments": {},
             })])
         if n == 2:
-            return _tool_calls_reply("reload", [("reload-provider", "call_tool", {
-                "alias": "manage_plugin", "arguments": {"name": "fixture-provider", "operation": "reload"},
-            })])
+            return _tool_calls_reply("reload", [
+                ("reload-provider", "call_tool", {
+                    "alias": "manage_plugin", "arguments": {"name": "fixture-provider", "operation": "reload"},
+                }),
+                ("discover", "search_tools", {"query": "checklist"}),
+            ])
         return _text_reply(f"done{n}", "Checked.")
 
     def verify(revision, expected):
@@ -322,6 +325,8 @@ class Provider:
             (folder / "revision.py").write_text('revision = "updated"\n')
             _send_socket_turn(root / "pal.sock", "Reload the provider", "reload")
             assert '"logical_unload_committed":true' in _message_texts(requests[3])
+            discovered = next(m for m in requests[3]["messages"] if m.get("tool_call_id") == "discover")
+            assert "read_checklist" in _message_texts({"messages": [discovered]})
             verify("updated", ["old plan", "updated plan"])
             assert proc.poll() is None and len(requests) == 6
             assert all(req["tools"] == requests[0]["tools"] for req in requests)

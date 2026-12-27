@@ -41,7 +41,7 @@ inline std::string scope_piece(std::string_view text) {
     bool space = false;
     for (std::size_t pos = 0; pos < text.size() && scalars < 160;) {
         auto begin = pos;
-        if (utf8::consume_whitespace(text, pos)) {
+        if (utf8::consume_whitespace(text, &pos)) {
             if (!space) {
                 output += '_';
                 ++scalars;
@@ -111,11 +111,10 @@ inline ScopeResult derive_scope(ScopeInput input) {
                 return {ScopeCode::invalid, {}};
             // Validate only the scalar spelling; do not decode its opaque
             // numeric or escaped Unicode contents into another value.
-            std::size_t end = 0;
+            persistence::archive_json::Cursor cursor{scalar.ascii};
             if (scalar.ascii.empty() || scalar.ascii.front() == '{' ||
-                scalar.ascii.front() == '[' || scalar.ascii == "null" ||
-                !persistence::archive_json::value_end(scalar.ascii, end) ||
-                end != scalar.ascii.size())
+                scalar.ascii.front() == '[' || scalar.ascii == "null" || !cursor.value_end() ||
+                cursor.offset != scalar.ascii.size())
                 return {ScopeCode::invalid, {}};
             if (!scalars.emplace(std::move(scalar.key), std::move(scalar.ascii)).second)
                 return {ScopeCode::invalid, {}};
@@ -134,8 +133,7 @@ inline ScopeResult derive_scope(ScopeInput input) {
         if (first)
             identity = "default";
         else {
-            auto digest = persistence::sha256(
-                {reinterpret_cast<unsigned char const*>(canonical.data()), canonical.size()});
+            auto digest = persistence::sha256_text(canonical);
             if (!digest.failure.ok())
                 return {ScopeCode::digest, {}};
             identity = "target=" + persistence::hex(digest.value).substr(0, 16);

@@ -1,5 +1,5 @@
 #include "../demo/demo_input.hpp"
-#include "pal_native/python_edge.hpp"
+#include "pal_native/fixture_contract.hpp"
 
 namespace pal::native_v1 {
 

@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "dialogue.hpp"
 #include "observation_tool.hpp"
 #include <pal_native/resident.hpp>
@@ -12,14 +15,12 @@ struct Snapshot {
 using Observe = std::function<std::optional<Snapshot>()>;
 
 inline ir::Json render(Snapshot data, std::string timestamp) {
-    auto view = std::move(data.resident);
+    auto view = std::exchange(data.resident, {});
     auto running = std::holds_alternative<Running>(view.phase);
     auto finalizing = std::holds_alternative<Finalizing>(view.phase);
-    Lease current{};
-    if (running)
-        current = std::get<Running>(std::move(view.phase)).owner;
-    else if (finalizing)
-        current = std::get<Finalizing>(std::move(view.phase)).owner;
+    auto current = running      ? std::get<Running>(std::exchange(view.phase, {})).owner
+                   : finalizing ? std::get<Finalizing>(std::exchange(view.phase, {})).owner
+                                : Lease{};
     ir::Json scheduler = {{"phase", running      ? "running"
                                     : finalizing ? "finalizing"
                                                  : "idle"},
@@ -31,91 +32,97 @@ inline ir::Json render(Snapshot data, std::string timestamp) {
                           {"barriers", view.barriers}};
     ir::Json unavailable = ir::Json::object();
     ir::Json history = {{"status", "unavailable"}};
-    if (auto checkpoint = std::move(data.dialogue.history);
+    if (auto checkpoint = std::exchange(data.dialogue.history, {});
         checkpoint && checkpoint->code != MemoryCheckpointCode::wrong_owner) {
-        history["archive_directory"] = std::move(checkpoint->directory);
-        history["history_partition"] = "message_date";
+        wire_json::put(&history, "archive_directory", std::exchange(checkpoint->directory, {}));
+        wire_json::put(&history, "history_partition", "message_date");
         if (data.dialogue.history_timezone)
-            history["history_timezone"] = std::move(*data.dialogue.history_timezone);
+            wire_json::put(&history, "history_timezone",
+                           std::exchange(*data.dialogue.history_timezone, {}));
         else
-            unavailable["resident_history.history_timezone"] = "archive timezone unavailable";
+            wire_json::put(&unavailable, "resident_history.history_timezone",
+                           "archive timezone unavailable");
         if (checkpoint->sequence)
-            history["saved_sequence"] = *checkpoint->sequence;
+            wire_json::put(&history, "saved_sequence", *checkpoint->sequence);
         else
-            unavailable["resident_history.saved_sequence"] = "no confirmed checkpoint sequence";
+            wire_json::put(&unavailable, "resident_history.saved_sequence",
+                           "no confirmed checkpoint sequence");
         if (checkpoint->code != MemoryCheckpointCode::ok || checkpoint->archive_debt)
-            history["status"] = "degraded";
+            wire_json::put(&history, "status", "degraded");
         else if (checkpoint->sequence)
-            history["status"] = *checkpoint->sequence ? "saved" : "none";
+            wire_json::put(&history, "status", *checkpoint->sequence ? "saved" : "none");
         if (checkpoint->archive_debt)
-            history["archive_status"] = "pending";
-        unavailable["resident_history.metrics"] =
-            "write statistics, restore diagnostics and archive backlog counts unavailable";
+            wire_json::put(&history, "archive_status", "pending");
+        wire_json::put(
+            &unavailable, "resident_history.metrics",
+            "write statistics, restore diagnostics and archive backlog counts unavailable");
     } else
-        unavailable["resident_history"] = "checkpoint owner unavailable";
+        wire_json::put(&unavailable, "resident_history", "checkpoint owner unavailable");
     if (!data.detached)
-        unavailable["detached_modules"] = "module registry unavailable";
+        wire_json::put(&unavailable, "detached_modules", "module registry unavailable");
     return {{"mode", "default"},
             {"queued_events", view.pending_users + view.pending_owner_events},
             {"active_turns", data.dialogue.active_turns},
-            {"scheduler", std::move(scheduler)},
+            {"scheduler", transfer::move(scheduler)},
             {"detached_modules", data.detached ? ir::Json(*data.detached) : ir::Json(nullptr)},
-            {"resident_history", std::move(history)},
+            {"resident_history", transfer::move(history)},
             {"diagnostics",
-             {{"observed_at", std::move(timestamp)},
+             {{"observed_at", transfer::move(timestamp)},
               {"source", "resident"},
               {"partial", !unavailable.empty()},
-              {"unavailable_sections", std::move(unavailable)}}}};
+              {"unavailable_sections", transfer::move(unavailable)}}}};
 }
 inline NativeToolSpec declaration(Observe observe) {
-    NativeToolSpec tool;
-    tool.definition.name = "observe_core";
-    tool.definition.input_schema = {
+    std::string alias = "observe_core";
+    ir::Json schema{
         {"type", "object"}, {"properties", ir::Json::object()}, {"additionalProperties", false}};
-    tool.canonical = "intro_module_core_observe";
-    tool.domain = "core";
-    tool.definition.description = tool.summary =
-        "Inspect core runtime state, queued events, active turns, detached modules.";
-    tool.mode = execution::Mode::indirect;
-    execution::search::Record rank;
-    rank.alias = rank.lower_alias = tool.definition.name;
-    rank.domain = tool.domain;
-    rank.alias_words = {"observe", "core"};
-    rank.alias_action = {"observe"};
-    rank.objects = {"state", "states", "task", "tasks", "turn", "turns"};
-    rank.vocabulary = {"status",  "inspect", "show",   "get",  "check", "summary", "queue",
-                       "backlog", "state",   "states", "task", "tasks", "turn",    "turns"};
-    rank.purpose = {"inspect", "core",   "runtime", "state",    "queued",
-                    "events",  "active", "turns",   "detached", "modules"};
-    rank.primary = {"inspect"};
-    rank.domain_base = {"inspect", "core",   "runtime", "state",    "queued",
-                        "event",   "active", "turn",    "detached", "module",
-                        "task",    "status", "queue",   "backlog",  "health"};
-    tool.discovery = NativeDiscovery{
+    auto description = "Inspect core runtime state, queued events, active turns, detached modules.";
+    auto prepare = observation_handler(
+        "core", alias,
+        [observe = transfer::move(observe)](std::string timestamp) -> ObservationPayload {
+            auto snapshot = observe();
+            if (!snapshot)
+                return Fault{FaultKind::unavailable, Extent::not_applied,
+                             "core observation unavailable"};
+            return render(*transfer::move(snapshot), transfer::move(timestamp));
+        });
+    NativeToolSpec tool{ToolSchedule::serial,
+                        {alias, description, transfer::move(schema)},
+                        "intro_module_core_observe",
+                        "core",
+                        description,
+                        {},
+                        execution::Mode::indirect,
+                        transfer::move(prepare)};
+    auto rank = execution::search::Record{
+        .alias = alias,
+        .lower_alias = alias,
+        .domain = tool.domain,
+        .alias_words = {"observe", "core"},
+        .alias_action = {"observe"},
+        .objects = {"state", "states", "task", "tasks", "turn", "turns"},
+        .vocabulary = {"status", "inspect", "show", "get", "check", "summary", "queue", "backlog",
+                       "state", "states", "task", "tasks", "turn", "turns"},
+        .purpose = {"inspect", "core", "runtime", "state", "queued", "events", "active", "turns",
+                    "detached", "modules"},
+        .primary = {"inspect"},
+        .domain_base = {"inspect", "core", "runtime", "state", "queued", "event", "active", "turn",
+                        "detached", "module", "task", "status", "queue", "backlog", "health"}};
+    tool.discovery.emplace(NativeDiscovery{
         "core",
         "introspection",
         "",
-        std::move(rank),
+        transfer::move(rank),
         {{"tags", ir::Json::array()},
          {"execution",
           {{"effect_kind", "local_read"},
            {"idempotency", "idempotent"},
-           {"lifecycle_access", "shared"},
            {"paging", "supported"},
            {"retry_policy", "automatic"}}},
          {"use_when",
           "Diagnosing core health: event backlog, stuck turns, or checking which modules are detached. Queue backlog and active turns are current workload observations. The mode label alone does not prove maintenance or draining; defer activation while Pal is busy."},
          {"do_not_use_when",
-          "Checking control plane status (use pal control status). Checking execution tool count (use inspect_execution_state)."}}};
-    tool.handler = observation_handler(
-        tool.domain, tool.definition.name,
-        [observe = std::move(observe)](std::string timestamp) -> ObservationPayload {
-            auto snapshot = observe();
-            if (!snapshot)
-                return Fault{FaultKind::unavailable, Extent::not_applied,
-                             "core observation unavailable"};
-            return render(std::move(*snapshot), std::move(timestamp));
-        });
+          "Checking control plane status (use pal control status). Checking execution tool count (use inspect_execution_state)."}}});
     return tool;
 }
 }

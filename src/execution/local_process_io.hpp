@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "file_text.hpp"
 #include <chrono>
 #include <csignal>
@@ -90,8 +91,10 @@ class Descriptor {
         Stream stream;
         std::array<char, 65536> buffer;
         for (off_t offset = 0; offset < st.st_size;) {
-            auto n = ::pread(fd_, buffer.data(),
-                             std::min<off_t>(buffer.size(), st.st_size - offset), offset);
+            auto n = ::pread(
+                fd_, buffer.data(),
+                static_cast<std::size_t>(std::min<off_t>(buffer.size(), st.st_size - offset)),
+                offset);
             if (n < 0 && errno == EINTR)
                 continue;
             if (n <= 0)
@@ -100,7 +103,7 @@ class Descriptor {
                 return {{}, {}, ENOMEM};
             offset += n;
         }
-        auto hash = file_text::digest(file_buffer::view(stream.data));
+        auto hash = file_text::digest(file_buffer::view(&stream.data));
         stream.sha256.assign(hash.data(), hash.size());
         return stream;
     }
@@ -167,9 +170,12 @@ struct Work {
     Descriptor out, err;
     int error = 0;
     pid_t pid = -1;
-    Clock::time_point deadline{};
-    Stream stdout_value, stderr_value;
-    explicit Work(Input request) noexcept : input(std::move(request)) {
+    std::optional<Clock::time_point> deadline;
+    struct Capture {
+        Stream out, err;
+    };
+    std::optional<Capture> collected;
+    explicit Work(Input request) noexcept : input(transfer::move(request)) {
         // Snapshot at Portal admission before the interpreter can mutate environ.
 #if defined(__APPLE__)
         auto entries = *_NSGetEnviron();
@@ -213,15 +219,16 @@ struct Work {
         Spawn settings;
         if (auto e = settings.configure(input.cwd, in.get(), out.get(), err.get()))
             return e;
-        auto pointers = [](auto& strings) {
-            std::vector<char*> values;
-            values.reserve(strings.size() + 1);
-            for (auto& text : strings)
-                values.push_back(text.data());
-            values.push_back(nullptr);
-            return values;
+        // POSIX borrows both terminated vectors only during spawn.
+        auto pointers = [](std::span<std::string> strings, std::vector<char*>* view) {
+            view->reserve(strings.size() + 1);
+            for (auto it = strings.begin(); it != strings.end(); ++it)
+                view->push_back(it->data());
+            view->push_back(nullptr);
         };
-        auto argv = pointers(input.argv), environment = pointers(env);
+        std::vector<char*> argv, environment;
+        pointers(input.argv, &argv);
+        pointers(env, &environment);
         pid_t child = -1;
         int rc = ::posix_spawnp(&child, argv.front(), &settings.files, &settings.attr, argv.data(),
                                 environment.data());
@@ -229,12 +236,11 @@ struct Work {
         if (rc)
             return rc;
         pid = child;
-        deadline = Clock::now() + std::chrono::milliseconds(input.timeout);
+        deadline.emplace(Clock::now() + std::chrono::milliseconds(input.timeout));
         return 0;
     }
     void collect() noexcept {
-        stdout_value = out.capture();
-        stderr_value = err.capture();
+        collected.emplace(Capture{out.capture(), err.capture()});
     }
 };
 }

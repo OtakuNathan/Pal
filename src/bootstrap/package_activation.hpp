@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "package_removal_flow.hpp"
 #include "package_publication.hpp"
 #include "native_tool_execution.hpp"
@@ -17,7 +18,7 @@ struct Scan {
     Result apply();
 };
 using Scanned = std::function<void(Scan::Result)>;
-Enqueue submit(uv_loop_s&, lane::Port<Scan::Result>, Scan, Scanned);
+Enqueue submit(lane::QueuePort, lane::Port<Scan::Result>, Scan, Scanned);
 struct Ports {
     NativeToolExecutionHost::Replacement gate;
     NativeToolExecutionHost::MembershipView members;
@@ -41,7 +42,7 @@ class Binding final {
     void mount(flow::Change, bool attach, flow::Changed result, flow::ChangedDone);
 
   public:
-    explicit Binding(Ports ports) : ports_(std::move(ports)) {}
+    explicit Binding(Ports ports) : ports_(transfer::move(ports)) {}
     [[nodiscard]] bool reserved() const {
         return !job_.empty();
     }

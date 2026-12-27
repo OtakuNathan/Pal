@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "endpoint_configuration.hpp"
 #include "local_endpoint.hpp"
 #include <map>
@@ -31,8 +32,8 @@ using Inspection = std::variant<Observed, Fault>;
     if (code != SQLITE_OK)
         return Fault{code};
     int at = 1;
-    for (auto& id : ids)
-        if ((code = sqlite::bind_text(stmt, at++, id)) != SQLITE_OK)
+    for (auto id = ids.begin(); id != ids.end(); ++id)
+        if ((code = sqlite::bind_text(stmt, at++, *id)) != SQLITE_OK)
             return Fault{code};
     Observed result;
     while ((code = sqlite3_step(stmt)) == SQLITE_ROW) {
@@ -44,8 +45,8 @@ using Inspection = std::variant<Observed, Fault>;
             sqlite3_column_type(stmt, 2) != SQLITE_INTEGER || (enabled != 0 && enabled != 1))
             result.emplace(*id.value, Fault{SQLITE_MISMATCH});
         else
-            result.emplace(*id.value, Endpoint{*id.value, std::move(*kind.value), enabled != 0,
-                                               sqlite3_column_int(stmt, 3) != 0});
+            result.emplace(*id.value, Endpoint{*id.value, transfer::move(kind).value.value(),
+                                               enabled != 0, sqlite3_column_int(stmt, 3) != 0});
     }
     if (code != SQLITE_DONE)
         return Fault{code};

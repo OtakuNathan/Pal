@@ -22,7 +22,7 @@ struct HostHttp final : m::HttpIo {
     std::unique_ptr<http::Pool> pool;
     unsigned cancels = 0;
     explicit HostHttp(uv_loop_t& loop) {
-        auto created = http::Pool::create(loop, 4, {}, http::ProxyPolicy::direct);
+        auto created = http::Pool::create(&loop, 4, {}, http::ProxyPolicy::direct);
         check(bool(created));
         pool = std::move(created.pool);
     }
@@ -117,7 +117,8 @@ int main(int argc, char** argv) {
     ir::Json output = ir::Json::array();
     {
         flux_foundry::uv_executor ff(&loop, 64);
-        auto first = std::make_shared<HostHttp>(loop), second = std::make_shared<HostHttp>(loop);
+        auto first = flux_foundry::make_lite_ptr<HostHttp>(loop),
+             second = flux_foundry::make_lite_ptr<HostHttp>(loop);
         m::Registry registry;
         bool stream_case = mode.starts_with("stream_");
         bool anthropic = mode.starts_with("stream_anthropic_");
@@ -133,17 +134,18 @@ int main(int argc, char** argv) {
                                    argv[3]);
         check(registry.bind("endpoint").status().code == m::RegistryCode::missing);
         check(registry.retire("endpoint").code == m::RegistryCode::missing);
-        check(registry.publish("relative-module.so", first_config, {first, nullptr}).code ==
-              m::RegistryCode::invalid_path);
-        check(bool(registry.publish(active_image, first_config, {first, nullptr})));
+        check(registry.publish("relative-module.so", first_config, {m::IoPort<m::HttpIo>(first)})
+                  .code == m::RegistryCode::invalid_path);
+        check(bool(registry.publish(active_image, first_config, {m::IoPort<m::HttpIo>(first)})));
         auto old = registry.bind("endpoint");
         check(bool(old));
         // Neither the registry nor a previously bound invocation grants a
         // foreign thread a Lease or access to the module backend.
         std::thread foreign([&] {
             check(registry.bind("endpoint").status().code == m::RegistryCode::wrong_owner);
-            check(registry.publish(active_image, first_config, {first, nullptr}).code ==
-                  m::RegistryCode::wrong_owner);
+            check(
+                registry.publish(active_image, first_config, {m::IoPort<m::HttpIo>(first)}).code ==
+                m::RegistryCode::wrong_owner);
             check(registry.retire("endpoint").code == m::RegistryCode::wrong_owner);
             check(registry.collect_retired().status.code == m::RegistryCode::wrong_owner);
             check(registry.shutdown().status.code == m::RegistryCode::wrong_owner);
@@ -161,11 +163,12 @@ int main(int argc, char** argv) {
         });
         foreign.join();
         // Wrong shape cannot replace the published generation.
-        check(
-            registry.publish(anthropic ? argv[1] : argv[2], first_config, {second, nullptr}).code ==
-            m::RegistryCode::abi_mismatch);
+        check(registry
+                  .publish(anthropic ? argv[1] : argv[2], first_config,
+                           {m::IoPort<m::HttpIo>(second)})
+                  .code == m::RegistryCode::abi_mismatch);
         if (mode == "unsupported") {
-            auto advanced = *request;
+            auto advanced = *request.get();
             advanced.request_instructions = "unsupported root instructions";
             auto invalid = run(
                 loop,
@@ -253,12 +256,13 @@ int main(int argc, char** argv) {
                 } else {
                     check(std::holds_alternative<m::Completed>(result));
                     auto response = std::get<m::Completed>(result).response;
-                    output.push_back({{"response", ir_test::take(ir::encode_response(*response))},
-                                      {"observations", observed}});
+                    output.push_back(
+                        {{"response", ir_test::take(ir::encode_response(&*response.get()))},
+                         {"observations", observed}});
                     // Exact native replay is a typed response value, not a
                     // second JSON boundary. A follow-up reuses that value.
-                    auto follow = *request;
-                    auto messages = *follow.messages;
+                    auto follow = *request.get();
+                    auto messages = *follow.messages.get();
                     messages.push_back(response->message);
                     follow.messages =
                         ir_test::take(ir::NativeValues::seal_messages(std::move(messages)));
@@ -272,8 +276,8 @@ int main(int argc, char** argv) {
                         check((gemini || responses) && mode.ends_with("_empty_length") &&
                               response->message.parts.empty());
                     } else {
-                        auto bad = *ref;
-                        auto batch = *bad.messages;
+                        auto bad = *ref.get();
+                        auto batch = *bad.messages.get();
                         batch.back().replay->endpoint_id = "foreign";
                         bad.messages =
                             ir_test::take(ir::NativeValues::seal_messages(std::move(batch)));
@@ -286,8 +290,8 @@ int main(int argc, char** argv) {
                         // A matching lineage alone does not authorize a replay
                         // whose wire content differs from its accepted IR.
                         if (responses || gemini) {
-                            auto corrupt = *ref;
-                            auto items = *corrupt.messages;
+                            auto corrupt = *ref.get();
+                            auto items = *corrupt.messages.get();
                             items.back().parts = {ir::Text{"different semantic text"}};
                             corrupt.messages =
                                 ir_test::take(ir::NativeValues::seal_messages(std::move(items)));
@@ -310,7 +314,7 @@ int main(int argc, char** argv) {
             start(old.next({id}), pending);
             check(bool(registry.publish(
                 argv[2], config(item_swap ? "gemini_interactions" : "anthropic_messages", argv[3]),
-                {second, nullptr})));
+                {m::IoPort<m::HttpIo>(second)})));
             check(registry.retired_count().value == 1 && registry.collect_retired().value == 0);
             expect_stale(loop, std::move(stale));
             expect_stale(loop, old.generate({request, "new-forbidden", false, 3000}));
@@ -322,7 +326,7 @@ int main(int argc, char** argv) {
             auto a = terminal(loop, old, id, std::move(pending.value), &observations);
             check(std::holds_alternative<m::Completed>(a));
             output.push_back(
-                ir_test::take(ir::encode_response(*std::get<m::Completed>(a).response)));
+                ir_test::take(ir::encode_response(&*std::get<m::Completed>(a).response.get())));
             check(std::holds_alternative<m::Joined>(run(loop, old.close({id}))));
             old = {};
             check(registry.collect_retired().value == 1);
@@ -336,7 +340,7 @@ int main(int argc, char** argv) {
             auto b = terminal(loop, replacement, second_id, {}, &observations);
             check(std::holds_alternative<m::Completed>(b));
             output.push_back(
-                ir_test::take(ir::encode_response(*std::get<m::Completed>(b).response)));
+                ir_test::take(ir::encode_response(&*std::get<m::Completed>(b).response.get())));
             check(std::holds_alternative<m::Joined>(run(loop, replacement.close({second_id}))));
             replacement = {};
         }
@@ -347,7 +351,7 @@ int main(int argc, char** argv) {
         }
         check(bool(registry.shutdown()));
         unloaded(swapping ? argv[2] : active_image);
-        check(registry.publish(argv[1], first_config, {first, nullptr}).code ==
+        check(registry.publish(argv[1], first_config, {m::IoPort<m::HttpIo>(first)}).code ==
               m::RegistryCode::closed);
         first->pool->retire();
         second->pool->retire();

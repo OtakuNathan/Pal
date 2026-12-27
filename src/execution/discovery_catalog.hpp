@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "catalog_presentation.hpp"
 #include <algorithm>
 #include <map>
@@ -72,69 +73,72 @@ class DiscoveryCatalog {
     std::map<std::string, std::string> domain_aliases_;
     std::optional<CatalogPresentation> presentation_;
     CatalogCode code_ = CatalogCode::invalid_manifest;
-    static bool bound(std::string const& filter, std::string const& value) noexcept {
+    static bool bound(std::string_view filter, std::string_view value) noexcept {
         return filter.empty() || filter == value;
     }
 
   public:
-    explicit DiscoveryCatalog(CatalogManifest manifest) : generation_(manifest.generation) {
+    explicit DiscoveryCatalog(CatalogManifest manifest)
+        : generation_(manifest.generation), rows_(std::exchange(manifest.rows, {})),
+          domains_json_(std::exchange(manifest.domains, {})),
+          domain_aliases_(std::exchange(manifest.domain_aliases, {})) {
         // Typed presentation is the sole domain authority on new images.
         // The opaque JSON field is reserved for the explicit legacy manifest.
-        if (manifest.presentation ? !manifest.domains.empty() : manifest.domains.empty())
+        if (manifest.presentation ? !domains_json_.empty() : domains_json_.empty())
             return;
-        std::sort(manifest.rows.begin(), manifest.rows.end(),
-                  [](auto const& a, auto const& b) { return a.alias < b.alias; });
+        std::ranges::sort(rows_, {}, &CatalogRow::alias);
         std::string previous;
-        for (auto& row : manifest.rows) {
-            if (row.alias.empty() || row.lower_alias.empty() || row.alias == previous ||
-                row.search.empty() || row.contract.empty())
+        for (auto row_it = (rows_).begin(); row_it != (rows_).end(); ++row_it) {
+            auto* row = &*row_it;
+            if (row->alias.empty() || row->lower_alias.empty() || row->alias == previous ||
+                row->search.empty() || row->contract.empty())
                 return;
-            previous = row.alias;
-            std::sort(row.tags.begin(), row.tags.end());
-            row.tags.erase(std::unique(row.tags.begin(), row.tags.end()), row.tags.end());
-            if (!row.domain.empty())
-                domains_.push_back(row.domain);
+            previous.assign(row->alias);
+            std::sort(row->tags.begin(), row->tags.end());
+            row->tags.erase(std::unique(row->tags.begin(), row->tags.end()), row->tags.end());
+            if (!row->domain.empty())
+                domains_.push_back(row->domain);
         }
         std::sort(domains_.begin(), domains_.end());
         if (manifest.presentation) {
             std::vector<CatalogDomainIdentity> identities;
-            for (auto const& domain : domains_) {
-                if (identities.empty() || identities.back().domain != domain)
-                    identities.push_back({domain, 1});
+            for (auto entry = domains_.cbegin(); entry != domains_.cend(); ++entry) {
+                auto const* domain = &*entry;
+                if (identities.empty() || identities.back().domain != *domain)
+                    identities.push_back({*domain, 1});
                 else
                     ++identities.back().tool_count;
             }
             std::vector<std::string> aliases;
-            aliases.reserve(manifest.rows.size());
-            for (auto const& row : manifest.rows)
-                aliases.push_back(row.alias);
-            CatalogPresentation compiled;
-            if (!compiled.compile(std::move(*manifest.presentation), std::move(identities),
-                                  std::move(aliases)))
+            aliases.reserve(rows_.size());
+            for (auto row = rows_.cbegin(); row != rows_.cend(); ++row)
+                aliases.push_back(row->alias);
+            CatalogPresentation compiled(*std::exchange(manifest.presentation, std::nullopt));
+            if (!compiled.compile(transfer::move(identities), transfer::move(aliases)))
                 return;
-            presentation_.emplace(std::move(compiled));
+            presentation_.emplace(transfer::move(compiled));
         }
         domains_.erase(std::unique(domains_.begin(), domains_.end()), domains_.end());
-        for (auto const& [key, owner] : manifest.vocabulary) {
-            if (key.empty() || owner.empty())
+        for (auto entry = manifest.vocabulary.cbegin(); entry != manifest.vocabulary.cend();
+             ++entry) {
+            if (entry->first.empty() || entry->second.empty())
                 return;
-            const auto declared = manifest.domain_aliases.find(key);
-            if (declared != manifest.domain_aliases.end() && declared->second != owner)
+            const auto declared = domain_aliases_.find(entry->first);
+            if (declared != domain_aliases_.end() && declared->second != entry->second)
                 return;
-            if (key == owner)
+            if (entry->first == entry->second)
                 continue;
-            if (std::binary_search(domains_.begin(), domains_.end(), key))
+            if (std::binary_search(domains_.begin(), domains_.end(), entry->first))
                 return;
-            if (std::binary_search(domains_.begin(), domains_.end(), owner))
-                manifest.domain_aliases.emplace(key, owner);
+            if (std::binary_search(domains_.begin(), domains_.end(), entry->second))
+                domain_aliases_.emplace(entry->first, entry->second);
         }
-        for (auto const& [key, owner] : manifest.domain_aliases)
-            if (key.empty() || std::binary_search(domains_.begin(), domains_.end(), key) ||
-                !std::binary_search(domains_.begin(), domains_.end(), owner))
+        for (auto entry = domain_aliases_.cbegin(); entry != domain_aliases_.cend(); ++entry)
+            if (entry->first.empty() ||
+                std::binary_search(domains_.begin(), domains_.end(), entry->first) ||
+                !std::binary_search(domains_.begin(), domains_.end(), entry->second))
                 return;
-        domain_aliases_ = std::move(manifest.domain_aliases);
-        rows_ = std::move(manifest.rows);
-        domains_json_ = std::move(manifest.domains);
+
         code_ = CatalogCode::ok;
     }
     CatalogBuild build_receipt() const noexcept {
@@ -167,15 +171,16 @@ class DiscoveryCatalog {
         query.tags.erase(std::unique(query.tags.begin(), query.tags.end()), query.tags.end());
         CatalogSelection result{code_, {}, domains_, {}};
         result.selected.reserve(rows_.size());
-        for (auto const& row : rows_) {
+        for (auto row_it = (rows_).begin(); row_it != (rows_).end(); ++row_it) {
+            auto* row = &*row_it;
             if (!query.lower_query.empty() && result.exact_alias.empty() &&
-                query.lower_query == row.lower_alias)
-                result.exact_alias = row.alias;
-            if (bound(query.domain, row.domain) && bound(query.name_space, row.name_space) &&
-                bound(query.family, row.family) && bound(query.module, row.module) &&
-                std::includes(row.tags.begin(), row.tags.end(), query.tags.begin(),
+                query.lower_query == row->lower_alias)
+                result.exact_alias.assign(row->alias);
+            if (bound(query.domain, row->domain) && bound(query.name_space, row->name_space) &&
+                bound(query.family, row->family) && bound(query.module, row->module) &&
+                std::includes(row->tags.begin(), row->tags.end(), query.tags.begin(),
                               query.tags.end()))
-                result.selected.push_back(row.alias);
+                result.selected.push_back(row->alias);
         }
         return result;
     }
@@ -185,11 +190,11 @@ class DiscoveryCatalog {
         std::sort(aliases.begin(), aliases.end());
         aliases.erase(std::unique(aliases.begin(), aliases.end()), aliases.end());
         CatalogFacets result{code_};
-        auto row = rows_.begin();
-        for (auto const& alias : aliases) {
-            row = std::lower_bound(row, rows_.end(), alias, [](auto const& item, auto const& name) {
-                return item.alias < name;
-            });
+        std::size_t first = 0;
+        for (std::string_view alias : aliases) {
+            auto row = std::ranges::lower_bound(rows_.begin() + static_cast<std::ptrdiff_t>(first),
+                                                rows_.end(), alias, {}, &CatalogRow::alias);
+            first = static_cast<std::size_t>(row - rows_.begin());
             if (row == rows_.end() || row->alias != alias)
                 return {CatalogCode::missing};
             if (!row->name_space.empty())
@@ -201,7 +206,7 @@ class DiscoveryCatalog {
         }
         return result;
     }
-    CatalogPayload payload(std::string const& alias, int kind) const {
+    CatalogPayload payload(std::string_view alias, int kind) const {
         if (code_ != CatalogCode::ok)
             return {code_, {}};
         auto view = static_cast<CatalogView>(kind);
@@ -215,17 +220,15 @@ class DiscoveryCatalog {
         if (view != CatalogView::search && view != CatalogView::provider &&
             view != CatalogView::contract)
             return {CatalogCode::invalid_request, {}};
-        auto found =
-            std::lower_bound(rows_.begin(), rows_.end(), alias,
-                             [](auto const& row, auto const& name) { return row.alias < name; });
+        auto found = std::ranges::lower_bound(rows_, alias, {}, &CatalogRow::alias);
         if (found == rows_.end() || found->alias != alias)
             return {CatalogCode::missing, {}};
-        auto const& value = view == CatalogView::search     ? found->search
-                            : view == CatalogView::provider ? found->provider
-                                                            : found->contract;
-        if (value.empty())
+        const auto* value = view == CatalogView::search     ? &found->search
+                            : view == CatalogView::provider ? &found->provider
+                                                            : &found->contract;
+        if (value->empty())
             return {CatalogCode::missing, {}};
-        return {code_, value};
+        return {code_, *value};
     }
     [[nodiscard]] CatalogDomainBatch domain_rows() const {
         if (code_ != CatalogCode::ok)
@@ -246,7 +249,7 @@ class DiscoveryCatalog {
             return {code_, {}};
         if (!presentation_)
             return {CatalogCode::missing, {}};
-        return {code_, presentation_->resolve_domain(std::move(text.value))};
+        return {code_, presentation_->resolve_domain(transfer::move(text).value)};
     }
     [[nodiscard]] CatalogProjectedText project_text(CatalogText text,
                                                     CatalogWordAlnum alnum) const {
@@ -254,15 +257,15 @@ class DiscoveryCatalog {
             return {code_, {}};
         if (!presentation_ || !alnum)
             return {CatalogCode::invalid_request, {}};
-        return {code_, presentation_->project(std::move(text.value), alnum)};
+        return {code_, presentation_->project(transfer::move(text).value, alnum)};
     }
     CatalogBatch provider_batch() const {
         CatalogBatch result{code_, {}};
         if (code_ != CatalogCode::ok)
             return result;
-        for (auto const& row : rows_)
-            if (!row.provider.empty())
-                result.values.push_back(row.provider);
+        for (auto row = rows_.cbegin(); row != rows_.cend(); ++row)
+            if (!row->provider.empty())
+                result.values.push_back(row->provider);
         return result;
     }
 };

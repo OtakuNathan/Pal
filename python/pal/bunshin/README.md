@@ -10,6 +10,15 @@ interrupted registrations at startup and during its existing outbox lifecycle;
 cleanup does not depend on Dreaming. Workflow creation runs in an owned worker
 whose completion is joined through cancellation.
 
+## Scheduled workspace paths
+
+Resolve managed workspace identities under the current Manager root when
+capturing a new execution. Older immutable revisions may still name the
+pre-migration absolute path. Inside a proactive worker the host and Sidecar
+data aliases and `~/.pal/data` point to the assigned worktree. Only a requested
+frozen conversation archive is mounted, read-only. Resuming a blocked worker
+does not refresh a previously captured source tree.
+
 ## Current role boundary
 
 Each native role owns its model dialogue. The Manager issues a private role
@@ -664,6 +673,20 @@ Archive requires a completed/rejected/cancelled workflow, preserves its Task, an
 reports no effect when already archived. Internal owner methods and state-machine
 transitions are unchanged. The old public resume/archive tool aliases are retired;
 the former public `command` parameter is replaced by `operation`.
+
+Entering `TRIAGE_REQUIRED` journals a notification alongside the existing
+control effects, including when only a child node stops. Manager deduplicates
+by workflow and entry ID. The Sidecar rechecks the entry before offering a
+bounded `<bunshin_triage_event>` to an idle Resident. The observation supplies
+context only. It grants no authority to resolve a blocker. A reply can use
+the task's own binding, including a frozen scheduled binding. There is no
+fallback to the last human conversation.
+
+A busy Resident leaves the observation pending and can still take interactive
+cards. A refused admission releases the claim. A saved background checkpoint
+allows the Sidecar to acknowledge the observation part and then the delivery.
+An uncertain outcome uses the existing uncertain delivery path. Existing
+blocked snapshots without an entry event are not replayed on upgrade.
 
 `restart_bunshin_execution` and `resolve_bunshin_triage` remain separate, as do
 architecture decisions and Architect answers. `start_bunshin_workflow` remains

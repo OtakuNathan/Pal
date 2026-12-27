@@ -4,12 +4,15 @@ class ExecutionApproval {
     ::pal::native_v1::execution::Approval permit_;
 
   public:
-    explicit ExecutionApproval(std::string operation) noexcept : permit_(std::move(operation)) {}
+    explicit ExecutionApproval(std::string operation) noexcept
+        : permit_(::pal::native_v1::transfer::move(operation)) {}
     unsigned issue(std::string prompt, double deadline) noexcept {
-        return static_cast<unsigned>(permit_.issue(std::move(prompt), deadline));
+        return static_cast<unsigned>(
+            permit_.issue(::pal::native_v1::transfer::move(prompt), deadline));
     }
     unsigned issue_open(std::string prompt) noexcept {
-        return static_cast<unsigned>(permit_.issue(std::move(prompt), std::nullopt));
+        return static_cast<unsigned>(
+            permit_.issue(::pal::native_v1::transfer::move(prompt), std::nullopt));
     }
     unsigned close() noexcept {
         return permit_.close();
@@ -32,13 +35,14 @@ class ExecutionApproval {
         auto value = decision <= static_cast<unsigned>(Consent::cancelled)
                          ? static_cast<Consent>(decision)
                          : Consent::unavailable;
-        return static_cast<unsigned>(
-            permit_.settle(std::move(id), std::move(operation), std::move(prompt), value));
+        return static_cast<unsigned>(permit_.settle(
+            ::pal::native_v1::transfer::move(id), ::pal::native_v1::transfer::move(operation),
+            ::pal::native_v1::transfer::move(prompt), value));
     }
 };
 }
 #define PORTAL_EXPORT_DEF "execution_approval_export.def"
-#include "portal/portal.h"
+#include "portal_value_export.hpp"
 #include <Python.h>
 #include "portal_image.hpp"
 namespace portal::image {
@@ -54,19 +58,11 @@ template <> struct Codec<double> {
 };
 }
 namespace {
-PyModuleDef definition = {PyModuleDef_HEAD_INIT,
-                          "_pal_execution_approval",
-                          nullptr,
-                          0,
-                          nullptr,
-                          nullptr,
-                          nullptr,
-                          nullptr,
-                          nullptr};
+portal::image::Module definition{"_pal_execution_approval", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_execution_approval() {
     return portal::image::create<portal::exports::ExecutionApproval>(
-        &definition, [](PyObject* module) {
+        definition.create(), [](PyObject* module) {
             return PyModule_AddIntConstant(module, "EXECUTION_APPROVAL_VERSION", 4) == 0;
         });
 }

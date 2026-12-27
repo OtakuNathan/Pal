@@ -13,6 +13,7 @@ from pal.identity.repository import IdentityRepository
 from pal.identity.service import IdentityService
 from pal.identity.prompt import IdentityPromptFragmentProvider
 from pal.shared.prompting import PromptAssemblyContext
+from tests.native_identity_fixture import resident_fragments
 from tests.test_native_live_bridge import native_module  # noqa: F401
 
 
@@ -54,7 +55,8 @@ def test_native_identity_storage_legacy_parity(native_module, tmp_path, monkeypa
 
         portable_prompt = IdentityPromptFragmentProvider(IdentityService(legacy))
         native_prompt = IdentityPromptFragmentProvider(native)
-        assert native_prompt.build_prompt_fragments(PromptAssemblyContext()) == portable_prompt.build_prompt_fragments(PromptAssemblyContext())
+        expected_prompt = portable_prompt.build_prompt_fragments(PromptAssemblyContext())
+        assert native_prompt.build_prompt_fragments(PromptAssemblyContext()) == resident_fragments(expected_prompt)
 
         # The selected native service cannot fall back to the Python ORM.
         def forbidden(*args, **kwargs):
@@ -129,7 +131,7 @@ def test_native_identity_initial_defaults_match_independent_legacy_database(nati
     try:
         service.ensure_defaults()
         assert service.refresh_projection() == expected
-        assert IdentityPromptFragmentProvider(service).build_prompt_fragments(PromptAssemblyContext()) == expected_fragments
+        assert IdentityPromptFragmentProvider(service).build_prompt_fragments(PromptAssemblyContext()) == resident_fragments(expected_fragments)
         with sqlite3.connect(native_db.db_path) as sql:
             before = sql.execute("SELECT updated_at FROM pal_personas").fetchone(), sql.execute(
                 "SELECT updated_at FROM user_preferences").fetchone()
@@ -173,7 +175,7 @@ def test_complete_native_identity_owner_value_and_prompt_parity(native_module, t
         portable = IdentityPromptFragmentProvider(legacy)
         actual = IdentityPromptFragmentProvider(service)
         context = PromptAssemblyContext()
-        assert actual.build_prompt_fragments(context) == portable.build_prompt_fragments(context)
+        assert actual.build_prompt_fragments(context) == resident_fragments(portable.build_prompt_fragments(context))
         pinned = service.native_prompt_projection("", refresh=True)[0]
         with sqlite3.connect(path) as connection:
             connection.execute("UPDATE pal_personas SET display_name=?", ("New identity",))

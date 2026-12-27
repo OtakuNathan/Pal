@@ -55,6 +55,15 @@ int main() {
     assert(canonical &&
            *canonical == R"({"a":123456789012345678901234567890,"z":-0.0,"😀":1e-07})");
     assert(!pal::native_v1::persistence::legacy_display::canonical_json("{"));
+    // Duplicate keys keep their first position, even when a later value
+    // replaces an entire subtree or uses a different lexical spelling.
+    namespace display = pal::native_v1::persistence::legacy_display;
+    auto replaced = display::display(R"({"z":{"a":1},"a":-0,"\u007a":[1,2],"z":"新"})");
+    assert(replaced && *replaced == "{'z': '新', 'a': 0}");
+    auto nested = display::canonical_json(R"({"a":[1,2],"a":{"b":[],"b":true}})");
+    assert(nested && *nested == R"({"a":{"b":true}})");
+    assert(!display::canonical_json(R"({"a":1,"a":[})"));
+    assert(!display::display(R"({"a":"\ud800"})"));
     auto wide = create(
         "wide", "provider",
         R"({"task_id":"task","opaque":{"n":123456789012345678901234567890},"source_dependencies":null,"memory_refs":["fact:a","fact:b"]})",

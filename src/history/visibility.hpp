@@ -32,69 +32,71 @@ struct Facts {
     std::vector<NamedPosition> tool_names;
     std::vector<NamedPosition> history_facts;
 };
-inline bool truthy(ir::Json const& value) noexcept {
-    if (value.is_null())
+inline bool truthy(ir::Json const* value) noexcept {
+    if (value->is_null())
         return false;
-    if (value.is_boolean())
-        return value.get<bool>();
-    if (value.is_number())
-        return value.get<double>() != 0;
-    if (value.is_string())
-        return !value.get_ref<std::string const&>().empty();
-    return !value.empty();
+    if (value->is_boolean())
+        return value->get<bool>();
+    if (value->is_number())
+        return value->get<double>() != 0;
+    if (value->is_string())
+        return !value->get_ptr<const std::string*>()->empty();
+    return !value->empty();
 }
-inline bool authored(ir::Message const& message) noexcept {
-    return message.owner.context.truthy(ir::ContextField::authored);
+inline bool authored(ir::Message const* message) noexcept {
+    return message->owner.context.truthy(ir::ContextField::authored);
 }
-inline bool visible(ir::Message const& message, bool settled,
-                    std::set<std::string, std::less<>> const& excluded) noexcept {
-    if (message.semantic_kind == "runtime_context_summary" || excluded.contains(message.message_id))
+inline bool visible(ir::Message const* message, bool settled,
+                    std::set<std::string, std::less<>> const* excluded) noexcept {
+    if (message->semantic_kind == "runtime_context_summary" ||
+        excluded->contains(message->message_id))
         return false;
-    if (message.semantic_kind == "pal_prompt_context" && authored(message)) {
-        auto key = message.owner.context.text(ir::ContextField::key);
+    if (message->semantic_kind == "pal_prompt_context" && authored(message)) {
+        auto key = message->owner.context.text(ir::ContextField::key);
         if (key &&
             *key == "reference:memory.prompt.default:memory_current_summary:Conversation summary")
             return false;
-        if (settled && message.role == ir::Role::developer &&
-            message.instruction_scope != ir::Scope::next_user_message)
+        if (settled && message->role == ir::Role::developer &&
+            message->instruction_scope != ir::Scope::next_user_message)
             return false;
     }
     return true;
 }
 // The caller visits owner-local visible base/draft storage synchronously. No
 // owning IR is flattened; only identifiers and authored coverage cross out.
-template <class Visit> Facts index(ir::Json const& metadata, bool settled, Visit visit) {
+template <class Visit> Facts index(ir::Json const* metadata, bool settled, Visit visit) {
     Facts result;
     std::set<std::string, std::less<>> excluded;
-    if (auto state = metadata.find("prompt_context_state"); state != metadata.end()) {
+    if (auto state = metadata->find("prompt_context_state"); state != metadata->end()) {
         if (!state->is_object())
             return {Code::invalid_context};
         if (auto values = state->find("excluded"); values != state->end()) {
             if (!values->is_array())
                 return {Code::invalid_context};
-            for (auto const& value : *values) {
-                if (!value.is_string())
+            for (auto value = (*values).cbegin(); value != (*values).cend(); ++value) {
+                if (!value->is_string())
                     return {Code::invalid_context};
-                excluded.emplace(value.get_ref<std::string const&>());
+                excluded.emplace(value->get_ref<std::string const&>());
             }
         }
     }
-    visit([&](ir::Message const& message, std::size_t position) {
+    visit([result = &result, excluded = &excluded, settled](ir::Message const* message,
+                                                            std::size_t position) {
         if (!visible(message, settled, excluded))
             return;
-        result.messages.push_back({message.message_id, position});
-        if (auto fact = message.owner.context.text(ir::ContextField::history_fact))
-            result.history_facts.push_back({std::string(*fact), position});
-        for (auto const& part : message.parts) {
-            if (auto* item = std::get_if<ir::ToolResult>(&part)) {
-                result.results.push_back({item->call_id, message.message_id});
-                result.tool_names.push_back({item->name, position});
-            } else if (auto* call = std::get_if<ir::ToolCall>(&part)) {
-                result.tool_names.push_back({call->name, position});
+        result->messages.push_back({message->message_id, position});
+        if (auto fact = message->owner.context.text(ir::ContextField::history_fact))
+            result->history_facts.push_back({std::string(*fact), position});
+        for (auto part = message->parts.cbegin(); part != message->parts.cend(); ++part) {
+            if (auto* item = std::get_if<ir::ToolResult>(&*part)) {
+                result->results.push_back({item->call_id, message->message_id});
+                result->tool_names.push_back({item->name, position});
+            } else if (auto* call = std::get_if<ir::ToolCall>(&*part)) {
+                result->tool_names.push_back({call->name, position});
             }
         }
     });
-    if (auto coverage = metadata.find("observation_coverage"); coverage != metadata.end()) {
+    if (auto coverage = metadata->find("observation_coverage"); coverage != metadata->end()) {
         if (!coverage->is_object())
             return {Code::invalid_context};
         for (auto owner = coverage->begin(); owner != coverage->end(); ++owner) {
@@ -122,22 +124,23 @@ struct RoundSafety {
 template <class Visit> RoundSafety round_safety(Visit visit) {
     RoundSafety result;
     std::set<std::string_view, std::less<>> calls, results;
-    visit([&](ir::Message const& message, std::size_t) {
-        if (result.code != RoundCode::safe)
+    visit([result = &result, calls = &calls, results = &results](ir::Message const* message,
+                                                                 std::size_t) {
+        if (result->code != RoundCode::safe)
             return;
-        if (message.state == ir::State::in_progress) {
-            result.code = RoundCode::in_progress;
-            return;
-        }
-        if (message.state == ir::State::incomplete) {
-            result.code = RoundCode::incomplete;
+        if (message->state == ir::State::in_progress) {
+            result->code = RoundCode::in_progress;
             return;
         }
-        for (auto const& part : message.parts) {
-            if (auto* item = std::get_if<ir::ToolCall>(&part))
-                calls.insert(item->call_id);
-            else if (auto* item = std::get_if<ir::ToolResult>(&part))
-                results.insert(item->call_id);
+        if (message->state == ir::State::incomplete) {
+            result->code = RoundCode::incomplete;
+            return;
+        }
+        for (auto part = message->parts.cbegin(); part != message->parts.cend(); ++part) {
+            if (auto* item = std::get_if<ir::ToolCall>(&*part))
+                calls->insert(item->call_id);
+            else if (auto* item = std::get_if<ir::ToolResult>(&*part))
+                results->insert(item->call_id);
         }
     });
     if (result.code != RoundCode::safe)

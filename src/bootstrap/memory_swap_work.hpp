@@ -1,5 +1,7 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "review_provider.hpp"
+#include "loop_callbacks.hpp"
 #include "installed_review_registry.hpp"
 #include "../channel/user_route.hpp"
 #include "../history/memory_swap_index_runner.hpp"
@@ -10,6 +12,7 @@
 #include <variant>
 
 struct uv_loop_s;
+struct uv_work_s;
 namespace pal::native_v1::bootstrap {
 namespace swap_work {
 struct ObserveReviewRegistry {
@@ -92,7 +95,7 @@ using Command =
                  FinishGeneration, memory::swap_generation::Reviewed>;
 struct Receipt {
     memory::swap_runner::Result result;
-    std::optional<memory::l3_inventory::Outcome> status;
+    std::optional<memory::l3_inventory::Outcome> status{};
     int work_error = 0;
     std::optional<memory::swap_generation::Result> generation{};
     std::optional<NoticeAuthority> notice{};
@@ -102,11 +105,35 @@ struct Receipt {
     bool scanned_jobs = false;
     std::optional<channel::UserRouteReceipt> notice_route{};
     std::optional<ReviewDeclarations> declarations{};
+    memory::l3_inventory::SwapWorkerFault failure(std::string fallback) const;
 };
 using Done = std::function<void(Receipt)>;
+class Lane;
+using Port = lease::access::shared_access<Lane const>;
+class Lane final {
+    uv_loop_s* loop_;
+    LoopCallbacks<Done> callbacks_;
+    Port port_ = lease::access::make_ro(std::as_const(*this));
+
+  public:
+    explicit Lane(uv_loop_s* loop) : loop_(loop) {}
+    Port port() const noexcept {
+        return port_;
+    }
+    std::uint64_t reserve(Done done) const noexcept {
+        return callbacks_.reserve(transfer::move(done));
+    }
+    Done take(std::uint64_t ticket) const noexcept {
+        return callbacks_.take(ticket);
+    }
+    int post(uv_work_s* request, void (*work)(uv_work_s*),
+             void (*joined)(uv_work_s*, int)) const noexcept;
+    void start(std::unique_ptr<memory::index_refresh::Dispatch> transport,
+               std::unique_ptr<memory::index_refresh::Reply> reply) const noexcept;
+};
 // One FF/libuv work receipt. The owning caller keeps the exact job slot
 // until this receipt joins, then decides whether to dispatch another
 // batch, pause or retire. Never runs a second resident event loop.
-Enqueue submit(uv_loop_s&, Command, Done) noexcept;
+Enqueue submit(Port, Command, Done) noexcept;
 }
 }

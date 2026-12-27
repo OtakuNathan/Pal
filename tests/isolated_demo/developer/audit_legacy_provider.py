@@ -20,6 +20,41 @@ GUIDANCE_END = "\n</pal_defaults>\n</operating_guidance>"
 DIRECTORY = "Use read_tool only for directory entries"
 
 
+# Exact changes already shipped by 52813311 and bd1d6cc3, before the
+# Limited C++ experiment. Neither side is read from the provider under test.
+GUIDANCE_EDITS = (
+    (
+        "- Local file tools already enforce digest-based read-before-edit and compare-and-swap checks, "
+        "so do not reread unchanged files merely because another conversational turn began.",
+        "- Prefer edit_file for targeted changes. Verify exact text and context using available source evidence "
+        "(including rg, LSP, or shell). Use read_file when context is missing or uncertain. Never guess from line numbers. "
+        "Check the patch and failed items. Overwriting an existing file with write_file requires a complete current read.",
+    ),
+    (
+        "- For code investigation, use run_shell with rg -n to locate relevant definitions, then read_file "
+        "with ranges around the hits. Stop searching once the evidence supports the next action.",
+        "- For code investigation, use run_shell with rg -n to locate relevant definitions, then use read_file "
+        "only if you need more context with ranges around the hits. Stop searching once the evidence supports the next action.",
+    ),
+    (
+        "Recall relevant durable records when the task depends on information missing from the current "
+        "context. For recurring failures or past repair decisions, use recall_memory kind=case with "
+        "concrete error, symptom, or fix terms. A first error with sufficient evidence needs no memory "
+        "search. Treat recalled cases as leads and check their applicability before acting.\n"
+        "Memory tools define record maintenance. Preserve returned mem_ref values exactly, including "
+        "prefixes such as fact: and case:.",
+        "Recall relevant long-term memory when the task depends on information\n"
+        "missing from the current context.\n\n"
+        "For recurring failures or past repair decisions, use recall_memory\n"
+        "with kind=case and concrete symptoms, errors or repair terms.\n"
+        "A first error with sufficient evidence needs no memory search.\n"
+        "Treat recalled cases as leads and check their applicability before acting.\n\n"
+        "Store durable facts, preferences and useful repair experience in memory.\n"
+        "Store reusable procedures in skills. Current runtime observations may become stale.",
+    ),
+)
+
+
 # Independent expected values for the two failure fixtures. Keep the diagnostic
 # separate from production formatting. These are the only permitted additions.
 RECOVERY = {
@@ -47,6 +82,9 @@ def expected_prompt(old: str, root: Path, rule: str) -> str:
     archive = str(root / "reference-root/data/conversation-history")
     assert old.count(archive) == old.count(GUIDANCE_END) == old.count(DIRECTORY) == 1
     assert rule not in old
+    for before, after in GUIDANCE_EDITS:
+        assert old.count(before) == 1 and after not in old
+        old = old.replace(before, after)
     return (old.replace(archive, str(root / "native-root/data/conversation-history"))
             .replace(GUIDANCE_END, "\n\n" + rule + GUIDANCE_END)
             .replace(DIRECTORY, DIRECTORY.replace("read_tool", "man_tool")))

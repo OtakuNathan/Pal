@@ -1,4 +1,5 @@
 """Shared discovery declaration for the execution registry owner."""
+from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -8,7 +9,7 @@ from pal.shared import INTROSPECTION_NAMESPACE, capability_action
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 execution_inspection: Callable[[_F], _F] = capability_action(
-    namespace=INTROSPECTION_NAMESPACE,
+    execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
     scope="module",
     action_name="show",
     guidance=ToolGuidance(

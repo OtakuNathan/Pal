@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "sidecar_device.hpp"
 #include "text_exchange.hpp"
 
@@ -11,7 +12,7 @@ inline ir::Json text_result(TextRunResult value) {
     if (auto* completed = std::get_if<TextCompletion>(&value)) {
         if (completed->finish != ir::Finish::stop && completed->finish != ir::Finish::length)
             return nullptr;
-        return J::array({"completion", std::move(completed->text),
+        return J::array({"completion", std::exchange(completed->text, {}),
                          completed->finish == ir::Finish::stop ? "stop" : "length",
                          completed->input_tokens, completed->output_tokens, completed->cost});
     }
@@ -42,9 +43,9 @@ inline ir::Json text_result(TextRunResult value) {
         };
         return J::array({"failure",
                          fault->extent == n::Extent::not_applied ? "not_submitted" : "unknown",
-                         name(fault->kind), std::move(fault->diagnostic)});
+                         name(fault->kind), std::exchange(fault->diagnostic, {})});
     }
-    auto error = std::get<TextFailure>(std::move(value));
+    auto error = std::get<TextFailure>(transfer::move(value));
     using Extent = n::model::Extent;
     auto extent = error.submission == Extent::submitted       ? "submitted"
                   : error.submission == Extent::not_submitted ? "not_submitted"
@@ -55,7 +56,7 @@ inline ir::Json text_result(TextRunResult value) {
                                    : "model";
     std::string detail;
     if (error.primary) {
-        detail = std::move(error.primary->diagnostic);
+        detail.assign(std::exchange(error.primary->diagnostic, {}));
         if (error.primary->http_status)
             detail += " HTTP " + std::to_string(*error.primary->http_status);
         if (error.primary->model_kind) {
@@ -99,7 +100,7 @@ inline ir::Json text_result(TextRunResult value) {
         detail += " accounting=" + std::to_string(int(*error.accounting));
     if (error.outstanding)
         detail += " stream outstanding";
-    return J::array({"failure", extent, kind, std::move(detail)});
+    return J::array({"failure", extent, kind, transfer::move(detail)});
 }
 
 // Called only by the FF exchange worker. The owner loop validates the
@@ -110,11 +111,11 @@ class TextPort final : public PluginTextPort {
 
   public:
     TextPort(DevicePost send, std::string token)
-        : send_(std::move(send)), token_(std::move(token)) {}
+        : send_(transfer::move(send)), token_(transfer::move(token)) {}
     PluginTextRead take() noexcept override {
         using J = ir::Json;
         auto reply = lifecycle_request(
-            send_, {"text:" + token_, sidecar::Text::id, J::array({token_}).dump()});
+            &send_, {"text:" + token_, sidecar::Text::id, J::array({token_}).dump()});
         if (!reply)
             return {};
         auto packet = J::parse(*reply, nullptr, false);
@@ -124,7 +125,7 @@ class TextPort final : public PluginTextPort {
         if (read.ticket.size() != 32 ||
             read.ticket.find_first_not_of("0123456789abcdef") != std::string::npos)
             return {};
-        auto& parts = packet[1];
+        auto parts = std::exchange(packet[1], {});
         if (!parts.is_array() || parts.size() != 9)
             return read;
         for (size_t i = 0; i < 6; i++)
@@ -135,9 +136,11 @@ class TextPort final : public PluginTextPort {
             !parts[8].is_number_unsigned() || !parts[6].get<Id>() || !parts[8].get<Id>() ||
             parts[8].get<Id>() > UINT32_MAX)
             return read;
-        std::optional<ir::Thinking> effort;
-        if (!parts[7].is_null() && (!parts[7].is_string() || !(effort = model::policy::level_index(
-                                                                   parts[7].get<std::string>()))))
+        if (!parts[7].is_null() && !parts[7].is_string())
+            return read;
+        auto effort = parts[7].is_null() ? std::optional<ir::Thinking>{}
+                                         : model::policy::level_index(parts[7].get<std::string>());
+        if (!parts[7].is_null() && !effort)
             return read;
         read.request.emplace(PluginTextRequest{
             parts[0] == "measure" ? TextOperation::measure : TextOperation::generate,
@@ -147,12 +150,13 @@ class TextPort final : public PluginTextPort {
         return read;
     }
     bool settle(std::string ticket, TextRunResult result) noexcept override {
-        auto receipt = text_result(std::move(result));
+        auto receipt = text_result(transfer::move(result));
         if (!receipt.is_array())
             return false;
-        auto message = ir::Json::array({token_, std::move(ticket), std::move(receipt)}).dump();
-        auto reply =
-            lifecycle_request(send_, {"text:" + token_, sidecar::Text::id, std::move(message)});
+        auto message =
+            ir::Json::array({token_, transfer::move(ticket), transfer::move(receipt)}).dump();
+        auto reply = lifecycle_request(
+            &send_, {"text:" + token_, sidecar::Text::id, transfer::move(message)});
         return reply && reply->empty();
     }
 };

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import tempfile
 
 
@@ -34,3 +35,21 @@ def capture_conversation_archive(runtime_root: Path, workflow_id: str) -> str:
                 os.fsync(stream.fileno())
         os.replace(snapshot, target)
     return str(target)
+
+
+def archive_identity(value: str) -> str:
+    """Retain the original occurrence across retries and owner moves."""
+    path = Path(value)
+    if path.is_absolute() and path.parts[-5:-2] == ("data", "bunshin", "scheduled-inputs") and path.name == "conversation-history":
+        value = path.parent.name
+    if not re.fullmatch(r"wf_proactive_[a-f0-9]{64}", value):
+        raise ValueError("invalid scheduled archive identity")
+    return value
+
+
+def resolve_archive(runtime_root: Path, value: str) -> Path:
+    owner = Path(runtime_root).resolve()
+    path = owner / "data/bunshin/scheduled-inputs" / archive_identity(value) / "conversation-history"
+    if path.resolve(strict=True) != path or not path.is_dir():
+        raise ValueError("invalid scheduled archive snapshot")
+    return path

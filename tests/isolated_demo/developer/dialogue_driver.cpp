@@ -1,4 +1,5 @@
 #ifdef PAL_NATIVE_TEST_TEXT_PORTAL
+#include <utility>
 #include <Python.h>
 #include "python_human_queue.hpp"
 #include "text_exchange.hpp"
@@ -258,22 +259,22 @@ class Consumer {
         }
         std::abort();
     }
-    b::DialogueStep finish(b::DialogueOwner& owner, b::DialogueStep step,
+    b::DialogueStep finish(b::DialogueOwner* owner, b::DialogueStep step,
                            std::string* preview = nullptr, bool stop_after_open = false) {
         bool stopped = false;
         for (unsigned i = 0; i < 1000; ++i) {
-            step = consume_boundaries(owner, std::move(step));
+            step = consume_boundaries(*owner, std::move(step));
             auto* waiting = std::get_if<b::DialogueWait>(&step);
             if (!waiting)
                 return step;
             if (stop_after_open && !stopped &&
                 waiting->ticket.operation == b::DialogueOperation::open) {
-                check(!owner.stop(waiting->ticket));
+                check(!owner->stop(waiting->ticket));
                 stopped = true;
             }
             if (preview && waiting->delta)
                 *preview += waiting->delta->text;
-            step = next(owner, *waiting);
+            step = next(*owner, *waiting);
         }
         std::abort();
     }
@@ -362,7 +363,7 @@ void private_head(std::string directory, bool active, bool checklist = false,
             modules.push_back(take<p::ModuleContribution>(notes.capture()));
         }
     }
-    auto saved = writer.begin_save(*memory, "resident_checkpoint", std::move(modules));
+    auto saved = writer.begin_save(&*memory, "resident_checkpoint", std::move(modules));
     wait(saved);
     auto joined = writer.take_save(saved.ticket);
     check(joined.ready && joined.transport.ok() && joined.reply.failure.ok() &&
@@ -492,7 +493,7 @@ std::uint64_t configure_controls(b::DialogueOwner& owner, m::MountInput config) 
 template <class R, class Input>
 R control(Consumer& consumer, b::DialogueOwner& owner, Input input) {
     auto result = take<b::DialogueControlReceipt>(
-        consumer.finish(owner, owner.control(b::DialogueControlInput(std::move(input)))));
+        consumer.finish(&owner, owner.control(b::DialogueControlInput(std::move(input)))));
     return take<R>(std::move(result.value));
 }
 b::DialogueInput bound_input(b::DialogueOwner& owner, std::uint64_t generation, char endpoint,
@@ -534,7 +535,7 @@ b::DialogueControlReceipt advice(Consumer& consumer, b::DialogueOwner& owner,
                                  std::uint64_t generation, char target, std::string level,
                                  bool expected) {
     auto result = take<b::DialogueControlReceipt>(
-        consumer.finish(owner, owner.control(switch_request(owner, generation, target, level))));
+        consumer.finish(&owner, owner.control(switch_request(owner, generation, target, level))));
     check(result.target && result.target->endpoint == std::string("endpoint-") + target &&
           result.target->level == level);
     auto const& assessed = std::get<m::HostCatalogueSwitchReceipt>(result.value);
@@ -575,7 +576,7 @@ void human_parallel_side(std::string directory, m::MountInput config) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), recovery, 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
         auto generation = configure_controls(owner, config);
         check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
         auto selected = control<m::HostCatalogueSettingsReceipt>(
@@ -594,34 +595,35 @@ void human_parallel_side(std::string directory, m::MountInput config) {
             int wait_identity(int fd) override {
                 return wait_identity_fixture(fd);
             }
-            std::optional<b::DialogueStep> finish(b::DialogueOwner& owner,
+            std::optional<b::DialogueStep> finish(b::DialogueOwner* owner,
                                                   b::DialogueStep step) override {
                 return consumer_.finish(owner, std::move(step));
             }
             std::optional<b::DialogueStep>
-            finish_text_with_configuration(b::DialogueOwner& owner, b::DialogueStep main,
-                                           b::HumanSideIngress& ingress,
-                                           b::ConfigurationPort&) override {
+            finish_text_with_configuration(b::DialogueOwner* owner, b::DialogueStep main,
+                                           b::HumanSideIngress* ingress,
+                                           b::ConfigurationAccess*) override {
                 ++count;
                 if (count == 1)
                     return finish(owner, std::move(main));
-                main = consume_boundaries(owner, std::move(main));
-                check(take<b::HumanFailed>(session_.consume(owner, *this, {"/quit", 1})).stage ==
+                main = consume_boundaries(*owner, std::move(main));
+                check(take<b::HumanFailed>(session_.consume(owner, this, {"/quit", 1})).stage ==
                       b::HumanError::not_ready);
-                check(take<b::HumanFailed>(ingress.begin(owner, {"/btw forbidden same-peer", 1}))
+                check(take<b::HumanFailed>(ingress->begin(owner, {"/btw forbidden same-peer", 1}))
                           .stage == b::HumanError::invalid_input);
-                check(take<b::HumanFailed>(ingress.begin(owner, {"/btw missing scope", 0})).stage ==
-                      b::HumanError::invalid_input);
-                check(take<b::HumanRefused>(ingress.begin(owner, {"/think high", 2})).reason ==
+                check(
+                    take<b::HumanFailed>(ingress->begin(owner, {"/btw missing scope", 0})).stage ==
+                    b::HumanError::invalid_input);
+                check(take<b::HumanRefused>(ingress->begin(owner, {"/think high", 2})).reason ==
                       b::HumanRefusal::unknown_command);
-                check(take<b::HumanRefused>(ingress.begin(owner, {"/btw ", 2})).reason ==
+                check(take<b::HumanRefused>(ingress->begin(owner, {"/btw ", 2})).reason ==
                       b::HumanRefusal::unknown_command);
                 auto command =
                     count == 2 ? " /BTW@Pal parallel side question" : "/btw late side question";
-                auto side = take<b::DialogueStep>(ingress.begin(owner, {command, 2}));
+                auto side = take<b::DialogueStep>(ingress->begin(owner, {command, 2}));
                 check(std::holds_alternative<b::DialogueWait>(side));
-                check(take<b::DialogueStatus>(owner.status()).active_turns == 2);
-                auto second = take<b::DialogueStep>(ingress.begin(owner, {"/btw second side", 3}));
+                check(take<b::DialogueStatus>(owner->status()).active_turns == 2);
+                auto second = take<b::DialogueStep>(ingress->begin(owner, {"/btw second side", 3}));
                 check(take<b::DialogueFault>(std::move(second)).code == b::DialogueCode::busy);
                 while (std::holds_alternative<b::DialogueWait>(main) ||
                        std::holds_alternative<b::DialogueWait>(side)) {
@@ -634,10 +636,10 @@ void human_parallel_side(std::string directory, m::MountInput config) {
                     pollfd waits[]{{a ? a->fd : -1, POLLIN, 0}, {z ? z->fd : -1, POLLIN, 0}};
                     check(::poll(waits, 2, 10000) > 0);
                     if (a && waits[0].revents) {
-                        main = consume_boundaries(owner, owner.advance(a->ticket));
+                        main = consume_boundaries(*owner, owner->advance(a->ticket));
                     }
                     if (z && waits[1].revents)
-                        side = owner.advance(z->ticket);
+                        side = owner->advance(z->ticket);
                 }
                 auto result = take<b::DialogueTurn>(std::move(side));
                 check(result.transient && result.response && result.joined && !result.failure &&
@@ -649,14 +651,16 @@ void human_parallel_side(std::string directory, m::MountInput config) {
             }
         } joiner(consumer, session);
         check(session.configure_identity("", "native fixed prompt") &&
-              session.initialize_identity(true, joiner) && session.activate(generation));
-        successful(take<b::DialogueTurn>(session.consume(owner, joiner, {"baseline question", 1})),
-                   1, "baseline answer");
+              session.initialize_identity(true, &joiner) && session.activate(generation));
         successful(
-            take<b::DialogueTurn>(session.consume(owner, joiner, {"parallel main question", 1})), 2,
-            "parallel main answer");
-        successful(take<b::DialogueTurn>(session.consume(owner, joiner, {"late main question", 1})),
-                   3, "late main answer");
+            take<b::DialogueTurn>(session.consume(&owner, &joiner, {"baseline question", 1})), 1,
+            "baseline answer");
+        successful(
+            take<b::DialogueTurn>(session.consume(&owner, &joiner, {"parallel main question", 1})),
+            2, "parallel main answer");
+        successful(
+            take<b::DialogueTurn>(session.consume(&owner, &joiner, {"late main question", 1})), 3,
+            "late main answer");
         auto status = take<b::DialogueStatus>(owner.status());
         check(status.active_turns == 0 && status.usage && status.usage->total.request_count == 5 &&
               status.usage->revision == 6);
@@ -682,7 +686,7 @@ void parallel_side(std::string directory, m::MountInput config) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), recovery, 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
         auto generation = configure_controls(owner, config);
         check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
         auto selected = control<m::HostCatalogueSettingsReceipt>(
@@ -690,8 +694,8 @@ void parallel_side(std::string directory, m::MountInput config) {
         check(selected.code == m::HostCatalogCode::ok && selected.setting.view &&
               selected.setting.view->active == "endpoint-a");
         successful(take<b::DialogueTurn>(consumer.finish(
-                       owner, owner.begin(bound_input(owner, generation, 'a', "baseline",
-                                                      "baseline question")))),
+                       &owner, owner.begin(bound_input(owner, generation, 'a', "baseline",
+                                                       "baseline question")))),
                    1, "baseline answer");
         auto next = [&](b::DialogueStep step) {
             step = consume_boundaries(owner, std::move(step));
@@ -718,7 +722,7 @@ void parallel_side(std::string directory, m::MountInput config) {
             bound_input(owner, generation, 'a', "parallel-main", "parallel main question");
         b::DialogueStep main = consume_boundaries(owner, owner.begin(std::move(main_input)));
         auto main_ticket = std::get<b::DialogueWait>(main).ticket;
-        check(take<pr::EpochObservation>(owner.side_epoch()).same(side_input.epoch));
+        check(take<pr::EpochObservation>(owner.side_epoch()).same(&side_input.epoch));
         b::DialogueStep side = owner.begin(std::move(side_input));
         auto side_ticket = std::get<b::DialogueWait>(side).ticket;
         check(main_ticket.session != side_ticket.session);
@@ -755,7 +759,7 @@ void parallel_side(std::string directory, m::MountInput config) {
         main = consume_boundaries(
             owner,
             owner.begin(bound_input(owner, generation, 'a', "late-main", "late main question")));
-        check(take<pr::EpochObservation>(owner.side_epoch()).same(late_side.epoch));
+        check(take<pr::EpochObservation>(owner.side_epoch()).same(&late_side.epoch));
         side = owner.begin(std::move(late_side));
         check(std::holds_alternative<b::DialogueWait>(side));
         while (std::holds_alternative<b::DialogueWait>(main))
@@ -790,7 +794,7 @@ void human_session(std::string directory, m::MountInput config) {
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
     check(key.failure.ok() && key.key);
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-    check(!take<b::DialogueStarted>(consumer.finish(owner, owner.start())).restored);
+    check(!take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).restored);
     auto generation = configure_controls(owner, config);
     check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
     auto observed = control<m::HostCatalogueSettingsReceipt>(
@@ -812,17 +816,17 @@ void human_session(std::string directory, m::MountInput config) {
         int wait_identity(int fd) override {
             return wait_identity_fixture(fd);
         }
-        std::optional<b::DialogueStep> finish(b::DialogueOwner& owner,
+        std::optional<b::DialogueStep> finish(b::DialogueOwner* owner,
                                               b::DialogueStep step) override {
             ++joined;
-            auto nested = session_->consume(owner, *this, b::HumanLine{"/quit", 1});
+            auto nested = session_->consume(owner, this, b::HumanLine{"/quit", 1});
             check(take<b::HumanFailed>(std::move(nested)).stage == b::HumanError::not_ready);
             check(!session_->close());
             return consumer_->finish(owner, std::move(step));
         }
     } joiner(&consumer, &session);
     auto call = [&](std::string line) {
-        return session.consume(owner, joiner, {std::move(line), 1});
+        return session.consume(&owner, &joiner, {std::move(line), 1});
     };
     check(session.classify_control("/status").route == b::HumanControlRoute::unavailable);
     check(!session.activate(generation));
@@ -830,7 +834,8 @@ void human_session(std::string directory, m::MountInput config) {
     check(session.configure_identity("", "native fixed prompt") &&
           !session.configure_identity("", "replace"));
     check(!session.activate(generation));
-    check(session.initialize_identity(true, joiner) && !session.initialize_identity(true, joiner));
+    check(session.initialize_identity(true, &joiner) &&
+          !session.initialize_identity(true, &joiner));
     check(session.activate(generation) && !session.activate(generation));
     using R = b::HumanControlRoute;
     check(session.classify_control(" /StAtUs@Pal ").route == R::status);
@@ -1036,7 +1041,7 @@ void human_session(std::string directory, m::MountInput config) {
     check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
     proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
     check(proposal.direct && !proposal.compact);
-    auto different = session.consume(owner, joiner, {"/confirm", 2});
+    auto different = session.consume(&owner, &joiner, {"/confirm", 2});
     check(take<b::HumanRefused>(std::move(different)).reason == b::HumanRefusal::no_confirmation);
     check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
     check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
@@ -1158,7 +1163,7 @@ token, descriptor = ready.get(timeout=5)
         check(bool(port));
         auto* state = PyEval_SaveThread();
         std::optional<b::TextExchangeJoin> joined;
-        check(b::attach_text_exchange(loop, fd, std::move(port), lease::access::make_rw(effects),
+        check(b::attach_text_exchange(&loop, fd, std::move(port), lease::access::make_rw(effects),
                                       {{"memory:dreaming:fixture", "review", binding}},
                                       [&](b::TextExchangeJoin result) {
                                           check(!joined);
@@ -1200,7 +1205,7 @@ void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_
     uv_loop_t loop{};
     check(uv_loop_init(&loop) == 0);
     b::DialogueTextEffects port;
-    check(port.attach(loop, std::move(owner), generation, {}, std::make_unique<PrivateSink>()));
+    check(port.attach(&loop, std::move(owner), generation, {}, std::make_unique<PrivateSink>()));
     unsigned calls = 0;
     check(port.capture_text_endpoint({}, {}) == n::Enqueue::invalid);
     std::optional<b::IsolatedText> captured;
@@ -1300,7 +1305,7 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        check(!take<b::DialogueStarted>(consumer.finish(owner, owner.start())).restored);
+        check(!take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).restored);
         auto generation = configure_controls(owner, config);
         auto missing = control<m::settings::Reply>(
             consumer, owner, m::settings::Configure{directory + "/absent.sqlite"});
@@ -1317,7 +1322,7 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
               captured.setting.view->observed == "endpoint-a");
         auto capture = [&](std::optional<std::string> preferred) {
             auto result = take<b::DialogueControlReceipt>(
-                consumer.finish(owner, owner.capture_text_endpoint({std::move(preferred)})));
+                consumer.finish(&owner, owner.capture_text_endpoint({std::move(preferred)})));
             check(!result.confirmable && !result.compact_confirmable);
             return take<m::HostTextEndpointReceipt>(std::move(result.value));
         };
@@ -1347,9 +1352,9 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
               effort.setting.storage &&
               effort.setting.storage.extent == m::settings::Extent::committed &&
               setting(db, "think_level:endpoint-b") == "high");
-        successful(take<b::DialogueTurn>(
-                       consumer.finish(owner, owner.begin(bound_input(owner, generation, 'b',
-                                                                      "first", "first question")))),
+        successful(take<b::DialogueTurn>(consumer.finish(
+                       &owner, owner.begin(bound_input(owner, generation, 'b', "first",
+                                                       "first question")))),
                    1, "private first answer");
         if (isolated) {
             using Op = b::TextOperation;
@@ -1380,7 +1385,7 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
                 auto step = owner.isolated_text(std::move(input), operation);
                 check(take<b::DialogueFault>(owner.isolated_text(request, Op::measure)).code ==
                       b::DialogueCode::busy);
-                auto report = take<b::DialogueTurn>(consumer.finish(owner, std::move(step)));
+                auto report = take<b::DialogueTurn>(consumer.finish(&owner, std::move(step)));
                 check(report.transient && !report.history_opened && !report.history_accepted &&
                       !report.memory_closed && !report.checkpoint && !report.cleanup &&
                       !report.persistence && !report.cancelled);
@@ -1442,10 +1447,11 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
         auto compatible = advice(consumer, owner, generation, 'c', "low", true);
         selected(consumer, owner, compatible.ticket, "endpoint-c", "low");
         auto wrong_route = take<b::DialogueTurn>(consumer.finish(
-            owner, owner.begin(bound_input(owner, generation, 'b', "wrong-route", "wrong route"))));
+            &owner,
+            owner.begin(bound_input(owner, generation, 'b', "wrong-route", "wrong route"))));
         rejected(std::move(wrong_route), 2, false, m::Extent::not_submitted);
         auto candidate = control_catalog(config, generation);
-        auto wrong_mount = candidate.endpoints.back().mount->spec();
+        auto wrong_mount = *candidate.endpoints.back().mount->spec();
         wrong_mount.options = R"({"replay_bindings":[]})";
         candidate.endpoints.back().mount.emplace(std::move(wrong_mount));
         auto wrong_options = take<m::HostCatalogReceipt>(owner.configure(std::move(candidate)));
@@ -1468,8 +1474,8 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
         check(observed.code == m::HostCatalogCode::ok && observed.setting.view &&
               observed.setting.view->active == "endpoint-c");
         successful(take<b::DialogueTurn>(consumer.finish(
-                       owner, owner.begin(bound_input(owner, generation, 'c', "second",
-                                                      "second question")))),
+                       &owner, owner.begin(bound_input(owner, generation, 'c', "second",
+                                                       "second question")))),
                    3, "private second answer");
         // An independent settings writer wins after advice. Actual selection
         // CAS must refuse the stale observation without an orphan effort write.
@@ -1500,7 +1506,7 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
         auto restored =
             std::make_unique<b::DialogueOwner>(directory, std::move(*key.key), descriptors(), 4);
         auto& owner = *restored;
-        auto startup = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+        auto startup = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
         check(startup.restored && startup.sequence == 3);
         auto generation = configure_controls(owner, config);
         check(bool(control<m::settings::Reply>(consumer, owner, m::settings::Configure{db})));
@@ -1509,9 +1515,9 @@ void controls(std::string directory, m::MountInput config, bool isolated) {
         check(captured.code == m::HostCatalogCode::ok && captured.setting.view &&
               captured.setting.view->active == "endpoint-c" &&
               captured.setting.view->effort == "low");
-        successful(take<b::DialogueTurn>(
-                       consumer.finish(owner, owner.begin(bound_input(owner, generation, 'c',
-                                                                      "third", "third question")))),
+        successful(take<b::DialogueTurn>(consumer.finish(
+                       &owner, owner.begin(bound_input(owner, generation, 'c', "third",
+                                                       "third question")))),
                    4, "private third answer");
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
         if (isolated)
@@ -1563,7 +1569,7 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
     auto wrong_mode = binding;
     wrong_mode.compact_route->mode = m::HostCompactMode::opaque_window;
     check(std::holds_alternative<h::TableOutcome>(
-        b::SemanticCompactProjection::prepare(source, wrong_mode, policy, limits, run)));
+        b::SemanticCompactProjection::prepare(&source, wrong_mode, policy, limits, run)));
     m::budget::PaidHotCompact hot{{{binding.binding->generation, "pal:resident", "binding", "epoch",
                                     binding.binding->endpoint},
                                    1,
@@ -1571,13 +1577,13 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
                                    "turn"},
                                   1e12};
     auto hot_projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(
-        source, wrong_mode, policy, limits, run, {}, false, hot));
+        &source, wrong_mode, policy, limits, run, {}, false, hot));
     auto hot_request = hot_projection.preparation();
     check(hot_request.hot_compact == hot && hot_request.semantic_checkpoint &&
           hot_request.budget.request.key.scope == "pal:resident" &&
           hot_request.budget.request.surface->logical_scope_id == "pal:resident");
     auto projection = take<b::SemanticCompactProjection>(
-        b::SemanticCompactProjection::prepare(source, binding, policy, limits, run));
+        b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run));
     auto call = [&](m::ModelAsyncInput input) -> m::ModelAsyncResult {
         auto opened = host.begin_native_async(std::move(input));
         check(bool(opened.status) && opened.fd >= 0);
@@ -1602,9 +1608,9 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
     auto frozen_tools = take<ir::ToolBatch>(
         ir::NativeValues::seal_tools({{"lookup_note", "Read a note", {{"type", "object"}}}}));
     check(std::holds_alternative<h::TableOutcome>(b::SemanticCompactProjection::prepare(
-        source, binding, policy, limits, run, {}, false, {}, frozen_tools, "required")));
+        &source, binding, policy, limits, run, {}, false, {}, frozen_tools, "required")));
     auto with_tools = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(
-        source, binding, policy, limits, run, {}, false, {}, frozen_tools, "auto"));
+        &source, binding, policy, limits, run, {}, false, {}, frozen_tools, "auto"));
     auto bad_tools = with_tools.preparation();
     bad_tools.budget.request.surface->policy.tool_choice = "required";
     auto refused_tools = take<m::HostCataloguePrepared>(call(std::move(bad_tools)));
@@ -1612,6 +1618,13 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
     auto prepared_tools = take<m::HostCataloguePrepared>(call(with_tools.preparation()));
     check(prepared_tools.admission.code == m::HostCatalogCode::ok && prepared_tools.prepared &&
           prepared_tools.prepared->input);
+    // Reject an incomplete count receipt before accessing its tool surface.
+    auto missing_right = take<m::HostCataloguePrepared>(call(with_tools.preparation()));
+    check(missing_right.prepared && missing_right.prepared->input);
+    missing_right.prepared->input->right = {};
+    auto refusal = take<m::Failure>(with_tools.bind(std::move(missing_right), 3000));
+    check(refusal.kind == m::FailureKind::invalid_request &&
+          refusal.extent == m::Extent::not_submitted);
     auto opening_tools =
         take<m::BoundGenerateOpening>(with_tools.bind(std::move(prepared_tools), 3000));
     check(opening_tools.seed.right && opening_tools.seed.right->tools == frozen_tools &&
@@ -1695,40 +1708,40 @@ void compact_archive_stage(std::string directory, std::string db,
           restored.recovery->code == b::ColdRestoreCode::prepared &&
           restored.recovery->sequence == 2);
     auto memory = std::move(restored.recovery->memory);
-    auto projection =
-        take<pr::CompactProjection>(pr::capture_compact_projection(*memory->records, *memory->cut));
+    auto projection = take<pr::CompactProjection>(
+        pr::capture_compact_projection(memory->records.get(), memory->cut.get()));
     auto source = b::MemoryArchiveSource{projection.stamp, projection.source_pin};
     auto const run = std::string("private-compact-archive");
     check(storage
-              .begin_install_compact_text(*memory, source, run, "absent-candidate", "{}",
+              .begin_install_compact_text(&*memory, source, run, "absent-candidate", "{}",
                                           std::string(when))
               .admission.code == b::MemoryCheckpointCode::archive);
-    check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code ==
+    check(storage.begin_compact_archive(&*memory, source, run, "absent-candidate", "UTC").code ==
           b::MemoryCheckpointCode::cut);
-    check(memory->cut->open_run(run, source.stamp) == h::Status::ok);
-    check(storage.begin_compact_archive(*memory, source, run, "absent-candidate", "UTC").code ==
+    check(memory->cut->open_run(run, &source.stamp) == h::Status::ok);
+    check(storage.begin_compact_archive(&*memory, source, run, "absent-candidate", "UTC").code ==
           b::MemoryCheckpointCode::cut);
     auto generated = compact_model_candidate(directory, db, std::move(query), projection, run);
     auto document = std::move(generated.document);
     auto candidate = std::move(generated.value.identity);
     check(memory->cut->ready_run(run, candidate) == h::Status::ok);
-    auto active_archive = storage.begin_archive_reconcile(*memory);
+    auto active_archive = storage.begin_archive_reconcile(&*memory);
     check(active_archive.code == b::MemoryCheckpointCode::cut &&
           active_archive.cut == h::Status::busy);
-    check(storage.begin_compact_archive(*memory, source, run, "foreign-candidate", "UTC").cut ==
+    check(storage.begin_compact_archive(&*memory, source, run, "foreign-candidate", "UTC").cut ==
           h::Status::candidate_conflict);
     auto foreign = source;
     foreign.stamp.cut_id += "-wrong";
-    check(storage.begin_compact_archive(*memory, foreign, run, candidate, "UTC").cut ==
+    check(storage.begin_compact_archive(&*memory, foreign, run, candidate, "UTC").cut ==
           h::Status::stale);
     auto stale_pin = source;
     stale_pin.pin.stamp += "-wrong";
-    auto refused = storage.begin_compact_archive(*memory, stale_pin, run, candidate, "UTC");
+    auto refused = storage.begin_compact_archive(&*memory, stale_pin, run, candidate, "UTC");
     check(refused.code == b::MemoryCheckpointCode::history &&
           refused.history.code == h::TableCode::stale);
 
     auto wrong_zone =
-        storage.begin_compact_archive(*memory, source, run, candidate, "Not/A-Timezone");
+        storage.begin_compact_archive(&*memory, source, run, candidate, "Not/A-Timezone");
     check(wrong_zone.code == b::MemoryCheckpointCode::history &&
           wrong_zone.history.code == h::TableCode::schema);
     auto nonexistent = std::filesystem::path(directory) / "data/core/history-outbox";
@@ -1741,7 +1754,7 @@ void compact_archive_stage(std::string directory, std::string db,
         unfinished << R"({"schema_version":1,"phase":"prepared"})";
         check(bool(unfinished));
     }
-    auto unfinished = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+    auto unfinished = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC");
     wait(unfinished);
     auto old_layout = storage.take_compact_archive(unfinished.ticket);
     check(old_layout.ready && old_layout.transport.ok() && old_layout.storage &&
@@ -1750,7 +1763,7 @@ void compact_archive_stage(std::string directory, std::string db,
     check(std::filesystem::remove(marker, ec) && !ec);
     auto legacy_directory = std::filesystem::path(directory) / "data/conversation-history";
     check(std::filesystem::create_directory(legacy_directory, ec) && !ec);
-    auto old_archive = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+    auto old_archive = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC");
     wait(old_archive);
     auto legacy_refused = storage.take_compact_archive(old_archive.ticket);
     check(legacy_refused.ready && legacy_refused.transport.ok() && legacy_refused.storage &&
@@ -1764,7 +1777,7 @@ void compact_archive_stage(std::string directory, std::string db,
         obstacle << "fixture obstruction";
         check(bool(obstacle));
     }
-    auto blocked = storage.begin_compact_archive(*memory, source, run, candidate, "UTC");
+    auto blocked = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC");
     wait(blocked);
     auto failure = storage.take_compact_archive(blocked.ticket);
     check(failure.ready && failure.transport.ok() && failure.storage &&
@@ -1784,19 +1797,19 @@ void compact_archive_stage(std::string directory, std::string db,
         take<h::FixedPreambleCommit>(pr::prepare_fixed_successor(source.stamp, std::move(authors)));
     auto wrong_preamble = next_preamble;
     wrong_preamble.epoch = "wrong-epoch";
-    auto invalid_preamble = storage.begin_compact_archive(*memory, source, run, candidate, "UTC",
+    auto invalid_preamble = storage.begin_compact_archive(&*memory, source, run, candidate, "UTC",
                                                           std::move(wrong_preamble));
     check(invalid_preamble.code == b::MemoryCheckpointCode::history &&
           invalid_preamble.history.code == h::TableCode::schema);
     auto pending =
-        storage.begin_compact_archive(*memory, source, run, candidate, "UTC", next_preamble);
+        storage.begin_compact_archive(&*memory, source, run, candidate, "UTC", next_preamble);
     check(pending.code == b::MemoryCheckpointCode::ok && pending.fd >= 0);
     check(storage.take_compact_archive(pending.ticket + 1).transport.code == p::Code::stale &&
           storage.take_save(pending.ticket).transport.code == p::Code::stale &&
           storage.begin_restore().code == b::MemoryCheckpointCode::busy &&
-          storage.begin_save(*memory, "resident_checkpoint").code ==
+          storage.begin_save(&*memory, "resident_checkpoint").code ==
               b::MemoryCheckpointCode::busy &&
-          storage.begin_compact_archive(*memory, source, run, candidate, "UTC").code ==
+          storage.begin_compact_archive(&*memory, source, run, candidate, "UTC").code ==
               b::MemoryCheckpointCode::busy &&
           storage.close().code == p::Code::busy);
     wait(pending);
@@ -1819,7 +1832,7 @@ void compact_archive_stage(std::string directory, std::string db,
           header["source_stamp"] == source.pin.stamp && header["record_count"] == 4 &&
           header["timezone"] == "UTC");
     check(storage.view().sequence == 2 && memory->records->index().keys.size() == 2);
-    check(!pr::validate_compact_source(*memory->records, *memory->cut, projection));
+    check(!pr::validate_compact_source(memory->records.get(), memory->cut.get(), &projection));
     // The actual encrypted archive is readable through the original owner.
     // Staging alone must not retire history or publish a calendar file.
     auto inventory = archive::inventory(directory);
@@ -1843,14 +1856,14 @@ void compact_archive_stage(std::string directory, std::string db,
                                    ec) &&
           !ec);
     auto original = memory->records->index().keys;
-    auto invalid = storage.begin_install_compact_text(*memory, source, run, candidate, "{}",
+    auto invalid = storage.begin_install_compact_text(&*memory, source, run, candidate, "{}",
                                                       std::string(when));
     check(!invalid.installed && invalid.candidate_failure &&
           invalid.admission.code == b::MemoryCheckpointCode::history);
     auto modified = document;
     modified.replace(modified.find("was summarized"), std::string_view("was summarized").size(),
                      "is a different summary");
-    auto conflict = storage.begin_install_compact_text(*memory, source, run, candidate, modified,
+    auto conflict = storage.begin_install_compact_text(&*memory, source, run, candidate, modified,
                                                        std::string(when));
     check(!conflict.installed && conflict.admission.cut == h::Status::candidate_conflict);
     // A different candidate cannot consume the already staged semantic
@@ -1872,16 +1885,16 @@ void compact_archive_stage(std::string directory, std::string db,
     auto opaque = take<b::CompactOpaqueCandidate>(b::prepare_compact_opaque(synthetic));
     check(opaque.identity != candidate);
     opaque.identity = candidate;
-    auto wrong_kind = storage.begin_install_compact_opaque(*memory, source, run, candidate,
+    auto wrong_kind = storage.begin_install_compact_opaque(&*memory, source, run, candidate,
                                                            std::move(opaque), std::string(when));
     check(!wrong_kind.installed && wrong_kind.admission.cut == h::Status::candidate_conflict);
     synthetic.payload["_pal_compaction"].erase("input_token_upper_bound");
     auto missing = storage.begin_install_compact_opaque(
-        *memory, source, run, candidate, {candidate, std::move(synthetic)}, std::string(when));
+        &*memory, source, run, candidate, {candidate, std::move(synthetic)}, std::string(when));
     check(!missing.installed && missing.candidate_failure &&
           missing.admission.code == b::MemoryCheckpointCode::history);
     check(memory->records->index().keys == original && memory->cut->read().stamp == source.stamp);
-    auto installed = storage.begin_install_compact_text(*memory, source, run, candidate, document,
+    auto installed = storage.begin_install_compact_text(&*memory, source, run, candidate, document,
                                                         std::string(when));
     check(installed.installed && installed.admission.code == b::MemoryCheckpointCode::ok &&
           installed.cut && installed.cut->generation == source.stamp.generation + 1 &&
@@ -1894,27 +1907,27 @@ void compact_archive_stage(std::string directory, std::string db,
           record.run->phase == h::RunPhase::committed &&
           record.run->committed_revision == installed.cut->revision);
     auto committed_epoch =
-        take<pr::EpochObservation>(pr::observe_epoch(*memory->records, *memory->cut));
+        take<pr::EpochObservation>(pr::observe_epoch(memory->records.get(), memory->cut.get()));
     check(!committed_epoch.cold() && committed_epoch.epoch == next_preamble.epoch);
     auto fixed = memory->records->preamble_batch(committed_epoch.epoch, committed_epoch.preamble);
     check(bool(fixed.outcome) && fixed.wire &&
           fixed.wire->size() == next_preamble.messages->size());
     for (std::size_t i = 0; i < fixed.wire->size(); ++i)
-        check(take<ir::Json>(ir::encode_message((*fixed.wire)[i])) ==
-              take<ir::Json>(ir::encode_message((*next_preamble.messages)[i])));
+        check(take<ir::Json>(ir::encode_message(&((*fixed.wire.get())[i]))) ==
+              take<ir::Json>(ir::encode_message(&((*next_preamble.messages.get())[i]))));
     auto metadata = memory->metadata->read();
     check(metadata.code == p::memory_metadata::Code::ok && metadata.context_epoch == 1 &&
           metadata.receipts.size() == 1 && metadata.receipts.front().op_id == run &&
           metadata.receipts.front().removed_turn_ids == installed.retired);
     check(storage
-              .begin_install_compact_text(*memory, source, run, candidate, document,
+              .begin_install_compact_text(&*memory, source, run, candidate, document,
                                           std::string(when))
               .admission.code == b::MemoryCheckpointCode::busy);
     wait(installed.admission);
     auto durable = storage.take_save(installed.admission.ticket);
     check(durable.ready && durable.transport.ok() && durable.reply.failure.ok() &&
           durable.reply.sequence == 3 && storage.view().sequence == 3);
-    auto stale = storage.begin_install_compact_text(*memory, source, run, candidate, document,
+    auto stale = storage.begin_install_compact_text(&*memory, source, run, candidate, document,
                                                     std::string(when));
     check(!stale.installed && stale.admission.code == b::MemoryCheckpointCode::archive);
     // The exact current journal fence must physically be acquired before
@@ -1922,7 +1935,7 @@ void compact_archive_stage(std::string directory, std::string db,
     // known not-applied busy refusal, not a retry or partial publish.
     auto exclusive = p::directory(directory, true);
     check(exclusive.failure.ok() && exclusive.value.valid());
-    auto locked = storage.begin_archive_reconcile(*memory);
+    auto locked = storage.begin_archive_reconcile(&*memory);
     wait(locked);
     auto refused_lock = storage.take_archive_reconcile(locked.ticket);
     check(refused_lock.ready && refused_lock.transport.ok() &&
@@ -1941,15 +1954,15 @@ void compact_archive_stage(std::string directory, std::string db,
         auto fresh = external.take_restore(reading.ticket);
         check(fresh.ready && fresh.transport.ok() && fresh.recovery &&
               fresh.recovery->sequence == 3 && fresh.recovery->memory);
-        auto restored_epoch = take<pr::EpochObservation>(
-            pr::observe_epoch(*fresh.recovery->memory->records, *fresh.recovery->memory->cut));
+        auto restored_epoch = take<pr::EpochObservation>(pr::observe_epoch(
+            fresh.recovery->memory->records.get(), fresh.recovery->memory->cut.get()));
         check(!restored_epoch.cold() && restored_epoch.epoch == next_preamble.epoch);
         auto restored_fixed =
             fresh.recovery->memory->records->frozen_preamble(restored_epoch.epoch, {});
         check(bool(restored_fixed.outcome) &&
               h::submission_detail::json_equal(
-                  take<ir::Json>(ir::parse_json(restored_fixed.payload))["sources"],
-                  next_preamble.sources));
+                  &take<ir::Json>(ir::parse_json(restored_fixed.payload))["sources"],
+                  &next_preamble.sources));
         auto changed = fresh.recovery->memory->metadata->read();
         changed.background_ids.push_back("private-concurrent-checkpoint");
         check(fresh.recovery->memory->metadata
@@ -1958,19 +1971,19 @@ void compact_archive_stage(std::string directory, std::string db,
                              std::move(changed.receipts),
                              {}})
                   .code == p::memory_metadata::Code::ok);
-        auto saving = external.begin_save(*fresh.recovery->memory, "resident_checkpoint");
+        auto saving = external.begin_save(&*fresh.recovery->memory, "resident_checkpoint");
         wait(saving);
         auto saved = external.take_save(saving.ticket);
         check(saved.ready && saved.transport.ok() && saved.reply.failure.ok() &&
               saved.reply.sequence == 4 && external.close().ok());
     }
-    auto obsolete = storage.begin_archive_reconcile(*memory);
+    auto obsolete = storage.begin_archive_reconcile(&*memory);
     wait(obsolete);
     auto mismatched = storage.take_archive_reconcile(obsolete.ticket);
     check(mismatched.ready && mismatched.transport.ok() &&
           mismatched.checkpoint.code == p::Code::stale && !mismatched.archive &&
           !storage.view().sequence);
-    check(storage.begin_archive_reconcile(*memory).code == b::MemoryCheckpointCode::unobserved);
+    check(storage.begin_archive_reconcile(&*memory).code == b::MemoryCheckpointCode::unobserved);
     check(archive::inventory(directory).names.size() == 1);
     auto reread = storage.begin_restore();
     wait(reread);
@@ -1987,9 +2000,9 @@ void compact_archive_stage(std::string directory, std::string db,
         obstacle << "fixture calendar obstruction";
         check(bool(obstacle));
     }
-    auto failing = storage.begin_archive_reconcile(*memory);
+    auto failing = storage.begin_archive_reconcile(&*memory);
     check(failing.code == b::MemoryCheckpointCode::ok && storage.close().code == p::Code::busy &&
-          storage.begin_save(*memory, "resident_checkpoint").code ==
+          storage.begin_save(&*memory, "resident_checkpoint").code ==
               b::MemoryCheckpointCode::busy &&
           storage.take_archive_reconcile(failing.ticket + 1).transport.code == p::Code::stale);
     wait(failing);
@@ -1998,7 +2011,7 @@ void compact_archive_stage(std::string directory, std::string db,
           failed.archive->stage != archive::ReconcileStage::complete &&
           archive::inventory(directory).names.size() == 1);
     check(std::filesystem::remove(calendar, ec) && !ec);
-    auto publishing = storage.begin_archive_reconcile(*memory);
+    auto publishing = storage.begin_archive_reconcile(&*memory);
     wait(publishing);
     auto completed = storage.take_archive_reconcile(publishing.ticket);
     if (completed.archive && completed.archive->stage != archive::ReconcileStage::complete) {
@@ -2042,7 +2055,7 @@ void compact_archive_stage(std::string directory, std::string db,
     }
     check(daily_ids == std::set<std::string>{"first-user", "first-assistant", "second-user",
                                              "second-assistant"});
-    auto repeated = storage.begin_archive_reconcile(*memory);
+    auto repeated = storage.begin_archive_reconcile(&*memory);
     wait(repeated);
     auto no_change = storage.take_archive_reconcile(repeated.ticket);
     check(no_change.ready && no_change.transport.ok() && no_change.checkpoint.ok() &&
@@ -2093,7 +2106,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
                                                      : p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+        auto started = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
         check(started.restored == bool(round) && started.sequence == round);
         if (!round) {
             auto empty = take<b::DialogueFault>(owner.capture_compact());
@@ -2130,7 +2143,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
                              round ? "second question" : "first question", false);
         request.policy.endpoint = binding.binding->endpoint;
         request.policy.digest = binding.binding->digest;
-        successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))),
+        successful(take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request)))),
                    round + 1, round ? "private second answer" : "private first answer");
         // This actual native owner exposes its stable preamble and frozen
         // left as sealed ranges. No Python DTO, JSON spelling or provider
@@ -2159,7 +2172,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
             proposal.endpoint = target.binding->endpoint;
             proposal.digest = target.binding->digest;
             auto advised = take<b::DialogueControlReceipt>(
-                consumer.finish(owner, owner.control(std::move(proposal))));
+                consumer.finish(&owner, owner.control(std::move(proposal))));
             check(advised.confirmable && !advised.confirmation_refusal);
             selected(consumer, owner, advised.ticket, "mirror-offline", "low");
         }
@@ -2176,14 +2189,14 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     partial.whole = 1;
     partial.cut_id = "fixture-left-only";
     h::CutAuthority cut(partial);
-    auto left =
-        take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, cut));
+    auto left = take<pr::CompactProjection>(
+        pr::capture_compact_projection(saved.memory->records.get(), &cut));
     check(left.source.ids.size() == 3 && left.successor.value &&
           left.successor.value->ids.size() == 3 && left.source.ids[1] == "first-user" &&
           left.source.ids[2] == "first-assistant" &&
           left.successor.value->ids[1] == "second-user" &&
           left.successor.value->ids[2] == "second-assistant");
-    check(!pr::validate_compact_source(*saved.memory->records, cut, left));
+    check(!pr::validate_compact_source(saved.memory->records.get(), &cut, &left));
     auto token = saved.memory->records->lookup("first");
     check(bool(token.outcome));
     auto row = saved.memory->records->read("first", token.token);
@@ -2199,24 +2212,25 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     auto complete = saved.memory->records->validate_owned_compact_span(left.source_pin, partial);
     check(bool(message_only.outcome) && message_only.seen && bool(complete.outcome) &&
           !complete.seen);
-    auto stale_header = pr::validate_compact_source(*saved.memory->records, cut, left);
+    auto stale_header = pr::validate_compact_source(saved.memory->records.get(), &cut, &left);
     check(stale_header && stale_header->code == h::TableCode::stale);
-    left = take<pr::CompactProjection>(pr::capture_compact_projection(*saved.memory->records, cut));
-    check(!pr::validate_compact_source(*saved.memory->records, cut, left));
+    left = take<pr::CompactProjection>(
+        pr::capture_compact_projection(saved.memory->records.get(), &cut));
+    check(!pr::validate_compact_source(saved.memory->records.get(), &cut, &left));
 
     auto next = partial;
     next.cut_id = "fixture-left-promoted";
     ++next.revision;
     next.whole = 2;
-    auto promote = cut.prepare(h::Change::promote, partial, next);
+    auto promote = cut.prepare(h::Change::promote, &partial, next);
     check(promote.status == h::Status::ok && cut.publish(promote.ticket).status == h::Status::ok);
-    auto stale = pr::validate_compact_source(*saved.memory->records, cut, left);
+    auto stale = pr::validate_compact_source(saved.memory->records.get(), &cut, &left);
     check(stale && stale->code == h::TableCode::stale);
     // Native table candidate (separate detached fixture) preserves the
     // retained right record and exact token rather than rebuilding R.
     h::CutAuthority partial_cut(partial);
     auto frozen = take<pr::CompactProjection>(
-        pr::capture_compact_projection(*saved.memory->records, partial_cut));
+        pr::capture_compact_projection(saved.memory->records.get(), &partial_cut));
     auto right = saved.memory->records->lookup("second");
     check(bool(right.outcome));
     auto retained = saved.memory->records->read("second", right.token);
@@ -2225,7 +2239,9 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     auto seed = take<ir::MessageBatch>(ir::NativeValues::seal_messages({std::move(direct)}));
     auto replacement = saved.memory->records->prepare_owned_compact_install(
         frozen.source_pin, partial,
-        {"compact-summary", h::TurnState::settled, 0, ir::Json::object(), std::move(seed)}, false);
+        {"compact-summary", h::TurnState::settled, 0, ir::Json::object(),
+         h::MessageSeries(std::move(seed))},
+        false);
     check(bool(replacement.outcome) && replacement.retired == std::vector<std::string>{"first"} &&
           bool(saved.memory->records->publish(replacement.ticket)));
     check(saved.memory->records->lookup("second").token.value == right.token.value &&
@@ -2237,7 +2253,7 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
     check(key.failure.ok() && key.key);
     b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-    auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+    auto started = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
     check(started.restored && started.sequence == 4);
     check(std::holds_alternative<m::Joined>(take<m::CloseResult>(
         owner.configure_secret_store({directory, "fixture", "fixture-host"}))));
@@ -2259,13 +2275,13 @@ void persisted_dialogue(std::string directory, std::string db, std::string image
     auto proposal = switch_request(owner, 1, 'a', "low");
     proposal.endpoint = target.binding->endpoint;
     proposal.digest = target.binding->digest;
-    auto advised =
-        take<b::DialogueControlReceipt>(consumer.finish(owner, owner.control(std::move(proposal))));
+    auto advised = take<b::DialogueControlReceipt>(
+        consumer.finish(&owner, owner.control(std::move(proposal))));
     check(advised.confirmable && !advised.confirmation_refusal);
     auto request = input(owner, 1, "third", "third question", false);
     request.policy.endpoint = binding.binding->endpoint;
     request.policy.digest = binding.binding->digest;
-    successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 5,
+    successful(take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request)))), 5,
                "private third answer");
     check(owner.close().closed);
 }
@@ -2311,13 +2327,13 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
         auto route = configure(owner);
         check(bool(route.binding));
         auto request = input(owner, 1, "first", "first private paid question", false);
         request.policy.endpoint = route.binding->endpoint;
         request.policy.digest = route.binding->digest;
-        successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))),
+        successful(take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request)))),
                    1, "answer 1");
         auto observed = control<m::HostCacheConfigurationObservation>(
             consumer, owner, m::cache_configuration::Command{});
@@ -2325,7 +2341,7 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
         check(initial.action == m::keepalive::Decision::heartbeat && initial.key.turn == "first");
         wait_due(initial.notice_at);
         auto renewal = take<m::PaidHeartbeatReceipt>(
-            consumer.finish(owner, owner.paid_heartbeat({initial.key, initial.expires_at})));
+            consumer.finish(&owner, owner.paid_heartbeat({initial.key, initial.expires_at})));
         check(renewal.code == m::PaidHeartbeatCode::renewed);
         auto renewed = control<m::HostCacheConfigurationObservation>(
             consumer, owner, m::cache_configuration::Command{});
@@ -2344,7 +2360,7 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
             } joiner;
             b::HumanDialogueSession session({64, 16, 3000, 3000});
             check(session.configure_identity(db, {}) &&
-                  session.initialize_identity(false, joiner) && session.activate(1));
+                  session.initialize_identity(false, &joiner) && session.activate(1));
             auto foreign = hot;
             ++foreign.key.anchor.catalogue;
             check(
@@ -2468,7 +2484,7 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-        auto restored = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+        auto restored = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
         check(restored.restored && restored.sequence == (installed ? 2u : 1u));
         if (installed) {
             auto route = configure(owner);
@@ -2476,7 +2492,7 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
             request.policy.endpoint = route.binding->endpoint;
             request.policy.digest = route.binding->digest;
             successful(
-                take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))), 3,
+                take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request)))), 3,
                 "answer 2");
         }
         check(owner.close().closed);
@@ -2536,14 +2552,14 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
             auto request = input(owner, 1, std::move(id), std::move(text), false);
             request.policy.endpoint = route.binding->endpoint;
             request.policy.digest = route.binding->digest;
-            return take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request))));
+            return take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request))));
         };
         {
             auto key =
                 p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
             check(key.failure.ok() && key.key);
             b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-            check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+            check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
             auto route = configure(owner);
             check(bool(route.binding));
             successful(submit(owner, route, "first", quote), 1, "private first answer");
@@ -2576,7 +2592,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
                  std::string("native fixed prompt"),
                  {}}};
             auto result = take<b::DialogueCompactReport>(
-                consumer.finish(owner, owner.compact(std::move(work))));
+                consumer.finish(&owner, owner.compact(std::move(work))));
             check(result.ready && result.installed && profile.read()->revision == 0);
             auto pending = profile.pending();
             check(pending && pending->proposal.text == card);
@@ -2586,13 +2602,13 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
             check(
                 take<b::DialogueFault>(owner.reset({offer.ticket, "blocked-reset", "UTC"})).code ==
                 b::DialogueCode::storage);
-            check(before.same(take<pr::EpochObservation>(owner.epoch())));
+            check(take<pr::EpochObservation>(owner.epoch()).same(&before));
             check(profile.pending() && profile.read()->revision == 0);
 
             sql("DROP TRIGGER fail_personal_promotion");
             offer = take<b::DialogueResetOffer>(owner.offer_reset());
             auto reset = take<b::DialogueResetReport>(
-                consumer.finish(owner, owner.reset({offer.ticket, "retry-reset", "UTC"})));
+                consumer.finish(&owner, owner.reset({offer.ticket, "retry-reset", "UTC"})));
             check(reset.ready && reset.published && !reset.personal_cleared);
             check(!profile.pending() && profile.read()->revision == 1 &&
                   profile.read()->text == card);
@@ -2602,7 +2618,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
             auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
             check(key.failure.ok() && key.key);
             b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-            auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+            auto started = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
             check(started.restored && take<pr::EpochObservation>(owner.epoch()).cold());
             auto route = configure(owner);
             check(bool(route.binding));
@@ -2617,13 +2633,13 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == base);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == base);
         auto route = configure(owner);
         check(bool(route.binding));
         auto request = input(owner, 1, "first", "first question", false);
         request.policy.endpoint = route.binding->endpoint;
         request.policy.digest = route.binding->digest;
-        successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))),
+        successful(take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request)))),
                    base + 1, "private first answer");
         verify_modules(base + 1);
         auto step = owner.compact({"owner-compact-recovery",
@@ -2669,7 +2685,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-        auto blocked = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
+        auto blocked = take<b::DialogueFault>(consumer.finish(&owner, owner.start()));
         auto* evidence = std::get_if<b::MemoryArchiveReconcileJoin>(&blocked.evidence);
         check(blocked.code == b::DialogueCode::storage && evidence && evidence->archive &&
               evidence->archive->stage != archive::ReconcileStage::complete &&
@@ -2682,7 +2698,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), roster, 4);
-        auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+        auto started = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
         check(started.restored && started.sequence == base + 2 && started.reconciliation &&
               started.reconciliation->archive &&
               started.reconciliation->archive->stage == archive::ReconcileStage::complete &&
@@ -2693,7 +2709,7 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
         auto request = input(owner, 1, "second", "second question", false);
         request.policy.endpoint = route.binding->endpoint;
         request.policy.digest = route.binding->digest;
-        successful(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(request)))),
+        successful(take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(request)))),
                    base + 3, "private second answer");
         check(owner.close().closed);
     }
@@ -2728,7 +2744,7 @@ void composed_human_host(std::string root, std::string manifest) {
         int wait_identity(int fd) override {
             return wait_identity_fixture(fd);
         }
-        std::optional<b::DialogueStep> finish(b::DialogueOwner& owner,
+        std::optional<b::DialogueStep> finish(b::DialogueOwner* owner,
                                               b::DialogueStep step) override {
             if (host && probe_configuration && !configuration_tested &&
                 std::holds_alternative<b::DialogueWait>(step)) {
@@ -2740,14 +2756,14 @@ void composed_human_host(std::string root, std::string manifest) {
                           b::configuration::Stage::retirement);
                 // A refused close has not withdrawn any of the other domains.
                 auto observed = take<pal::native_v1::control::RegistryStatus>(
-                    host->configuration(b::ConfigurationQuery::control_inspect, *this));
+                    host->configuration(b::ConfigurationQuery::control_inspect, this));
                 check(observed.code == pal::native_v1::execution::GateCode::ok);
             } else if (host && !probe_configuration &&
                        std::holds_alternative<b::DialogueWait>(step) && !tested) {
                 tested = true;
                 auto rejected = host->close();
                 check(!rejected.controls_closed && !rejected.dialogue.closed);
-                auto recursive = host->consume(*this, {{2, 99}, "not a second input"});
+                auto recursive = host->consume(this, {{2, 99}, "not a second input"});
                 check(recursive.route == b::HumanReplyRoute{2, 99});
                 check(take<b::HumanFailed>(std::move(recursive.reply)).stage ==
                       b::HumanError::not_ready);
@@ -2756,7 +2772,7 @@ void composed_human_host(std::string root, std::string manifest) {
         }
     } joiner;
     auto malformed = take<b::HumanStartupFailure>(
-        b::HumanDialogueHost::open(root, manifest + ".missing", joiner));
+        b::HumanDialogueHost::open(root, manifest + ".missing", &joiner));
     check(malformed.stage == b::HumanStartupStage::deployment &&
           malformed.cleanup.controls_closed && malformed.cleanup.dialogue.closed);
     // A late failure after physical restore and settings configuration must
@@ -2774,16 +2790,16 @@ void composed_human_host(std::string root, std::string manifest) {
         check(output.good());
     }
     auto late_failure =
-        take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, bad_manifest, joiner));
+        take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, bad_manifest, &joiner));
     check(late_failure.stage == b::HumanStartupStage::catalogue &&
           late_failure.cleanup.controls_closed && late_failure.cleanup.dialogue.closed &&
           std::holds_alternative<m::HostPersistedCatalogueReceipt>(late_failure.evidence));
-    auto first = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
+    auto first = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, &joiner));
     check(!first.restored.restored && first.restored.sequence == 0 &&
           first.selection.setting.view &&
           first.selection.setting.view->active == "fixture-offline");
     auto status = take<pal::native_v1::control::RegistryStatus>(
-        first.host->configuration(b::ConfigurationQuery::control_inspect, joiner));
+        first.host->configuration(b::ConfigurationQuery::control_inspect, &joiner));
     check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 &&
           status.alias_count == 2 &&
           status.commands ==
@@ -2793,7 +2809,7 @@ void composed_human_host(std::string root, std::string manifest) {
     joiner.host = first.host.get();
     joiner.probe_configuration = true;
     auto observation =
-        take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, joiner));
+        take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, &joiner));
     auto cache = std::move(observation.configuration);
     check(observation.reminder && observation.reminder->code == m::HostCatalogCode::ok &&
           !observation.reminder->observation.present);
@@ -2804,25 +2820,25 @@ void composed_human_host(std::string root, std::string manifest) {
     check(cache.storage && cache.storage.extent == m::settings::Extent::not_applied &&
           cache.current && cache.current->enabled && cache.current->lead_seconds == "300");
     joiner.host = nullptr;
-    auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, joiner));
+    auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, &joiner));
     check(locked.stage == b::HumanStartupStage::root_lock && locked.cleanup.controls_closed &&
           locked.cleanup.dialogue.closed);
     std::thread foreign([&] {
         check(std::holds_alternative<b::ConfigurationUnavailable>(
-            first.host->configuration(b::ConfigurationQuery::control_inspect, joiner)));
+            first.host->configuration(b::ConfigurationQuery::control_inspect, &joiner)));
         check(std::holds_alternative<b::ConfigurationUnavailable>(
-            first.host->cache_configuration({}, joiner)));
+            first.host->cache_configuration({}, &joiner)));
         auto rejected = first.host->close();
         check(!rejected.controls_closed && !rejected.dialogue.closed && rejected.dialogue.failure &&
               rejected.dialogue.failure->code == b::DialogueCode::wrong_owner);
-        auto delivery = first.host->consume(joiner, {{4, 1}, "foreign input"});
+        auto delivery = first.host->consume(&joiner, {{4, 1}, "foreign input"});
         check(delivery.route == b::HumanReplyRoute{4, 1});
         check(take<b::HumanFailed>(std::move(delivery.reply)).stage == b::HumanError::not_ready);
     });
     foreign.join();
     joiner.host = first.host.get();
     auto submit = [&](b::HumanReplyRoute route, std::string text) {
-        auto delivery = first.host->consume(joiner, {route, std::move(text)});
+        auto delivery = first.host->consume(&joiner, {route, std::move(text)});
         check(delivery.route == route);
         return std::move(delivery.reply);
     };
@@ -2843,13 +2859,13 @@ void composed_human_host(std::string root, std::string manifest) {
     auto closed = first.host->close();
     check(closed.controls_closed && closed.dialogue.closed && first.host->close().dialogue.closed);
     check(std::holds_alternative<b::ConfigurationUnavailable>(
-        first.host->configuration(b::ConfigurationQuery::control_inspect, joiner)));
+        first.host->configuration(b::ConfigurationQuery::control_inspect, &joiner)));
     check(take<b::HumanFailed>(submit({1, 5}, "no further input")).stage ==
           b::HumanError::not_ready);
     joiner.host = nullptr;
-    auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, joiner));
+    auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, &joiner));
     check(second.restored.restored && second.restored.sequence == 1);
-    auto delivery = second.host->consume(joiner, {{3, 1}, "second question"});
+    auto delivery = second.host->consume(&joiner, {{3, 1}, "second question"});
     check(delivery.route == b::HumanReplyRoute{3, 1});
     successful(take<b::DialogueTurn>(std::move(delivery.reply)), 2, "private second answer");
     auto done = second.host->close();
@@ -2916,8 +2932,8 @@ void inline_history_compact_source() {
     proof.turns.push_back({"history",
                            {h::MessageSeries(batch), 0, 2},
                            h::FrozenTurnHeader{h::TurnState::settled, 1, metadata}});
-    h::FrozenSpanPin pin{std::make_shared<const h::FrozenSpanProof>(std::move(proof)),
-                         std::this_thread::get_id(), "fixture"};
+    h::FrozenSpanPin pin{flux_foundry::make_lite_ptr<const h::FrozenSpanProof>(std::move(proof)),
+                         pal::native_v1::ThreadAffinity{}, "fixture"};
     auto visible = h::project_owned_frozen_compact(pin, fixed, true, m::replay::window_schema);
     check(visible.outcome && visible.ids == std::vector<std::string>{"system", "jpeg"});
     check(pin.value->turns.front().messages.size() == 2);
@@ -2996,30 +3012,30 @@ void passive_snapshot_custody() {
         {
             auto active =
                 take<std::unique_ptr<b::PassiveCheckpointModules>>(plan->restore({}, false));
-            check(!plan->bind_turn_captures(*active, 123, {"active", 10, {first}}));
-            check(!plan->bind_turn_captures(*active, 123, {"active", 10, {first}}));
-            check(plan->bind_turn_captures(*active, 123, {"active", 10, {first, second}})
+            check(!plan->bind_turn_captures(&*active, 123, {"active", 10, {first}}));
+            check(!plan->bind_turn_captures(&*active, 123, {"active", 10, {first}}));
+            check(plan->bind_turn_captures(&*active, 123, {"active", 10, {first, second}})
                       .has_value());
-            check(!plan->bind_turn_captures(*active, 123, {"active", 11, {first, second}}));
-            check(
-                plan->bind_turn_captures(*active, 123, {"active", 9, {first, second}}).has_value());
-            check(plan->bind_turn_captures(*active, 123, {"active", 12, {second}}).has_value());
-            check(plan->bind_turn_captures(*active, 123, {"other", 12, {first}}).has_value());
-            check(plan->bind_turn_captures(*active, 124, {"active", 12, {first, second}})
+            check(!plan->bind_turn_captures(&*active, 123, {"active", 11, {first, second}}));
+            check(plan->bind_turn_captures(&*active, 123, {"active", 9, {first, second}})
+                      .has_value());
+            check(plan->bind_turn_captures(&*active, 123, {"active", 12, {second}}).has_value());
+            check(plan->bind_turn_captures(&*active, 123, {"other", 12, {first}}).has_value());
+            check(plan->bind_turn_captures(&*active, 124, {"active", 12, {first, second}})
                       .has_value());
             auto changed = second;
             changed.digest = std::string(64, 'f');
-            check(plan->bind_turn_captures(*active, 123, {"active", 12, {first, changed}})
+            check(plan->bind_turn_captures(&*active, 123, {"active", 12, {first, changed}})
                       .has_value());
             auto after = take<b::PassiveCheckpointCapture>(active->capture_checkpoint());
             auto expected = ir::Json::array(
-                {ir::Json(b::snapshot_row(first)), ir::Json(b::snapshot_row(second))});
+                {ir::Json(b::snapshot_row(&first)), ir::Json(b::snapshot_row(&second))});
+            auto active_keys = std::vector<h::TurnKey>{{"active", 11}};
             check(after.snapshots &&
-                  after.snapshots->matches(expected, after.values, 123,
-                                           std::vector<h::TurnKey>{{"active", 11}}));
+                  after.snapshots->matches(&expected, &after.values, 123, &active_keys));
         }
         modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(
-            b::snapshot_row(first));
+            b::snapshot_row(&first));
         auto restore = [&](std::vector<ir::SnapshotRef> original,
                            std::vector<b::SnapshotHistoryRecord> history) {
             auto packed = p::encode_value({{"modules", modules}});
@@ -3032,45 +3048,46 @@ void passive_snapshot_custody() {
         check(candidate->has_snapshot_records());
         auto captured = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
         check(captured.snapshots.has_value());
-        auto refs =
-            ir::Json::array({ir::Json(b::snapshot_row(first)), ir::Json(b::snapshot_row(second))});
+        auto refs = ir::Json::array(
+            {ir::Json(b::snapshot_row(&first)), ir::Json(b::snapshot_row(&second))});
         std::vector<h::TurnKey> keys{{"turn-one", 1}, {"turn-two", 2}};
-        check(captured.snapshots->matches(refs, captured.values, 123, keys));
+        check(captured.snapshots->matches(&refs, &captured.values, 123, &keys));
         auto duplicate = refs;
         duplicate.push_back(refs[0]);
         duplicate.back()["coverage"] = "another historical description";
-        check(captured.snapshots->matches(duplicate, captured.values, 123, keys));
+        check(captured.snapshots->matches(&duplicate, &captured.values, 123, &keys));
         duplicate.back()["digest"] = std::string(64, 'c');
-        check(!captured.snapshots->matches(duplicate, captured.values, 123, keys));
+        check(!captured.snapshots->matches(&duplicate, &captured.values, 123, &keys));
         auto wrong_keys = keys;
         ++wrong_keys[1].token;
-        check(!captured.snapshots->matches(refs, captured.values, 123, wrong_keys));
-        check(!captured.snapshots->matches(refs, captured.values, 124, keys));
+        check(!captured.snapshots->matches(&refs, &captured.values, 123, &wrong_keys));
+        check(!captured.snapshots->matches(&refs, &captured.values, 124, &keys));
         auto missing = refs;
         missing.erase(missing.begin());
-        check(!captured.snapshots->matches(missing, captured.values, 123, keys));
+        check(!captured.snapshots->matches(&missing, &captured.values, 123, &keys));
         auto wrong = refs;
         wrong[0]["digest"] = std::string(64, 'c');
-        check(!captured.snapshots->matches(wrong, captured.values, 123, keys));
+        check(!captured.snapshots->matches(&wrong, &captured.values, 123, &keys));
         wrong = refs;
         wrong[0]["coverage"] = "different";
-        check(captured.snapshots->matches(wrong, captured.values, 123, keys));
+        check(captured.snapshots->matches(&wrong, &captured.values, 123, &keys));
         auto changed = captured.values;
         changed[1].payload.bytes.clear();
-        check(!captured.snapshots->matches(refs, changed, 123, keys));
+        check(!captured.snapshots->matches(&refs, &changed, 123, &keys));
         auto packed = p::decode_value(captured.values[1].payload.bytes);
         check(packed.failure.ok() &&
               packed.value["result_snapshots"]["refs"] ==
-                  p::Json::array({b::snapshot_row(first), b::snapshot_row(second)}));
+                  p::Json::array({b::snapshot_row(&first), b::snapshot_row(&second)}));
         check(!candidate->record_user("next-private-turn"));
         auto advanced = take<b::PassiveCheckpointCapture>(candidate->capture_checkpoint());
-        check(advanced.snapshots && advanced.snapshots->matches(refs, advanced.values, 123, keys));
-        check(!captured.snapshots->matches(refs, advanced.values, 123, keys));
+        check(advanced.snapshots &&
+              advanced.snapshots->matches(&refs, &advanced.values, 123, &keys));
+        check(!captured.snapshots->matches(&refs, &advanced.values, 123, &keys));
         // A reset transfers only exact history-owned references into debt.
         // All unrelated unbound references remain conserved in the successor.
         auto unrelated = reference('c');
         modules["execution"]["payload"]["result_snapshots"]["refs"].push_back(
-            b::snapshot_row(unrelated));
+            b::snapshot_row(&unrelated));
         auto reset_source = take<std::unique_ptr<b::PassiveCheckpointModules>>(
             restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {second}}}));
         check(!reset_source->record_user("old-turn"));
@@ -3083,46 +3100,47 @@ void passive_snapshot_custody() {
              {{first.snapshot_id, first}, {second.snapshot_id, second}}},
             {123, {{"turn-two", 2}}, {{second.snapshot_id, second}}}};
         auto physical = take<b::PassiveRetirementCandidate>(
-            plan->prepare_snapshot_compact(*reset_source, compact_cut, physical_cut));
-        check(physical.snapshots && physical.snapshots->matches(physical_cut) &&
-              physical.snapshots->matches_contributions(physical.contributions));
+            plan->prepare_snapshot_compact(&*reset_source, compact_cut, physical_cut));
+        check(physical.snapshots && physical.snapshots->matches(&physical_cut) &&
+              physical.snapshots->matches_contributions(&physical.contributions));
         auto bad_cut = physical_cut;
         ++bad_cut.after.turns["turn-two"];
-        check(!physical.snapshots->matches(bad_cut));
+        check(!physical.snapshots->matches(&bad_cut));
         check(take<b::PassiveModuleFault>(
-                  plan->prepare_snapshot_compact(*reset_source, compact_cut, bad_cut))
+                  plan->prepare_snapshot_compact(&*reset_source, compact_cut, bad_cut))
                   .stage == b::PassiveStage::prepare);
-        check(!physical.snapshots->matches_contributions(changed));
+        check(!physical.snapshots->matches_contributions(&changed));
         check(physical.modules->pending_snapshot_retirements() == 1 &&
               reset_source->pending_snapshot_retirements() == 0);
         auto survivor = physical.snapshots->retained();
+        auto second_rows = ir::Json::array({b::snapshot_row(&second)});
+        auto second_keys = std::vector<h::TurnKey>{{"turn-two", 2}};
         check(survivor &&
-              survivor->matches(ir::Json::array({b::snapshot_row(second)}), physical.contributions,
-                                123, std::vector<h::TurnKey>{{"turn-two", 2}}));
+              survivor->matches(&second_rows, &physical.contributions, 123, &second_keys));
         auto physical_state = p::decode_value(physical.contributions[1].payload.bytes);
         check(physical_state.failure.ok() &&
               physical_state.value["result_snapshots"]["refs"].size() == 3 &&
               physical_state.value["result_snapshots"]["pending_retirements"] ==
                   p::Json::array({first.snapshot_id}));
-        check(physical.matches_source(live_before));
+        check(physical.matches_source(&live_before));
         auto shared_source = take<std::unique_ptr<b::PassiveCheckpointModules>>(
             restore({first, second}, {{"turn-one", 1, {first}}, {"turn-two", 2, {first, second}}}));
         auto shared_cut = physical_cut;
         shared_cut.after.references.emplace(first.snapshot_id, first);
         auto shared = take<b::PassiveRetirementCandidate>(
-            plan->prepare_snapshot_compact(*shared_source, compact_cut, shared_cut));
+            plan->prepare_snapshot_compact(&*shared_source, compact_cut, shared_cut));
         check(shared.modules->pending_snapshot_retirements() == 0 &&
-              shared.snapshots->matches(shared_cut));
+              shared.snapshots->matches(&shared_cut));
         h::LogicalResultCut cut{123, 17, {}, {"old-result"}, {"old-result"}};
         auto reset = take<b::PassiveSnapshotResetCandidate>(
-            plan->prepare_snapshot_reset(*reset_source, cut));
-        check(reset.logical.matches(cut) &&
-              reset.logical.matches_contributions(reset.contributions));
+            plan->prepare_snapshot_reset(&*reset_source, cut));
+        check(reset.logical.matches(&cut) &&
+              reset.logical.matches_contributions(&reset.contributions));
         check(reset.snapshots.pending() == 2 &&
-              reset.snapshots.matches(refs, reset.contributions, 123, keys));
-        check(!reset.snapshots.matches(missing, reset.contributions, 123, keys));
-        check(!reset.snapshots.matches(refs, reset.contributions, 124, keys));
-        check(!reset.snapshots.matches(refs, changed, 123, keys));
+              reset.snapshots.matches(&refs, &reset.contributions, 123, &keys));
+        check(!reset.snapshots.matches(&missing, &reset.contributions, 123, &keys));
+        check(!reset.snapshots.matches(&refs, &reset.contributions, 124, &keys));
+        check(!reset.snapshots.matches(&refs, &changed, 123, &keys));
         check(reset.modules->pending_snapshot_retirements() == 2);
         auto next = p::decode_value(reset.contributions[1].payload.bytes);
         check(next.failure.ok() && next.value["logical_execution"]["sessions"].empty() &&
@@ -3131,7 +3149,7 @@ void passive_snapshot_custody() {
         check(saved_refs["refs"].size() == 3 &&
               saved_refs["pending_retirements"] ==
                   p::Json::array({first.snapshot_id, second.snapshot_id}));
-        check(std::ranges::find(saved_refs["refs"], b::snapshot_row(unrelated)) !=
+        check(std::ranges::find(saved_refs["refs"], b::snapshot_row(&unrelated)) !=
               saved_refs["refs"].end());
         auto unchanged = take<b::PassiveContributions>(reset_source->capture());
         check(unchanged[1].payload.bytes == live_before[1].payload.bytes);
@@ -3140,7 +3158,7 @@ void passive_snapshot_custody() {
         auto debt = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
         check(debt->pending_snapshot_retirements() == 2);
         auto prepared_cleanup =
-            take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*debt));
+            take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(&*debt));
         check(prepared_cleanup.plan.count() == 2 &&
               prepared_cleanup.modules->pending_snapshot_retirements() == 0);
         auto command = std::move(prepared_cleanup.plan).consume();
@@ -3151,22 +3169,24 @@ void passive_snapshot_custody() {
         check(predecessor.failure.ok() && predecessor.value == next.value &&
               successor.failure.ok());
         check(successor.value["result_snapshots"] ==
-              p::Json{{"refs", p::Json::array({b::snapshot_row(unrelated)})}});
+              p::Json{{"refs", p::Json::array({b::snapshot_row(&unrelated)})}});
         check(debt->pending_snapshot_retirements() == 2);
-        check(take<b::PassiveModuleFault>(plan->prepare_snapshot_cleanup(*prepared_cleanup.modules))
-                  .stage == b::PassiveStage::prepare);
+        check(
+            take<b::PassiveModuleFault>(plan->prepare_snapshot_cleanup(&*prepared_cleanup.modules))
+                .stage == b::PassiveStage::prepare);
         // A prior debt may coexist with a current History reference after
         // restore. The detached acknowledgement must retain exact ownership.
         auto with_history = take<std::unique_ptr<b::PassiveCheckpointModules>>(
             restore({unrelated}, {{"new-turn", 4, {unrelated}}}));
-        auto preserved =
-            take<b::PassiveSnapshotCleanupCandidate>(plan->prepare_snapshot_cleanup(*with_history));
+        auto preserved = take<b::PassiveSnapshotCleanupCandidate>(
+            plan->prepare_snapshot_cleanup(&*with_history));
         auto preserved_capture =
             take<b::PassiveCheckpointCapture>(preserved.modules->capture_checkpoint());
+        auto preserved_rows = ir::Json::array({b::snapshot_row(&unrelated)});
+        auto preserved_keys = std::vector<h::TurnKey>{{"new-turn", 4}};
         check(preserved_capture.snapshots &&
-              preserved_capture.snapshots->matches(ir::Json::array({b::snapshot_row(unrelated)}),
-                                                   preserved_capture.values, 123,
-                                                   std::vector<h::TurnKey>{{"new-turn", 4}}));
+              preserved_capture.snapshots->matches(&preserved_rows, &preserved_capture.values, 123,
+                                                   &preserved_keys));
         check(with_history->pending_snapshot_retirements() == 2);
 
         check(take<b::PassiveModuleFault>(restore({first}, {{"turn-one", 1, {first}}})).stage ==
@@ -3194,12 +3214,12 @@ void passive_snapshot_custody() {
         first.digest = second.digest = hash;
         first.size_bytes = second.size_bytes = 3;
         next.value["result_snapshots"]["refs"] = p::Json::array(
-            {b::snapshot_row(first), b::snapshot_row(second), b::snapshot_row(unrelated)});
+            {b::snapshot_row(&first), b::snapshot_row(&second), b::snapshot_row(&unrelated)});
         modules["execution"]["payload"] = next.value;
         auto pending = take<std::unique_ptr<b::PassiveCheckpointModules>>(restore({}, {}));
         auto prepare = [&] {
             return take<b::PassiveSnapshotCleanupCandidate>(
-                plan->prepare_snapshot_cleanup(*pending));
+                plan->prepare_snapshot_cleanup(&*pending));
         };
         p::Json durable{{"schema_version", "1"},
                         {"logical_coroutine_id", "pal:resident"},
@@ -3387,17 +3407,17 @@ void passive_execution_clock() {
 
     h::LogicalResultCut cut{123, 9, 1, {"fixture-result", "retained"}, {"fixture-result"}};
     auto retirement =
-        take<b::PassiveRetirementCandidate>(plan->prepare_result_retirement(*restored, cut));
-    check(retirement.proof.matches(cut));
+        take<b::PassiveRetirementCandidate>(plan->prepare_result_retirement(&*restored, cut));
+    check(retirement.proof.matches(&cut));
     auto wrong = cut;
     ++wrong.epoch;
-    check(!retirement.proof.matches(wrong));
-    check(retirement.proof.matches_contributions(retirement.contributions));
+    check(!retirement.proof.matches(&wrong));
+    check(retirement.proof.matches_contributions(&retirement.contributions));
     auto modified = retirement.contributions;
     modified[1].payload.bytes.clear();
-    check(!retirement.proof.matches_contributions(modified));
+    check(!retirement.proof.matches_contributions(&modified));
     auto live = take<b::PassiveContributions>(restored->capture());
-    check(retirement.matches_source(live));
+    check(retirement.matches_source(&live));
     auto live_state = p::decode_value(live[1].payload.bytes);
     check(live_state.failure.ok() && live_state.value == next.value);
     auto candidate_state = p::decode_value(retirement.contributions[1].payload.bytes);
@@ -3407,7 +3427,8 @@ void passive_execution_clock() {
         "fixture-result");
     check(candidate_state.value == retired_expected);
     check(!restored->record_user("turn-four"));
-    check(!retirement.matches_source(take<b::PassiveContributions>(restored->capture())));
+    auto live_after = take<b::PassiveContributions>(restored->capture());
+    check(!retirement.matches_source(&live_after));
 
     auto original = take<b::PassiveContributions>(candidate->capture());
     check(original[1].payload.bytes == captured[1].payload.bytes);
@@ -3510,7 +3531,7 @@ int main(int argc, char** argv) {
         }
         {
             b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
-            auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+            auto started = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
             check(!started.restored && started.sequence == 0);
             auto offer = take<b::DialogueResetOffer>(owner.offer_reset());
             check(offer.sequence == 0 &&
@@ -3547,7 +3568,7 @@ int main(int argc, char** argv) {
         private_head(directory, false, true, true);
         {
             b::DialogueOwner owner(directory, key(), passive_descriptors(), 4);
-            auto failed = take<b::DialogueFault>(consumer.finish(owner, owner.start()));
+            auto failed = take<b::DialogueFault>(consumer.finish(&owner, owner.start()));
             auto evidence = std::get<b::PassiveModuleFault>(failed.evidence);
             check(failed.code == b::DialogueCode::module_state && evidence.module == "checklist" &&
                   evidence.stage == b::PassiveStage::prepare &&
@@ -3643,7 +3664,7 @@ int main(int argc, char** argv) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
         check(key.failure.ok() && key.key);
         b::DialogueOwner again(directory, std::move(*key.key), descriptors(), 4);
-        auto unchanged = take<b::DialogueStarted>(consumer.finish(again, again.start()));
+        auto unchanged = take<b::DialogueStarted>(consumer.finish(&again, again.start()));
         check(unchanged.sequence == 2 && unchanged.interrupted_turns == 0 &&
               unchanged.reconciliation && again.close().closed);
         std::filesystem::remove_all(directory, ec);
@@ -3658,7 +3679,7 @@ int main(int argc, char** argv) {
             std::vector<std::pair<std::string, n::TraceOp>> submitted;
             unsigned accepted = 0, rejected = 0, failed = 0;
             std::vector<std::tuple<std::string, n::TraceOp, n::FaultKind, n::Extent>> faults;
-            void observe(n::Trace const& value) noexcept override {
+            void observe(n::Trace value) noexcept override {
                 std::visit(
                     [&](auto const& event) {
                         using Event = std::decay_t<decltype(event)>;
@@ -3703,16 +3724,16 @@ int main(int argc, char** argv) {
                 auto messages = take<h::MessageSeries>(observed.memory->records->read_messages(
                     delivery.message, observed.memory->records->lookup(delivery.message).token));
                 check(messages && !messages->empty() &&
-                      messages->back().role == ir::Role::assistant);
+                      messages->back()->role == ir::Role::assistant);
                 // Channel ownership ends at detached text. The durable
                 // History retains the full native provider replay independently.
                 std::string durable_text;
-                for (auto const& part : messages->back().parts)
+                for (auto const& part : messages->back()->parts)
                     if (auto* text = std::get_if<ir::Text>(&part))
                         durable_text += text->text;
-                check(durable_text == delivery.text && messages->back().replay &&
-                      messages->back().replay->shape.value == "openai_completion" &&
-                      messages->back().replay->endpoint_id == "endpoint");
+                check(durable_text == delivery.text && messages->back()->replay &&
+                      messages->back()->replay->shape.value == "openai_completion" &&
+                      messages->back()->replay->endpoint_id == "endpoint");
                 results.round_sequences.push_back(observed.sequence);
                 ++results.offers;
                 if (delivery.binding == "rejected-binding")
@@ -3735,7 +3756,7 @@ int main(int argc, char** argv) {
                     m::MountInput provider)
                 : port(effect), results(output), root(std::move(directory)),
                   mount(std::move(provider)) {}
-            bool attach(uv_loop_s& loop) noexcept override {
+            bool attach(uv_loop_s* loop) noexcept override {
                 auto key =
                     p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
                 check(key.failure.ok() && key.key);
@@ -3763,7 +3784,9 @@ int main(int argc, char** argv) {
                 closure = port.detach();
             }
         } service(effects, results, directory, mount(argv[1], argv[2]));
-        auto created = n::Resident::create({8, 16, 2}, effects, trace, nullptr, &service);
+        auto created = n::Resident::create(
+            {8, 16, 2},
+            {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()});
         auto resident = take<std::unique_ptr<n::Resident>>(std::move(created));
         const std::array<std::string, 7> messages{
             "first", "second", "third", "fourth", "invalid", "invalid-body", "artifact-body"};
@@ -3854,12 +3877,13 @@ int main(int argc, char** argv) {
         // JSON compatibility container. Compare the reconstructed record.
         check(first && !first->empty());
         auto const& body = first->front();
-        check(body.role == ir::Role::user && body.message_id == "first" && body.parts.size() == 3);
-        check(std::get<ir::Text>(body.parts[0]).text == "private first question");
-        check(std::get<ir::Image>(body.parts[1]).source == image);
-        check(std::get<ir::Text>(body.parts[2]).text == "native trailing segment");
-        check(body.metadata.empty() &&
-              body.owner.conversation.origin == ir::ConversationAnnotation{std::string("user")});
+        check(body->role == ir::Role::user && body->message_id == "first" &&
+              body->parts.size() == 3);
+        check(std::get<ir::Text>(body->parts[0]).text == "private first question");
+        check(std::get<ir::Image>(body->parts[1]).source == image);
+        check(std::get<ir::Text>(body->parts[2]).text == "native trailing segment");
+        check(body->metadata.empty() &&
+              body->owner.conversation.origin == ir::ConversationAnnotation{std::string("user")});
         std::filesystem::remove_all(directory, ec);
         check(!ec);
         std::cout << "native dialogue lifecycle passed\n";
@@ -3890,9 +3914,9 @@ int main(int argc, char** argv) {
             auto closure =
                 memory->records->prepare_record_action("unfinished", std::move(action), false);
             check(closure.outcome && closure.changed && memory->records->publish(closure.ticket));
-            auto prefix = b::promote_closed_prefix(*memory);
+            auto prefix = b::promote_closed_prefix(&*memory);
             check(prefix.history && prefix.cut == h::Status::ok);
-            auto saving = independent.begin_save(*memory, "restart_recovery");
+            auto saving = independent.begin_save(&*memory, "restart_recovery");
             check(saving.code == b::MemoryCheckpointCode::ok &&
                   wait_identity_fixture(saving.fd) == 0);
             auto saved = independent.take_save(saving.ticket);
@@ -3931,7 +3955,7 @@ int main(int argc, char** argv) {
                 p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
             check(key.failure.ok() && key.key);
             b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-            check(take<b::DialogueStarted>(producer.finish(owner, owner.start())).sequence == 0);
+            check(take<b::DialogueStarted>(producer.finish(&owner, owner.start())).sequence == 0);
             auto generation = configure(owner, mount(argv[1], argv[2]));
             auto opened = take<b::DialogueOpened>(
                 owner.begin(input(owner, generation, "crashed", "user before restart", false)));
@@ -3958,7 +3982,7 @@ int main(int argc, char** argv) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        auto restored = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+        auto restored = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
         check(restored.restored && restored.sequence == old_sequence + 1 &&
               restored.interrupted_turns == 1 && restored.reconciliation);
         auto durable = b::read_cold_restore(directory, descriptors());
@@ -3977,8 +4001,8 @@ int main(int argc, char** argv) {
         }
         auto generation = configure(owner, mount(argv[1], argv[2]));
         successful(take<b::DialogueTurn>(
-                       consumer.finish(owner, owner.begin(input(owner, generation, "resumed",
-                                                                "user after restart", false)))),
+                       consumer.finish(&owner, owner.begin(input(owner, generation, "resumed",
+                                                                 "user after restart", false)))),
                    old_sequence + 2, round ? "private second answer" : "private first answer");
         check(owner.close().closed);
         std::filesystem::remove_all(directory, ec);
@@ -3990,7 +4014,7 @@ int main(int argc, char** argv) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
         auto generation = configure(owner, mount(argv[1], argv[2]));
         bool conflict = mode == "opening-conflict";
         bool proceed = mode == "opening-continue";
@@ -4076,11 +4100,11 @@ int main(int argc, char** argv) {
                   observed.memory && observed.memory->records->is_active("admitted").seen);
             auto messages = take<h::MessageSeries>(observed.memory->records->read_messages(
                 "admitted", observed.memory->records->lookup("admitted").token));
-            check(messages && !messages->empty() && messages->back().role == ir::Role::assistant &&
-                  std::get<ir::Text>(messages->back().parts.front()).text ==
+            check(messages && !messages->empty() && messages->back()->role == ir::Role::assistant &&
+                  std::get<ir::Text>(messages->back()->parts.front()).text ==
                       "private first answer");
             successful(
-                take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(sealed.ticket))), 3,
+                take<b::DialogueTurn>(consumer.finish(&owner, owner.close_turn(sealed.ticket))), 3,
                 "private first answer");
         } else {
             auto closing = take<b::DialogueCloseReady>(owner.preflight(persisted.ticket));
@@ -4088,7 +4112,7 @@ int main(int argc, char** argv) {
             check(take<b::DialogueFault>(owner.seal_round(closing.ticket)).code ==
                   b::DialogueCode::invalid);
             auto report =
-                take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(closing.ticket)));
+                take<b::DialogueTurn>(consumer.finish(&owner, owner.close_turn(closing.ticket)));
             if (conflict) {
                 check(report.cancelled && report.memory_closed && !report.history_accepted &&
                       report.persistence && !report.checkpoint);
@@ -4112,7 +4136,7 @@ int main(int argc, char** argv) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
         auto generation = configure(owner, mount(argv[1], argv[2]));
         auto draft = consumer.draft(
             owner, owner.begin(input(owner, generation, "round-conflict", "private round", false)));
@@ -4128,7 +4152,7 @@ int main(int argc, char** argv) {
         check(take<b::DialogueFault>(owner.seal_round(sealed.ticket)).code ==
               b::DialogueCode::stale);
         auto report =
-            take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(sealed.ticket)));
+            take<b::DialogueTurn>(consumer.finish(&owner, owner.close_turn(sealed.ticket)));
         check(report.history_accepted && report.memory_closed &&
               report.response == accepted.accepted && report.persistence && !report.checkpoint &&
               !report.failure && !report.cleanup && report.extent == m::Extent::submitted);
@@ -4145,11 +4169,11 @@ int main(int argc, char** argv) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        check(take<b::DialogueStarted>(consumer.finish(owner, owner.start())).sequence == 0);
+        check(take<b::DialogueStarted>(consumer.finish(&owner, owner.start())).sequence == 0);
         auto generation = configure(owner, mount(argv[1], argv[2]));
         private_head(directory, false);
         auto value = take<b::DialogueTurn>(consumer.finish(
-            owner, owner.begin(input(owner, generation, "first", "first question", false))));
+            &owner, owner.begin(input(owner, generation, "first", "first question", false))));
         check(value.memory_closed && value.history_accepted && value.response && value.joined &&
               !value.failure && !value.cleanup && !value.checkpoint && value.persistence &&
               std::get<p::Failure>(value.persistence->evidence).code == p::Code::stale &&
@@ -4181,7 +4205,7 @@ int main(int argc, char** argv) {
                   b::DialogueCode::wrong_owner);
         });
         other.join();
-        auto started = take<b::DialogueStarted>(consumer.finish(owner, start));
+        auto started = take<b::DialogueStarted>(consumer.finish(&owner, start));
         check(!started.restored && started.sequence == 0);
         auto generation = configure(owner, mount(argv[1], argv[2]));
         if (failures) {
@@ -4195,19 +4219,19 @@ int main(int argc, char** argv) {
             auto opening_close = take<b::DialogueCloseReady>(owner.preflight(cold.ticket));
             check(!opening_close.accepted);
             rejected(take<b::DialogueTurn>(
-                         consumer.finish(owner, owner.close_turn(opening_close.ticket))),
+                         consumer.finish(&owner, owner.close_turn(opening_close.ticket))),
                      ++sequence, true, m::Extent::not_submitted);
             check(take<b::DialogueFault>(owner.preflight(cold.ticket)).code ==
                   b::DialogueCode::stale);
             auto bad = input(owner, generation, "stale", "stale catalogue", false);
             bad.policy.digest = std::string(64, 'b');
-            rejected(take<b::DialogueTurn>(consumer.finish(owner, owner.begin(std::move(bad)))),
+            rejected(take<b::DialogueTurn>(consumer.finish(&owner, owner.begin(std::move(bad)))),
                      ++sequence, false, m::Extent::not_submitted);
             auto opening = take<b::DialogueOpened>(
                 owner.begin(input(owner, generation, "cancel-before", "cancel before", false)));
             auto cancel = take<b::DialogueWait>(owner.preflight(opening.ticket));
             check(!owner.stop(cancel.ticket));
-            rejected(take<b::DialogueTurn>(consumer.finish(owner, cancel)), ++sequence, true,
+            rejected(take<b::DialogueTurn>(consumer.finish(&owner, cancel)), ++sequence, true,
                      m::Extent::not_submitted);
             auto ready =
                 consumer.prepare(owner, owner.begin(input(owner, generation, "cancel-prepared",
@@ -4232,20 +4256,21 @@ int main(int argc, char** argv) {
             auto closed = owner.submit(ready.ticket);
             check(take<b::DialogueFault>(owner.submit(ready.ticket)).code ==
                   b::DialogueCode::stale);
-            rejected(take<b::DialogueTurn>(consumer.finish(owner, std::move(closed))), ++sequence,
+            rejected(take<b::DialogueTurn>(consumer.finish(&owner, std::move(closed))), ++sequence,
                      true, m::Extent::not_submitted);
             auto failed = take<b::DialogueTurn>(consumer.finish(
-                owner,
+                &owner,
                 owner.begin(input(owner, generation, "provider-fail", "provider failure", false))));
             check(failed.failure && std::holds_alternative<m::Failure>(failed.failure->evidence) &&
                   std::get<m::Failure>(failed.failure->evidence).kind == m::FailureKind::provider);
             rejected(std::move(failed), ++sequence, false, m::Extent::submitted);
             auto unsupported = take<b::DialogueTurn>(
-                consumer.finish(owner, owner.begin(input(owner, generation, "unsupported",
-                                                         "unsupported response", false))));
+                consumer.finish(&owner, owner.begin(input(owner, generation, "unsupported",
+                                                          "unsupported response", false))));
             rejected(std::move(unsupported), ++sequence, false, m::Extent::submitted);
             auto stop = take<b::DialogueTurn>(consumer.finish(
-                owner, owner.begin(input(owner, generation, "cancel-after", "cancel after", false)),
+                &owner,
+                owner.begin(input(owner, generation, "cancel-after", "cancel after", false)),
                 nullptr, true));
             rejected(std::move(stop), ++sequence, true, m::Extent::submitted);
             auto draft = consumer.draft(owner, owner.begin(input(owner, generation, "cancel-draft",
@@ -4259,7 +4284,7 @@ int main(int argc, char** argv) {
             check(!closure.accepted && take<b::DialogueFault>(owner.accept(draft.ticket)).code ==
                                            b::DialogueCode::stale);
             auto canceled =
-                take<b::DialogueTurn>(consumer.finish(owner, owner.close_turn(closure.ticket)));
+                take<b::DialogueTurn>(consumer.finish(&owner, owner.close_turn(closure.ticket)));
             check(canceled.joined.has_value());
             rejected(std::move(canceled), ++sequence, true, m::Extent::submitted);
         }
@@ -4345,7 +4370,7 @@ int main(int argc, char** argv) {
         check(save.ticket.operation == b::DialogueOperation::save);
         check(take<b::DialogueFault>(owner.close_turn(closing.ticket)).code ==
               b::DialogueCode::stale);
-        successful(take<b::DialogueTurn>(consumer.finish(owner, save, &preview)), ++sequence,
+        successful(take<b::DialogueTurn>(consumer.finish(&owner, save, &preview)), ++sequence,
                    "private first answer");
         if (stream)
             check(preview == "private first answer");
@@ -4357,7 +4382,7 @@ int main(int argc, char** argv) {
         check(take<b::DialogueFault>(owner.begin(std::move(outdated))).code ==
               b::DialogueCode::stale);
         auto duplicate = take<b::DialogueTurn>(consumer.finish(
-            owner, owner.begin(input(owner, generation, "first", "duplicate", stream))));
+            &owner, owner.begin(input(owner, generation, "first", "duplicate", stream))));
         check(duplicate.failure && !duplicate.memory_closed && !duplicate.checkpoint &&
               duplicate.extent == m::Extent::not_submitted);
         check(owner.close().closed && owner.close().closed);
@@ -4366,14 +4391,14 @@ int main(int argc, char** argv) {
         auto key = p::runtime_key::resolve(directory, p::runtime_key::Policy::require_existing);
         check(key.failure.ok() && key.key);
         b::DialogueOwner owner(directory, std::move(*key.key), descriptors(), 4);
-        auto started = take<b::DialogueStarted>(consumer.finish(owner, owner.start()));
+        auto started = take<b::DialogueStarted>(consumer.finish(&owner, owner.start()));
         check(started.restored && started.sequence == sequence &&
               !take<pr::EpochObservation>(owner.epoch()).cold());
         auto generation = configure(owner, mount(argv[1], argv[2]));
-        successful(
-            take<b::DialogueTurn>(consumer.finish(
-                owner, owner.begin(input(owner, generation, "second", "second question", stream)))),
-            ++sequence, "private second answer");
+        successful(take<b::DialogueTurn>(consumer.finish(
+                       &owner,
+                       owner.begin(input(owner, generation, "second", "second question", stream)))),
+                   ++sequence, "private second answer");
         check(owner.close().closed);
     }
     auto final = b::read_cold_restore(directory, descriptors());

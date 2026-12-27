@@ -1,11 +1,15 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../config/plugin_service.hpp"
 #include <uv.h>
 #include <cstdio>
 #include <csignal>
 #include <functional>
 #include <memory>
-#include <new>
+#include <optional>
+#include "pal_native/storage/owner.hpp"
+#include "pal_native/interop/uv/handle.hpp"
+#include <string_view>
 #include <string>
 #include <vector>
 #include <utility>
@@ -31,31 +35,45 @@ using Join = std::function<void(Exit)>;
 using Wake = std::function<void(Number)>;
 struct Process : uv_process_t {
     Number generation;
-    Join join;
+    std::optional<Join> join;
+    Process(Number id, Join callback) noexcept
+        : uv_process_t{}, generation(id), join(transfer::move(callback)) {}
     static void dispose(uv_handle_t* handle) noexcept {
-        delete static_cast<Process*>(reinterpret_cast<uv_process_t*>(handle));
+        std::unique_ptr<Process> reclaim(static_cast<Process*>(uv_handle_get_data(handle)));
+    }
+    void retire() noexcept {
+        auto* handle = interop::uv_handle(static_cast<uv_process_t*>(this));
+        uv_handle_set_data(handle, this);
+        uv_close(handle, dispose);
     }
     static void exited(uv_process_t* handle, std::int64_t status, int signal) noexcept {
         auto* self = static_cast<Process*>(handle);
         auto notify = std::exchange(self->join, {});
         auto id = self->generation;
         if (notify)
-            notify({id, status, signal});
+            (*notify)({id, status, signal});
         else
-            uv_close(reinterpret_cast<uv_handle_t*>(handle), dispose);
+            self->retire();
     }
 };
 struct Timer : uv_timer_t {
     Number generation;
-    Wake wake;
+    std::optional<Wake> wake;
+    Timer(Number id, Wake callback) noexcept
+        : uv_timer_t{}, generation(id), wake(transfer::move(callback)) {}
     static void dispose(uv_handle_t* handle) noexcept {
-        delete static_cast<Timer*>(reinterpret_cast<uv_timer_t*>(handle));
+        std::unique_ptr<Timer> reclaim(static_cast<Timer*>(uv_handle_get_data(handle)));
+    }
+    void retire() noexcept {
+        auto* handle = interop::uv_handle(static_cast<uv_timer_t*>(this));
+        uv_handle_set_data(handle, this);
+        uv_close(handle, dispose);
     }
     static void fired(uv_timer_t* handle) noexcept {
         auto* self = static_cast<Timer*>(handle);
         auto notify = std::exchange(self->wake, {});
         auto id = self->generation;
-        notify(id);
+        (*notify)(id);
     }
 };
 // Ownership passes to the libuv close callback only on retirement. A normal
@@ -64,28 +82,26 @@ class Child final {
     struct Release {
         void operator()(Process* process) const noexcept {
             if (!process->join) {
-                uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_process_t*>(process)),
-                         Process::dispose);
+                process->retire();
                 return;
             }
             // Last-resort cleanup when the owner is abandoned before graceful join.
             // Keep the watcher until the exact child has been reaped.
-            process->join = {};
+            process->join.reset();
             int error = uv_process_kill(process, SIGKILL);
             if (error && error != UV_ESRCH)
                 std::fprintf(stderr, "plugin child cleanup failed (%d)\n", error);
         }
         void operator()(Timer* timer) const noexcept {
-            timer->wake = {};
-            uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_timer_t*>(timer)),
-                     Timer::dispose);
+            timer->wake.reset();
+            timer->retire();
         }
     };
     std::unique_ptr<Process, Release> process_;
     std::unique_ptr<Timer, Release> timer_;
     service::Lifetime lifetime_;
     using Step = service::Step;
-    static bool valid(std::string const& text) noexcept {
+    static bool valid(std::string_view text) noexcept {
         return text.find('\0') == std::string::npos;
     }
 
@@ -158,13 +174,11 @@ class Child final {
         if (!loop || !wake || timer_ || process_ || step.action != service::Action::delay ||
             step.generation != generation() || state() != service::S::Waiting)
             return UV_EINVAL;
-        auto timer = std::unique_ptr<Timer>(new (std::nothrow) Timer{});
+        auto timer = storage::try_owner<Timer>(step.generation, transfer::move(wake));
         if (!timer)
             return UV_ENOMEM;
         if (auto rc = uv_timer_init(loop, timer.get()))
             return rc;
-        timer->generation = step.generation;
-        timer->wake = std::move(wake);
         timer_.reset(timer.release());
         int rc = uv_timer_start(timer_.get(), Timer::fired, step.delay_ms, 0);
         if (rc)
@@ -178,24 +192,22 @@ class Child final {
             spec.private_fd < -1)
             return UV_EINVAL;
         std::vector<char*> args{spec.image.data()}, env;
-        for (auto& arg : spec.arguments) {
-            if (!valid(arg))
+        for (auto arg = spec.arguments.begin(); arg != spec.arguments.end(); ++arg) {
+            if (!valid(*arg))
                 return UV_EINVAL;
-            args.push_back(arg.data());
+            args.push_back(arg->data());
         }
         args.push_back(nullptr);
-        for (auto& item : spec.environment) {
-            if (!valid(item) || item.empty() || item.front() == '=' ||
-                item.find('=') == std::string::npos)
+        for (auto item = spec.environment.begin(); item != spec.environment.end(); ++item) {
+            if (!valid(*item) || item->empty() || item->front() == '=' ||
+                item->find('=') == std::string::npos)
                 return UV_EINVAL;
-            env.push_back(item.data());
+            env.push_back(item->data());
         }
         env.push_back(nullptr);
-        auto process = std::unique_ptr<Process>(new (std::nothrow) Process{});
+        auto process = storage::try_owner<Process>(step.generation, transfer::move(join));
         if (!process)
             return UV_ENOMEM;
-        process->generation = step.generation;
-        process->join = std::move(join);
         uv_process_options_t options{};
         options.file = spec.image.c_str();
         options.args = args.data();
@@ -235,9 +247,8 @@ class Child final {
             options.stdio_count = 6;
         }
         if (int rc = uv_spawn(loop, process.get(), &options)) {
-            process->join = {};
-            uv_close(reinterpret_cast<uv_handle_t*>(static_cast<uv_process_t*>(process.release())),
-                     Process::dispose);
+            process->join.reset();
+            process.release()->retire();
             return rc;
         }
         process_.reset(process.release());

@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include <variant>
@@ -61,22 +63,21 @@ std::optional<Fault> rows(sqlite3* db, const char* sql, Stage stage, Consumer co
         return Fault{stage, code};
     return {};
 }
-inline std::optional<bool> boolean_text(std::string_view value, bool& valid) {
-    // PluginSettings uses JSON booleans and JSON null means manifest default.
+struct BooleanSetting {
+    bool valid{};
+    std::optional<bool> enabled;
+};
+inline BooleanSetting boolean_text(std::string_view value) {
+    // JSON null selects the manifest default. Invalid input never does.
     auto first = value.find_first_not_of(" \t\r\n");
-    if (first == value.npos) {
-        valid = false;
+    if (first == value.npos)
         return {};
-    }
-    value = value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
-    if (value == "true")
-        return true;
-    if (value == "false")
-        return false;
-    if (value == "null")
-        return {};
-    valid = false;
-    return {};
+    auto token = value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
+    if (token == "true")
+        return {true, true};
+    if (token == "false")
+        return {true, false};
+    return {token == "null", {}};
 }
 }
 
@@ -94,16 +95,17 @@ using PreferenceRead = std::variant<Preference, Fault>;
     sqlite::Statement query(raw);
     if (code != SQLITE_OK || (code = sqlite::bind_text(raw, 1, key)) != SQLITE_OK)
         return Fault{Stage::preferences, code};
-    Preference result{std::move(plugin_id), {}};
+    Preference result{transfer::move(plugin_id), {}};
     code = sqlite3_step(raw);
     if (code == SQLITE_ROW) {
         auto value = sqlite::column_text(raw, 0);
         if (!value.valid || !value.value)
             return Fault{Stage::preferences, SQLITE_MISMATCH};
-        bool valid = true;
-        result.enabled = detail::boolean_text(*value.value, valid);
-        if (!valid)
+        auto setting = detail::boolean_text(*value.value);
+        if (!setting.valid)
             return Fault{Stage::preferences, SQLITE_MISMATCH};
+        if (setting.enabled)
+            result.enabled.emplace(*setting.enabled);
         code = sqlite3_step(raw);
     }
     if (code != SQLITE_DONE)
@@ -127,7 +129,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
         return Fault{Stage::open, rc};
     if ((rc = sqlite3_busy_timeout(raw, 5000)) != SQLITE_OK)
         return Fault{Stage::begin, rc};
-    auto read = first_party_preference(raw, std::move(plugin_id));
+    auto read = first_party_preference(raw, transfer::move(plugin_id));
     auto* closing = db.release();
     if ((rc = sqlite3_close(closing)) != SQLITE_OK) {
         sqlite3_close_v2(closing);
@@ -142,17 +144,17 @@ using PreferenceRead = std::variant<Preference, Fault>;
     if (auto fault = detail::rows(
             raw,
             "SELECT name,type FROM sqlite_schema WHERE name IN ('pal_runtime_settings','plugin_bundles')",
-            Stage::schema, [&](sqlite3_stmt* statement) {
+            Stage::schema, [target = &result, seen = &settings](sqlite3_stmt* statement) {
                 auto name = sqlite::column_text(statement, 0),
                      type = sqlite::column_text(statement, 1);
                 if (!name.valid || !name.value || !type.valid || type.value != "table")
                     return false;
-                if (*name.value == "pal_runtime_settings" && !settings) {
-                    settings = true;
+                if (*name.value == "pal_runtime_settings" && !*seen) {
+                    *seen = true;
                     return true;
                 }
-                if (*name.value == "plugin_bundles" && !result.bundle_table_present) {
-                    result.bundle_table_present = true;
+                if (*name.value == "plugin_bundles" && !target->bundle_table_present) {
+                    target->bundle_table_present = true;
                     return true;
                 }
                 return false;
@@ -163,20 +165,19 @@ using PreferenceRead = std::variant<Preference, Fault>;
     if (auto fault = detail::rows(
             raw,
             "SELECT setting_key,setting_value FROM pal_runtime_settings WHERE substr(setting_key,1,15)='plugin.enabled:' ORDER BY setting_key COLLATE BINARY",
-            Stage::preferences, [&](sqlite3_stmt* statement) {
+            Stage::preferences, [target = &result](sqlite3_stmt* statement) {
                 auto key = sqlite::column_text(statement, 0),
                      value = sqlite::column_text(statement, 1);
                 if (!key.valid || !key.value || !value.valid || !value.value)
                     return false;
                 auto id = key.value->substr(15);
                 if (!detail::text_valid(id) ||
-                    (!result.preferences.empty() && result.preferences.back().id >= id))
+                    (!target->preferences.empty() && target->preferences.back().id >= id))
                     return false;
-                bool valid = true;
-                auto enabled = detail::boolean_text(*value.value, valid);
-                if (!valid)
+                auto setting = detail::boolean_text(*value.value);
+                if (!setting.valid)
                     return false;
-                result.preferences.push_back({std::move(id), enabled});
+                target->preferences.push_back({transfer::move(id), setting.enabled});
                 return true;
             }))
         return *fault;
@@ -188,7 +189,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
                 "SELECT setting_key,json_type(setting_value),json_type(setting_value,'$.enabled'),"
                 "(SELECT count(*) FROM json_each(setting_value) WHERE key='enabled') "
                 "FROM pal_runtime_settings WHERE substr(setting_key,1,16)='plugin.retained:' ORDER BY setting_key COLLATE BINARY",
-                Stage::retained, [&](sqlite3_stmt* statement) {
+                Stage::retained, [target = &result](sqlite3_stmt* statement) {
                     auto key = sqlite::column_text(statement, 0),
                          object = sqlite::column_text(statement, 1),
                          enabled = sqlite::column_text(statement, 2);
@@ -196,7 +197,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
                         return false;
                     auto id = key.value->substr(16);
                     if (!detail::text_valid(id) ||
-                        (!result.retained.empty() && result.retained.back().id >= id))
+                        (!target->retained.empty() && target->retained.back().id >= id))
                         return false;
                     if (object.value == "null")
                         return true;
@@ -204,7 +205,7 @@ using PreferenceRead = std::variant<Preference, Fault>;
                         (enabled.value != "true" && enabled.value != "false") ||
                         sqlite3_column_int64(statement, 3) != 1)
                         return false;
-                    result.retained.push_back({std::move(id), enabled.value == "true"});
+                    target->retained.push_back({transfer::move(id), enabled.value == "true"});
                     return true;
                 }))
             return *fault;
@@ -213,19 +214,19 @@ using PreferenceRead = std::variant<Preference, Fault>;
         if (auto fault = detail::rows(
                 raw,
                 "SELECT plugin_id,version,enabled FROM plugin_bundles ORDER BY plugin_id COLLATE BINARY",
-                Stage::bundles, [&](sqlite3_stmt* statement) {
+                Stage::bundles, [target = &result](sqlite3_stmt* statement) {
                     auto id = sqlite::column_text(statement, 0),
                          version = sqlite::column_text(statement, 1);
                     if (!id.valid || !id.value || !version.valid || !version.value ||
                         !detail::text_valid(*id.value) || !detail::text_valid(*version.value) ||
-                        (!result.bundles.empty() && result.bundles.back().id >= *id.value) ||
+                        (!target->bundles.empty() && target->bundles.back().id >= *id.value) ||
                         sqlite3_column_type(statement, 2) != SQLITE_INTEGER)
                         return false;
                     auto enabled = sqlite3_column_int64(statement, 2);
                     if (enabled != 0 && enabled != 1)
                         return false;
-                    result.bundles.push_back(
-                        {std::move(*id.value), std::move(*version.value), enabled != 0});
+                    target->bundles.push_back({std::exchange(*id.value, {}),
+                                               std::exchange(*version.value, {}), enabled != 0});
                     return true;
                 }))
             return *fault;

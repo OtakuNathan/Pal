@@ -28,12 +28,13 @@ bool valid(Sample const& v) {
 int main() {
     static_assert(LSE_ACCESS_CHECKING);
     PublishedSlots<Sample> slots;
-    check(slots.read([](auto const& s) { return s.revision; }, 0u) == 0);
+    check(slots.read([](auto slot) { return slot->value().revision; }, 0u) == 0);
     slots.publish(make(1));
     std::atomic<bool> pinned{false}, release{false};
     std::thread slow([&] {
         auto ok = slots.read(
-            [&](Sample const& s) {
+            [&](auto slot) {
+                auto const& s = slot->value();
                 check(s.revision == 1 && valid(s));
                 pinned.store(true, std::memory_order_release);
                 while (!release.load(std::memory_order_acquire))
@@ -57,7 +58,8 @@ int main() {
             unsigned last = 0;
             while (!stop.load(std::memory_order_acquire)) {
                 auto rev = slots.read(
-                    [](Sample const& sample) {
+                    [](auto slot) {
+                        auto const& sample = slot->value();
                         check(valid(sample));
                         return sample.revision;
                     },
@@ -72,6 +74,6 @@ int main() {
     stop.store(true, std::memory_order_release);
     for (auto& reader : readers)
         reader.join();
-    check(slots.read([](auto const& s) { return s.revision; }, 0u) == 19999);
+    check(slots.read([](auto slot) { return slot->value().revision; }, 0u) == 19999);
     check(slots.storage_count() <= 6);
 }

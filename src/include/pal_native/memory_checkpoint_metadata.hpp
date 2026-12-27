@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <thread>
+#include "thread_affinity.hpp"
 #include <vector>
 
 namespace pal::native_v1::persistence::memory_metadata {
@@ -94,9 +94,9 @@ struct Mutation {
 
 // Resident-affine passive metadata. No execution, history or archive effects.
 class Owner {
-    const std::thread::id thread_ = std::this_thread::get_id();
+    const ThreadAffinity thread_{};
     const unsigned version_;
-    Receipt state_;
+    std::optional<Receipt> state_{std::in_place};
 
   public:
     explicit Owner(unsigned version = 1) : version_(version) {}

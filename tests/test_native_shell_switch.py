@@ -9,7 +9,7 @@ import pytest
 from tests.isolated_demo.developer.test_native_active_tools import (
     _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
 )
-from tests.native_service_fixture import installed_services
+from tests.native_service_fixture import ServiceDiagnostics, installed_services
 
 
 pytestmark = pytest.mark.skipif(os.getenv("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed enhanced Shell")
@@ -52,7 +52,7 @@ def test_execution_provider_switch(case):
     if case == "disabled":
         actions = [shell("basic"), manage("enable"), shell("again"), manage("disable"), shell("basic")]
     if busy:
-        actions = [("run_shell", {"cmd": "sleep 2; printf done", "wait_ms": 1}), manage("detach"), shell("retained")]
+        actions = [shell("quick"), ("run_shell", {"cmd": "sleep 2; printf done", "wait_ms": 1}), manage("detach"), shell("retained")]
 
     def model(request):
         index = len(seen)
@@ -103,9 +103,16 @@ def test_execution_provider_switch(case):
                     assert "+" + args["edits"][0]["new_string"] in text, text
                 elif "wait_ms" in args:
                     assert '"status":"running"' in text, text
+                    metadata = json.loads(text.rsplit("Tool result metadata: ", 1)[1])
+                    hint, = metadata["affordances"]
+                    assert hint["tool"] == "call_tool"
+                    assert hint["arguments"]["name"] == "read_shell_session"
+                    assert hint["arguments"]["args"]["session_id"] == metadata["details"]["shell"]["session_id"]
+                    assert "next_tool_hints" not in metadata
                 else:
                     word = args["cmd"].split()[-1]
                     assert word in text, text
+                    assert "next_tool_hints" not in text and "affordances" not in text, text
                     assert ('"details":{"shell":' in text) == (word != "basic"), text
     finally:
         server.shutdown()
@@ -114,7 +121,6 @@ def test_execution_provider_switch(case):
 
 @pytest.mark.parametrize("fault", ["crash", "incompatible"])
 def test_execution_override_isolation(fault):
-    import select
     import signal
     import sys
     import time
@@ -161,7 +167,8 @@ def test_execution_override_isolation(fault):
             root = Path(directory)
             marker = root / "invoked"
             resource = root / "plugins/community/remote/pal_shell_native/native_direct.json"
-            with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare) as proc:
+            receipts = ServiceDiagnostics()
+            with installed_services(root, url, management=True, shell_execution=True, channel_fixture=declare, live_diagnostics=receipts) as proc:
                 def worker():
                     children = {Path("/proc") / pid for node in Path(f"/proc/{proc.pid}/task").glob("*/children")
                                 for pid in node.read_text().split()}
@@ -174,14 +181,7 @@ def test_execution_override_isolation(fault):
                 if fault == "crash":
                     before = worker()
                     os.kill(before, signal.SIGKILL)
-                    deadline = time.monotonic() + 10
-                    output = b""
-                    while b"plugin remote attachment restored" not in output:
-                        left = deadline - time.monotonic()
-                        assert left > 0 and select.select([proc.stderr], [], [], left)[0], output[-1500:]
-                        chunk = os.read(proc.stderr.fileno(), 4096)
-                        assert chunk, output[-1500:]
-                        output += chunk
+                    receipts.wait("plugin remote attachment restored", deadline=time.monotonic() + 10)
                     assert worker() != before and not seen
                 frames = _send_socket_turn(root / "pal.sock", "Check the provider.")
                 assert "Checked." in "".join(frame.get("text") or "" for frame in frames), frames

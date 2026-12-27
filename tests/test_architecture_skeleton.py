@@ -267,7 +267,7 @@ def register_test_tool(runtime, tool) -> str:
                 do_not_use_when="outside this test",
             ),
             execution=ToolExecutionSemantics(
-                lifecycle_access=LifecycleAccess.SHARED,
+                is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
                 invocation_mode=InvocationMode.DIRECT,
                 effect_kind=EffectKind.NONE,
                 idempotency=Idempotency.IDEMPOTENT,
@@ -789,7 +789,7 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
                     use_when="Testing operation-family alias compilation.",
                     do_not_use_when="Outside this focused test.",
                 ),
-                execution=INDIRECT_NONE,
+                execution=INDIRECT_NONE(is_parallel_safe=False),
             )
             def ping(self, call: CapabilityCall) -> CapabilityResult:
                 _ = call
@@ -1214,15 +1214,15 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertIn("shell", result.llm_text)
         self.assertIn("Run a shell command locally or on a configured remote target", capability["description"])
         self.assertIn(
-            "Prefer rg for repository text search and rg --files for file enumeration",
+            "Prefer rg for text search and rg --files for enumeration",
             capability["description"],
         )
         self.assertIn(
-            "A dedicated file or Pal runtime/module/Bunshin introspection tool directly handles the task.",
+            "Prefer dedicated file and inspection tools.",
             capability["description"],
         )
         self.assertIn(
-            "Do not pipe long-running tests/builds through head, tail or grep",
+            "Each command starts in a fresh shell. Set target and cwd when relevant.",
             capability["description"],
         )
         self.assertIn("cmd", capability["input_schema"]["properties"])
@@ -1355,11 +1355,11 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             exec_tool = next(item for item in request.tools if item.name == "run_shell")
             self.assertIn("cmd", exec_tool.input_schema["properties"])
             self.assertIn(
-                "Pal runtime/module/Bunshin introspection tool",
+                "Use the returned session ID to continue interacting with an existing process.",
                 exec_tool.description,
             )
             self.assertIn(
-                "Prefer rg for repository text search and rg --files for file enumeration",
+                "Prefer rg for text search and rg --files for enumeration",
                 exec_tool.description,
             )
             self.assertNotIn("op_", exec_tool.description)
@@ -1799,8 +1799,8 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
             self.assertIn("<recalled_memories> contains durable memory context", system_text)
             self.assertIn("Direct tools are not the complete capability inventory", system_text)
             self.assertNotIn("bunshin", developer_text.split("<system_map>", 1)[0].lower())
-            self.assertIn("Memory tools define record maintenance", developer_text)
-            self.assertIn("prefixes such as fact: and case:", developer_text)
+            self.assertIn("Treat recalled cases as leads", developer_text)
+            self.assertIn("with kind=case and concrete symptoms", developer_text)
             self.assertNotIn("memory_recall", system_text)
             self.assertNotIn("memory_write", system_text)
             self.assertNotIn("memory_update", system_text)
@@ -4218,7 +4218,12 @@ class PalV2ArchitectureSkeletonTests(unittest.TestCase):
         self.assertIn("never blindly retry a mutation", tool_policy.content)
         self.assertIn("describe state when the call ran", tool_policy.content)
         self.assertIn("Replaying a stored result does not refresh", tool_policy.content)
-        self.assertIn("digest-based read-before-edit", tool_routing.content)
+        self.assertIn("Prefer edit_file for targeted changes", tool_routing.content)
+        self.assertIn("Verify exact text and context using available source evidence", tool_routing.content)
+        self.assertIn("Use read_file when context is missing or uncertain", tool_routing.content)
+        self.assertIn("Never guess from line numbers", tool_routing.content)
+        self.assertIn("Overwriting an existing file with write_file requires a complete current read", tool_routing.content)
+        self.assertNotIn("digest-based read-before-edit", tool_routing.content)
         self.assertIn("rg -n to locate relevant definitions", tool_efficiency.content)
         self.assertIn("Batch independent tool calls in one response", tool_efficiency.content)
         self.assertIn("do not serialize every file or field", tool_efficiency.content)

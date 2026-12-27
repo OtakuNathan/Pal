@@ -41,10 +41,10 @@ template <class Root> struct Bindings {
                                                                        auto& helpers) {
                         auto claim = [&](std::uint64_t intent, file_cancellation::Control control) {
                             auto result =
-                                helpers.claim(intent, control, [&](file_mutation::Context& value) {
+                                helpers.claim(intent, &control, [&](file_mutation::Context* value) {
                                     return stores.template inspect<logical::Status>(
-                                        value.request.store, [&](logical::Store const& store) {
-                                            return file_mutation::admit(store, value);
+                                        value->request.store, [&](logical::Store const& store) {
+                                            return file_mutation::admit(&store, value);
                                         });
                                 });
                             if (result.code == logical::Code::ok && result.value.accepted)
@@ -56,13 +56,13 @@ template <class Root> struct Bindings {
                         };
                         auto finish = [&](file_mutation::HelperCompletion receipt,
                                           file_cancellation::Control control) {
-                            auto result = helpers.finish(receipt, control);
+                            auto result = helpers.finish(receipt, &control);
                             if (result.code == logical::Code::ok) {
                                 file_mutation::finalize(
-                                    result.value, [&](file_mutation::Context& value) {
+                                    &result.value, [&](file_mutation::Context* value) {
                                         return stores.template apply<logical::Status>(
-                                            value.request.store, [&](logical::Store& store) {
-                                                return file_mutation::publish(store, value);
+                                            value->request.store, [&](logical::Store& store) {
+                                                return file_mutation::publish(&store, value);
                                             });
                                     });
                                 if (result.value.context) {
@@ -88,7 +88,7 @@ template <class Root> struct Bindings {
                                 .template inspect<logical::Status>(
                                     request.store,
                                     [&](logical::Store const& store) {
-                                        auto code = file_read::preflight(store, request);
+                                        auto code = file_read::preflight(&store, &request);
                                         return logical::Status{code, code == logical::Code::ok};
                                     })
                                 .code;
@@ -99,7 +99,7 @@ template <class Root> struct Bindings {
                                                                               auto&) {
                         return stores.template inspect<logical::Receipt<file_read::Authorization>>(
                             source.request.store, [&](logical::Store const& store) {
-                                return file_read::authorize(store, source);
+                                return file_read::authorize(&store, &source);
                             });
                     });
                 },
@@ -108,7 +108,7 @@ template <class Root> struct Bindings {
                         [&](auto& stores, auto&, auto&) {
                             return stores.template apply<logical::Status>(
                                 result.source.request.store, [&](logical::Store& store) {
-                                    return file_read::publish(store, result);
+                                    return file_read::publish(&store, &result);
                                 });
                         });
                 },
@@ -117,7 +117,7 @@ template <class Root> struct Bindings {
                         [&](auto& stores, auto&, auto&) {
                             return stores.template inspect<logical::Status>(
                                 value.request.store, [&](logical::Store const& store) {
-                                    return file_mutation::authorize(store, value);
+                                    return file_mutation::authorize(&store, &value);
                                 });
                         });
                 },
@@ -126,7 +126,7 @@ template <class Root> struct Bindings {
                         [&](auto& stores, auto&, auto&) {
                             return stores.template inspect<logical::Status>(
                                 value.request.store, [&](logical::Store const& store) {
-                                    return file_mutation::admit(store, value);
+                                    return file_mutation::admit(&store, &value);
                                 });
                         });
                 },
@@ -135,7 +135,7 @@ template <class Root> struct Bindings {
                         [&](auto& stores, auto&, auto&) {
                             return stores.template apply<logical::Status>(
                                 value.request.store, [&](logical::Store& store) {
-                                    return file_mutation::publish(store, value);
+                                    return file_mutation::publish(&store, &value);
                                 });
                         });
                 },

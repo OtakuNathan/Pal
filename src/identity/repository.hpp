@@ -1,5 +1,6 @@
 #pragma once
 #include "repository_values.hpp"
+#include "pal_native/transfer.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/text_trim.hpp"
 #include <nlohmann/json.hpp>
@@ -35,7 +36,7 @@ inline StorageReply failure(int code, StorageExtent extent = StorageExtent::not_
             code, 0, extent};
 }
 inline bool blank(std::optional<std::string> value) {
-    return !value || text::strip(std::move(*value)).empty();
+    return !value || text::strip(*transfer::move(value)).empty();
 }
 inline std::optional<bool> empty_policy(std::optional<std::string> raw) {
     if (!raw)
@@ -45,8 +46,8 @@ inline std::optional<bool> empty_policy(std::optional<std::string> raw) {
         return true;
     if (!value.is_array())
         return {};
-    for (auto const& entry : value)
-        if (!entry.is_string())
+    for (auto it = value.begin(); it != value.end(); ++it)
+        if (!it->is_string())
             return {};
     return value.empty();
 }
@@ -60,7 +61,8 @@ template <std::size_t N> FieldRow<N> read_columns(sqlite3_stmt* stmt) {
         auto field = sqlite::column_text(stmt, static_cast<int>(i));
         if (!field.valid)
             return {false, {}};
-        out.values[i] = std::move(field.value);
+        if (field.value)
+            out.values[i].emplace(*transfer::move(field).value);
     }
     return out;
 }
@@ -89,9 +91,10 @@ class Repository {
         if (!row.valid || !row.values[0] || !row.values[1] || !row.values[2])
             return {StorageCode::invalid};
         StorageReply result;
-        result.rows.persona.emplace(PersonaRow{std::move(*row.values[0]), std::move(*row.values[1]),
-                                               std::move(*row.values[2]), std::move(row.values[3]),
-                                               std::move(row.values[4]), std::move(row.values[5])});
+        result.rows.persona.emplace(
+            PersonaRow{std::exchange(*row.values[0], {}), std::exchange(*row.values[1], {}),
+                       std::exchange(*row.values[2], {}), std::exchange(row.values[3], {}),
+                       std::exchange(row.values[4], {}), std::exchange(row.values[5], {})});
         return result;
     }
     StorageReply read_preferences() {
@@ -111,35 +114,33 @@ class Repository {
             return {StorageCode::invalid};
         StorageReply result;
         result.rows.preferences.emplace(
-            PreferenceRow{std::move(*row.values[0]), std::move(row.values[1]),
-                          std::move(row.values[2]), std::move(row.values[3])});
+            PreferenceRow{std::exchange(*row.values[0], {}), std::exchange(row.values[1], {}),
+                          std::exchange(row.values[2], {}), std::exchange(row.values[3], {})});
         return result;
     }
     template <std::size_t N>
-    StorageReply write_row(char const* sql, std::array<std::optional<std::string>, N> columns) {
+    StorageReply write_row(char const* sql,
+                           std::array<std::optional<std::string_view>, N> columns) {
         sqlite3_stmt* raw = nullptr;
         auto code = sqlite3_prepare_v2(database_.get(), sql, -1, &raw, nullptr);
         sqlite::Statement stmt(raw);
         if (code != SQLITE_OK)
             return sql_failure();
         for (std::size_t i = 0; i < N; ++i) {
-            code =
-                sqlite::bind_optional(stmt.get(), static_cast<int>(i + 1), std::move(columns[i]));
+            code = sqlite::bind_optional(stmt.get(), static_cast<int>(i + 1), columns[i]);
             if (code != SQLITE_OK)
                 return storage_detail::failure(code);
         }
         return sqlite3_step(stmt.get()) == SQLITE_DONE ? StorageReply{} : sql_failure();
     }
     StorageReply put_persona(PersonaRow row, std::string timestamp) {
-        return write_row<7>(storage_detail::upsert_persona,
-                            {std::move(row.id), std::move(row.name), std::move(row.language),
-                             std::move(row.vibe), std::move(row.tone), std::move(row.policy_json),
-                             std::move(timestamp)});
+        return write_row<7>(
+            storage_detail::upsert_persona,
+            {row.id, row.name, row.language, row.vibe, row.tone, row.policy_json, timestamp});
     }
     StorageReply put_preferences(PreferenceRow row, std::string timestamp) {
         return write_row<5>(storage_detail::upsert_preferences,
-                            {std::move(row.id), std::move(row.style), std::move(row.timezone),
-                             std::move(row.preferences_json), std::move(timestamp)});
+                            {row.id, row.style, row.timezone, row.preferences_json, timestamp});
     }
     StorageReply rollback(StorageReply cause, bool commit_attempted = false) noexcept {
         if (sqlite3_get_autocommit(database_.get())) {
@@ -201,7 +202,7 @@ class Repository {
             if (code != SQLITE_OK)
                 return storage_detail::failure(sqlite3_extended_errcode(candidate.get()));
         }
-        database_ = std::move(candidate);
+        database_.reset(candidate.release());
         access_ = access;
         return {};
     }
@@ -223,7 +224,10 @@ class Repository {
         auto field = sqlite::column_text(stmt.get(), 0);
         if (!field.valid)
             return {{StorageCode::invalid}, {}};
-        return {{}, std::move(field.value)};
+        ArchiveTimezoneRead result;
+        if (field.value)
+            result.timezone.emplace(*transfer::move(field).value);
+        return result;
     }
     [[nodiscard]] StorageReply read() {
         auto started = begin(false);
@@ -231,12 +235,13 @@ class Repository {
             return started;
         auto persona = read_persona();
         if (!persona)
-            return rollback(std::move(persona));
+            return rollback(transfer::move(persona));
         auto prefs = read_preferences();
         if (!prefs)
-            return rollback(std::move(prefs));
-        persona.rows.preferences = std::move(prefs.rows.preferences);
-        return finish(std::move(persona), false);
+            return rollback(transfer::move(prefs));
+        if (prefs.rows.preferences)
+            persona.rows.preferences.emplace(*transfer::move(prefs).rows.preferences);
+        return finish(transfer::move(persona), false);
     }
     [[nodiscard]] StorageReply defaults(EnsureDefaults value) {
         using namespace storage_detail;
@@ -247,61 +252,62 @@ class Repository {
             return started;
         auto snapshot = read_persona();
         if (!snapshot)
-            return rollback(std::move(snapshot));
+            return rollback(transfer::move(snapshot));
         auto prefs = read_preferences();
         if (!prefs)
-            return rollback(std::move(prefs));
+            return rollback(transfer::move(prefs));
 
         bool changed = !snapshot.rows.persona;
-        auto persona = snapshot.rows.persona ? std::move(*snapshot.rows.persona)
+        auto persona = snapshot.rows.persona ? *transfer::move(snapshot).rows.persona
                                              : PersonaRow{"default",          "Pal",
                                                           default_language,   default_vibe,
                                                           "direct, humorous", default_policy};
         auto name = text::strip(persona.name), language = text::strip(persona.language);
         if (name.empty() || name == "pal") {
-            persona.name = "Pal";
+            persona.name.assign("Pal");
             changed = true;
         }
         if (language.empty() || language == "en") {
-            persona.language = default_language;
+            persona.language.assign(default_language);
             changed = true;
         }
         if (blank(persona.vibe)) {
-            persona.vibe = default_vibe;
+            persona.vibe.emplace(default_vibe);
             changed = true;
         }
         if (blank(persona.tone)) {
-            persona.tone = "direct, humorous";
+            persona.tone.emplace("direct, humorous");
             changed = true;
         }
         auto missing_policy = empty_policy(persona.policy_json);
         if (!missing_policy)
             return rollback({StorageCode::invalid});
         if (*missing_policy) {
-            persona.policy_json = default_policy;
+            persona.policy_json.emplace(default_policy);
             changed = true;
         }
         if (changed) {
-            auto written = put_persona(std::move(persona), value.timestamp);
+            auto written = put_persona(transfer::move(persona), value.timestamp);
             if (!written)
-                return rollback(std::move(written));
+                return rollback(transfer::move(written));
         }
         changed = !prefs.rows.preferences;
         auto preferences = prefs.rows.preferences
-                               ? std::move(*prefs.rows.preferences)
+                               ? *transfer::move(prefs).rows.preferences
                                : PreferenceRow{"default", default_style, "Asia/Shanghai", "{}"};
         if (blank(preferences.style)) {
-            preferences.style = default_style;
+            preferences.style.emplace(default_style);
             changed = true;
         }
         if (blank(preferences.timezone)) {
-            preferences.timezone = "Asia/Shanghai";
+            preferences.timezone.emplace("Asia/Shanghai");
             changed = true;
         }
         if (changed) {
-            auto written = put_preferences(std::move(preferences), std::move(value.timestamp));
+            auto written =
+                put_preferences(transfer::move(preferences), transfer::move(value).timestamp);
             if (!written)
-                return rollback(std::move(written));
+                return rollback(transfer::move(written));
         }
         return finish({}, true);
     }
@@ -313,15 +319,15 @@ class Repository {
             return started;
         auto snapshot = read_preferences();
         if (!snapshot)
-            return rollback(std::move(snapshot));
-        auto row = snapshot.rows.preferences ? std::move(*snapshot.rows.preferences)
+            return rollback(transfer::move(snapshot));
+        auto row = snapshot.rows.preferences ? *transfer::move(snapshot).rows.preferences
                                              : PreferenceRow{"default", {}, {}, "{}"};
         if (value.timezone)
-            row.timezone = std::move(value.timezone);
+            row.timezone.emplace(std::exchange(*value.timezone, {}));
         if (!row.preferences_json || text::strip(*row.preferences_json) == "null")
-            row.preferences_json = "{}";
-        auto written = put_preferences(std::move(row), std::move(value.timestamp));
-        return written ? finish({}, true) : rollback(std::move(written));
+            row.preferences_json.emplace("{}");
+        auto written = put_preferences(transfer::move(row), transfer::move(value).timestamp);
+        return written ? finish({}, true) : rollback(transfer::move(written));
     }
     [[nodiscard]] StorageReply apply(StorageCommand command) {
         return std::visit(
@@ -330,11 +336,11 @@ class Repository {
                 if constexpr (std::is_same_v<T, ReadIdentity>)
                     return read();
                 else if constexpr (std::is_same_v<T, EnsureDefaults>)
-                    return defaults(std::move(value));
+                    return defaults(transfer::move(value));
                 else
-                    return timezone(std::move(value));
+                    return timezone(transfer::move(value));
             },
-            std::move(command));
+            transfer::move(command));
     }
 };
 }

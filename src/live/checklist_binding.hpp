@@ -27,39 +27,34 @@ class ResidentChecklist {
     checklist::Outcome<checklist::Snapshot> replace(std::vector<checklist::ProposedItem> plan) {
         if (!caller())
             return checklist::Failure{checklist::Code::wrong_owner};
-        return access_.write([plan = std::move(plan)](Value& value) mutable {
-            return value.replace(std::move(plan));
-        });
+        return access_->replace(::pal::native_v1::transfer::move(plan));
     }
     checklist::Outcome<checklist::Marked> mark(std::string step) {
         if (!caller())
             return checklist::Failure{checklist::Code::wrong_owner};
-        return access_.write(
-            [step = std::move(step)](Value& value) mutable { return value.mark(std::move(step)); });
+        return access_->mark(::pal::native_v1::transfer::move(step));
     }
     checklist::Outcome<std::optional<checklist::Snapshot>> show() const {
         if (!caller())
             return checklist::Failure{checklist::Code::wrong_owner};
         auto access = access_.borrow_ro();
-        return access.read([](Value const& value) { return value.show(); });
+        return access->show();
     }
     checklist::Outcome<bool> clear() {
         if (!caller())
             return checklist::Failure{checklist::Code::wrong_owner};
-        return access_.write([](Value& value) { return value.clear(); });
+        return access_->clear();
     }
     checklist::Outcome<checklist::Prepared>
     prepare(::pal::native_v1::persistence::ModuleContribution input) const {
         if (!caller())
             return checklist::Failure{checklist::Code::wrong_owner};
-        return Value::prepare_restore(std::move(input));
+        return Value::prepare_restore(::pal::native_v1::transfer::move(input));
     }
     checklist::Outcome<bool> install(checklist::Prepared prepared) {
         if (!caller())
             return checklist::Failure{checklist::Code::wrong_owner};
-        return access_.write([prepared = std::move(prepared)](Value& value) mutable {
-            return value.install(std::move(prepared));
-        });
+        return access_->install(::pal::native_v1::transfer::move(prepared));
     }
 };
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "dreaming_plan.hpp"
 #include <cmath>
 
@@ -8,17 +10,17 @@ inline Receipt bad() {
     return {Status::invalid, "invalid Dreaming model profile"};
 }
 inline Receipt policy(Json input) noexcept {
-    auto& levels = input["levels"];
-    if (!levels.is_array() || !input["output"].is_number_unsigned() || input["output"] == 0 ||
+    auto* levels = &input["levels"];
+    if (!levels->is_array() || !input["output"].is_number_unsigned() || input["output"] == 0 ||
         !(input["limit"].is_null() || input["limit"].is_number_unsigned()))
         return {Status::invalid, "invalid dreaming endpoint policy"};
-    for (auto const& value : levels)
-        if (!value.is_string())
+    for (auto value = (*levels).cbegin(); value != (*levels).cend(); ++value)
+        if (!value->is_string())
             return {Status::invalid, "invalid reasoning level"};
     Json thinking = nullptr;
     for (auto level : {"low", "off", "minimal", "medium", "high", "xhigh", "max"})
-        if (std::find(levels.begin(), levels.end(), level) != levels.end()) {
-            thinking = level;
+        if (std::find(levels->begin(), levels->end(), level) != levels->end()) {
+            wire_json::replace(&thinking, level);
             break;
         }
     auto output = input["output"].get<uint64_t>();
@@ -31,23 +33,23 @@ inline Receipt policy(Json input) noexcept {
 // The canonical config and endpoint fragments preserve the original spelling of
 // numbers, including provider capabilities larger than uint64_t.
 inline Receipt profile(Json input) noexcept {
-    auto& prompts = input["prompts"];
-    auto& schemas = input["schemas"];
-    if (!prompts.is_array() || prompts.size() != 4 || !schemas.is_array() || schemas.size() != 2 ||
-        !input["config"].is_string() || !input["models"].is_string() ||
+    auto* prompts = &input["prompts"];
+    auto* schemas = &input["schemas"];
+    if (!prompts->is_array() || prompts->size() != 4 || !schemas->is_array() ||
+        schemas->size() != 2 || !input["config"].is_string() || !input["models"].is_string() ||
         !input["session"].is_string() || !input["routes"].is_object())
         return bad();
-    for (auto const& p : prompts)
-        if (!plan::id(p))
+    for (auto p = (*prompts).cbegin(); p != (*prompts).cend(); ++p)
+        if (!plan::id(&*p))
             return bad();
     Json normalized = Json::array();
-    for (auto const& schema : schemas) {
-        if (!plan::id(schema))
+    for (auto schema = (*schemas).cbegin(); schema != (*schemas).cend(); ++schema) {
+        if (!plan::id(&*schema))
             return bad();
-        auto value = Json::parse(schema.get<std::string>(), nullptr, false);
+        auto value = Json::parse(schema->get<std::string>(), nullptr, false);
         if (!value.is_object())
             return bad();
-        normalized.push_back(std::move(value));
+        normalized.push_back(transfer::move(value));
     }
     auto raw = input["config"].get<std::string>(), models = input["models"].get<std::string>();
     auto config = Json::parse(raw, nullptr, false);
@@ -56,25 +58,26 @@ inline Receipt profile(Json input) noexcept {
         return bad();
     Json endpoints, thinking, policies;
     for (auto name : {"merge", "review"}) {
-        auto& route = input["routes"][name];
+        auto route = std::exchange(input["routes"][name], {});
         if (!route.is_object() || !route["id"].is_string())
             return bad();
-        endpoints[name] = route["id"];
-        route["output"] = config["output_tokens"];
-        auto limits = policy(std::move(route));
+        wire_json::put(&endpoints, name, route["id"]);
+        wire_json::put(&route, "output", config["output_tokens"]);
+        auto limits = policy(transfer::move(route));
         if (limits.status != Status::ok)
             return limits;
         auto item = Json::parse(limits.text, nullptr, false);
         if (!item.is_object())
             return bad();
-        thinking[name] = item["thinking"];
-        item["timeout"] = config["request_timeout_seconds"];
-        policies[name] = std::move(item);
+        wire_json::put(&thinking, name, item["thinking"]);
+        wire_json::put(&item, "timeout", config["request_timeout_seconds"]);
+        wire_json::put(&policies, name, transfer::move(item));
     }
-    auto key = plan::sha256("{\"algorithm_version\":\"merge_tree_v3\",\"config\":" + raw +
-                            ",\"endpoints\":" + endpoints.dump() + ",\"models\":" + models +
-                            ",\"prompts\":" + prompts.dump() + ",\"schemas\":" + normalized.dump() +
-                            ",\"thinking\":" + thinking.dump() + "}");
+    auto key =
+        plan::sha256("{\"algorithm_version\":\"merge_tree_v3\",\"config\":" + raw +
+                     ",\"endpoints\":" + endpoints.dump() + ",\"models\":" + models +
+                     ",\"prompts\":" + prompts->dump() + ",\"schemas\":" + normalized.dump() +
+                     ",\"thinking\":" + thinking.dump() + "}");
     if (key.empty())
         return plan::digest_failure();
     auto session = input["session"].get<std::string>();
@@ -82,19 +85,19 @@ inline Receipt profile(Json input) noexcept {
     for (auto name : {"fact", "case", "review"}) {
         bool review = std::string_view(name) == "review";
         auto purpose = review ? "review" : "merge";
-        auto text = review
-                        ? prompts[3].get<std::string>()
-                        : prompts[0].get<std::string>() +
-                              prompts[std::string_view(name) == "fact" ? 1 : 2].get<std::string>();
-        text += "\nOutput schema:\n" + schemas[review ? 1 : 0].get<std::string>();
+        auto text =
+            review ? (*prompts)[3].get<std::string>()
+                   : (*prompts)[0].get<std::string>() +
+                         (*prompts)[std::string_view(name) == "fact" ? 1 : 2].get<std::string>();
+        text += "\nOutput schema:\n" + (*schemas)[review ? 1 : 0].get<std::string>();
         heads.push_back({{"kind", name},
                          {"route", purpose},
                          {"purpose", std::string("memory_dreaming_") + purpose},
-                         {"system", std::move(text)},
+                         {"system", transfer::move(text)},
                          {"policy", policies[purpose]}});
     }
     return {Status::ok,
-            Json{{"heads", std::move(heads)},
+            Json{{"heads", transfer::move(heads)},
                  {"endpoints", endpoints},
                  {"fingerprint", key},
                  {"scope", "memory:dreaming:" + (session.empty() ? key : session)},
@@ -103,31 +106,31 @@ inline Receipt profile(Json input) noexcept {
 }
 
 inline Receipt completion(Json input) noexcept {
-    auto& usage = input["usage"];
-    auto& delta = input["delta"];
-    if (!usage.is_object() || !delta.is_object() || !input["finish"].is_string())
+    auto usage = std::exchange(input["usage"], {});
+    auto* delta = &input["delta"];
+    if (!usage.is_object() || !delta->is_object() || !input["finish"].is_string())
         return bad();
     for (auto key : {"calls", "input_tokens", "output_tokens"}) {
         if (!usage[key].is_number_unsigned() ||
-            (std::string_view(key) != "calls" && !delta[key].is_number_unsigned()))
+            (std::string_view(key) != "calls" && !(*delta)[key].is_number_unsigned()))
             return bad();
         auto count = usage[key].get<uint64_t>(), increment = std::string_view(key) == "calls"
                                                                  ? uint64_t{1}
-                                                                 : delta[key].get<uint64_t>();
+                                                                 : (*delta)[key].get<uint64_t>();
         if (increment > std::numeric_limits<uint64_t>::max() - count)
             return {Status::invalid, "Dreaming usage overflow"};
-        usage[key] = count + increment;
+        wire_json::put(&usage, key, count + increment);
     }
-    if (!usage["cost"].is_number() || !delta["cost"].is_number())
+    if (!usage["cost"].is_number() || !(*delta)["cost"].is_number())
         return bad();
-    auto cost = usage["cost"].get<double>() + delta["cost"].get<double>();
+    auto cost = usage["cost"].get<double>() + (*delta)["cost"].get<double>();
     if (!std::isfinite(cost))
         return {Status::invalid, "Dreaming cost overflow"};
-    usage["cost"] = cost;
+    wire_json::put(&usage, "cost", cost);
     auto finish = input["finish"].get<std::string>();
     auto outcome = finish == "stop" || finish == "end_turn" ? "complete"
                    : finish == "length"                     ? "capacity"
                                                             : "failed";
-    return {Status::ok, Json{{"usage", std::move(usage)}, {"outcome", outcome}}.dump()};
+    return {Status::ok, Json{{"usage", transfer::move(usage)}, {"outcome", outcome}}.dump()};
 }
 }

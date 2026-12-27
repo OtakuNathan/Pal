@@ -20,18 +20,18 @@ class HistoryCut {
     }
     ::pal::native_v1::history::PrepareReceipt prepare(int kind, OwnerStamp const& expected,
                                                       OwnerStamp next) {
-        return owner_.prepare(static_cast<::pal::native_v1::history::Change>(kind), expected,
+        return owner_.prepare(static_cast<::pal::native_v1::history::Change>(kind), &expected,
                               std::move(next));
     }
     ::pal::native_v1::history::PrepareReceipt prepare_install(OwnerStamp const& expected,
                                                               OwnerStamp next,
                                                               std::string const& run,
                                                               std::string const& candidate) {
-        return owner_.prepare(::pal::native_v1::history::Change::install, expected, std::move(next),
-                              run, candidate);
+        return owner_.prepare(::pal::native_v1::history::Change::install, &expected,
+                              std::move(next), run, candidate);
     }
     int open_run(std::string id, OwnerStamp const& expected) {
-        return static_cast<int>(owner_.open_run(std::move(id), expected));
+        return static_cast<int>(owner_.open_run(std::move(id), &expected));
     }
     ::pal::native_v1::history::RunReceipt read_run(std::string const& id) {
         return owner_.read_run(id);

@@ -2,14 +2,13 @@
 #include <iostream>
 
 using namespace pal::native_v1::memory::ollama;
-namespace http = pal::native_v1::http;
 
 int main() {
     Endpoint endpoint{"http://localhost:11434/", "bge-m3", "5m", 120000};
     auto tags = request(endpoint, {});
     auto embed = request(endpoint, std::vector<std::string>{"清单\n\"test\"", "", "abc\\def"});
-    auto* get = std::get_if<http::Request>(&tags);
-    auto* post = std::get_if<http::Request>(&embed);
+    auto* get = std::get_if<WireRequest>(&tags);
+    auto* post = std::get_if<WireRequest>(&embed);
     if (!get || !post || get->body || !post->body || get->method != "GET" ||
         post->method != "POST" || get->url != "http://localhost:11434/api/tags" ||
         post->url != "http://localhost:11434/api/embed" || post->timeout_ms != 120000 ||

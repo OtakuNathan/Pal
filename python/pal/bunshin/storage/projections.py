@@ -6,6 +6,7 @@ from pal.bunshin.storage.serialization import _json
 from pal.bunshin.storage.serialization import _HUMAN_WAIT_STATES
 import sqlite3
 from dataclasses import dataclass
+from pal.bunshin.workspace_identity import managed_key
 from pal.foundation import utc_now
 from pal.bunshin.contracts import AggregateSnapshot, AggregateType
 from pal.bunshin.engine import TransitionEngine
@@ -68,6 +69,7 @@ class ProjectionsStore:
             return
         payload = dict(snapshot.payload)
         revision_ref = dict(payload.get("task_revision_ref") or {})
+        key = str(payload.get("workspace_key") or "")
         connection.execute(
             """
             INSERT INTO bunshin_task_projection(
@@ -91,7 +93,7 @@ class ProjectionsStore:
                 str(payload.get("objective") or ""),
                 str(payload.get("primary_profile_id") or ""),
                 str(payload.get("family_id") or ""),
-                str(payload.get("workspace_key") or ""),
+                managed_key(key) if payload.get("managed_git") else key,
                 str(revision_ref.get("sha256") or ""),
                 str(payload.get("owner") or ""),
                 snapshot.updated_at,

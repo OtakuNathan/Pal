@@ -29,17 +29,22 @@ inline constexpr Decision compile(Input value) noexcept {
             value.continuations};
 }
 inline bool committed_tools(lease::access::shared_access<ir::Message const> access) noexcept {
-    return access.read([](ir::Message const& message) {
-        auto* items = std::get_if<ir::ProviderItemReceipts>(&message.owner.committed_items);
-        return items &&
-               std::any_of(items->begin(), items->end(),
-                           [](auto const& item) {
-                               return item.kind == ir::AssistantItemKind::tool_call;
-                           }) &&
-               std::any_of(message.parts.begin(), message.parts.end(), [](auto const& part) {
-                   return std::holds_alternative<ir::ToolCall>(part);
-               });
-    });
+    if (!std::holds_alternative<ir::ProviderItemReceipts>(access->owner.committed_items))
+        return false;
+    auto count = std::get<ir::ProviderItemReceipts>(access->owner.committed_items).size();
+    bool committed = false;
+    for (std::size_t i = 0; i < count; ++i)
+        if (std::get<ir::ProviderItemReceipts>(access->owner.committed_items)[i].kind ==
+            ir::AssistantItemKind::tool_call) {
+            committed = true;
+            break;
+        }
+    if (!committed)
+        return false;
+    for (std::size_t i = 0; i < access->parts.size(); ++i)
+        if (std::holds_alternative<ir::ToolCall>(access->parts[i]))
+            return true;
+    return false;
 }
 inline bool response_committed_tools(ir::ResponseRef value) noexcept {
     return value && committed_tools(lease::access::make_ro(value->message));

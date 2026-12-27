@@ -20,7 +20,7 @@ class PluginManager final {
     struct Inbox {
         mutable std::optional<child::Exit> value;
         void deliver(child::Exit receipt) const noexcept {
-            value = receipt;
+            value.emplace(receipt);
         }
     } inbox_;
     child::Child owner_;
@@ -48,7 +48,7 @@ class PluginManager final {
             // receipt must release the loop and its backend descriptors now.
             if (int error = uv_loop_close(&loop_))
                 return error;
-            result_ = receipt.signal ? -receipt.signal : static_cast<int>(receipt.status);
+            result_.emplace(receipt.signal ? -receipt.signal : static_cast<int>(receipt.status));
         }
         return 0;
     }
@@ -86,7 +86,7 @@ class PluginManager final {
         auto step = owner_.launch();
         if (step.action != lifecycle::Action::spawn)
             return UV_EPROTO;
-        int code = owner_.spawn(&loop_, step, std::move(launch),
+        int code = owner_.spawn(&loop_, step, ::pal::native_v1::transfer::move(launch),
                                 [box = lease::access::make_ro<lease::access::shared>(std::as_const(
                                      inbox_))](child::Exit receipt) { box->deliver(receipt); });
         if (code) {
@@ -122,25 +122,25 @@ class PluginManager final {
         if (owner_.state() != lifecycle::S::Stopping &&
             owner_.stop(generation).action != lifecycle::Action::terminate)
             return UV_EPROTO;
-        return owner_.terminate(generation, signal);
+        return owner_.terminate(generation, static_cast<int>(signal));
     }
 };
 }
 #define PORTAL_EXPORT_DEF "plugin_manager_export.def"
-#include "portal/portal.h"
+#include "portal_value_export.hpp"
 #include "portal_image.hpp"
 namespace portal::image {
 template <> struct Codec<pal_live::ManagerLaunch> {
     static optional<pal_live::ManagerLaunch> from(PyObject* row) noexcept {
         if (!PyTuple_CheckExact(row) || (PyTuple_GET_SIZE(row) != 3 && PyTuple_GET_SIZE(row) != 4))
             return {};
-        auto image = Codec<std::string>::from(PyTuple_GET_ITEM(row, 0));
+        auto image = Codec<std::string>::from(PyTuple_GetItem(row, 0));
         if (!image)
             return {};
         pal_live::ManagerLaunch spec;
-        spec.image = std::move(*image);
+        spec.image.assign(std::exchange(*image, {}));
         if (PyTuple_GET_SIZE(row) == 4) {
-            auto* value = PyTuple_GET_ITEM(row, 3);
+            auto* value = PyTuple_GetItem(row, 3);
             if (!PyLong_CheckExact(value))
                 return {};
             auto fd = PyLong_AsLong(value);
@@ -149,15 +149,15 @@ template <> struct Codec<pal_live::ManagerLaunch> {
             spec.private_fd = static_cast<int>(fd);
         }
         for (int i : {1, 2}) {
-            auto* values = PyTuple_GET_ITEM(row, i);
+            auto* values = PyTuple_GetItem(row, i);
             if (!PyTuple_CheckExact(values))
                 return {};
-            auto& output = i == 1 ? spec.arguments : spec.environment;
+            auto* output = i == 1 ? &spec.arguments : &spec.environment;
             for (Py_ssize_t j = 0; j < PyTuple_GET_SIZE(values); ++j) {
-                auto value = Codec<std::string>::from(PyTuple_GET_ITEM(values, j));
+                auto value = Codec<std::string>::from(PyTuple_GetItem(values, j));
                 if (!value)
                     return {};
-                output.push_back(std::move(*value));
+                output->push_back(std::exchange(*value, {}));
             }
         }
         return spec;
@@ -166,23 +166,16 @@ template <> struct Codec<pal_live::ManagerLaunch> {
 template <> struct Codec<pal_live::ManagerStatus> {
     static Object to(pal_live::ManagerStatus value) noexcept {
         return receipt(value.error, value.descriptor,
-                       Object(value.status ? PyLong_FromLong(*value.status) : Py_NewRef(Py_None)));
+                       Object(value.status ? PyLong_FromLong(*value.status) : Py_BuildValue("")));
     }
 };
 }
 namespace {
-PyModuleDef definition = {PyModuleDef_HEAD_INIT,
-                          "_pal_plugin_manager",
-                          nullptr,
-                          0,
-                          nullptr,
-                          nullptr,
-                          nullptr,
-                          nullptr,
-                          nullptr};
+portal::image::Module definition{"_pal_plugin_manager", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_plugin_manager() {
-    return portal::image::create<portal::exports::PluginManager>(&definition, [](PyObject* module) {
-        return PyModule_AddIntConstant(module, "PLUGIN_MANAGER_VERSION", 1) == 0;
-    });
+    return portal::image::create<portal::exports::PluginManager>(
+        definition.create(), [](PyObject* module) {
+            return PyModule_AddIntConstant(module, "PLUGIN_MANAGER_VERSION", 1) == 0;
+        });
 }

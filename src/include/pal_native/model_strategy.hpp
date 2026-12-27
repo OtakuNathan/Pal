@@ -15,7 +15,7 @@ struct MarkerPath {
     std::size_t item;
     CacheMarkerLane lane;
     std::size_t block;
-    friend auto operator<=>(MarkerPath const&, MarkerPath const&) = default;
+    friend auto operator<=>(MarkerPath, MarkerPath) = default;
 };
 struct MarkerSelectionFacts {
     CacheMarkerMode mode;

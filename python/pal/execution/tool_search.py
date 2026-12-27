@@ -3,7 +3,7 @@ from __future__ import annotations
 from pal.shared.tool_protocol import new_tool_call
 
 from pal.execution.contracts import CapabilityResult
-from pal.execution.tool_facade import EffectReceipt, NextToolHint, ToolGuidance, ToolInvocationResult
+from pal.execution.tool_facade import EffectReceipt, ToolGuidance, ToolInvocationResult
 from pal.execution.generated_tool_models import (
     ExecutionToolSearchExecutionDiscoveryCapabilityMixinCapabilityCallInput,
     ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadInput,
@@ -59,7 +59,7 @@ class ExecutionDiscoveryCapabilityMixin:
         ),
         aliases=("call_tool",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinCapabilityCallInput,
-        execution=DIRECT_NONE,
+        execution=DIRECT_NONE(is_parallel_safe=False),
         metadata={"canonical_path": "op_tool_call"},
     )
     def capability_call(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -91,17 +91,11 @@ class ExecutionDiscoveryCapabilityMixin:
                 "list domains. Review full candidate contracts against the task; invoke directly if suitable."
             ),
             do_not_use_when="When you already know a callable alias and its contract in context, or to repeat an unchanged search.",
-            next_tool_hints=(
-                NextToolHint(
-                    name="man_tool",
-                    use_when="A hit's guidance and input_contract leave missing information; otherwise invoke the selected tool immediately.",
-                ),
-            ),
         ),
         aliases=("search_tools",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchInput,
         OutputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinSearchOutput,
-        execution=DIRECT_NONE,
+        execution=DIRECT_NONE(is_parallel_safe=False),
         metadata={"canonical_path": "op_tool_search"},
     )
     def search(self, call: IntrospectionCall) -> IntrospectionResult:
@@ -128,17 +122,11 @@ class ExecutionDiscoveryCapabilityMixin:
             purpose="Read the full capability contract for an execution capability by exact alias.",
             use_when="When the capability contract is absent, changed, or insufficient for correct arguments and execution semantics. Reuse a valid contract already in context; do not read it before every call.",
             do_not_use_when="Searching for capabilities by query (use search_tools). Browsing a domain directory (use search_tools with domain only).",
-            next_tool_hints=(
-                NextToolHint(
-                    name="call_tool",
-                    use_when="The inspected capability is indirect and its validated arguments are ready.",
-                ),
-            ),
         ),
         aliases=("man_tool",),
         InputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadInput,
         OutputModel=ExecutionToolSearchExecutionDiscoveryCapabilityMixinReadOutput,
-        execution=DIRECT_NONE,
+        execution=DIRECT_NONE(is_parallel_safe=False),
         metadata={"canonical_path": "op_tool_read"},
     )
     def read(self, call: IntrospectionCall) -> IntrospectionResult:

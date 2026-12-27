@@ -1,4 +1,7 @@
 #pragma once
+#include "../../include/pal_native/storage/owner.hpp"
+#include <utility>
+#include "../../include/pal_native/transfer.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "../../security/secret_port.hpp"
 #include "../shapes/model_failure.hpp"
@@ -12,31 +15,23 @@
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::model::api_key {
-template <class Machine> struct Rules {
-    template <typename Machine::State F, typename Machine::Event E, typename Machine::State T>
-    constexpr bool operator()(typename Machine::template trans_t<F, E, T>,
-                              Machine&) const noexcept {
-        return true;
-    }
-};
+
 // Separate generated machines for physical secret settlement and publication.
 struct ReadMachine final : jacquard::ApiKeyReadPhase::Machine<ReadMachine> {
-    using Hooks =
-        jacquard::overload<Rules<ReadMachine>, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 struct BindingMachine final : jacquard::ApiKeyBindingPhase::Machine<BindingMachine> {
-    using Hooks =
-        jacquard::overload<Rules<BindingMachine>, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(ReadMachine::validate_rulebook());
 static_assert(BindingMachine::validate_rulebook());
 
 inline Failure refused(std::string diagnostic, FailureKind kind = FailureKind::unavailable) {
-    return shapes::failure(kind, Extent::not_submitted, std::move(diagnostic));
+    return shapes::failure(kind, Extent::not_submitted, transfer::move(diagnostic));
 }
 inline Failure missing_key() {
     auto value = refused("native API key unavailable or invalid");
-    value.access = AccessFailureEvidence{"api_key_ref", "credential_unavailable"};
+    value.access.emplace(AccessFailureEvidence{"api_key_ref", "credential_unavailable"});
     return value;
 }
 inline Failure store_refused(security::StoreFailure value) {
@@ -52,23 +47,23 @@ struct AccessSpec {
 };
 using KeyResult = std::variant<std::string, Failure>;
 template <class R>
-inline constexpr auto flow =
-    flux_foundry::make_blueprint<portal::invocation<R>, portal::async_error>() |
-    ff_static::await_inline<portal::ff::invocation_awaitable<portal::invocation<R>>>() |
+inline const auto flow =
+    flux_foundry::make_blueprint<lane::Invocation<R>, portal::async_error>() |
+    ff_static::await_inline<portal::ff::invocation_awaitable<lane::Invocation<R>>>() |
     flux_foundry::end();
 template <class R, class Handler> struct InlineReceiver {
     using value_type = flux_foundry::result_t<R, portal::async_error>;
     Handler handler;
-    void emplace(value_type&& value) noexcept {
-        handler(std::move(value));
+    void emplace(value_type value) noexcept {
+        handler(transfer::move(value));
     }
 };
-template <class R, class Handler> void invoke(portal::invocation<R> operation, Handler handler) {
+template <class R, class Handler> void invoke(lane::Invocation<R> operation, Handler handler) {
     static_assert(std::is_nothrow_copy_constructible_v<Handler>,
                   "API key continuation must carry only the context and completion token");
     auto runner = flux_foundry::make_fast_runner_view(
-        flow<R>, InlineReceiver<R, Handler>{std::move(handler)});
-    runner(std::move(operation));
+        flow<R>, InlineReceiver<R, Handler>{transfer::move(handler)});
+    runner(transfer::move(operation));
 }
 
 // The binding context owns this state. An FF receipt carries a
@@ -87,13 +82,13 @@ class ReadRun final {
   public:
     using Step = std::variant<security::ReleaseSecret, KeyResult>;
     Step joined(flux_foundry::result_t<security::SecretReply, portal::async_error> result,
-                security::SecretIo& store) {
+                security::SecretIo* store) {
         if (phase_.state() == State::Acquiring) {
             if (result.has_value()) {
-                auto reply = std::move(result.value());
+                auto reply = transfer::move(result).value();
                 if (auto* acquired = std::get_if<security::SecretAcquired>(&reply)) {
-                    id_ = acquired->id;
-                    key_.value = std::move(acquired->value);
+                    id_.value = acquired->id.value;
+                    key_.value.assign(std::exchange(acquired->value, {}));
                     advance<Event::Acquired>();
                     return security::ReleaseSecret{id_};
                 }
@@ -110,20 +105,21 @@ class ReadRun final {
             std::terminate();
         KeyResult outcome = refused("native API key release unavailable");
         if (!result.has_value()) {
-            auto ignored = store.abandon_unsubmitted(id_);
+            auto ignored = store->abandon_unsubmitted(id_);
             if (ignored)
-                outcome = refused("native API key release unresolved");
+                outcome.emplace<Failure>(refused("native API key release unresolved"));
         } else {
-            auto reply = std::move(result.value());
+            auto reply = transfer::move(result).value();
             if (auto* released = std::get_if<security::SecretReleased>(&reply);
                 released && released->id.value == id_.value)
-                outcome = std::move(key_.value);
+                outcome.emplace<std::string>(std::exchange(key_.value, {}));
             else if (auto* failed = std::get_if<security::StoreFailure>(&reply))
-                outcome = store_refused(*failed);
+                outcome.emplace<Failure>(store_refused(*failed));
             else
-                outcome = refused("invalid API key release receipt", FailureKind::protocol);
+                outcome.emplace<Failure>(
+                    refused("invalid API key release receipt", FailureKind::protocol));
         }
-        id_ = {};
+        id_.value = 0;
         advance<Event::Settled>();
         return outcome;
     }
@@ -134,11 +130,11 @@ class ReadRun final {
 // mount, before the old published generation can be replaced. The only
 // runtime operation here is adding an already authorized typed header.
 class AuthorizedHttp final : public HttpIo {
-    std::shared_ptr<HttpIo> lower_;
+    IoPort<HttpIo> lower_;
     std::optional<http::Header> header_;
 
   public:
-    explicit AuthorizedHttp(std::shared_ptr<HttpIo> lower) : lower_(std::move(lower)) {}
+    explicit AuthorizedHttp(IoPort<HttpIo> lower) : lower_(transfer::move(lower)) {}
     ~AuthorizedHttp() {
         if (header_ && !header_->value.empty())
             OPENSSL_cleanse(header_->value.data(), header_->value.size());
@@ -146,22 +142,20 @@ class AuthorizedHttp final : public HttpIo {
     bool publish(http::Header value) {
         if (header_)
             return false;
-        header_.emplace(std::move(value));
+        header_.emplace(transfer::move(value));
         return true;
     }
     http::Admission submit(http::Request request) noexcept override {
         if (!header_)
             return http::Failure{http::FailureKind::unavailable,
                                  http::SubmissionExtent::not_connected};
-        for (auto const& header : request.headers) {
-            if (header.name.size() != header_->name.size())
+        for (auto header = request.headers.cbegin(); header != request.headers.cend(); ++header) {
+            if (header->name.size() != header_->name.size())
                 continue;
             bool match = true;
-            for (std::size_t i = 0; i < header.name.size(); ++i) {
-                auto lower = [](unsigned char c) {
-                    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
-                };
-                if (lower(header.name[i]) != lower(header_->name[i])) {
+            for (std::size_t i = 0; i < header->name.size(); ++i) {
+                auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+                if (lower(header->name[i]) != lower(header_->name[i])) {
                     match = false;
                     break;
                 }
@@ -171,10 +165,10 @@ class AuthorizedHttp final : public HttpIo {
                                      http::SubmissionExtent::not_connected};
         }
         request.headers.push_back(*header_);
-        return lower_->submit(std::move(request));
+        return lower_->submit(transfer::move(request));
     }
     http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override {
-        return lower_->next(id, std::move(receiver));
+        return lower_->next(id, transfer::move(receiver));
     }
     bool cancel(http::RequestId id) noexcept override {
         return lower_->cancel(id);
@@ -185,13 +179,13 @@ class AuthorizedHttp final : public HttpIo {
 // shape never sees key material, and cannot submit until its model image
 // releases the secret transaction and publishes the immutable auth header.
 class AccessService final : public Service {
-    struct Context : std::enable_shared_from_this<Context> {
+    struct Context {
         using State = BindingMachine::State;
         using Event = BindingMachine::Event;
         using Ready = std::function<void(std::optional<Failure>)>;
         BindingMachine phase;
-        std::shared_ptr<security::SecretIo> secrets;
-        std::shared_ptr<AuthorizedHttp> authorized;
+        IoPort<security::SecretIo> secrets;
+        flux_foundry::lite_ptr<AuthorizedHttp> authorized;
         AccessSpec access;
         OwnedService inner;
         std::deque<Ready> waiting;
@@ -201,51 +195,49 @@ class AccessService final : public Service {
             if (!phase.template dispatch<E>())
                 std::terminate();
         }
-        Context(OwnedService service, std::shared_ptr<security::SecretIo> store,
-                std::shared_ptr<AuthorizedHttp> carrier, AccessSpec spec)
-            : secrets(std::move(store)), authorized(std::move(carrier)), access(std::move(spec)),
-              inner(std::move(service)) {}
+        Context(OwnedService service, IoPort<security::SecretIo> store,
+                flux_foundry::lite_ptr<AuthorizedHttp> carrier, AccessSpec spec)
+            : secrets(transfer::move(store)), authorized(transfer::move(carrier)),
+              access(transfer::move(spec)), inner(transfer::move(service)) {}
         void publish(KeyResult outcome) {
             std::optional<Failure> failure;
-            if (auto* error = std::get_if<Failure>(&outcome))
-                failure = std::move(*error);
+            if (std::holds_alternative<Failure>(outcome))
+                failure.emplace(std::get<Failure>(transfer::move(outcome)));
             else {
-                security::fernet::Cleansed key(std::move(std::get<std::string>(outcome)));
+                security::fernet::Cleansed key(std::get<std::string>(transfer::move(outcome)));
                 if (key.value.empty() || key.value.find_first_of("\r\n") != key.value.npos ||
                     key.value.find('\0') != key.value.npos)
-                    failure = missing_key();
+                    failure.emplace(missing_key());
                 else {
                     if (authorized->publish({access.header, access.prefix + key.value}))
                         advance<Event::Publish>();
                     else {
-                        failure =
-                            refused("native API key publication refused", FailureKind::protocol);
+                        failure.emplace(
+                            refused("native API key publication refused", FailureKind::protocol));
                         advance<Event::Refuse>();
                     }
                 }
             }
             if (phase.state() == State::Resolving)
                 advance<Event::ResolveFailed>();
-            auto pending = std::move(waiting);
-            waiting.clear();
-            for (auto& callback : pending)
-                callback(failure);
+            auto pending = std::exchange(waiting, {});
+            for (auto callback = pending.begin(); callback != pending.end(); ++callback)
+                (*callback)(failure);
         }
-        void issue_key(security::SecretCommand value) {
-            invoke(secrets->exchange(std::move(value)),
-                   [self = shared_from_this()](auto result) noexcept {
-                       if (!self->read_run)
-                           std::terminate();
-                       auto step = self->read_run->joined(std::move(result), *self->secrets);
-                       if (auto* release = std::get_if<security::ReleaseSecret>(&step))
-                           self->issue_key(*release);
-                       else {
-                           self->read_run.reset();
-                           self->publish(std::get<KeyResult>(std::move(step)));
-                       }
-                   });
+        void issue_key(LanePin<Context> self, security::SecretCommand value) {
+            invoke(secrets->exchange(transfer::move(value)), [self](auto result) noexcept {
+                if (!self->read_run)
+                    std::terminate();
+                auto step = self->read_run->joined(transfer::move(result), self->secrets.get());
+                if (auto* release = std::get_if<security::ReleaseSecret>(&step))
+                    self->issue_key(self, *release);
+                else {
+                    self->read_run.reset();
+                    self->publish(std::get<KeyResult>(transfer::move(step)));
+                }
+            });
         }
-        void ready(Ready callback) {
+        void ready(LanePin<Context> self, Ready callback) {
             if (phase.state() == State::Bound) {
                 callback({});
                 return;
@@ -259,7 +251,7 @@ class AccessService final : public Service {
                 callback(refused("native API key binding capacity"));
                 return;
             }
-            waiting.push_back(std::move(callback));
+            waiting.push_back(transfer::move(callback));
             if (phase.state() == State::Resolving)
                 return;
             advance<Event::Resolve>();
@@ -270,23 +262,23 @@ class AccessService final : public Service {
             if (read_run)
                 std::terminate();
             read_run.emplace();
-            issue_key(security::AcquireSecret{access.ref, 20000});
+            issue_key(self, security::AcquireSecret{access.ref, 20000});
         }
         bool drained() const noexcept {
             return phase.state() != State::Resolving && !read_run && waiting.empty() &&
                    forwarding == 0 && (!inner || inner->quiescent());
         }
     };
-    std::shared_ptr<Context> context_;
+    LanePin<Context> context_;
     template <class R, class A>
-    portal::invocation<R> route(A command, portal::invocation<R> (Service::*method)(A)) {
-        return portal::erase_invocation(portal::make_invocation<R>(
-            context_,
-            [command = std::move(command), method](Context& ctx, auto done) mutable noexcept {
+    lane::Invocation<R> route(A command, lane::Invocation<R> (Service::*method)(A)) {
+        return lane::Invocation<R>::bind(
+            context_, [command = flux_foundry::inplace_t<A>(transfer::move(command)),
+                       method](LanePin<Context> ctx, auto done) mutable noexcept {
                 // A never-authorized service has no transport/cache carrier to retire.
                 if constexpr (std::is_same_v<A, DeactivateTransport> ||
                               std::is_same_v<A, RetireCacheTurn>) {
-                    if (ctx.phase.state() != BindingMachine::State::Bound) {
+                    if (ctx->phase.state() != BindingMachine::State::Bound) {
                         if constexpr (std::is_same_v<A, DeactivateTransport>)
                             done.finish(portal::async_result<R>(R(Joined{})));
                         else
@@ -297,43 +289,45 @@ class AccessService final : public Service {
                 if constexpr (std::is_same_v<A, Next> || std::is_same_v<A, Close> ||
                               std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
                               std::is_same_v<A, PrepareKeepalive>) {
-                    if (ctx.phase.state() != BindingMachine::State::Bound) {
+                    if (ctx->phase.state() != BindingMachine::State::Bound) {
                         done.finish(portal::async_result<R>(
                             R(refused("native API key service has no admitted operation",
                                       FailureKind::invalid_request))));
                         return portal::async_submission::accept();
                     }
                 }
-                ctx.ready([owner = ctx.shared_from_this(), command = std::move(command), method,
-                           done = std::move(done)](std::optional<Failure> error) mutable {
+                ctx->ready(ctx, [owner = ctx, command = flux_foundry::inplace_t<A>(command.steal()),
+                                 method, done = transfer::move(done)](
+                                    std::optional<Failure> error) mutable {
                     if (error) {
-                        done.finish(portal::async_result<R>(R(std::move(*error))));
+                        done.finish(portal::async_result<R>(R(*transfer::move(error))));
                         return;
                     }
                     ++owner->forwarding;
-                    invoke(((*owner->inner).*method)(std::move(command)),
-                           [owner, done = std::move(done)](auto value) mutable noexcept {
-                               --owner->forwarding;
-                               if (value.has_value())
-                                   done.finish(portal::async_result<R>(std::move(value.value())));
-                               else
-                                   done.finish(portal::async_result<R>(R(shapes::failure(
-                                       FailureKind::unavailable, Extent::unknown,
-                                       "native API key shape invocation refused"))));
-                           });
+                    invoke(
+                        ((*owner->inner).*method)(command.steal()),
+                        [owner, done](auto value) mutable noexcept {
+                            --owner->forwarding;
+                            if (value.has_value())
+                                done.finish(portal::async_result<R>(transfer::move(value).value()));
+                            else
+                                done.finish(portal::async_result<R>(
+                                    R(shapes::failure(FailureKind::unavailable, Extent::unknown,
+                                                      "native API key shape invocation refused"))));
+                        });
                 });
                 return portal::async_submission::accept();
-            }));
+            });
     }
 
   public:
-    AccessService(OwnedService service, std::shared_ptr<security::SecretIo> secrets,
-                  std::shared_ptr<AuthorizedHttp> carrier, AccessSpec access)
-        : context_(std::make_shared<Context>(std::move(service), std::move(secrets),
-                                             std::move(carrier), std::move(access))) {}
+    AccessService(OwnedService service, IoPort<security::SecretIo> secrets,
+                  flux_foundry::lite_ptr<AuthorizedHttp> carrier, AccessSpec access)
+        : context_(LanePin<Context>::make(transfer::move(service), transfer::move(secrets),
+                                          transfer::move(carrier), transfer::move(access))) {}
 #define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                \
-    portal::invocation<Result> Name(Argument command) override {                                   \
-        return route(std::move(command), &Service::Name);                                          \
+    lane::Invocation<Result> Name(Argument command) override {                                     \
+        return route(transfer::move(command), &Service::Name);                                     \
     }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
@@ -342,13 +336,14 @@ class AccessService final : public Service {
     }
 };
 inline void destroy(Service* service) noexcept {
-    delete service;
+    std::unique_ptr<Service> retired(service);
 }
 inline ServiceBinding bind(EndpointConfig config, IoPorts ports,
                            std::unique_ptr<ShapeFactory> shape) noexcept {
     auto option = config.model_options.find("api_key_access");
     if (option == config.model_options.end())
-        return shape->bind(std::move(config), std::move(ports));
+        return std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config),
+                           transfer::move(ports));
     if (!ports.secrets || !ports.http || config.generation_transport != GenerationTransport::http ||
         !config.headers.empty() || !option->is_object() || option->size() != 5)
         return {{RegistryCode::bind_refused}};
@@ -367,15 +362,19 @@ inline ServiceBinding bind(EndpointConfig config, IoPorts ports,
            access.prefix.empty())))
         return {{RegistryCode::bind_refused}};
     config.model_options.erase(option);
-    auto authorized = std::make_shared<AuthorizedHttp>(std::move(ports.http));
-    ports.http = authorized;
+    auto authorized = flux_foundry::make_lite_ptr<AuthorizedHttp>(std::exchange(ports.http, {}));
+    IoPorts guarded{IoPort<HttpIo>(authorized), std::exchange(ports.websocket, {}),
+                    std::exchange(ports.wire_storage, {}), ports.secrets};
     auto store = ports.secrets;
-    auto binding = shape->bind(std::move(config), std::move(ports));
+    auto binding = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config),
+                               transfer::move(guarded));
     if (!binding || !binding.value)
         return binding;
-    return {{},
-            OwnedService(new AccessService(std::move(binding.value), std::move(store),
-                                           std::move(authorized), std::move(access)),
-                         {destroy})};
+    auto instance =
+        storage::try_owner<AccessService>(transfer::move(binding).value, transfer::move(store),
+                                          transfer::move(authorized), transfer::move(access));
+    if (!instance)
+        return {{RegistryCode::capacity}};
+    return {{}, OwnedService(instance.release(), {destroy})};
 }
 }

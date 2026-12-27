@@ -10,6 +10,7 @@ from pal.bunshin.repository import BunshinRepository
 from pal.bunshin.workflow_runtime import InstalledGraph, WorkflowCoordinator
 from pal.bunshin.graph_protocol import EdgeKind
 from pal.bunshin.skeleton import SKELETON_MODULE_CONTRACT_ARTIFACT
+from pal.bunshin.workspace_identity import resolve_workspace
 from pal.bunshin.workspace_paths import module_developer_test_path, module_verification_corpus_path
 from pal.bunshin.execution_models import ExecutionCompilation
 from pal.bunshin.execution_values import _action
@@ -88,7 +89,7 @@ class SkeletonEpochCompiler:
             workflow_id=workflow_id,
             workflow_name=str(request.get("workflow_name") or request.get("goal") or workflow_id),
             unit_ids=sorted(implementation_modules),
-            workspace=dict(request.get("workspace") or {}),
+            workspace=resolve_workspace(self.repository.runtime_root, request.get("workspace") or {}),
             architecture_artifact=artifact,
         )
         environment_fingerprint = _stable_json_hash(

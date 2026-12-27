@@ -1,4 +1,5 @@
 #pragma once
+#include "bridge_pin.hpp"
 #include "pal_native/websocket.hpp"
 #include "pal_native/resident.hpp"
 
@@ -12,7 +13,7 @@ class Bridge final : public LoopService {
   public:
     explicit Bridge(std::size_t capacity = 16);
     ~Bridge() override;
-    bool attach(uv_loop_s&) noexcept override;
+    bool attach(uv_loop_s*) noexcept override;
     void shutdown() noexcept override;
     bool await_ready() noexcept;
     std::optional<ConnectionId> stage(Connect) noexcept;
@@ -22,6 +23,7 @@ class Bridge final : public LoopService {
 
   private:
     struct State;
-    std::shared_ptr<State> state_;
+    using Pin = transport_detail::BridgePin<State>;
+    Pin state_;
 };
 }

@@ -1,5 +1,10 @@
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "../history/revision_text.hpp"
 #pragma once
+#include "../include/pal_native/static_flow.hpp"
+#include "builtin_tool_reply.hpp"
 #include "review_provider.hpp"
 #include "../history/search_terms.hpp"
 #include "tool_facet.hpp"
@@ -34,11 +39,11 @@ inline std::variant<Query, std::string_view> parse(Json args) {
         } else if (it.key() == "query") {
             if (!it->is_string())
                 return "query must be a string";
-            result.query = it->get<std::string>();
+            result.query.assign(it->get<std::string>());
         } else if (it.key() == "mem_ref") {
             if (!it->is_string())
                 return "mem_ref must be a string";
-            result.ref = it->get<std::string>();
+            result.ref.assign(it->get<std::string>());
         } else
             return "unexpected argument; accepted fields: query, mem_ref, limit";
     }
@@ -49,14 +54,13 @@ using memory::revision_text::lexical;
 inline std::optional<std::string> present(std::vector<std::string> rows) {
     std::string body = R"({"historical":true,"items":[)";
     bool first = true;
-    for (auto& raw : rows) {
-        auto row = Json::parse(raw, nullptr, false);
+    for (auto raw = rows.begin(); raw != rows.end(); ++raw) {
+        auto row = Json::parse(*raw, nullptr, false);
         if (!row.is_array() || row.size() != 5 || !row[2].is_string() || !row[3].is_string() ||
             !row[4].is_string())
             return {};
         auto successors = Json::parse(row[3].get<std::string>(), nullptr, false);
-        if (!successors.is_array() ||
-            !std::ranges::all_of(successors, [](auto const& value) { return value.is_string(); }))
+        if (!successors.is_array() || !std::ranges::all_of(successors, &Json::is_string))
             return {};
         auto document = row[2].get<std::string>();
         auto parsed = display::parse(document);
@@ -68,15 +72,15 @@ inline std::optional<std::string> present(std::vector<std::string> rows) {
         body += R"({"document":{)";
         bool comma = false;
         for (std::size_t i = 0; i < parsed->keys.size(); ++i) {
-            auto& key = parsed->keys[i];
-            if (key == "original_index")
+            auto* key = &parsed->keys[i];
+            if (*key == "original_index")
                 continue;
-            auto const& node = parsed->children[i];
+            auto const* node = &parsed->children[i];
             if (comma)
                 body += ',';
             comma = true;
-            body += Json(key).dump() + ":";
-            body.append(document, node.first, node.last - node.first);
+            body += Json(*key).dump() + ":";
+            body.append(document, node->first, node->last - node->first);
         }
         body += R"(},"historical":true,"reason":)" + row[4].dump() + R"(,"successors":)" +
                 successors.dump() + "}";
@@ -85,20 +89,15 @@ inline std::optional<std::string> present(std::vector<std::string> rows) {
     return display::canonical_json(body);
 }
 inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> binding) {
-    ToolCallResult out;
-    out.provider_id = "builtin:memory";
-    auto& result = out.result.value;
-    result.name = "read_memory_history";
-    result.call_id = std::move(request.call_id);
-    auto fail = [&](std::string code, bool invalid = false, archive::Receipt receipt = {},
-                    std::string_view detail = {}) -> ToolCallOutcome {
-        result.ok = false;
-        result.status = "error";
-        result.effect = invalid ? ir::Effect::not_started : ir::Effect::none;
-        out.receipt = InvocationReceipt{
-            invalid ? InvocationKind::rejected : InvocationKind::failed, *result.effect,
-            invalid ? execution::Retry::correct_input : execution::Retry::safe};
-        out.failure_advice = ToolCallResult::FailureAdvice{
+    BuiltinToolReply output{"builtin:memory", std::exchange(request.call_id, {}),
+                            "read_memory_history"};
+    auto fail = [output](std::string code, bool invalid = false, archive::Receipt receipt = {},
+                         std::string_view detail = {}) -> ToolCallOutcome {
+        InvocationReceipt outcome{invalid ? InvocationKind::rejected : InvocationKind::failed,
+                                  invalid ? ir::Effect::not_started : ir::Effect::none,
+                                  invalid ? execution::Retry::correct_input
+                                          : execution::Retry::safe};
+        auto advice = ToolCallResult::FailureAdvice{
             code,
             invalid ? "Correct the indicated history arguments before retrying."
             : code == "archive_tokenization_failed"
@@ -106,81 +105,74 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
                 : "Ask the user to check the memory archive before retrying this read."};
         Json error{{"error_code", code}, {"retry", invalid ? "correct_input" : "safe"}};
         if (!detail.empty())
-            error["message"] = detail;
+            wire_json::put(&error, "message", detail);
         if (receipt.stage != archive::Stage::complete) {
-            error["stage"] = static_cast<int>(receipt.stage);
-            error["system"] = receipt.system;
-            error["sqlite"] = receipt.sqlite;
-            error["cleanup"] = receipt.cleanup;
+            wire_json::put(&error, "stage", static_cast<int>(receipt.stage));
+            wire_json::put(&error, "system", receipt.system);
+            wire_json::put(&error, "sqlite", receipt.sqlite);
+            wire_json::put(&error, "cleanup", receipt.cleanup);
         }
-        out.result.structured_json = error.dump();
-        result.content = code == "archive_unavailable" ? "No memory archive is available."
-                                                       : *out.result.structured_json;
-        return std::move(out);
+        std::optional<std::string> display;
+        if (code == "archive_unavailable")
+            display.emplace("No memory archive is available.");
+        return output.structured(outcome, error.dump(), transfer::move(display),
+                                 transfer::move(advice));
     };
-    auto parsed = parse(std::move(request.arguments));
-    if (auto detail = std::get_if<std::string_view>(&parsed))
-        return fail("invalid_arguments", true, {}, *detail);
+    auto parsed = parse(transfer::move(request).arguments);
+    if (std::holds_alternative<std::string_view>(parsed))
+        return fail("invalid_arguments", true, {}, std::get<std::string_view>(parsed));
     auto* query = &std::get<Query>(parsed);
     if (!binding)
         return fail("archive_unavailable");
     Json payload = {{"deleted", Json::array()}};
     auto operation = archive::Operation::history;
     if (!query->ref.empty())
-        payload["ref"] = std::move(query->ref);
+        wire_json::put(&payload, "ref", std::exchange(query->ref, {}));
     else {
         operation = archive::Operation::search;
         auto snapshot = binding->read(archive::Operation::pending, nullptr);
         if (snapshot.stage != archive::Stage::complete)
-            return fail("archive_snapshot_failed", false, std::move(snapshot));
-        Json rows = Json::array(), texts = Json::array({std::move(query->query)});
-        for (auto& raw : snapshot.rows) {
-            auto row = Json::parse(raw, nullptr, false);
+            return fail("archive_snapshot_failed", false, transfer::move(snapshot));
+        Json rows = Json::array(), texts = Json::array({std::exchange(query->query, {})});
+        for (auto raw = snapshot.rows.begin(); raw != snapshot.rows.end(); ++raw) {
+            auto row = Json::parse(*raw, nullptr, false);
             if (!row.is_array() || row.size() != 5 || !row[2].is_string())
                 return fail("invalid_revision");
             auto text = lexical(row[2].get<std::string>());
             if (!text)
                 return fail("invalid_revision");
-            texts.push_back(std::move(*text));
-            rows.push_back(std::move(row));
+            texts.push_back(*transfer::move(text));
+            rows.push_back(transfer::move(row));
         }
-        auto tokens = memory::search_terms::terms(std::move(texts), std::move(binding->tokenize));
+        auto tokens = memory::search_terms::terms(transfer::move(texts),
+                                                  std::exchange(binding->tokenize, {}));
         if (!tokens)
             return fail("archive_tokenization_failed");
         for (std::size_t i = 0; i < rows.size(); ++i)
-            rows[i].push_back(std::move((*tokens)[i + 1]));
-        payload["terms"] = std::move((*tokens)[0]);
-        payload["queries"] = Json::array();
-        for (auto& query : memory::search_terms::weighted(payload["terms"]))
-            payload["queries"].push_back(std::move(query.first));
-        payload["rows"] = std::move(rows);
-        payload["limit"] = query->limit;
+            rows[i].push_back(std::exchange((*tokens)[i + 1], {}));
+        wire_json::put(&payload, "terms", std::exchange((*tokens)[0], {}));
+        wire_json::put(&payload, "queries", Json::array());
+        for (auto term : transfer::Drain{memory::search_terms::weighted(payload["terms"])})
+            payload["queries"].push_back(transfer::move(term).first);
+        wire_json::put(&payload, "rows", transfer::move(rows));
+        wire_json::put(&payload, "limit", query->limit);
     }
-    auto receipt = binding->read(operation, std::move(payload));
+    auto receipt = binding->read(operation, transfer::move(payload));
     if (receipt.stage != archive::Stage::complete)
-        return fail("archive_read_failed", false, std::move(receipt));
-    auto rendered = present(std::move(receipt.rows));
+        return fail("archive_read_failed", false, transfer::move(receipt));
+    auto rendered = present(transfer::move(receipt).rows);
     if (!rendered)
         return fail("invalid_revision");
-    result.ok = true;
-    result.status = "ok";
-    result.effect = ir::Effect::none;
-    result.content = "Historical memory originals:\n" + *rendered;
     // Archive documents may contain integers wider than the IR number type.
     // Keep the exact document once in content (or its normal spill snapshot).
     // Re-parsing a second copy as structured IR would reject a valid turn.
-    out.receipt = InvocationReceipt{InvocationKind::complete, ir::Effect::none};
-    return out;
+    return output.text({InvocationKind::complete, ir::Effect::none},
+                       "Historical memory originals:\n" + *rendered);
 }
 inline NativeToolSpec declaration(std::function<std::optional<Binding>()> bind) {
-    NativeToolSpec tool;
-    tool.definition.name = "read_memory_history";
-    tool.canonical = "op_memory_history";
-    tool.domain = "memory";
-    tool.mode = execution::Mode::indirect;
-    tool.definition.description = tool.summary =
-        "Explicitly read archived original memories and successor references.";
-    tool.definition.input_schema = {
+    std::string alias = "read_memory_history";
+    auto description = "Explicitly read archived original memories and successor references.";
+    ir::Json schema{
         {"type", "object"},
         {"additionalProperties", false},
         {"properties",
@@ -191,40 +183,53 @@ inline NativeToolSpec declaration(std::function<std::optional<Binding>()> bind) 
             {"default", ""},
             {"description",
              "Exact fact:/case: reference returned by recall_memory, remember_memory, update_memory or an archive result; never invent an ID. When nonempty, directly reads history and ignores query/limit; omit for archive search."}}}}}};
-    execution::search::Record rank;
-    rank.alias = rank.lower_alias = tool.definition.name;
-    rank.domain = tool.domain;
-    rank.alias_words = {"read", "memory", "history"};
-    rank.alias_action = rank.primary = {"read"};
-    rank.objects = {"history", "histories", "memory", "memories"};
-    rank.vocabulary = {"history",  "archived", "revision", "revisions", "version",
-                       "versions", "previous", "old",      "successor", "superseded"};
-    rank.domain_base = rank.purpose = {"explicitly", "read",      "archived",  "original",
-                                       "memories",   "successor", "references"};
-    rank.intent_doc = {"read", "previous", "versions", "of", "a", "memory"};
-    rank.intents = {{rank.intent_doc, {"read"}}};
-    tool.discovery = NativeDiscovery{
+    auto prepare = NativeToolPreparation{
+        [bind = transfer::move(bind)](ToolCallRequest request) -> NativeToolWork {
+            return [binding = ff_static::pending(bind()),
+                    pending = ff_static::pending(transfer::move(request))]() mutable {
+                return execute(pending.steal(), binding.steal());
+            };
+        }};
+    NativeToolSpec tool{ToolSchedule::serial,
+                        {alias, description, transfer::move(schema)},
+                        "op_memory_history",
+                        "memory",
+                        description,
+                        {},
+                        execution::Mode::indirect,
+                        transfer::move(prepare)};
+    auto rank = execution::search::Record{
+        .alias = alias,
+        .lower_alias = alias,
+        .domain = tool.domain,
+        .alias_words = {"read", "memory", "history"},
+        .alias_action = {"read"},
+        .objects = {"history", "histories", "memory", "memories"},
+        .vocabulary = {"history", "archived", "revision", "revisions", "version", "versions",
+                       "previous", "old", "successor", "superseded"},
+        .purpose = {"explicitly", "read", "archived", "original", "memories", "successor",
+                    "references"},
+        .primary = {"read"},
+        .intents = {{{"read", "previous", "versions", "of", "a", "memory"}, {"read"}}}};
+    rank.domain_base.assign(rank.purpose.begin(), rank.purpose.end());
+    for (std::size_t i = 0; i < rank.intents.size(); ++i)
+        rank.intent_doc.insert(rank.intent_doc.end(), rank.intents[i].words.begin(),
+                               rank.intents[i].words.end());
+    tool.discovery.emplace(NativeDiscovery{
         "memory",
         "operation",
         "",
-        std::move(rank),
+        transfer::move(rank),
         {{"tags", Json::array()},
          {"execution",
           {{"effect_kind", "local_read"},
            {"idempotency", "idempotent"},
-           {"lifecycle_access", "shared"},
            {"paging", "supported"},
            {"retry_policy", "automatic"}}},
          {"use_when",
           "Current recall lacks historical details or a memory reference has been replaced."},
          {"do_not_use_when",
-          "Do not treat historical results as current facts or install them into L2 HOT."}}};
-    tool.handler =
-        NativeToolPreparation{[bind = std::move(bind)](ToolCallRequest request) -> NativeToolWork {
-            return [binding = bind(), request = std::move(request)]() mutable {
-                return execute(std::move(request), std::move(binding));
-            };
-        }};
+          "Do not treat historical results as current facts or install them into L2 HOT."}}});
     return tool;
 }
 }

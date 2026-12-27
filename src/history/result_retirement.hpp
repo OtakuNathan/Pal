@@ -11,6 +11,6 @@ struct LogicalResultCut {
     std::uint64_t table, epoch;
     std::optional<std::uint64_t> whole;
     std::vector<std::string> before, removed;
-    bool operator==(LogicalResultCut const&) const = default;
+    friend bool operator==(LogicalResultCut, LogicalResultCut) = default;
 };
 }

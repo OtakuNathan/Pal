@@ -1,5 +1,6 @@
 #include "hub_directory.hpp"
 #include <cassert>
+#include <thread>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Channel lifecycle must compile without exceptions
 #endif

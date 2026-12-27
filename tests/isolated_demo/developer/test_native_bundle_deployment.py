@@ -14,8 +14,7 @@ import threading
 import pytest
 
 from tests.isolated_demo.developer.test_native_dialogue import create_channel_endpoint_schema, create_identity_profile
-from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
-from pal.shared.core_instruction_policy import CORE_SYSTEM_INSTRUCTIONS
+from tests.isolated_demo.developer.resident_preamble import REPOSITORY_WORK_GUIDANCE, CORE_SYSTEM_INSTRUCTIONS
 
 
 DECLARATION = {"native_model": {"assembly": "default_assembly", "common_strategy": "common_strategies",
@@ -369,7 +368,7 @@ def test_bundle_deployment_without_manifest_actual_dialogue_restore_and_refresh(
     for body in seen:
         system = [message["content"] for message in body["messages"] if message["role"] == "system"]
         for policy in CORE_SYSTEM_INSTRUCTIONS:
-            assert sum(content.count(policy.content) for content in system if isinstance(content, str)) == 1
+            assert sum(content.count(policy) for content in system if isinstance(content, str)) == 1
     assert "first question" in wires[1] and "third question" in wires[2]
     assert seen[2]["reasoning_effort"] == "high"
     assert not (root / "deployment.json").exists()

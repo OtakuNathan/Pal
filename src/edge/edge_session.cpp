@@ -251,7 +251,7 @@ class EdgeSession final : public PythonEdge, public GatePort {
         return Enqueue::queued;
     }
 
-    void cancel_generation(Ticket const& ticket) noexcept override {
+    void cancel_generation(Ticket ticket) noexcept override {
         try {
             bool forward = false;
             {

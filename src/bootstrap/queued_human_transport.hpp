@@ -55,6 +55,8 @@ struct QueuedCacheNotice {
     std::string request, reply_target;
     CacheNoticeProjection projection;
 };
+// Completion order is independent of submission order. Return each accepted
+// ticket exactly once on its originating transport, with its own byte count.
 struct QueuedHumanReceipt {
     std::uint64_t ticket;
     LocalDeliveryCode code;
@@ -134,6 +136,6 @@ class HumanQueuePort {
 // Construction is on the resident lane; the queue port and its native
 // transport are both uniquely owned by that slot.
 std::unique_ptr<HumanPhysicalTransport>
-make_queued_human_transport(uv_loop_s&, channel::ExternalChannelDeclaration, std::uint64_t prefix,
+make_queued_human_transport(uv_loop_s*, channel::ExternalChannelDeclaration, std::uint64_t prefix,
                             std::unique_ptr<HumanQueuePort>) noexcept;
 }

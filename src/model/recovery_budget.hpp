@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "budget_book.hpp"
 #include "budget_policy.hpp"
 #include "recovery_request.hpp"
@@ -11,33 +12,39 @@ struct RecoveryPlan {
     Planned plan;
 };
 
-inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::MessageBatch suffix,
-                                              Limits limits) {
+inline ir::Result<RecoveryFactsRef> recovery_facts(RecoveryFactsRef basis,
+                                                   ir::MessageBatch suffix) {
     if (!basis)
         return schema("missing native recovery measurement");
-    auto facts = basis;
-    if (suffix && !suffix->empty()) {
-        auto segment = segment_facts(suffix);
-        if (auto* error = std::get_if<ir::Error>(&segment))
-            return *error;
-        auto next = *basis;
-        if (auto error = next.sequence.append(std::move(std::get<Segment>(segment))))
-            return *error;
-        facts = std::make_shared<RecoveryFacts const>(std::move(next));
-    }
-    auto tail = measure_tail(facts->sequence, facts->start);
-    if (auto* error = std::get_if<ir::Error>(&tail))
+    if (!suffix || suffix->empty())
+        return basis;
+    auto segment = segment_facts(ir::MessageRange(suffix));
+    if (std::holds_alternative<ir::Error>(segment))
+        return std::get<ir::Error>(transfer::move(segment));
+    auto next = *basis.get();
+    if (auto error = next.sequence.append(std::get<Segment>(transfer::move(segment))))
         return *error;
+    return RecoveryFactsRef::make(transfer::move(next));
+}
+inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::MessageBatch suffix,
+                                              Limits limits) {
+    auto measured_facts = recovery_facts(transfer::move(basis), transfer::move(suffix));
+    if (std::holds_alternative<ir::Error>(measured_facts))
+        return std::get<ir::Error>(transfer::move(measured_facts));
+    auto facts = std::get<RecoveryFactsRef>(transfer::move(measured_facts));
+    auto tail = measure_tail(&facts->sequence, facts->start);
+    if (std::holds_alternative<ir::Error>(tail))
+        return std::get<ir::Error>(transfer::move(tail));
     auto size = std::get<Size>(tail);
-    if (auto error = sum(size, facts->surface))
-        return *error;
+    if (sum(&size, facts->surface))
+        return limit();
     auto tokens =
         token_count(size, facts->start < facts->sequence.count || facts->surface_nonempty);
-    if (auto* error = std::get_if<ir::Error>(&tokens))
-        return *error;
+    if (std::holds_alternative<ir::Error>(tokens))
+        return std::get<ir::Error>(transfer::move(tokens));
     auto growth = std::get<Tokens>(tokens);
     auto estimate = growth;
-    if (!add(estimate, facts->baseline))
+    if (!add(&estimate, facts->baseline))
         return limit();
     Reply measured{Code::ok,
                    {},
@@ -46,23 +53,22 @@ inline ir::Result<RecoveryPlan> recovery_plan(RecoveryFactsRef basis, ir::Messag
                    facts->baseline,
                    facts->matched,
                    size.image,
-                   native_window(facts->sequence),
+                   native_window(&facts->sequence),
                    0};
-    Planned result;
-    plan_budget(measured, limits, [&result](Planned value) noexcept { result = std::move(value); });
-    return RecoveryPlan{std::move(facts), std::move(result)};
+    std::optional<Planned> result;
+    plan_budget(measured, limits, [receiver = &result](Planned value) noexcept {
+        receiver->emplace(transfer::move(value));
+    });
+    if (!result)
+        return schema("native recovery budget decision missing");
+    return RecoveryPlan{transfer::move(facts), *transfer::move(result)};
 }
 }
 
 namespace pal::native_v1::model::recovery {
 struct BudgetMachine final : jacquard::ModelRecoveryBudgetPhase::Machine<BudgetMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, BudgetMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(BudgetMachine::validate_rulebook());
 
@@ -97,18 +103,18 @@ class BudgetAttempt final {
                              value.target, value.estimate_high, value.premium,
                              source};
         if (candidate_.appended && !candidate_.appended->empty())
-            result.instruction_id = candidate_.appended->back().message_id;
+            result.instruction_id.assign(candidate_.appended->back().message_id);
         return result;
     }
 
   public:
     BudgetAttempt(std::uint64_t ticket, std::uint64_t attempt, std::uint64_t upper,
                   ir::ResponseRef previous, Candidate candidate, budget::RecoveryPlan plan)
-        : ticket_(ticket), attempt_(attempt), upper_(upper), previous_(std::move(previous)),
-          candidate_(std::move(candidate)), plan_(std::move(plan)) {
+        : ticket_(ticket), attempt_(attempt), upper_(upper), previous_(transfer::move(previous)),
+          candidate_(transfer::move(candidate)), plan_(transfer::move(plan)) {
         if (!plan_.plan.measured) {
-            settled_ = host_failure(FailureKind::invalid_request, Extent::not_submitted,
-                                    "native recovery measurement refused");
+            settled_.emplace(host_failure(FailureKind::invalid_request, Extent::not_submitted,
+                                          "native recovery measurement refused"));
             advance<Event::LocalRefused>();
         } else if (plan_.plan.policy.count != budget::CountAction::local) {
             advance<Event::NeedCount>();
@@ -116,7 +122,7 @@ class BudgetAttempt final {
             budget::Decision value{budget::Code::ok, plan_.plan.measured.estimate,
                                    plan_.plan.policy.target, plan_.plan.policy.premium};
             auto result = receipt(value, BudgetSource::local);
-            settled_ = result;
+            settled_.emplace(result);
             if (result.admitted)
                 advance<Event::LocalAllowed>();
             else
@@ -144,13 +150,13 @@ class BudgetAttempt final {
     bool report(std::uint64_t ticket, budget::Tokens count) noexcept {
         if (ticket != ticket_ || state() != State::Counting || reported_ || count_failure_)
             return false;
-        reported_ = count;
+        reported_.emplace(count);
         return true;
     }
     bool failed(std::uint64_t ticket, Failure value) {
         if (ticket != ticket_ || state() != State::Counting || reported_ || count_failure_)
             return false;
-        count_failure_ = std::move(value);
+        count_failure_.emplace(transfer::move(value));
         return true;
     }
     bool joined(std::uint64_t ticket) noexcept {
@@ -169,24 +175,24 @@ class BudgetAttempt final {
             return host_failure(FailureKind::unavailable, Extent::not_submitted,
                                 "native recovery count not physically joined");
         if (cancelled) {
-            settled_ = host_failure(FailureKind::closed, Extent::not_submitted,
-                                    "native recovery budget cancelled");
+            settled_.emplace(host_failure(FailureKind::closed, Extent::not_submitted,
+                                          "native recovery budget cancelled"));
             advance<Event::CountRefused>();
         } else {
             auto decision = budget::settle_budget({*plan_.plan.policy.terms, reported_});
             if (decision.code != budget::Code::ok) {
-                settled_ =
+                settled_.emplace(
                     count_failure_
                         ? BudgetResult(*count_failure_)
                         : BudgetResult(host_failure(FailureKind::unavailable, Extent::not_submitted,
-                                                    "required native recovery count unavailable"));
+                                                    "required native recovery count unavailable")));
                 advance<Event::CountRefused>();
             } else {
                 auto result = receipt(decision, reported_ ? BudgetSource::provider
                                                           : BudgetSource::conservative);
                 if (!reported_ && count_failure_)
-                    result.count_failure = count_failure_;
-                settled_ = result;
+                    result.count_failure.emplace(*count_failure_);
+                settled_.emplace(result);
                 if (result.admitted)
                     advance<Event::CountAllowed>();
                 else
@@ -203,7 +209,7 @@ class BudgetAttempt final {
     }
     std::optional<Candidate> consume(std::uint64_t submit, std::uint64_t attempt,
                                      std::uint64_t upper, ir::ResponseRef previous) {
-        if (!matches(submit, attempt, upper, std::move(previous)))
+        if (!matches(submit, attempt, upper, transfer::move(previous)))
             return {};
         advance<Event::Consume>();
         return candidate_;

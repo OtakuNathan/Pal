@@ -2,6 +2,7 @@
 #include "pal_native/memory_checkpoint_metadata.hpp"
 #include "pal_native/archive_plan.hpp"
 #include <nlohmann/json.hpp>
+#include <thread>
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
 #error Resident manifest driver must compile without exceptions
 #endif

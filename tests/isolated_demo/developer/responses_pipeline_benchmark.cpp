@@ -167,17 +167,17 @@ struct Pipe final : ir::JsonTokenSink {
         add(Op::positive).u = x;
         return true;
     }
-    bool number_float(double x, string_t const& value) override {
+    bool number_float(double x, std::string_view value) override {
         auto& t = add(Op::real);
         t.f = x;
         t.text = value;
         return true;
     }
-    bool string(string_t& x) override {
+    bool string(string_t x) override {
         add(Op::string).text = std::move(x);
         return true;
     }
-    bool key(string_t& x) override {
+    bool key(string_t x) override {
         add(Op::key).text = std::move(x);
         return true;
     }
@@ -201,7 +201,7 @@ struct Pipe final : ir::JsonTokenSink {
         return {};
     }
     Result parse(std::string_view wire) {
-        auto error = ir::scan_json(wire, *this, ir::JsonScanMode::automatic);
+        auto error = ir::scan_json(wire, writer(), ir::JsonScanMode::automatic);
         auto final = std::move(free[--count]);
         final->last = true;
         final->syntax = error;

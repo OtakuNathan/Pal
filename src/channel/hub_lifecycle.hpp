@@ -2,7 +2,8 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <thread>
+#include "pal_native/thread_affinity.hpp"
+#include <lease/lease.hpp>
 #define SM_DEF "hub_phase.inc"
 #include "jacquard/machine.hpp"
 #define SM_DEF "hub_publication_phase.inc"
@@ -15,7 +16,7 @@ using HubAction = HubPhase::Event;
 struct HubSnapshot {
     HubState state = HubState::Absent;
     bool physical = false, transport = false, published = false, intent = false;
-    bool operator==(HubSnapshot const&) const = default;
+    friend bool operator==(HubSnapshot, HubSnapshot) = default;
 };
 enum class HubCode {
     ok,
@@ -90,7 +91,7 @@ inline HubReceipt reduce_hub(HubReduce input) noexcept {
         return {HubCode::illegal_transition, before};
     auto after = before;
     after.state = *next;
-    auto illegal = [&] { return HubReceipt{HubCode::illegal_transition, before}; };
+    auto illegal = [before] { return HubReceipt{HubCode::illegal_transition, before}; };
     // These are resource/payload guards and effects, not a second topology.
     switch (input.action) {
     case E::Discover:
@@ -150,19 +151,13 @@ inline HubReceipt reduce_hub(HubReduce input) noexcept {
 
 struct HubPublicationMachine final
     : jacquard::ChannelHubPublicationPhase::Machine<HubPublicationMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, HubPublicationMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(HubPublicationMachine::validate_rulebook());
 
 class HubOwner final {
     using P = HubPublicationMachine;
-    const std::thread::id owner_ = std::this_thread::get_id();
+    const ThreadAffinity owner_{};
     P publication_;
     HubSnapshot committed_;
     std::uint64_t epoch_ = 0;
@@ -173,7 +168,7 @@ class HubOwner final {
     std::optional<Candidate> candidate_;
     std::uint64_t next_ = 1;
     bool on_owner() const noexcept {
-        return owner_ == std::this_thread::get_id();
+        return owner_.here();
     }
 
     HubReceipt settle(HubSettle input, bool commit) noexcept {
@@ -182,15 +177,15 @@ class HubOwner final {
         if (publication_.state() != P::State::Pending || !candidate_ ||
             input.ticket != candidate_->ticket)
             return {HubCode::stale, committed_};
-        auto accepted = commit ? candidate_->value : committed_;
-        if (!commit && !valid(accepted, input.buffer_empty))
+        if (!commit && !valid(committed_, input.buffer_empty))
             return {HubCode::invalid_snapshot, committed_};
         if (!(commit ? publication_.dispatch<P::Event::Commit>()
                      : publication_.dispatch<P::Event::Abort>()))
             return {HubCode::unavailable, committed_};
-        committed_ = accepted;
-        if (commit)
+        if (commit) {
+            lease::access::make_rw(committed_).assign(candidate_->value);
             epoch_ = candidate_->epoch;
+        }
         candidate_.reset();
         return {HubCode::ok, committed_, 0, epoch_};
     }

@@ -1,5 +1,6 @@
 #pragma once
-#include <Python.h>
+#include "../include/pal_native/transfer.hpp"
+#include "python_object.hpp"
 #include <limits>
 #include <memory>
 #include <string>
@@ -10,13 +11,6 @@
 #include "portal/optional.h"
 
 namespace portal::image {
-struct Decref {
-    void operator()(PyObject* value) const noexcept {
-        Py_DECREF(value);
-    }
-};
-using Object = std::unique_ptr<PyObject, Decref>;
-
 // CPython owns the exception indicator. A failed conversion stops the
 // current tuple before publishing it or consuming another field.
 template <class T> struct Codec;
@@ -84,7 +78,8 @@ template <class Make> Object sequence(std::size_t count, Make make) noexcept {
         auto item = make(i);
         if (!item)
             return {};
-        PyTuple_SET_ITEM(tuple.get(), static_cast<Py_ssize_t>(i), item.release());
+        if (PyTuple_SetItem(tuple.get(), static_cast<Py_ssize_t>(i), item.release()) < 0)
+            return {};
     }
     return tuple;
 }
@@ -93,15 +88,16 @@ template <class... Fields> Object receipt(Fields... values) noexcept {
     if (!tuple)
         return {};
     Py_ssize_t index = 0;
-    auto append = [&](auto item) {
-        auto value = Codec<decltype(item)>::to(std::move(item));
+    auto append = [target = tuple.get(), cursor = &index](auto item) {
+        auto value = Codec<decltype(item)>::to(pal::native_v1::transfer::move(item));
         if (!value)
             return false;
-        PyTuple_SET_ITEM(tuple.get(), index, value.release());
-        ++index;
+        if (PyTuple_SetItem(target, *cursor, value.release()) < 0)
+            return false;
+        ++*cursor;
         return true;
     };
-    if (!(append(std::move(values)) && ...))
+    if (!(append(pal::native_v1::transfer::move(values)) && ...))
         return {};
     return tuple;
 }

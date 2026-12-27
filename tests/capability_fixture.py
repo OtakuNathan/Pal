@@ -43,7 +43,7 @@ def build_test_capability_handle(
         do_not_use_when="outside its focused test",
     )
     resolved_execution = execution or ToolExecutionSemantics(
-        lifecycle_access=LifecycleAccess.SHARED,
+        is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
         invocation_mode=InvocationMode.INDIRECT,
         effect_kind=EffectKind.NONE,
         idempotency=Idempotency.IDEMPOTENT,
@@ -121,8 +121,8 @@ def mount_internal_path_delete_adapter(runtime):
     provider = ExecutionIntrospectionProvider(runtime)
     return mount_test_capability(
         runtime, alias="test_delete_path", canonical_path="op_test_delete_path",
-        InputModel=Input, OutputModel=Output, execution=INDIRECT_LOCAL_WRITE,
+        InputModel=Input, OutputModel=Output, execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
         examples=({"file_path": "/fixture/remove.txt"},),
         handler=lambda args: _attach_effect_receipt(provider.path_delete(IntrospectionCall(
-            name="test_delete_path", args=args.model_dump(), meta={"execution_runtime": runtime})), INDIRECT_LOCAL_WRITE),
+            name="test_delete_path", args=args.model_dump(), meta={"execution_runtime": runtime})), INDIRECT_LOCAL_WRITE(is_parallel_safe=False)),
     )

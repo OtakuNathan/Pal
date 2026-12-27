@@ -1,6 +1,7 @@
 #pragma once
 #include "../control/pending_control.hpp"
 #include "pal_native/text_trim.hpp"
+#include "pal_native/transfer.hpp"
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <algorithm>
@@ -22,7 +23,7 @@ class Approval final {
     std::string operation_, binding_, id_;
     double expires_{};
 
-    std::chrono::time_point<Clock, Seconds> stop_{};
+    std::optional<std::chrono::time_point<Clock, Seconds>> stop_;
     static double wall() noexcept {
         return Seconds(std::chrono::system_clock::now().time_since_epoch()).count();
     }
@@ -51,7 +52,7 @@ class Approval final {
 
   public:
     enum class Issue : unsigned { ready, cancelled, unavailable, expired };
-    explicit Approval(std::string operation) noexcept : operation_(std::move(operation)) {}
+    explicit Approval(std::string operation) noexcept : operation_(transfer::move(operation)) {}
     Approval(Approval const&) = delete;
     Approval& operator=(Approval const&) = delete;
 
@@ -80,7 +81,7 @@ class Approval final {
         auto duration = requested ? *requested - epoch : std::numeric_limits<double>::infinity();
         if (duration <= 0)
             return refuse(Issue::expired);
-        auto binding = digest(std::move(operation_), std::move(prompt));
+        auto binding = digest(std::exchange(operation_, {}), transfer::move(prompt));
         std::array<unsigned char, 16> nonce{};
         if (binding.empty() || RAND_bytes(nonce.data(), nonce.size()) != 1)
             return refuse(Issue::unavailable);
@@ -88,9 +89,9 @@ class Approval final {
         if (!machine_.dispatch<Event::PublishWaiting>())
             return refuse(Issue::unavailable);
         expires_ = requested.value_or(std::numeric_limits<double>::infinity());
-        stop_ = start + Seconds(duration);
-        binding_ = std::move(binding);
-        id_ = std::move(id);
+        stop_.emplace(start + Seconds(duration));
+        binding_.assign(transfer::move(binding));
+        id_.assign(transfer::move(id));
         return Issue::ready;
     }
     std::string identity() const {
@@ -102,13 +103,13 @@ class Approval final {
     double remaining() const noexcept {
         if (machine_.state() != State::Waiting)
             return -1;
-        return std::max(0.0, std::min(expires_ - wall(), (stop_ - Clock::now()).count()));
+        return std::max(0.0, std::min(expires_ - wall(), (*stop_ - Clock::now()).count()));
     }
     [[nodiscard]] Consent settle(std::string id, std::string operation, std::string prompt,
                                  Consent decision) noexcept {
         if (machine_.state() != State::Waiting)
             return Consent::unavailable;
-        if (id != id_ || digest(std::move(operation), std::move(prompt)) != binding_)
+        if (id != id_ || digest(transfer::move(operation), transfer::move(prompt)) != binding_)
             decision = Consent::cancelled;
         if (remaining() <= 0) {
             if (!machine_.dispatch<Event::Expire>())

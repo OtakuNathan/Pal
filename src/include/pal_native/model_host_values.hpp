@@ -1,4 +1,6 @@
 #pragma once
+#include "transfer.hpp"
+#include "host_pin.hpp"
 #include "pal_native/model_types.hpp"
 #include "pal_native/keepalive_account_values.hpp"
 #include "pal_native/cache_reminder_values.hpp"
@@ -109,22 +111,29 @@ struct MountInput {
     std::vector<http::Header> headers;
     bool direct = false;
     std::string assembly_image, strategy_image;
-    bool operator==(MountInput const&) const = default;
+    bool matches(MountInput const* other) const noexcept {
+        return image == other->image && endpoint_id == other->endpoint_id &&
+               model_id == other->model_id && base_url == other->base_url &&
+               shape == other->shape && scope == other->scope && options == other->options &&
+               ca == other->ca && headers == other->headers && direct == other->direct &&
+               assembly_image == other->assembly_image && strategy_image == other->strategy_image;
+    }
 };
 // A pin owns configuration values only, not endpoint publication or send authority.
 class MountPin {
     friend class MountRequest;
-    std::shared_ptr<const MountInput> value_;
+    MountPin() = default;
+    flux_foundry::lite_ptr<const MountInput> value_;
 
   public:
     explicit MountPin(MountInput value)
-        : value_(std::make_shared<const MountInput>(std::move(value))) {}
+        : value_(flux_foundry::make_lite_ptr<const MountInput>(transfer::move(value))) {}
     bool valid() const noexcept {
         return bool(value_);
     }
     // Synchronous owner-local view, never retained.
-    MountInput const& spec() const noexcept {
-        return *value_;
+    MountInput const* spec() const noexcept {
+        return value_.get();
     }
 };
 class MountRequest {
@@ -132,35 +141,35 @@ class MountRequest {
 
   public:
     MountRequest() = default;
-    MountRequest(MountInput input) : value_(std::move(input)) {}
-    MountRequest(MountPin pin) : value_(std::move(pin)) {}
+    explicit MountRequest(MountInput input) : value_(transfer::move(input)) {}
+    explicit MountRequest(MountPin pin) : value_(transfer::move(pin)) {}
     bool valid() const noexcept {
         auto* pin = std::get_if<MountPin>(&value_);
         return !pin || pin->valid();
     }
     // Local implementation borrow, never returned across the owner boundary.
-    MountInput const& spec() const noexcept {
+    MountInput const* spec() const noexcept {
         if (auto* input = std::get_if<MountInput>(&value_))
-            return *input;
+            return input;
         return std::get<MountPin>(value_).spec();
     }
     std::string_view endpoint() const noexcept {
-        return valid() ? std::string_view(spec().endpoint_id) : std::string_view{};
+        return valid() ? std::string_view(spec()->endpoint_id) : std::string_view{};
     }
     std::string_view model() const noexcept {
-        return valid() ? std::string_view(spec().model_id) : std::string_view{};
+        return valid() ? std::string_view(spec()->model_id) : std::string_view{};
     }
-    bool matches(MountPin const& old) const noexcept {
+    bool matches(MountPin old) const noexcept {
         if (!valid() || !old.valid())
             return false;
         if (auto* pin = std::get_if<MountPin>(&value_); pin && pin->value_ == old.value_)
             return true;
-        return spec() == old.spec();
+        return spec()->matches(old.spec());
     }
     MountPin retain() && {
         if (auto* pin = std::get_if<MountPin>(&value_))
-            return std::move(*pin);
-        return MountPin(std::move(std::get<MountInput>(value_)));
+            return std::exchange(*pin, MountPin{});
+        return MountPin(std::exchange(std::get<MountInput>(value_), {}));
     }
 };
 // The selected SO owns this cold route declaration. No provider name
@@ -170,7 +179,7 @@ struct HostCompactRoute {
     HostCompactMode mode;
     std::uint64_t visible_tokens;
     bool retain_tools = false;
-    bool operator==(HostCompactRoute const&) const = default;
+    friend bool operator==(HostCompactRoute, HostCompactRoute) = default;
 };
 // Explicit human-approved portable semantic export. The target is a
 // current committed catalogue binding, never provider submission authority.
@@ -480,7 +489,7 @@ struct HostCatalogueRefreshReceipt {
     std::optional<settings::SelectionView> selection;
 };
 class RecoveryBinding;
-using RecoveryBindingRef = std::shared_ptr<RecoveryBinding const>;
+using RecoveryBindingRef = HostPin<RecoveryBinding>;
 struct RecoveryPermit {
     RecoveryBindingRef binding;
     std::uint64_t ticket, attempt, upper;
@@ -492,7 +501,7 @@ struct RecoveryOptions {
 };
 struct LeftKey {
     std::string endpoint, scope;
-    auto operator<=>(LeftKey const&) const = default;
+    friend auto operator<=>(LeftKey, LeftKey) = default;
 };
 struct LeftAccess {
     LeftKey key;
@@ -549,10 +558,13 @@ struct HostObservation {
     std::size_t committed_count = 0;
     ir::AssistantDeltaRef linked_call{};
     RecoveryBindingRef recovery{};
-    HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {},
-                    std::size_t commits = 0, ir::AssistantDeltaRef call = {}) noexcept
-        : value(std::move(v)), delta(std::move(d)), preview(std::move(p)), committed_count(commits),
-          linked_call(std::move(call)) {}
+    explicit HostObservation(Observation v, ir::AssistantDeltaRef d = {},
+                             ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
+                             ir::AssistantDeltaRef call = {},
+                             RecoveryBindingRef binding = {}) noexcept
+        : value(transfer::move(v)), delta(transfer::move(d)), preview(transfer::move(p)),
+          committed_count(commits), linked_call(transfer::move(call)),
+          recovery(transfer::move(binding)) {}
 };
 struct PollTaken {
     PollStatus status{};
@@ -591,7 +603,7 @@ struct Reply {
 struct BoundaryProfile {
     std::uint64_t generation;
     std::string configuration;
-    auto operator<=>(BoundaryProfile const&) const = default;
+    friend auto operator<=>(BoundaryProfile, BoundaryProfile) = default;
 };
 using BoundarySelection = std::variant<std::string, BoundaryProfile>;
 // Typed projected request surface. Metadata owned by the facade never
@@ -640,7 +652,7 @@ struct Limits {
     bool catalogue_owned = false;
 };
 struct RecoveryFacts;
-using RecoveryFactsRef = std::shared_ptr<RecoveryFacts const>;
+using RecoveryFactsRef = HostPin<RecoveryFacts>;
 struct RecoverySeed {
     RecoveryFactsRef facts;
     Limits limits;
@@ -690,7 +702,7 @@ struct SourceTier {
     bool premium;
 };
 struct UsageFacts;
-using UsagePrefix = std::shared_ptr<UsageFacts const>;
+using UsagePrefix = HostPin<UsageFacts>;
 struct MeasuredRequest {
     Reply reply;
     ir::RequestRef right{};
@@ -699,11 +711,12 @@ struct MeasuredRequest {
     ir::ActiveInput active_input{};
     RecoveryFactsRef recovery{};
     std::optional<replay::CatalogBinding> catalog{};
-    MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {},
-                    UsagePrefix prefix = {}, ir::ActiveInput active = {},
-                    RecoveryFactsRef facts = {}) noexcept
-        : reply(result), right(std::move(request)), endpoint(std::move(binding)),
-          usage(std::move(prefix)), active_input(std::move(active)), recovery(std::move(facts)) {}
+    explicit MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {},
+                             UsagePrefix prefix = {}, ir::ActiveInput active = {},
+                             RecoveryFactsRef facts = {}) noexcept
+        : reply(result), right(transfer::move(request)), endpoint(transfer::move(binding)),
+          usage(transfer::move(prefix)), active_input(transfer::move(active)),
+          recovery(transfer::move(facts)) {}
     MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
@@ -724,7 +737,7 @@ struct GenerationBudget {
     CountPlan count;
     UsagePrefix usage{};
     GenerationBudget(CountPlan p, UsagePrefix u) noexcept
-        : count(std::move(p)), usage(std::move(u)) {}
+        : count(transfer::move(p)), usage(transfer::move(u)) {}
     GenerationBudget(Code error, std::string_view diagnostic) noexcept
         : count{{{error, diagnostic}, {}}, {}} {}
 };
@@ -733,7 +746,7 @@ struct GenerationBudget {
 struct PaidHotCompact {
     keepalive::DeadlineKey key;
     double expires_at;
-    bool operator==(PaidHotCompact const&) const = default;
+    friend bool operator==(PaidHotCompact, PaidHotCompact) = default;
 };
 enum class PaidHotCompactCheck { ok, stale, not_due, expired, unavailable, no_action };
 struct GenerateSeed {
@@ -760,7 +773,7 @@ struct PreparedGeneration {
     GenerationBudget budget;
     std::optional<GenerateSeed> input;
     PreparedGeneration(GenerationBudget b, std::optional<GenerateSeed> i) noexcept
-        : budget(std::move(b)), input(std::move(i)) {}
+        : budget(transfer::move(b)), input(transfer::move(i)) {}
     PreparedGeneration(Code code, std::string_view why) noexcept : budget(code, why) {}
 };
 struct RememberUsage {
@@ -1012,8 +1025,15 @@ struct HostRecoveryProgramAdvance {
     bool poll, cancelled;
     std::optional<RecoveryFragment> submitted;
 };
+class RecoveryClaim;
+using RecoveryClaimRef = HostPin<RecoveryClaim>;
 struct HostRecoveryProposed {
-    RecoveryPermit permit;
+    struct Proposal {
+        RecoveryClaimRef claim;
+        std::uint64_t ticket, attempt, upper;
+        ir::ResponseRef previous;
+    };
+    Proposal permit;
     std::string instruction;
     std::optional<Completed> previous;
 };
@@ -1132,7 +1152,7 @@ namespace compact {
 using DecimalRanges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
 struct MarkerRoute {
     std::string model, origin, adapter;
-    std::shared_ptr<const DecimalRanges> decimals;
+    flux_foundry::lite_ptr<const DecimalRanges> decimals;
     std::string shape = "openai_response";
 };
 struct MarkerFacts {
@@ -1265,13 +1285,13 @@ struct Observed
     : std::variant<HostObservation, budget::CountSettlement, budget::SourceTier,
                    compact::CountReceipt, OwnedCompactProposal, std::unique_ptr<AttemptNotice>> {
     using variant::variant;
-    Observed(Failure failure) : variant(HostObservation(std::move(failure))) {}
+    explicit Observed(Failure failure) : variant(HostObservation(transfer::move(failure))) {}
     HostObservation raw() && {
         if (auto* observation = std::get_if<HostObservation>(this))
-            return std::move(*observation);
+            return std::exchange(*observation, HostObservation(Failure{}));
         if (auto* decision = std::get_if<budget::CountSettlement>(this)) {
             if (decision->count_failure)
-                return HostObservation(std::move(*decision->count_failure));
+                return HostObservation(*std::exchange(decision->count_failure, std::nullopt));
             return HostObservation(Counted{decision->input_tokens});
         }
         if (auto* tier = std::get_if<budget::SourceTier>(this))
@@ -1286,8 +1306,8 @@ struct Observed
                                                nullptr,
                                                {}});
             return HostObservation(CompactionProposal{*proposal->output.value,
-                                                      std::move(proposal->usage),
-                                                      std::move(proposal->diagnostics)});
+                                                      std::exchange(proposal->usage, {}),
+                                                      std::exchange(proposal->diagnostics, {})});
         }
         if (auto* count = std::get_if<compact::CountReceipt>(this))
             return HostObservation(Counted{count->input_tokens});
@@ -1303,7 +1323,8 @@ struct ObservedPoll {
     PollStatus status{};
     std::optional<Observed> value{};
     PollTaken raw() && {
-        return {status, value ? std::optional{std::move(*value).raw()} : std::nullopt};
+        return {status,
+                value ? std::optional{(*std::exchange(value, std::nullopt)).raw()} : std::nullopt};
     }
 };
 // Native resident consumers await these exact operation receipts on
@@ -1413,6 +1434,6 @@ struct HostInit {
 };
 inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted,
                             std::string diagnostic = {}) {
-    return {kind, extent, std::move(diagnostic), {}, nullptr, {}};
+    return {kind, extent, transfer::move(diagnostic), {}, nullptr, {}};
 }
 }

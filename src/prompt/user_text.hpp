@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "../include/pal_native/utf8_whitespace.hpp"
 #include <optional>
 #include <string>
@@ -29,10 +31,10 @@ inline UserTextParts user_parts(UserContent content) {
     if (auto* text = std::get_if<std::string>(&content)) {
         UserTextParts parts;
         if (!text->empty())
-            parts.emplace_back(std::move(*text));
+            parts.emplace_back(std::get<std::string>(transfer::move(content)));
         return parts;
     }
-    return std::get<UserTextParts>(std::move(content));
+    return std::get<UserTextParts>(transfer::move(content));
 }
 inline UserContent merge_user_content(UserContent left, UserContent right) {
     auto* a = std::get_if<std::string>(&left);
@@ -45,7 +47,7 @@ inline UserContent merge_user_content(UserContent left, UserContent right) {
             while (scalar && (static_cast<unsigned char>((*a)[scalar]) & 0xc0) == 0x80)
                 --scalar;
             auto next = scalar;
-            if (!utf8::consume_whitespace(*a, next))
+            if (!utf8::consume_whitespace(*a, &next))
                 break;
             end = scalar;
         }
@@ -57,12 +59,12 @@ inline UserContent merge_user_content(UserContent left, UserContent right) {
         }
         // Preserve the historical exact blank-string rule (not truthiness
         // of the stripped text).
-        return a->empty() ? std::move(right) : std::move(left);
+        return a->empty() ? transfer::move(right) : transfer::move(left);
     }
-    auto parts = user_parts(std::move(left));
-    auto tail = user_parts(std::move(right));
-    for (auto& part : tail)
-        parts.push_back(std::move(part));
+    auto parts = user_parts(transfer::move(left));
+    auto tail = user_parts(transfer::move(right));
+    for (auto part : transfer::Drain{transfer::move(tail)})
+        parts.push_back(transfer::move(part));
     return parts;
 }
 inline UserTextResult normalize_user_text(UserTextInput input) {
@@ -74,10 +76,13 @@ inline UserTextResult normalize_user_text(UserTextInput input) {
             result.groups.push_back({1, {}});
             continue;
         }
-        auto content = std::move(input.rows[start].content);
-        while (i < input.rows.size() && input.rows[i].user)
-            content = merge_user_content(std::move(content), std::move(input.rows[i++].content));
-        result.groups.push_back({i - start, std::move(content)});
+        std::optional<UserContent> content(std::exchange(input.rows[start].content, {}));
+        while (i < input.rows.size() && input.rows[i].user) {
+            auto merged = merge_user_content(*std::exchange(content, std::nullopt),
+                                             std::exchange(input.rows[i++].content, {}));
+            content.emplace(transfer::move(merged));
+        }
+        result.groups.push_back({i - start, transfer::move(content)});
     }
     return result;
 }

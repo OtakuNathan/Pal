@@ -1,7 +1,10 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "secret_port.hpp"
 #include "pal_native/static_flow.hpp"
 #include <uv.h>
+#include "pal_native/interop/uv/handle.hpp"
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -29,9 +32,9 @@ class SecretFileState {
 
   public:
     SecretFileState(std::string root, SecretKeys keys)
-        : root_(std::move(root)), keys_(std::move(keys)) {}
+        : root_(transfer::move(root)), keys_(transfer::move(keys)) {}
     SecretReply apply(SecretCommand command) {
-        auto key = lease::access::make_ro(static_cast<SecretKeys const&>(keys_));
+        auto key = lease::access::make_ro(std::as_const(keys_));
         if (auto* acquire = std::get_if<AcquireSecret>(&command)) {
             if (held_)
                 return StoreFailure{StoreCode::busy};
@@ -40,23 +43,23 @@ class SecretFileState {
             auto begun = SecretFileTransaction::begin(root_, key, secret_now());
             if (auto* failure = std::get_if<StoreFailure>(&begun))
                 return *failure;
-            auto transaction = std::move(std::get<SecretFileTransaction>(begun));
+            auto transaction = std::get<SecretFileTransaction>(transfer::move(begun));
             auto value = transaction.get(acquire->ref, key);
             if (auto* failure = std::get_if<StoreFailure>(&value))
                 return *failure;
             SecretNumber id{next_++};
-            held_.emplace(Held{id, std::move(acquire->ref), std::move(transaction)});
-            return SecretAcquired{id, std::move(std::get<std::string>(value))};
+            held_.emplace(Held{id, std::exchange(acquire->ref, {}), transfer::move(transaction)});
+            return SecretAcquired{id, std::get<std::string>(transfer::move(value))};
         }
         if (auto* commit = std::get_if<CommitSecret>(&command)) {
-            fernet::Cleansed value(std::move(commit->value));
+            fernet::Cleansed value(std::exchange(commit->value, {}));
             if (!held_ || held_->id.value != commit->id.value)
                 return StoreFailure{StoreCode::invalid};
-            auto held = std::move(*held_);
-            held_.reset();
+            auto held = *std::exchange(held_, std::nullopt);
+            auto ref = std::exchange(held.ref, {});
             auto failed =
-                SecretFileTransaction::set(std::move(held.transaction), std::move(held.ref),
-                                           std::move(value.value), key, secret_now());
+                SecretFileTransaction::set(transfer::move(held).transaction, transfer::move(ref),
+                                           std::exchange(value.value, {}), key, secret_now());
             if (failed)
                 return *failed;
             return SecretCommitted{commit->id};
@@ -106,9 +109,7 @@ class SecretFileAwaitable final
     uv_work_t work_{};
     static void work(uv_work_t* request) noexcept {
         auto* self = static_cast<SecretFileAwaitable*>(request->data);
-        self->result_.emplace(self->job_->owner.write([self](SecretFileState& owner) {
-            return owner.apply(std::move(self->job_->command));
-        }));
+        self->result_.emplace(self->job_->owner->apply(std::exchange(self->job_->command, {})));
         OPENSSL_thread_stop();
     }
     static void joined(uv_work_t* request, int status) noexcept {
@@ -117,7 +118,8 @@ class SecretFileAwaitable final
         // physical join. The model loop may reacquire it in the callback.
         self->job_.reset();
         if (self->result_)
-            self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
+            self->resume(async_result_type(flux_foundry::value_tag,
+                                           *std::exchange(self->result_, std::nullopt)));
         else
             self->resume(async_result_type(flux_foundry::error_tag,
                                            FileFlowError{status ? status : UV_EIO}));
@@ -125,9 +127,9 @@ class SecretFileAwaitable final
 
   public:
     using async_result_type = flux_foundry::result_t<SecretReply, FileFlowError>;
-    explicit SecretFileAwaitable(flux_foundry::result_t<FileJob, FileFlowError>&& input) noexcept {
+    explicit SecretFileAwaitable(flux_foundry::result_t<FileJob, FileFlowError> input) noexcept {
         if (input.has_value())
-            job_.emplace(std::move(input.value()));
+            job_.emplace(transfer::move(input).value());
     }
     bool available() const noexcept {
         return bool(job_);
@@ -161,15 +163,14 @@ class SecretDelayAwaitable final
     }
     static void fired(uv_timer_t* timer) noexcept {
         uv_timer_stop(timer);
-        uv_close(reinterpret_cast<uv_handle_t*>(timer), closed);
+        uv_close(interop::uv_handle(timer), closed);
     }
 
   public:
     using async_result_type = flux_foundry::result_t<bool, FileFlowError>;
-    explicit SecretDelayAwaitable(
-        flux_foundry::result_t<DelayPlan, FileFlowError>&& input) noexcept {
+    explicit SecretDelayAwaitable(flux_foundry::result_t<DelayPlan, FileFlowError> input) noexcept {
         if (input.has_value())
-            plan_ = std::move(input.value());
+            plan_.emplace(transfer::move(input).value());
     }
     bool available() const noexcept {
         return bool(plan_);
@@ -183,22 +184,18 @@ class SecretDelayAwaitable final
         timer_.data = this;
         status_ = uv_timer_start(&timer_, fired, plan_->milliseconds, 0);
         if (status_)
-            uv_close(reinterpret_cast<uv_handle_t*>(&timer_), closed);
+            uv_close(interop::uv_handle(&timer_), closed);
         return 0;
     }
 };
 struct SecretFileMachine final : jacquard::SecretFileLanePhase::Machine<SecretFileMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, SecretFileMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(SecretFileMachine::validate_rulebook());
 
-class HostSecretPort final : public SecretIo, public std::enable_shared_from_this<HostSecretPort> {
+class SecretLane final {
+    using Pin = LanePin<SecretLane>;
     using State = SecretFileMachine::State;
     using Event = SecretFileMachine::Event;
     using Done = std::function<void(SecretReply)>;
@@ -214,13 +211,13 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
     std::optional<Done> in_flight_;
     SecretNumber held_{};
     std::optional<AcquireSecret> acquisition_;
-    std::chrono::steady_clock::time_point deadline_{};
-    static constexpr auto delay_flow = flux_foundry::make_blueprint<DelayPlan, FileFlowError>() |
-                                       ff_static::await_inline<SecretDelayAwaitable>() |
-                                       flux_foundry::end();
-    static constexpr auto blueprint = flux_foundry::make_blueprint<FileJob, FileFlowError>() |
-                                      ff_static::await_inline<SecretFileAwaitable>() |
-                                      flux_foundry::end();
+    std::optional<std::chrono::steady_clock::time_point> deadline_;
+    inline static const auto delay_flow = flux_foundry::make_blueprint<DelayPlan, FileFlowError>() |
+                                          ff_static::await_inline<SecretDelayAwaitable>() |
+                                          flux_foundry::end();
+    inline static const auto blueprint = flux_foundry::make_blueprint<FileJob, FileFlowError>() |
+                                         ff_static::await_inline<SecretFileAwaitable>() |
+                                         flux_foundry::end();
     template <Event E> void advance() noexcept {
         if (!phase_.template dispatch<E>()) {
             std::fputs("native secret file state invariant\n", stderr);
@@ -229,38 +226,38 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
     }
     struct Receiver {
         using value_type = flux_foundry::result_t<SecretReply, FileFlowError>;
-        std::shared_ptr<HostSecretPort> owner;
-        void emplace(value_type&& reply) noexcept {
-            owner->settle(std::move(reply));
+        Pin owner;
+        void emplace(value_type reply) noexcept {
+            owner->settle(owner, transfer::move(reply));
         }
     };
     struct DelayReceiver {
         using value_type = flux_foundry::result_t<bool, FileFlowError>;
-        std::shared_ptr<HostSecretPort> owner;
-        void emplace(value_type&& reply) noexcept {
-            owner->retry(std::move(reply));
+        Pin owner;
+        void emplace(value_type reply) noexcept {
+            owner->retry(owner, transfer::move(reply));
         }
     };
-    void issue_file(SecretCommand command) {
-        auto runner = flux_foundry::make_fast_runner_view(blueprint, Receiver{shared_from_this()});
+    void issue_file(Pin self, SecretCommand command) {
+        auto runner = flux_foundry::make_fast_runner_view(blueprint, Receiver{self});
         runner(FileJob{loop_, lease::access::make_rw<lease::access::shared>(*state_),
-                       std::move(command)});
+                       transfer::move(command)});
     }
-    void retry(flux_foundry::result_t<bool, FileFlowError> reply) noexcept {
+    void retry(Pin self, flux_foundry::result_t<bool, FileFlowError> reply) noexcept {
         if (!reply.has_value()) {
             advance<Event::WaitFailed>();
-            complete(StoreFailure{StoreCode::unavailable, reply.error().system});
+            complete(self, StoreFailure{StoreCode::unavailable, reply.error().system});
             return;
         }
         advance<Event::Retry>();
-        issue_file(*acquisition_);
+        issue_file(self, *acquisition_);
     }
-    void start(Pending pending) {
+    void start(Pin self, Pending pending) {
         auto kind = phase_.state();
         if (kind == State::Idle) {
-            acquisition_ = std::get<AcquireSecret>(pending.command);
-            deadline_ =
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(acquisition_->wait_ms);
+            acquisition_.emplace(std::get<AcquireSecret>(pending.command));
+            deadline_.emplace(std::chrono::steady_clock::now() +
+                              std::chrono::milliseconds(acquisition_->wait_ms));
             advance<Event::Acquire>();
         } else if (kind == State::Held)
             advance<Event::Finish>();
@@ -268,77 +265,78 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
             std::fputs("native secret file duplicate work\n", stderr);
             std::terminate();
         }
-        in_flight_.emplace(std::move(pending.done));
-        issue_file(std::move(pending.command));
+        in_flight_.emplace(std::exchange(pending.done, {}));
+        issue_file(self, transfer::move(pending).command);
     }
-    void pump() {
+    void pump(Pin self) {
         if (phase_.state() != State::Idle || pending_.empty())
             return;
-        auto pending = std::move(pending_.front());
+        auto pending = std::exchange(pending_.front(), {});
         pending_.pop_front();
-        start(std::move(pending));
+        start(self, transfer::move(pending));
     }
-    void complete(SecretReply result) noexcept {
+    void complete(Pin self, SecretReply result) noexcept {
         acquisition_.reset();
-        auto done = std::move(*in_flight_);
-        in_flight_.reset();
-        done(std::move(result));
-        pump();
+        deadline_.reset();
+        auto done = *std::exchange(in_flight_, std::nullopt);
+        done(transfer::move(result));
+        pump(self);
     }
-    void settle(flux_foundry::result_t<SecretReply, FileFlowError> reply) noexcept {
-        auto kind = phase_.state();
-        SecretReply result = StoreFailure{StoreCode::unavailable};
+    SecretReply take_reply(flux_foundry::result_t<SecretReply, FileFlowError> reply) noexcept {
         if (reply.has_value())
-            result = std::move(reply.value());
-        else {
-            // FF creation/admission refusal has no outstanding worker. On a
-            // finishing failure the held transaction must not leak its fence.
-            auto writer = lease::access::make_rw(*state_);
-            writer.write([](SecretFileState& value) { value.abandon(); });
-            result = StoreFailure{StoreCode::unavailable, reply.error().system};
-        }
+            return transfer::move(reply).value();
+        // A refused FF submission has no outstanding worker. Never strand
+        // the held transaction on a failed finishing operation.
+        auto writer = lease::access::make_rw(*state_);
+        writer->abandon();
+        return StoreFailure{StoreCode::unavailable, reply.error().system};
+    }
+    void settle(Pin self, flux_foundry::result_t<SecretReply, FileFlowError> reply) noexcept {
+        auto kind = phase_.state();
+        auto result = take_reply(transfer::move(reply));
         if (kind == State::Reading) {
             if (auto* acquired = std::get_if<SecretAcquired>(&result)) {
-                held_ = acquired->id;
+                held_.value = acquired->id.value;
                 advance<Event::Opened>();
             } else if (auto* failure = std::get_if<StoreFailure>(&result);
                        failure && failure->code == StoreCode::busy && acquisition_ &&
-                       acquisition_->wait_ms && std::chrono::steady_clock::now() < deadline_) {
+                       acquisition_->wait_ms && std::chrono::steady_clock::now() < *deadline_) {
                 advance<Event::ReadBusy>();
                 auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                deadline_ - std::chrono::steady_clock::now())
+                                *deadline_ - std::chrono::steady_clock::now())
                                 .count();
                 auto delay = std::uint32_t(std::clamp<std::int64_t>(left, 1, 25));
-                auto runner = flux_foundry::make_fast_runner_view(
-                    delay_flow, DelayReceiver{shared_from_this()});
+                auto runner = flux_foundry::make_fast_runner_view(delay_flow, DelayReceiver{self});
                 runner(DelayPlan{loop_, delay});
                 return;
             } else
                 advance<Event::ReadFailed>();
         } else if (kind == State::Finishing) {
-            held_ = {};
+            held_.value = 0;
             advance<Event::Finished>();
         } else {
             std::fputs("native secret file unsolicited join\n", stderr);
             std::terminate();
         }
-        complete(std::move(result));
+        complete(self, transfer::move(result));
     }
-    void submit(SecretCommand command, Done done) {
+
+  public:
+    void submit(Pin self, SecretCommand command, Done done) {
         if (phase_.state() == State::Closed) {
             done(StoreFailure{StoreCode::closed});
             return;
         }
         if (std::holds_alternative<AcquireSecret>(command)) {
             if (phase_.state() == State::Idle && pending_.empty()) {
-                start({std::move(command), std::move(done)});
+                start(self, {transfer::move(command), transfer::move(done)});
                 return;
             }
             if (pending_.size() >= capacity_) {
                 done(StoreFailure{StoreCode::busy});
                 return;
             }
-            pending_.push_back({std::move(command), std::move(done)});
+            pending_.push_back({transfer::move(command), transfer::move(done)});
             return;
         }
         auto id = std::holds_alternative<CommitSecret>(command)
@@ -348,45 +346,61 @@ class HostSecretPort final : public SecretIo, public std::enable_shared_from_thi
             done(StoreFailure{StoreCode::invalid});
             return;
         }
-        start({std::move(command), std::move(done)});
+        start(self, {transfer::move(command), transfer::move(done)});
     }
 
-  public:
-    HostSecretPort(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
-        : loop_(loop), state_(std::make_unique<SecretFileState>(std::move(root), std::move(keys))),
+    SecretLane(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
+        : loop_(loop),
+          state_(std::make_unique<SecretFileState>(transfer::move(root), transfer::move(keys))),
           capacity_(capacity) {}
-    ~HostSecretPort() override {
+    ~SecretLane() {
         if (phase_.state() == State::Idle)
             advance<Event::Close>();
         else if (phase_.state() != State::Closed)
             std::fputs("native secret file owner destroyed with unsettled transaction\n", stderr);
     }
-    portal::invocation<SecretReply> exchange(SecretCommand command) override {
-        return portal::erase_invocation(portal::make_invocation<SecretReply>(
-            shared_from_this(),
-            [command = std::move(command)](HostSecretPort& owner, auto token) mutable noexcept {
-                owner.submit(std::move(command),
-                             [token = std::move(token)](SecretReply result) mutable noexcept {
-                                 token.finish(portal::async_result<SecretReply>(std::move(result)));
-                             });
-                return portal::async_submission::accept();
-            }));
-    }
-    StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override {
+    StoreStatus abandon_unsubmitted(Pin self, SecretNumber id) noexcept {
         if (phase_.state() != State::Held || !id.value || id.value != held_.value)
             return StoreFailure{StoreCode::invalid};
         {
             auto writer = lease::access::make_rw(*state_);
-            writer.write([](SecretFileState& value) { value.abandon(); });
+            writer->abandon();
         }
         // Release the authority before a queued acquisition can start.
-        held_ = {};
+        held_.value = 0;
         advance<Event::Abandon>();
-        pump();
+        pump(self);
         return {};
     }
     bool quiescent() const noexcept {
         return phase_.state() == State::Idle && pending_.empty();
+    }
+};
+class HostSecretPort final : public SecretIo {
+    LanePin<SecretLane> lane_;
+
+  public:
+    HostSecretPort(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
+        : lane_(LanePin<SecretLane>::make(loop, transfer::move(root), transfer::move(keys),
+                                          capacity)) {}
+    lane::Invocation<SecretReply> exchange(SecretCommand command) override {
+        return lane::Invocation<SecretReply>::bind(
+            lane_, [command = flux_foundry::inplace_t<SecretCommand>(transfer::move(command))](
+                       LanePin<SecretLane> owner, auto token) mutable noexcept {
+                owner->submit(owner, command.steal(),
+                              [token = transfer::move(token)](SecretReply result) mutable noexcept {
+                                  token.finish(
+                                      portal::async_result<SecretReply>(transfer::move(result)));
+                              });
+                return portal::async_submission::accept();
+            });
+    }
+
+    StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override {
+        return lane_->abandon_unsubmitted(lane_, id);
+    }
+    bool quiescent() const noexcept {
+        return lane_->quiescent();
     }
 };
 }

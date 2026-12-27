@@ -16,7 +16,7 @@ from pal.checklist.capabilities import ChecklistIntrospectionProvider
 from pal.checklist.service import ChecklistService
 from pal.checklist.native_service import NativeChecklistCursor
 from pal.foundation.native_contracts import bind_native_factory
-from pal.checklist.guidance import OPERATING_RULE, TASK_FLOW
+from pal.checklist.guidance import CHECKLIST_GUIDE
 from pal.core.module_registry import MODULE_TIER_DETACHABLE
 from pal.execution.native_tool_facet import (
     FacetDeveloperGuide,
@@ -78,6 +78,5 @@ def register_native_tools(
         detachable=True,
     )
     return replace(session, developer_guides=(
-        FacetDeveloperGuide("operating_guidance", "Checklist Work Cursor", OPERATING_RULE, 90),
-        FacetDeveloperGuide("task_flow", "Task Flow", TASK_FLOW, 91),
+        FacetDeveloperGuide("operating_guidance", "Checklist Work Cursor", CHECKLIST_GUIDE, 90),
     ))

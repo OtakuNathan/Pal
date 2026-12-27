@@ -48,7 +48,7 @@ class FailureIntrospectionProvider:
             use_when="Investigating recent recorded failures, blockers, attempted repairs and verification outcomes. Takes no arguments; returns one fixed recent window, not a complete error history or a health probe.",
             do_not_use_when="Checking LLM token or cost metrics (use inspect_llm). Checking proactive task execution history (use list_proactive_runs). Unrecorded transport errors still require the affected service logs.",
         ),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         aliases=("inspect_failure",),
     )
     def show(self, call: IntrospectionCall) -> CapabilityResult:

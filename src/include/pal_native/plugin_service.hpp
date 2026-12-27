@@ -1,4 +1,5 @@
 #pragma once
+#include "transfer.hpp"
 #include <portal/rpc/typed.h>
 #include <cstdint>
 #include <functional>
@@ -45,12 +46,13 @@ using Endpoint = std::variant<portal::typed_rpc::router, w::errc>;
         return w::errc::invalid_value;
     const auto attachment = identity.attachment;
     portal::typed_rpc::router server;
-    auto result = server.define<Describe>([value = std::move(identity)]() { return value; });
+    auto result = server.define<Describe>([value = transfer::move(identity)]() { return value; });
     if (result != w::errc::ok)
         return result;
-    result = server.define<ProbeIdle>([attachment, probe = std::move(busy)](std::uint64_t ticket) {
-        return IdleReceipt{attachment, ticket, !ticket || probe()};
-    });
+    result =
+        server.define<ProbeIdle>([attachment, probe = transfer::move(busy)](std::uint64_t ticket) {
+            return IdleReceipt{attachment, ticket, !ticket || probe()};
+        });
     if (result != w::errc::ok)
         return result;
     return server;

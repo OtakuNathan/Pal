@@ -39,7 +39,7 @@ class ProbeProvider:
         return build_test_capability_handle(
             alias="probe_execution", canonical_path="op_exec_probe", module_id=module_id,
             InputModel=EmptyToolInput, OutputModel=ProbeOutput, handler=self.invoke,
-            execution=DIRECT_NONE,
+            execution=DIRECT_NONE(is_parallel_safe=False),
         ).mounted_subtree
 
 
@@ -82,7 +82,7 @@ def execution():
     mount_test_capability(
         slot, alias="unrelated_probe", canonical_path="op_other_probe", module_id="other",
         InputModel=EmptyToolInput, OutputModel=ProbeOutput,
-        handler=lambda _: {"owner": "other"}, execution=DIRECT_NONE,
+        handler=lambda _: {"owner": "other"}, execution=DIRECT_NONE(is_parallel_safe=False),
     )
     try:
         yield SimpleNamespace(context=context, slot=slot, original=slot.implementation, provider=provider,
@@ -193,7 +193,7 @@ def test_activation_failure_preserves_unrelated_intervening_publication(executio
         mount_test_capability(
             state.slot, alias="during_activation", canonical_path="op_activation_probe",
             module_id="other_activation", InputModel=EmptyToolInput, OutputModel=ProbeOutput,
-            handler=lambda _: {"owner": "during"}, execution=DIRECT_NONE,
+            handler=lambda _: {"owner": "during"}, execution=DIRECT_NONE(is_parallel_safe=False),
         )
         raise RuntimeError("activation failed after unrelated publication")
 

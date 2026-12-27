@@ -25,7 +25,7 @@ struct HostHttp final : m::HttpIo {
     std::unique_ptr<http::Pool> pool;
     std::size_t submitted = 0, chunked = 0;
     explicit HostHttp(uv_loop_t& loop) {
-        auto created = http::Pool::create(loop, 8, {}, http::ProxyPolicy::direct);
+        auto created = http::Pool::create(&loop, 8, {}, http::ProxyPolicy::direct);
         check(bool(created));
         pool = std::move(created.pool);
     }
@@ -89,9 +89,9 @@ int main(int argc, char** argv) {
         config.model_id = argv[5];
         config.model_options = ir_test::take(ir::parse_json(argv[6]));
     }
-    auto split = *request;
+    auto split = *request.get();
     if (mode == "split") {
-        auto messages = *request->messages;
+        auto messages = *request->messages.get();
         check(messages.size() >= 3);
         std::vector<ir::Message> left(messages.begin(), messages.begin() + 2);
         for (auto& message : left)
@@ -108,14 +108,15 @@ int main(int argc, char** argv) {
     ir::Json out = ir::Json::object();
     {
         flux_foundry::uv_executor ff(&loop, 64);
-        auto io = std::make_shared<HostHttp>(loop);
-        auto storage = std::make_shared<Storage>();
+        auto io = flux_foundry::make_lite_ptr<HostHttp>(loop);
+        auto storage = flux_foundry::make_lite_ptr<Storage>();
         m::Registry registry;
         auto images = std::filesystem::path(argv[1]).parent_path();
         auto assembly = images / "pal_model_default_assembly.so";
         auto strategy = images / "pal_model_common_strategies.so";
-        check(bool(registry.publish_composed(assembly, argv[1], strategy, config,
-                                             {io, nullptr, storage})));
+        check(bool(registry.publish_composed(
+            assembly, argv[1], strategy, config,
+            {m::IoPort<m::HttpIo>(io), {}, m::IoPort<m::WireStorage>(storage)})));
         auto service = registry.bind("endpoint");
         if (shape == "openai_response") {
             auto described =
@@ -147,7 +148,7 @@ int main(int argc, char** argv) {
             if (mode == "split") {
                 // Describing a different pending input must not evict the source
                 // chunks sealed by Count immediately before the Compact submission.
-                auto pending = *request;
+                auto pending = *request.get();
                 auto range = ir_test::take(ir::MessageSlice::select(request->messages, 0, 1));
                 pending.frozen_input =
                     ir_test::take(ir::NativeValues::seal_input({std::move(range)}));

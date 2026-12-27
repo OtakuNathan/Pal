@@ -17,3 +17,7 @@ OPERATING_RULE = (
     "does not require one. Inspect enough to identify meaningful phases, then create it "
     "before the first mutation in a task that needs a checklist."
 )
+
+
+CHECKLIST_GUIDE = """Use a checklist when multiple delivery phases, long-running work
+or resumption would benefit from explicit progress tracking."""

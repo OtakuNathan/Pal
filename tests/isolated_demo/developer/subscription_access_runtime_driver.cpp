@@ -28,6 +28,7 @@ class FakeHttp final : public m::HttpIo {
     struct Pending {
         uv_timer_t timer{};
         http::ReceiverPin receiver;
+        explicit Pending(http::ReceiverPin pin) noexcept : receiver(std::move(pin)) {}
         http::Observation observation;
     };
 
@@ -65,8 +66,7 @@ class FakeHttp final : public m::HttpIo {
         found->second.pop_front();
         if (found->second.empty())
             replies_.erase(found);
-        auto pending = std::make_unique<Pending>();
-        pending->receiver = std::move(pin);
+        auto pending = std::make_unique<Pending>(std::move(pin));
         pending->observation = std::move(observation);
         check(uv_timer_init(loop_, &pending->timer) == 0);
         pending->timer.data = pending.get();
@@ -131,13 +131,14 @@ int main(int argc, char** argv) {
     check(std::holds_alternative<sec::SecretKeys>(keys));
     uv_loop_t loop{};
     check(uv_loop_init(&loop) == 0);
-    auto store = std::make_shared<sec::HostSecretPort>(
+    auto store = flux_foundry::make_lite_ptr<sec::HostSecretPort>(
         &loop, argv[1], std::move(std::get<sec::SecretKeys>(keys)), 4);
-    auto http =
-        std::make_shared<FakeHttp>(&loop, config.value("response", ir::Json::object()),
-                                   config.value("status", 200u), config.value("network", false));
+    auto http = flux_foundry::make_lite_ptr<FakeHttp>(
+        &loop, config.value("response", ir::Json::object()), config.value("status", 200u),
+        config.value("network", false));
     auto access = std::make_shared<s::SubscriptionAccess>(
-        store, http, config.value("account", std::string("client")));
+        m::IoPort<sec::SecretIo>(store), m::IoPort<m::HttpIo>(http),
+        config.value("account", std::string("client")));
     auto mode = config.value("mode", std::string("authorize"));
     auto intent = mode == "pause"    ? s::AccessIntent::pause
                   : mode == "resume" ? s::AccessIntent::resume
@@ -156,8 +157,8 @@ int main(int argc, char** argv) {
     check(store->quiescent());
     auto requests = std::move(http->requests);
     access.reset();
-    store.reset();
-    http.reset();
+    store = {};
+    http = {};
     uv_run(&loop, UV_RUN_DEFAULT);
     check(uv_loop_close(&loop) == 0);
     std::cout

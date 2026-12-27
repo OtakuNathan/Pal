@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "../execution/file_read_service.hpp"
 #include "../execution/file_helper_intents.hpp"
 
@@ -35,45 +37,70 @@ struct Change {
     mutation::Request request() && noexcept {
         return {
             {1},
-            {{std::move(scope), path, std::string(64, '0')}, std::move(visible)},
+            {{std::exchange(scope, {}), path, std::string(64, '0')}, std::exchange(visible, {})},
             {{path}, 0},
-            {edit ? 1u : 0u, path, {}, std::move(content), false, {}, std::move(edits), {}, false},
-            {{std::move(path)}, std::move(lock_root), bucket, {}, {}, false, {}, {}, false}};
+            {edit ? 1u : 0u,
+             path,
+             {},
+             std::exchange(content, {}),
+             false,
+             {},
+             std::exchange(edits, {}),
+             {},
+             false},
+            {{std::exchange(path, {})},
+             std::exchange(lock_root, {}),
+             bucket,
+             {},
+             {},
+             false,
+             {},
+             {},
+             false}};
     }
 };
 
 // FF copies the routing capability, never the store or the result. Only
 // uv_run on the facet thread can call these ports. No Store loan spans I/O.
+class FileStore final : public logical::Store {
+  public:
+    auto check(ReadRequest const* request) const noexcept {
+        return read_view::preflight(this, request);
+    }
+    auto authorize(read_view::Source const* source) const noexcept {
+        return read_view::authorize(this, source);
+    }
+    auto publish(read_view::Result const* result) noexcept {
+        return read_view::publish(this, result);
+    }
+    auto authorize(mutation::Context* value) const noexcept {
+        return mutation::authorize(this, value);
+    }
+    auto admit(mutation::Context* value) const noexcept {
+        return mutation::admit(this, value);
+    }
+    auto publish(mutation::Context* value) noexcept {
+        return mutation::publish(this, value);
+    }
+};
 class FilePort {
-    mutable lease::access::exclusive_access<logical::Store> store_;
+    friend class FileAuthority;
+    mutable lease::access::exclusive_access<FileStore> store_;
 
   public:
-    explicit FilePort(lease::access::exclusive_access<logical::Store> store) noexcept
-        : store_(std::move(store)) {}
-    auto operator->() noexcept {
-        return store_.operator->();
+    explicit FilePort(lease::access::exclusive_access<FileStore> store) noexcept
+        : store_(::pal::native_v1::transfer::move(store)) {}
+    auto check(ReadRequest const* input) const noexcept {
+        return store_.borrow_ro()->check(input);
     }
-    auto check(ReadRequest const& input) const noexcept {
-        return store_.borrow_ro().read(
-            [&](auto const& store) { return read_view::preflight(store, input); });
+    template <class T> auto authorize(T* input) const noexcept {
+        return store_.borrow_ro()->authorize(input);
     }
-    auto authorize(read_view::Source const& source) const noexcept {
-        return store_.borrow_ro().read(
-            [&](auto const& store) { return read_view::authorize(store, source); });
+    template <class T> auto publish(T* output) const noexcept {
+        return store_->publish(output);
     }
-    auto publish(read_view::Result const& result) const noexcept {
-        return store_.write([&](auto& store) { return read_view::publish(store, result); });
-    }
-    auto authorize(mutation::Context& value) const noexcept {
-        return store_.borrow_ro().read(
-            [&](auto const& store) { return mutation::authorize(store, value); });
-    }
-    auto admit(mutation::Context& value) const noexcept {
-        return store_.borrow_ro().read(
-            [&](auto const& store) { return mutation::admit(store, value); });
-    }
-    auto publish(mutation::Context& value) const noexcept {
-        return store_.write([&](auto& store) { return mutation::publish(store, value); });
+    auto admit(mutation::Context* input) const noexcept {
+        return store_.borrow_ro()->admit(input);
     }
 };
 template <class Receipt> class FileReply {
@@ -81,15 +108,14 @@ template <class Receipt> class FileReply {
 
   public:
     explicit FileReply(lease::access::exclusive_access<FilePoll<Receipt>> result) noexcept
-        : result_(std::move(result)) {}
+        : result_(::pal::native_v1::transfer::move(result)) {}
     void send(Receipt value) const noexcept {
-        result_.write([&](auto& slot) { slot.result.emplace(std::move(value)); });
+        result_->result.emplace(::pal::native_v1::transfer::move(value));
     }
     FilePoll<Receipt> take() noexcept {
-        return result_.write([](auto& slot) { return std::move(slot); });
+        return {std::exchange(result_->result, std::nullopt)};
     }
 };
-
 template <class Receipt> class FileJob {
     uv_loop_t loop_{};
     bool initialized_ = false;
@@ -122,32 +148,24 @@ template <class Receipt> class FileJob {
         if (uv_loop_init(&loop_) != 0)
             return {logical::Code::unavailable};
         initialized_ = true;
-        auto authorize = [route](auto& value) {
-            return route.read([&](auto const& port) { return port.authorize(value); });
-        };
-        auto publish = [route](auto& value) {
-            return route.read([&](auto const& port) { return port.publish(value); });
-        };
+        auto authorize = [route](auto* value) { return route->authorize(value); };
+        auto publish = [route](auto* value) { return route->publish(value); };
         auto sink = [reply = lease::access::make_ro(reply_)](Receipt value) {
-            reply.read([&](auto const& port) { port.send(std::move(value)); });
+            reply->send(::pal::native_v1::transfer::move(value));
         };
         if constexpr (std::is_same_v<Request, ReadRequest>) {
-            auto check = [route](auto const& value) {
-                return route.read([&](auto const& port) { return port.check(value); });
-            };
-            read_view::start(&loop_, std::move(input), check, authorize, publish, sink, control_,
-                             std::move(joined));
+            auto check = [route](auto* value) { return route->check(value); };
+            read_view::start(&loop_, ::pal::native_v1::transfer::move(input), check, authorize,
+                             publish, sink, control_, ::pal::native_v1::transfer::move(joined));
         } else {
-            auto admit = [route](auto& value) {
-                return route.read([&](auto const& port) { return port.admit(value); });
-            };
+            auto admit = [route](auto* value) { return route->admit(value); };
             helper = input.helper;
             if (helper)
-                mutation::prepare(&loop_, std::move(input).request(), authorize, admit, sink,
-                                  control_);
+                mutation::prepare(&loop_, ::pal::native_v1::transfer::move(input).request(),
+                                  authorize, admit, sink, control_);
             else
-                mutation::start(&loop_, std::move(input).request(), authorize, admit, publish, sink,
-                                control_);
+                mutation::start(&loop_, ::pal::native_v1::transfer::move(input).request(),
+                                authorize, admit, publish, sink, control_);
         }
         return {logical::Code::ok, id, uv_backend_fd(&loop_)};
     }

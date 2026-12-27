@@ -40,7 +40,7 @@ struct Task {
     };
 };
 struct Delayed : rd::SourceOperation {
-    static void perform(State& s) noexcept {
+    static void perform(State* s) noexcept {
         uv_sleep(2);
         rd::SourceOperation::perform(s);
     }
@@ -62,13 +62,13 @@ struct Batch {
         return {{1}, {paths[i]}, paths[i], "scope", "1", {}, {}, {{"1", "2000"}}, false, true};
     }
     auto authorize(const rd::Source& s) {
-        return store.read([&](const lo::Store& v) { return rd::authorize(v, s); });
+        return store.read([&](const lo::Store& v) { return rd::authorize(&v, &s); });
     }
     auto preflight(const rd::Request& q) {
-        return store.read([&](const lo::Store& v) { return rd::preflight(v, q); });
+        return store.read([&](const lo::Store& v) { return rd::preflight(&v, &q); });
     }
     auto publish(const rd::Result& r) {
-        return store.write([&](lo::Store& v) { return rd::publish(v, r); });
+        return store.write([&](lo::Store& v) { return rd::publish(&v, &r); });
     }
     void receive(unsigned i, Reply<rd::Result> r) {
         CHECK(!received[i]);
@@ -108,7 +108,7 @@ struct Batch {
                         finish();
                     };
                     using Op = rd::RenderOperation;
-                    fb::start<Op>(b.loop, {std::move(src), std::move(a.value)},
+                    fb::start<Op>(b.loop, {std::move(a.value), std::move(src)},
                                   fb::Receiver<Op, decltype(sink)>{sink});
                 } else if (b.mode == Mode::Split) {
                     auto q = b.request(i);
@@ -129,9 +129,10 @@ struct Batch {
                             fb::Receiver<rd::SourceOperation, decltype(sink)>{sink});
                 } else {
                     rd::start(
-                        b.loop, b.request(i), [this](auto const& q) { return owner->preflight(q); },
-                        [this](auto const& s) { return owner->authorize(s); },
-                        [this](auto const& r) { return owner->publish(r); },
+                        b.loop, b.request(i),
+                        [this](auto const* q) { return owner->preflight(*q); },
+                        [this](auto const* s) { return owner->authorize(*s); },
+                        [this](auto const* r) { return owner->publish(*r); },
                         [this, i](Reply<rd::Result> r) {
                             owner->receive(i, std::move(r));
                             finish();

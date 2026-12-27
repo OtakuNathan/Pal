@@ -1,3 +1,4 @@
+#include "pal_native/http.hpp"
 #pragma once
 #include <curl/curl.h>
 #include <algorithm>
@@ -9,7 +10,7 @@
 
 namespace pal::native_v1::transport_detail {
 inline bool token(std::string_view s) {
-    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+    return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
     });
@@ -31,11 +32,49 @@ inline bool same(std::string_view a, std::string_view b) {
                return (x >= 'A' && x <= 'Z' ? x + 32 : x) == (y >= 'A' && y <= 'Z' ? y + 32 : y);
            });
 }
-inline bool valid_url(std::string const& s, bool websocket = false) {
-    if (!clean(s))
+// curl_slist_append copies each line. Retain the previous list on OOM
+// and release it after curl has stopped borrowing its CURLOPT_HTTPHEADER.
+class CurlHeaders {
+    curl_slist* entries_ = nullptr;
+
+  public:
+    CurlHeaders() = default;
+    CurlHeaders(CurlHeaders const&) = delete;
+    CurlHeaders& operator=(CurlHeaders const&) = delete;
+    ~CurlHeaders() {
+        reset();
+    }
+    void reset() noexcept {
+        curl_slist_free_all(std::exchange(entries_, nullptr));
+    }
+    curl_slist* get() const noexcept {
+        return entries_;
+    }
+    bool build(std::span<http::Header const> rows) noexcept {
+        for (auto it = rows.begin(); it != rows.end(); ++it) {
+            auto* list = curl_slist_append(
+                entries_, (it->name + (it->value.empty() ? ";" : ": " + it->value)).c_str());
+            if (!list)
+                return false;
+            entries_ = list;
+        }
+        return true;
+    }
+};
+inline bool valid_headers(std::span<http::Header const> headers, bool chunked = false) noexcept {
+    for (auto it = headers.begin(); it != headers.end(); ++it) {
+        if (!token(it->name) || !clean(it->value))
+            return false;
+        if (chunked && (same(it->name, "Content-Length") || same(it->name, "Transfer-Encoding")))
+            return false;
+    }
+    return true;
+}
+inline bool valid_url(std::string const* s, bool websocket = false) {
+    if (!clean(*s))
         return false;
     auto u = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
-    if (!u || curl_url_set(u.get(), CURLUPART_URL, s.c_str(), CURLU_DISALLOW_USER) != CURLUE_OK)
+    if (!u || curl_url_set(u.get(), CURLUPART_URL, s->c_str(), CURLU_DISALLOW_USER) != CURLUE_OK)
         return false;
     char* p = nullptr;
     if (curl_url_get(u.get(), CURLUPART_SCHEME, &p, 0) != CURLUE_OK)
@@ -43,7 +82,7 @@ inline bool valid_url(std::string const& s, bool websocket = false) {
     auto scheme = std::unique_ptr<char, decltype(&curl_free)>(p, curl_free);
     return (websocket ? (same(scheme.get(), "wss") || same(scheme.get(), "ws"))
                       : (same(scheme.get(), "https") || same(scheme.get(), "http"))) &&
-           s.find('#') == s.npos;
+           s->find('#') == s->npos;
 }
 inline CURLcode curl_init_status() noexcept {
     struct CurlGlobal {
@@ -62,7 +101,8 @@ class Utf8Stream {
 
   public:
     bool append(std::string_view bytes) noexcept {
-        for (unsigned char c : bytes) {
+        for (char raw_byte : bytes) {
+            auto c = static_cast<unsigned char>(raw_byte);
             if (!remaining_) {
                 if (c < 0x80)
                     continue;

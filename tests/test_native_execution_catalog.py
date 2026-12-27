@@ -23,7 +23,7 @@ def factory(native_module):
     return native_catalog_factory(native_module)
 
 
-def build(runtime, *, alias="echo_fixture", domain="fixture", execution=DIRECT_NONE):
+def build(runtime, *, alias="echo_fixture", domain="fixture", execution=DIRECT_NONE(is_parallel_safe=False)):
     return mount_test_capability(
         runtime, alias=alias, canonical_path=f"op_test_{alias}",
         InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=execution,
@@ -39,7 +39,7 @@ def test_catalog_projection_and_search_match_portable(factory, native_module):
     try:
         for runtime in (reference, native):
             build(runtime)
-            build(runtime, alias="other_fixture", domain="other", execution=INDIRECT_NONE)
+            build(runtime, alias="other_fixture", domain="other", execution=INDIRECT_NONE(is_parallel_safe=False))
         old, new = reference.registry_generation, native.registry_generation
         assert isinstance(new.catalog, NativeDiscoveryCatalog)
         assert new.generation_hash == old.generation_hash
@@ -331,12 +331,12 @@ def test_native_catalog_compiles_domain_prompt_and_lookup_once(factory, native_m
         handles = []
         for runtime in (portable, native):
             one = mount_test_capability(runtime, alias="eye_observe", canonical_path="op_fixture_eye_observe",
-                InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE,
+                InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=DIRECT_NONE(is_parallel_safe=False),
                 guidance=ToolGuidance(purpose="Inspect camera.", use_when="Read.", do_not_use_when="Modify.",
                     search_domain="eye", search_domain_aliases=("camera lens", "sensor a", "sensor b", "sensor c", "sensor d"),
                     search_domain_description="甲" * 100), handler=lambda _: {})
             two = mount_test_capability(runtime, alias="eye_focus", canonical_path="op_fixture_eye_focus",
-                InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_NONE,
+                InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, execution=INDIRECT_NONE(is_parallel_safe=False),
                 guidance=ToolGuidance(purpose="Inspect focus.", use_when="Read.", do_not_use_when="Modify.",
                     search_domain="eye", search_domain_aliases=("sensor e", "sensor f", "sensor g", "sensor h", "sensor i"),
                     search_domain_description="乙" * 100), handler=lambda _: {})

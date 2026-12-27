@@ -10,6 +10,7 @@ import socket
 from typing import Any
 from uuid import uuid4
 
+from pal.bunshin.triage_notice import TRIAGE_PACKET, triage_notice_text
 from pal.bunshin.capabilities import BunshinManagerProvider
 from pal.bunshin.event_contracts import delivery_payload, terminal_has_user_actions, terminal_is_control_only
 from pal.bunshin.task_cards import REQUESTS, TaskCard, card_id, task_card
@@ -17,7 +18,7 @@ from pal.execution.native_tool_facet import FacetTaskEvents, TaskAttachment, Tas
 
 
 # Portal task_event.hpp values. Admission alone is never an accepted disposition.
-EMPTY, ADVANCED, RETRY, FAILED, RETAINED = range(5)
+EMPTY, ADVANCED, RETRY, FAILED, RETAINED, DEFERRED = range(6)
 ACCEPTED, REFUSED, UNCERTAIN = range(1, 4)
 
 
@@ -100,7 +101,7 @@ class NativeTaskEvents:
         self.reader, self.writer = socket.socketpair()
         self.reader.setblocking(False)
         self.writer.setblocking(False)
-        self.port = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select)
+        self.port = FacetTaskEvents(self.reader.fileno(), self.take, self.settle, self.select, self.take)
         owner.event_notify = self.notify
         self.notify()  # include backlog already received during attachment
 
@@ -146,19 +147,31 @@ class NativeTaskEvents:
             logging.getLogger(__name__).error("Manager card receipt failed (%s)", type(exc).__name__)
         return UNCERTAIN
 
-    def take(self) -> int | TaskEventPacket:
+    def take(self, background: bool | None = None) -> int | TaskEventPacket:
         if self.claim is not None:
             return FAILED
         try:
             self.reader.recv(65536)
         except BlockingIOError:
             pass
+        deferred = False
+
+        def eligible(item: dict[str, Any]) -> bool:
+            nonlocal deferred
+            if item.get("event_kind") != TRIAGE_PACKET:
+                return _eligible(item)
+            # A legacy consumer cannot receive private background observations.
+            deferred = background is False
+            return background is True
+
         try:
-            rows = self.owner.drain_events_sync(limit=1, eligible=_eligible)["events"]
+            rows = self.owner.drain_events_sync(limit=1, eligible=eligible)["events"]
         except Exception as exc:
             logging.getLogger(__name__).error("Manager event drain failed (%s)", type(exc).__name__)
             return RETRY
         if not rows:
+            if deferred:
+                return DEFERRED
             # Keep polling while interactive authority or an effect receipt
             # belongs to this attachment. Native cannot withdraw it yet.
             return RETAINED if self.cards or self.pending_ack or self.uncertain else EMPTY
@@ -170,6 +183,19 @@ class NativeTaskEvents:
             if event["delivery_id"] in self.uncertain:
                 return self._uncertain(event)
             kind = event["event_kind"]
+            if kind == TRIAGE_PACKET:
+                if not self.owner.current_triage_entry(event) or "observation" in self.owner.delivered_event_parts(event):
+                    return ADVANCED if self.owner.settle_event(event, accepted=True) else RETRY
+                route = event.get("route") or {}
+                reply = ("", "", "", "")
+                if (route.get("channel_kind") in {"socket", "telegram"} and route.get("endpoint_id")
+                        and route.get("control_scope_key") and route.get("reply_target")):
+                    reply = (route["endpoint_id"], route["channel_kind"],
+                             json.dumps(route["reply_target"], ensure_ascii=False, allow_nan=False),
+                             route["control_scope_key"])
+                packet: TaskEventPacket = (uuid4().hex, event["delivery_id"], ("observation", triage_notice_text(event)), *reply)
+                self.claim = _Delivery(event, deque([("observation", packet)]))
+                return packet
             control_only = terminal_is_control_only(kind, event)
             if control_only and not terminal_has_user_actions(event):
                 return ADVANCED if self.owner.settle_event(event, accepted=True) else RETRY
@@ -257,6 +283,9 @@ class NativeTaskEvents:
             return FAILED
         self.claim = None
         if disposition == REFUSED:
+            if delivery.event["event_kind"] == TRIAGE_PACKET:
+                self.owner.release_event_claim(delivery.event)
+                return ADVANCED
             self.owner.settle_event(delivery.event, accepted=False, error="channel declined notification")
             return RETRY
         if disposition == UNCERTAIN:

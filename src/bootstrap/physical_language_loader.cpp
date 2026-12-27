@@ -1,3 +1,6 @@
+#include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/storage/owner.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "mounted_review.hpp"
 #include "text_exchange.hpp"
 #include "physical_language_loader.hpp"
@@ -49,9 +52,9 @@ std::optional<std::string> read_descriptor(std::string path) noexcept {
         return {};
     return value;
 }
-std::optional<std::string> field(Json const& value, std::string_view key) {
-    auto found = value.find(std::string(key));
-    if (found == value.end() || !found->is_string())
+std::optional<std::string> field(Json const* value, std::string_view key) {
+    auto found = value->find(std::string(key));
+    if (found == value->end() || !found->is_string())
         return {};
     auto result = found->get<std::string>();
     if (result.empty() || result.size() > 4096 || result.find('\0') != result.npos)
@@ -60,7 +63,8 @@ std::optional<std::string> field(Json const& value, std::string_view key) {
 }
 bool module_name(std::string_view value) noexcept {
     bool first = true;
-    for (unsigned char ch : value) {
+    for (char raw_byte : value) {
+        auto ch = static_cast<unsigned char>(raw_byte);
         if (ch == '.') {
             if (first)
                 return false;
@@ -74,40 +78,40 @@ bool module_name(std::string_view value) noexcept {
     }
     return !first;
 }
-std::optional<std::vector<std::string>> strings(Json const& value, std::string_view key,
+std::optional<std::vector<std::string>> strings(Json const* value, std::string_view key,
                                                 bool empty_allowed) {
-    auto found = value.find(std::string(key));
-    if (found == value.end() || !found->is_array() || found->size() > max_count ||
+    auto found = value->find(std::string(key));
+    if (found == value->end() || !found->is_array() || found->size() > max_count ||
         (!empty_allowed && found->empty()))
         return {};
     std::vector<std::string> result;
-    for (auto const& entry : *found) {
-        if (!entry.is_string())
+    for (auto entry = found->cbegin(); entry != found->cend(); ++entry) {
+        if (!entry->is_string())
             return {};
-        auto text = entry.get<std::string>();
+        auto text = entry->get<std::string>();
         if (text.empty() || text.size() > 4096 || text.find('\0') != text.npos)
             return {};
-        result.push_back(std::move(text));
+        result.push_back(transfer::move(text));
     }
     return result;
 }
-bool validate_runtime_options(LanguageRuntimeOptions& options) {
+bool validate_runtime_options(LanguageRuntimeOptions* options) {
     std::error_code error;
-    if (options.python_executable.empty() || options.python_executable.size() > 4096 ||
-        options.python_executable.find('\0') != options.python_executable.npos ||
-        !fs::path(options.python_executable).is_absolute() ||
-        !fs::is_regular_file(options.python_executable, error) || error ||
-        options.search_paths.size() > max_count)
+    if (options->python_executable.empty() || options->python_executable.size() > 4096 ||
+        options->python_executable.find('\0') != options->python_executable.npos ||
+        !fs::path(options->python_executable).is_absolute() ||
+        !fs::is_regular_file(options->python_executable, error) || error ||
+        options->search_paths.size() > max_count)
         return false;
     // Preserve venv interpreter spelling while canonicalizing import roots.
-    for (auto& path : options.search_paths) {
-        if (path.empty() || path.size() > 4096 || path.find('\0') != path.npos ||
-            !fs::path(path).is_absolute())
+    for (auto path = options->search_paths.begin(); path != options->search_paths.end(); ++path) {
+        if (path->empty() || path->size() > 4096 || path->find('\0') != path->npos ||
+            !fs::path(*path).is_absolute())
             return false;
-        auto canonical = fs::canonical(path, error);
+        auto canonical = fs::canonical(*path, error);
         if (error || !fs::is_directory(canonical, error) || error)
             return false;
-        path = canonical.string();
+        path->assign(canonical.string());
     }
     return true;
 }
@@ -125,50 +129,50 @@ std::optional<Registry> parse_registry(std::string text) {
     bool review_registry = *schema != 1;
     if (value->size() != (review_registry ? 5 : 4))
         return {};
-    auto executable = field(*value, "python_executable");
-    auto paths = strings(*value, "search_paths", true);
+    auto executable = field(value, "python_executable");
+    auto paths = strings(value, "search_paths", true);
     auto providers = value->find("providers");
     if (!executable || !paths || providers == value->end() || !providers->is_array() ||
         (!review_registry && providers->empty()) || providers->size() > max_count)
         return {};
-    Registry result{{std::move(*executable), std::move(*paths)}, {}};
-    if (!validate_runtime_options(result.runtime))
+    Registry result{{transfer::move(executable).value(), transfer::move(paths).value()}, {}};
+    if (!validate_runtime_options(&result.runtime))
         return {};
-    for (auto const& provider : *providers) {
-        if (!provider.is_object() || provider.size() != 4)
+    for (auto provider = providers->cbegin(); provider != providers->cend(); ++provider) {
+        if (!provider->is_object() || provider->size() != 4)
             return {};
-        auto id = field(provider, "provider"), version = field(provider, "version"),
-             module = field(provider, "module");
-        auto kinds = strings(provider, "kinds", false);
+        auto id = field(&*provider, "provider"), version = field(&*provider, "version"),
+             module = field(&*provider, "module");
+        auto kinds = strings(&*provider, "kinds", false);
         if (!id || !version || !module || !kinds || !module_name(*module))
             return {};
-        result.providers.push_back(
-            {std::move(*id), std::move(*version), std::move(*module), std::move(*kinds)});
+        result.providers.push_back({transfer::move(id).value(), transfer::move(version).value(),
+                                    transfer::move(module).value(), transfer::move(kinds).value()});
     }
-    auto add_review = [&](Json const& review) {
-        if (!review.is_object() || (review.size() != 2 && review.size() != 3))
+    auto add_review = [entries = &result.reviews](Json::const_iterator review) {
+        if (!review->is_object() || (review->size() != 2 && review->size() != 3))
             return false;
-        auto id = field(review, "provider"), module = field(review, "module");
+        auto id = field(&*review, "provider"), module = field(&*review, "module");
         if (!id || !module || !module_name(*module))
             return false;
-        auto refresh = review.find("index_refresh");
-        if ((review.size() == 3 && refresh == review.end()) ||
-            (refresh != review.end() && !refresh->is_boolean()))
+        auto refresh = review->find("index_refresh");
+        if ((review->size() == 3 && refresh == review->end()) ||
+            (refresh != review->end() && !refresh->is_boolean()))
             return false;
-        result.reviews.push_back(
-            {std::move(*id), std::move(*module), refresh != review.end() && refresh->get<bool>()});
+        entries->push_back({transfer::move(id).value(), transfer::move(module).value(),
+                            refresh != review->end() && refresh->get<bool>()});
         return true;
     };
     if (*schema == 2) {
         auto review = value->find("review_provider");
-        if (review == value->end() || !add_review(*review))
+        if (review == value->end() || !add_review(review))
             return {};
     } else if (*schema == 3) {
         auto reviews = value->find("review_providers");
         if (reviews == value->end() || !reviews->is_array() || reviews->empty() ||
             reviews->size() > max_count)
             return {};
-        for (auto const& review : *reviews)
+        for (auto review = reviews->cbegin(); review != reviews->cend(); ++review)
             if (!add_review(review))
                 return {};
     }
@@ -217,14 +221,13 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
                 return false;
             }
         }
-        auto entry =
-            reinterpret_cast<PhysicalLanguageEntry>(::dlsym(library_, physical_language_symbol));
+        auto entry = interop::symbol<PhysicalLanguageEntry>(library_, physical_language_symbol);
         if (!entry)
             return refuse("entry symbol absent");
         Dl_info loaded{};
         struct stat after{}, named{};
         std::error_code error;
-        if (!::dladdr(reinterpret_cast<void const*>(entry), &loaded) || !loaded.dli_fname ||
+        if (!interop::image_location(entry, &loaded) || !loaded.dli_fname ||
             fs::canonical(loaded.dli_fname, error) != fs::path(image_) || error ||
             ::fstat(pinned.get(), &after) || ::lstat(image_.c_str(), &named) ||
             !mounted_review::same_image(before, after) ||
@@ -234,7 +237,8 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
         if (!api || api->abi != physical_language_abi ||
             api->size != sizeof(PhysicalLanguageImage) || !api->make)
             return refuse("image ABI mismatch");
-        ports_ = api->make(std::move(options_));
+        auto created = api->make(std::exchange(options_, {}));
+        lease::access::make_rw(ports_).assign(transfer::move(created));
         if (!ports_)
             return refuse("image port factory refused");
         failed_ = false;
@@ -249,22 +253,23 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
 
   public:
     DynamicLanguagePorts(std::string image, LanguageRuntimeOptions options)
-        : image_(std::move(image)), options_(std::move(options)) {}
+        : image_(transfer::move(image)), options_(transfer::move(options)) {}
     std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket,
                                            channel::CommandMenu menu,
                                            ChannelGeneration generation) noexcept override {
         if (!initialize())
             return {};
-        return ports_->create(std::move(module), std::move(ticket), std::move(menu),
-                              std::move(generation));
+        return ports_->create(transfer::move(module), transfer::move(ticket), transfer::move(menu),
+                              transfer::move(generation));
     }
     bool refresh_channel_menu(ChannelGeneration generation,
                               channel::CommandMenu menu) noexcept override {
-        return ports_ && ports_->refresh_channel_menu(std::move(generation), std::move(menu));
+        return ports_ &&
+               ports_->refresh_channel_menu(transfer::move(generation), transfer::move(menu));
     }
     ChannelRelease release_channel(std::string module,
                                    ChannelGeneration generation) noexcept override {
-        return ports_ ? ports_->release_channel(std::move(module), std::move(generation))
+        return ports_ ? ports_->release_channel(transfer::move(module), transfer::move(generation))
                       : ChannelRelease::failed;
     }
     std::unique_ptr<ReviewProviderFactory> create_review(std::string module,
@@ -273,20 +278,21 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
         if (!initialize())
             return {};
         if (!has_native_review_image(module, selection.provider))
-            return ports_->create_review(std::move(module), std::move(selection), index_refresh);
-        return mounted_review::mount(std::move(selection), index_refresh,
+            return ports_->create_review(transfer::move(module), transfer::move(selection),
+                                         index_refresh);
+        return mounted_review::mount(transfer::move(selection), index_refresh,
                                      ports_->archive_tokenizer());
     }
     std::unique_ptr<ReviewSourceOperation>
     create_bunshin_review_source(std::string root) noexcept override {
         if (!initialize())
             return {};
-        return ports_->create_bunshin_review_source(std::move(root));
+        return ports_->create_bunshin_review_source(transfer::move(root));
     }
     std::function<bool(std::string)> observation_port(std::string root) noexcept override {
         if (!initialize())
             return {};
-        return ports_->observation_port(std::move(root));
+        return ports_->observation_port(transfer::move(root));
     }
     ArchiveTokenizer archive_tokenizer() noexcept override {
         if (!initialize())
@@ -296,13 +302,13 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
     ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
         if (!initialize())
             return {};
-        return ports_->create_tool_facet(std::move(root), std::move(mount));
+        return ports_->create_tool_facet(transfer::move(root), transfer::move(mount));
     }
     std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
         // A text mailbox belongs to an already attached facet.
         if (!ports_)
             return {};
-        return ports_->create_text(std::move(token));
+        return ports_->create_text(transfer::move(token));
     }
     bool retire(bool all_joined) noexcept override {
         if (!ports_)
@@ -323,25 +329,26 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
 };
 }
 LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {
-    auto contents = read_descriptor(std::move(descriptor));
+    auto contents = read_descriptor(transfer::move(descriptor));
     if (!contents)
         return LanguageLoadCode::descriptor;
-    auto registry = parse_registry(std::move(*contents));
+    auto registry = parse_registry(transfer::move(contents).value());
     if (!registry)
         return LanguageLoadCode::invalid_registry;
     auto located = native_bundle_directory();
     if (std::holds_alternative<BundleFailure>(located))
         return LanguageLoadCode::bundle;
-    auto path =
-        fs::path(std::get<std::string>(std::move(located))) / PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
-    auto ports = std::unique_ptr<LanguagePortFactory>(
-        new (std::nothrow) DynamicLanguagePorts(path.string(), std::move(registry->runtime)));
+    auto path = fs::path(std::get<std::string>(transfer::move(located))) /
+                PAL_NATIVE_PHYSICAL_LANGUAGE_FILENAME;
+    auto ports = storage::try_owner<DynamicLanguagePorts>(path.string(),
+                                                          std::exchange(registry->runtime, {}));
     if (!ports)
         return LanguageLoadCode::allocation;
-    auto factory = make_registered_language_factory(std::move(registry->providers),
-                                                    std::move(ports), std::move(registry->reviews));
-    if (auto* result = std::get_if<LanguageComposition>(&factory))
-        return std::move(*result);
+    auto factory = make_registered_language_factory(std::exchange(registry->providers, {}),
+                                                    transfer::move(ports),
+                                                    std::exchange(registry->reviews, {}));
+    if (std::holds_alternative<LanguageComposition>(factory))
+        return std::get<LanguageComposition>(transfer::move(factory));
     return LanguageLoadCode::invalid_registry;
 }
 }

@@ -125,22 +125,22 @@ def test_pending_ack_partial_visibility_and_terminal_retirement(tmp_path):
     registry = FileRegistry()
     registry.sync('scope', 0, {}, ['read'])
     read = registry.execute('scope', 0, 'read', 'read', {'file_path': str(path), 'limit': 2})
-    edit = {'file_path': str(path), 'edits': [{'old_string': 'first', 'new_string': 'changed'}]}
-    assert registry.execute('scope', 0, 'unacked', 'edit', edit)['status'] != 'ok'
+    overwrite = {'file_path': str(path), 'content': 'bad'}
+    assert registry.execute('scope', 0, 'unacked', 'write', overwrite)['status'] != 'ok'
     live = {'result': {'operation_id': 'read', 'manifest': read['context_delivery']}}
     registry.sync('scope', 1, live)
     assert registry.execute('scope', 1, 'unseen', 'edit', {
-        'file_path': str(path), 'edits': [{'old_string': 'third', 'new_string': 'secret'}]})['status'] != 'ok'
+        'file_path': str(path), 'edits': [{'old_string': 'third', 'new_string': 'secret'}]})['status'] == 'ok'
     assert registry.execute('scope', 1, 'whole', 'write', {'file_path': str(path), 'content': 'whole'})['status'] != 'ok'
     registry.sync('scope', 2, {})
     with pytest.raises(FileRegistryError):
         registry.sync('scope', 1, live)
     with pytest.raises(FileRegistryError):
         registry.sync('scope', 3, live)
-    assert registry.execute('scope', 2, 'retired', 'edit', edit)['status'] != 'ok'
+    assert registry.execute('scope', 2, 'retired', 'write', overwrite)['status'] != 'ok'
     with pytest.raises(FileRegistryError):
         registry.sync('scope', 3, {}, pending=['read'])
-    assert path.read_text() == 'first\nsecond\nthird\n'
+    assert path.read_text() == 'first\nsecond\nsecret\n'
 
 
 def test_ack_duplicates_conflicts_and_multiple_references(tmp_path):
@@ -172,8 +172,7 @@ def test_partial_line_and_forged_proof_cannot_authorize(tmp_path):
     partial = original.slice(span.start_offset, span.end_offset - 2)
     item = {'operation_id': 'read', 'manifest': partial.to_dict()}
     registry.sync('scope', 1, {'partial': item})
-    result = registry.execute('scope', 1, 'edit', 'edit', {'file_path': str(path),
-        'edits': [{'old_string': 'sufficiently', 'new_string': 'very'}]})
+    result = registry.execute('scope', 1, 'write', 'write', {'file_path': str(path), 'content': 'bad'})
     assert result['status'] != 'ok'
     forged = copy.deepcopy(item)
     forged['manifest']['spans'][0]['visible_end_in_line'] += 100
@@ -190,7 +189,8 @@ def test_external_changes_and_scope_closure(tmp_path):
     registry.sync('scope', 1, {'r': {'operation_id': 'read', 'manifest': read['context_delivery']}})
     path.write_bytes(b'\xef\xbb\xbfexternal\r\nworld\r\n')
     assert registry.execute('scope', 1, 'edit', 'edit', {'file_path': str(path),
-        'edits': [{'old_string': 'world', 'new_string': 'changed'}]})['status'] != 'ok'
+        'edits': [{'old_string': 'world', 'new_string': 'changed'}]})['status'] == 'ok'
+    assert path.read_bytes() == b'\xef\xbb\xbfexternal\r\nchanged\r\n'
     registry.sync('scope', 2, {}, closed=True)
     assert registry.sync('scope', 2, {}, closed=True) == {'revision': 2}
     with pytest.raises(FileRegistryError):
@@ -206,7 +206,6 @@ def test_request_projection_suspends_grants_without_retiring_results(tmp_path):
     live = {'result': {'operation_id': 'read', 'manifest': read['context_delivery']}}
     edit = {'file_path': str(path), 'edits': [{'old_string': 'first', 'new_string': 'changed'}]}
     registry.sync('scope', 1, live, visible=[])
-    assert registry.execute('scope', 1, 'hidden-edit', 'edit', edit)['status'] != 'ok'
     assert registry.execute('scope', 1, 'hidden-write', 'write', {
         'file_path': str(path), 'content': 'unseen'})['status'] != 'ok'
     assert path.read_text() == 'first\nsecond\n'
@@ -230,10 +229,10 @@ def test_local_file_tools_use_the_current_request_projection(tmp_path):
         assert read.ok, read.llm_text
         runtime.commit_tool_delivery(turn_id='turn', context_delivery=read.context_delivery, result_id='read')
         runtime.prepare_model_context(None, SimpleNamespace(turn_id='turn'), context_view=SimpleNamespace(turns={}))
-        edit = {'file_path': str(path), 'edits': [{'old_string': 'first', 'new_string': 'changed'}]}
-        assert not runtime.execute_tool(new_tool_call(name='edit_file', args=edit), turn_id='turn').ok
+        overwrite = {'file_path': str(path), 'content': 'changed'}
+        assert not runtime.execute_tool(new_tool_call(name='write_file', args=overwrite), turn_id='turn').ok
         runtime.prepare_model_context(None, SimpleNamespace(turn_id='turn'),
             context_view=SimpleNamespace(turns={'turn': SimpleNamespace(tool_results={'read': 'message'})}))
-        assert runtime.execute_tool(new_tool_call(name='edit_file', args=edit), turn_id='turn').ok
+        assert runtime.execute_tool(new_tool_call(name='write_file', args=overwrite), turn_id='turn').ok
     finally:
         core.close()

@@ -5,6 +5,7 @@
 # needs the pinned Flux Foundry include tree and libuv. Both are inputs, never
 # downloads: an unset or missing PAL_NATIVE_FF_INCLUDE_DIR is an input blocker.
 #
+#   PAL_NATIVE_LEASE_INCLUDE_DIR  pinned include tree providing lease/lease.hpp
 #   PAL_NATIVE_FF_INCLUDE_DIR  pinned Flux Foundry tree (fb44a2a...), either the
 #                              source root or an installed include directory
 #   PAL_NATIVE_JACQUARD_INCLUDE_DIR  pinned Jacquard include tree (1a51764...) that
@@ -17,11 +18,16 @@ out=${TMPDIR:-/tmp}/pal_native_resident_developer_test
 ff=${PAL_NATIVE_FF_INCLUDE_DIR:-}
 jj=${PAL_NATIVE_JACQUARD_INCLUDE_DIR:-}
 
+lease=${PAL_NATIVE_LEASE_INCLUDE_DIR:-}
+if [ -z "$lease" ]; then
+    printf '%s\n' 'input blocker: PAL_NATIVE_LEASE_INCLUDE_DIR is empty.' >&2
+    exit 2
+fi
 if [ -z "$ff" ]; then
     printf '%s\n' \
         'input blocker: PAL_NATIVE_FF_INCLUDE_DIR is empty.' \
         'The resident kernel runs its reduction on the pinned Flux Foundry uv_executor' \
-        '(fb44a2a4d2e7d9a298a176bc99e6938b40e276d3). Point this at that pinned tree;' \
+        '(08300b3fc7240a810651549ecfa4fa898b99f027). Point this at that pinned tree;' \
         'this corpus never substitutes another executor.' >&2
     exit 2
 fi
@@ -37,7 +43,7 @@ fi
 "$cxx" -std=c++20 -Wall -Wextra -Wpedantic -pthread \
     -I "$workspace/src/include" \
     -I "$workspace/src/kernel" \
-    -I "$ff" \
+    -I "$ff" -I "$lease" -I "$workspace/src/detail/atomic" \
     -I "$jj" \
     "$workspace/src/kernel/resident.cpp" \
     "$workspace/tests/resident_kernel/developer/resident_developer_test.cpp" \

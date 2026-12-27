@@ -1,4 +1,6 @@
 #pragma once
+#include <pal_native/transfer.hpp>
+
 #include "output_geometry.hpp"
 #include "snapshot_file_io.hpp"
 #include <pal_native/utf8_validate.hpp>
@@ -46,48 +48,50 @@ inline std::string clamp_inline_text(std::string text, std::size_t max_chars) {
     return out;
 }
 
-inline SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars,
-                                   std::string const& snapshot_root) {
-    if (prefix_bytes(text, max_chars) == text.size())
-        return {std::move(text), {}};
-    if (snapshot_root.empty())
-        return {max_chars ? clamp_inline_text(std::move(text), max_chars)
-                          : "[output omitted: budget exhausted]",
-                {}};
-
-    auto unavailable = [&](std::string_view reason) -> SpillOutcome {
-        auto preview = clamp_inline_text(std::move(text), max_chars);
-        preview.append("\n[snapshot unavailable: ").append(reason).append("]");
-        return {std::move(preview), {}};
-    };
-    auto identity = snapshot_files::fresh_identity();
-    if (!identity.failure.ok())
-        return unavailable("identity generation failed");
-    auto id = std::move(identity.value);
-    using Writer = snapshot_files::OpenWriter;
-    auto failed = [&](snapshot_files::Failure error) {
-        return unavailable("stage=" + std::to_string(static_cast<int>(error.stage)) +
+inline SpillOutcome unavailable(std::string text, std::size_t max_chars, std::string_view reason) {
+    auto preview = clamp_inline_text(transfer::move(text), max_chars);
+    preview.append("\n[snapshot unavailable: ").append(reason).append("]");
+    return {transfer::move(preview), {}};
+}
+inline SpillOutcome spill_failed(std::string text, std::size_t max_chars,
+                                 snapshot_files::Failure error) {
+    return unavailable(transfer::move(text), max_chars,
+                       "stage=" + std::to_string(static_cast<int>(error.stage)) +
                            " code=" + std::to_string(static_cast<int>(error.code)) +
                            " errno=" + std::to_string(error.system_error) +
                            " cleanup=" + std::to_string(error.cleanup_error));
-    };
-    auto opened = Writer::open({snapshot_root, id, {}, "full"});
+}
+inline SpillOutcome spill_or_clamp(std::string text, std::size_t max_chars,
+                                   std::string_view snapshot_root) {
+    if (prefix_bytes(text, max_chars) == text.size())
+        return {transfer::move(text), {}};
+    if (snapshot_root.empty())
+        return {max_chars ? clamp_inline_text(transfer::move(text), max_chars)
+                          : "[output omitted: budget exhausted]",
+                {}};
+
+    auto identity = snapshot_files::fresh_identity();
+    if (!identity.failure.ok())
+        return unavailable(transfer::move(text), max_chars, "identity generation failed");
+    auto id = transfer::move(identity).value;
+    using Writer = snapshot_files::OpenWriter;
+    auto opened = Writer::open({std::string(snapshot_root), id, {}, "full"});
     if (!opened.failure.ok())
-        return failed(opened.failure);
-    auto written = Writer::append(std::move(opened.value), text);
+        return spill_failed(transfer::move(text), max_chars, opened.failure);
+    auto written = Writer::append(transfer::move(opened).value, text);
     if (!written.failure.ok())
-        return failed(written.failure);
-    auto finished = Writer::finish(std::move(written.value));
+        return spill_failed(transfer::move(text), max_chars, written.failure);
+    auto finished = Writer::finish(transfer::move(written).value);
     if (!finished.failure.ok())
-        return failed(finished.failure);
+        return spill_failed(transfer::move(text), max_chars, finished.failure);
 
     std::string hint = "\n[spilled snapshot_id=\"" + id +
                        "\" total_bytes=" + std::to_string(text.size()) +
                        "; call read_result_snapshot to inspect]";
     // The read receipt is always visible and consumes none of the preview budget.
-    auto preview = clamp_inline_text(std::move(text), max_chars);
+    auto preview = clamp_inline_text(transfer::move(text), max_chars);
     preview.append(hint);
-    return {std::move(preview), std::move(finished.value)};
+    return {transfer::move(preview), transfer::move(finished).value};
 }
 
 }

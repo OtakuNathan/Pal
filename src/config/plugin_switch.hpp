@@ -1,8 +1,11 @@
 #pragma once
+#include <optional>
+#include <lease/lease.hpp>
+#include "../include/pal_native/transfer.hpp"
 #include <cstdint>
 #include <limits>
 #include <string_view>
-#include <pal_native/plugin_service.hpp>
+#include "../include/pal_native/plugin_service.hpp"
 #include <string>
 #include <utility>
 #include <variant>
@@ -31,7 +34,7 @@ using Ticket = std::uint64_t;
 // Caller supplies the host's frozen declaration, never an untrusted reference schema.
 class Surface {
     std::string bytes_;
-    explicit Surface(std::string bytes) : bytes_(std::move(bytes)) {}
+    explicit Surface(std::string bytes) : bytes_(transfer::move(bytes)) {}
 
   public:
     static std::variant<Surface, Code> read(std::string bytes) {
@@ -75,7 +78,7 @@ class Surface {
                         return Code::invalid;
             }
         }
-        return Surface(std::move(bytes));
+        return Surface(transfer::move(bytes));
     }
     bool matches(std::string_view payload) const noexcept {
         return payload == bytes_;
@@ -96,7 +99,8 @@ struct Grant {
 };
 class Slot final {
     Surface contract_;
-    Binding active_{}, candidate_{};
+    Binding active_{};
+    std::optional<Binding> candidate_;
     Ticket issued_{}, last_attachment_{};
     [[nodiscard]] std::variant<Ticket, Code> fence(Binding candidate) {
         if (issued_ == std::numeric_limits<Ticket>::max())
@@ -104,7 +108,7 @@ class Slot final {
         if (!step(Event::Prepare))
             return Code::illegal;
         candidate.generation = ++issued_;
-        candidate_ = std::move(candidate);
+        candidate_.emplace(transfer::move(candidate));
         return issued_;
     }
     State state_ = State::Open;
@@ -120,7 +124,7 @@ class Slot final {
     }
 
   public:
-    explicit Slot(Surface contract) : contract_(std::move(contract)) {}
+    explicit Slot(Surface contract) : contract_(transfer::move(contract)) {}
     Slot(Slot const&) = delete;
     Slot& operator=(Slot const&) = delete;
     bool admits(Ticket generation) const noexcept {
@@ -143,7 +147,8 @@ class Slot final {
             return Code::conflict;
         if (!contract_.matches(reply.direct))
             return Code::incompatible;
-        return fence({std::move(grant.provider), 0, grant.attachment});
+        auto attachment = grant.attachment;
+        return fence({transfer::move(grant).provider, 0, attachment});
     }
     [[nodiscard]] std::variant<Ticket, Code> restore(Ticket expected) {
         if (state_ != State::Open)
@@ -153,16 +158,16 @@ class Slot final {
         return fence({});
     }
     [[nodiscard]] Code reject(Ticket receipt) noexcept {
-        if (!receipt || receipt != candidate_.generation)
+        if (!receipt || !candidate_ || receipt != candidate_->generation)
             return Code::stale;
         if (!step(Event::Reject))
             return Code::illegal;
-        candidate_ = {};
+        candidate_.reset();
         return Code::ok;
     }
     [[nodiscard]] Code idle(plugin_service::IdleReceipt receipt) noexcept {
-        if (receipt.attachment != active_.attachment || !receipt.ticket ||
-            receipt.ticket != candidate_.generation)
+        if (receipt.attachment != active_.attachment || !receipt.ticket || !candidate_ ||
+            receipt.ticket != candidate_->generation)
             return Code::stale;
         if (state_ != State::Fenced)
             return Code::illegal;
@@ -171,11 +176,11 @@ class Slot final {
         return step(Event::Idle) ? Code::ok : Code::illegal;
     }
     [[nodiscard]] Code commit(Ticket receipt) noexcept {
-        if (!receipt || receipt != candidate_.generation)
+        if (!receipt || !candidate_ || receipt != candidate_->generation)
             return Code::stale;
         if (!step(Event::Commit))
             return Code::illegal;
-        active_ = std::exchange(candidate_, Binding{});
+        lease::access::make_rw(active_).assign(std::exchange(candidate_, std::nullopt).value());
         return Code::ok;
     }
 };

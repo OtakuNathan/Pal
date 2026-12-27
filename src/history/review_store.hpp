@@ -1,10 +1,13 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include <cstdint>
+#include <concepts>
 #include <limits>
 #include <optional>
 #include <string>
-#include <thread>
+#include "../include/pal_native/thread_affinity.hpp"
+#include <lease/lease.hpp>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -116,7 +119,7 @@ inline std::optional<OperationPhase::State> operation_target(OperationPhase::Sta
 // schema and BEGIN IMMEDIATE isolation match the portable catalog. The
 // state JSON is an opaque record here; the review domain owns its meaning.
 class Store final {
-    const std::thread::id owner_ = std::this_thread::get_id();
+    const ThreadAffinity owner_{};
     Phase::State phase_ = Phase::State::Idle;
     OperationPhase::State operation_phase_ = OperationPhase::State::Idle;
     std::uint64_t next_operation_ = 1, operation_ = 0, last_sequence_ = 0, active_sequence_ = 0;
@@ -125,7 +128,7 @@ class Store final {
     sqlite::Database db_;
     std::uint64_t next_ = 1, active_ = 0;
     [[nodiscard]] bool on_owner() const noexcept {
-        return owner_ == std::this_thread::get_id();
+        return owner_.here();
     }
     [[nodiscard]] bool exact(std::uint64_t ticket) const noexcept {
         return ticket && ticket == active_ && phase_ == Phase::State::Active && db_;
@@ -180,21 +183,22 @@ class Store final {
             return failure(sqlite3_extended_errcode(db));
         return result;
     }
-    static std::optional<Row> read_row(sqlite3_stmt* statement) {
+    static bool append_row(sqlite3_stmt* statement, std::vector<Row>* rows) {
         auto batch = sqlite::column_text(statement, 0), hash = sqlite::column_text(statement, 1),
              state = sqlite::column_text(statement, 2), updated = sqlite::column_text(statement, 3);
         if (!batch.valid || !hash.valid || !state.valid || !updated.valid || !batch.value ||
             !hash.value || !state.value || !updated.value)
-            return {};
-        return Row{std::move(*batch.value), std::move(*hash.value), std::move(*state.value),
-                   std::move(*updated.value)};
+            return false;
+        rows->push_back({*transfer::move(batch).value, *transfer::move(hash).value,
+                         *transfer::move(state).value, *transfer::move(updated).value});
+        return true;
     }
     [[nodiscard]] Reply query(std::uint64_t ticket, char const* statement,
                               std::optional<std::string> batch) {
         auto prepared = prepare(db_.get(), statement);
         if (auto* error = std::get_if<Status>(&prepared))
             return {*error, ticket};
-        auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+        auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
         if (batch) {
             auto code = sqlite::bind_text(stmt.get(), 1, *batch);
             if (code != SQLITE_OK)
@@ -210,10 +214,8 @@ class Store final {
             }
             if (code != SQLITE_ROW)
                 return {failure(sqlite3_extended_errcode(db_.get())), ticket};
-            auto row = read_row(stmt.get());
-            if (!row)
+            if (!append_row(stmt.get(), &result.rows))
                 return {{Code::invalid}, ticket};
-            result.rows.push_back(std::move(*row));
         }
     }
     [[nodiscard]] Reply mutate(std::uint64_t ticket, char const* statement,
@@ -221,10 +223,10 @@ class Store final {
         auto prepared = prepare(db_.get(), statement);
         if (auto* error = std::get_if<Status>(&prepared))
             return {*error, ticket};
-        auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+        auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
         int at = 1;
-        for (auto const& field : fields)
-            if (auto code = sqlite::bind_text(stmt.get(), at++, field); code != SQLITE_OK)
+        for (auto field = fields.cbegin(); field != fields.cend(); ++field)
+            if (auto code = sqlite::bind_text(stmt.get(), at++, *field); code != SQLITE_OK)
                 return {failure(code), ticket};
         if (sqlite3_step(stmt.get()) != SQLITE_DONE)
             return {failure(sqlite3_extended_errcode(db_.get())), ticket};
@@ -248,13 +250,13 @@ class Store final {
         auto opened = open(value);
         if (auto* error = std::get_if<Status>(&opened))
             return *error;
-        auto candidate = std::get<sqlite::Database>(std::move(opened));
+        auto candidate = std::get<sqlite::Database>(transfer::move(opened));
         if (value.existing_only && !value.create_review_schema) {
             auto query = prepare(candidate.get(),
                                  "SELECT type FROM sqlite_schema WHERE name='memory_reviews'");
             if (auto* error = std::get_if<Status>(&query))
                 return *error;
-            auto statement = std::get<sqlite::Statement>(std::move(query));
+            auto statement = std::get<sqlite::Statement>(transfer::move(query));
             auto code = sqlite3_step(statement.get());
             if (code == SQLITE_DONE)
                 return {Code::missing};
@@ -274,8 +276,8 @@ class Store final {
                 return rollback(candidate.get(), status, true);
         }
         if (value.ephemeral)
-            db_ = std::move(candidate);
-        configuration_ = std::move(value);
+            lease::access::make_rw(db_).assign(transfer::move(candidate));
+        configuration_.emplace(transfer::move(value));
         return {};
     }
     [[nodiscard]] Reply apply(Enter value) {
@@ -291,7 +293,7 @@ class Store final {
         if (next_operation_ == std::numeric_limits<std::uint64_t>::max())
             return {{Code::exhausted}};
         operation_ = next_operation_++;
-        request_ = std::move(value.request);
+        request_.assign(transfer::move(value).request);
         last_sequence_ = 0;
         operation_phase_ = *next;
         return {{}, operation_};
@@ -353,7 +355,7 @@ class Store final {
             auto opened = open(*configuration_);
             if (auto* error = std::get_if<Status>(&opened))
                 return {*error};
-            db_ = std::get<sqlite::Database>(std::move(opened));
+            lease::access::make_rw(db_).assign(std::get<sqlite::Database>(transfer::move(opened)));
         }
         if (!db_)
             return {{Code::unavailable}};
@@ -377,7 +379,7 @@ class Store final {
         return query(
             value.ticket,
             "SELECT batch_id,source_hash,state_json,updated_at FROM memory_reviews WHERE batch_id=?1",
-            std::move(value.batch));
+            std::exchange(value.batch, {}));
     }
     [[nodiscard]] Reply apply(List value) {
         if (!on_owner())
@@ -394,13 +396,13 @@ class Store final {
             return {{Code::foreign_owner}};
         if (!exact(value.ticket))
             return {{Code::stale}};
-        auto& row = value.row;
-        if (!identity(row.batch) || !identity(row.source_hash) || row.state.empty() ||
-            !identity(row.updated_at))
+        auto* row = &value.row;
+        if (!identity(row->batch) || !identity(row->source_hash) || row->state.empty() ||
+            !identity(row->updated_at))
             return {{Code::invalid}, value.ticket};
         return mutate(value.ticket, "INSERT INTO memory_reviews VALUES (?1,?2,?3,?4)",
-                      {std::move(row.batch), std::move(row.source_hash), std::move(row.state),
-                       std::move(row.updated_at)});
+                      {std::exchange(row->batch, {}), std::exchange(row->source_hash, {}),
+                       std::exchange(row->state, {}), std::exchange(row->updated_at, {})});
     }
     [[nodiscard]] Reply apply(Save value) {
         if (!on_owner())
@@ -409,9 +411,10 @@ class Store final {
             return {{Code::stale}};
         if (!identity(value.batch) || value.state.empty() || !identity(value.updated_at))
             return {{Code::invalid}, value.ticket};
-        return mutate(
-            value.ticket, "UPDATE memory_reviews SET state_json=?1,updated_at=?2 WHERE batch_id=?3",
-            {std::move(value.state), std::move(value.updated_at), std::move(value.batch)});
+        return mutate(value.ticket,
+                      "UPDATE memory_reviews SET state_json=?1,updated_at=?2 WHERE batch_id=?3",
+                      {std::exchange(value.state, {}), std::exchange(value.updated_at, {}),
+                       std::exchange(value.batch, {})});
     }
     [[nodiscard]] Reply apply(Finish value) {
         if (!on_owner())
@@ -422,11 +425,10 @@ class Store final {
         auto next = target(phase_, event);
         if (!next)
             return {{Code::invalid}, value.ticket};
-        auto status = sql(db_.get(), value.commit ? "COMMIT" : "ROLLBACK");
-        if (status.ok())
+        auto observed = sql(db_.get(), value.commit ? "COMMIT" : "ROLLBACK");
+        auto status = observed.ok() ? observed : rollback(db_.get(), observed, value.commit);
+        if (observed.ok())
             status.extent = value.commit ? Extent::committed : Extent::rolled_back;
-        else
-            status = rollback(db_.get(), status, value.commit);
         if (status.extent == Extent::unknown) {
             // No new transaction may hide an unproven cleanup.
             db_.reset();
@@ -444,8 +446,12 @@ class Store final {
             return {{Code::stale}};
         return {{}, value.sequence && value.sequence == active_sequence_ ? active_ : 0};
     }
-    [[nodiscard]] Reply dispatch(Command value) {
-        return std::visit([this](auto item) { return apply(std::move(item)); }, std::move(value));
+    [[nodiscard]] Status apply(Open value) {
+        return configure(transfer::move(value));
+    }
+    template <std::same_as<Command> Payload> [[nodiscard]] Reply apply(Payload value) {
+        return std::visit([this](auto item) { return this->apply(transfer::move(item)); },
+                          transfer::move(value));
     }
 };
 }

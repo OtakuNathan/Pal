@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/text_trim.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include "../detail/json.hpp"
@@ -34,22 +35,21 @@ inline std::optional<std::string> lower(std::string input) noexcept {
         }
         if (!item.ignored)
             preceding = item.cased;
-        detail::json::append_utf8(result, item.first);
+        detail::json::append_utf8(&result, item.first);
         if (item.second)
-            detail::json::append_utf8(result, item.second);
+            detail::json::append_utf8(&result, item.second);
     }
     return result;
 }
 inline std::string normalize(std::string_view value, bool topic) noexcept {
     std::string output, line;
-    auto finish = [&] {
-        line = text::strip(std::move(line));
-        if (!line.empty()) {
-            if (!output.empty())
-                output += ' ';
-            output += line;
+    auto finish = [output = &output, line = &line] {
+        auto part = text::strip(std::exchange(*line, {}));
+        if (!part.empty()) {
+            if (!output->empty())
+                *output += ' ';
+            *output += part;
         }
-        line.clear();
     };
     while (!value.empty()) {
         auto width = text::space_width(value);

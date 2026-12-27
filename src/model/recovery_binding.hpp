@@ -1,10 +1,17 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_registry.hpp"
 #include "recovery_request.hpp"
 #include "recovery_budget.hpp"
 #include "recovery_policy.hpp"
-#include <atomic>
+#include "../detail/serial_number.hpp"
+#include "pal_native/storage/owner.hpp"
 #include <limits>
+#if __has_include(<flux_foundry/memory/inplace_t.h>)
+#include <flux_foundry/memory/inplace_t.h>
+#else
+#include <memory/inplace_t.h>
+#endif
 
 namespace pal::native_v1::model {
 // A host incarnation is a value identity, not shared object ownership.
@@ -16,12 +23,9 @@ class RecoveryOwnerId final {
 
   public:
     static std::optional<RecoveryOwnerId> mint() noexcept {
-        static std::atomic<std::uint64_t> next{1};
-        auto value = next.load(std::memory_order_relaxed);
-        while (value != std::numeric_limits<std::uint64_t>::max()) {
-            if (next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed))
-                return RecoveryOwnerId(value);
-        }
+        static ::pal::native_v1::detail::SerialNumber owners;
+        if (auto id = owners.next())
+            return RecoveryOwnerId(*id);
         return {};
     }
     [[nodiscard]] std::uint64_t value() const noexcept {
@@ -39,12 +43,18 @@ class RecoveryBinding final {
     std::string endpoint_;
     Generate origin_;
     ir::ResponseRef root_;
-    mutable ir::RequestRef current_;
+    // Request, budget proof and the optional settled response always refer
+    // to one admission. A continuation starts a fresh publication.
+    struct Admission {
+        ir::RequestRef request;
+        budget::RecoveryFactsRef facts;
+        std::optional<ir::ResponseRef> settled{};
+    };
     std::optional<LeftAccess> original_left_;
     std::optional<budget::Limits> budget_limits_;
     std::optional<HostRecoveryRules> policy_rules_;
     bool catalogue_owned_;
-    mutable budget::RecoveryFactsRef budget_facts_;
+    mutable flux_foundry::inplace_t<Admission> admitted_;
     mutable std::unique_ptr<recovery::BudgetAttempt> budget_attempt_;
     mutable std::uint64_t latest_probe_ = 0;
     // Only the originating FF lane marks or reads this payload guard. The
@@ -52,7 +62,6 @@ class RecoveryBinding final {
     mutable bool physically_joined_ = false, transforming_ = false;
     mutable std::uint64_t active_ticket_ = 0, latest_ticket_ = 0;
     mutable std::vector<ir::ResponseRef> recognized_;
-    mutable ir::ResponseRef settled_response_;
 
     bool recognizes(ir::ResponseRef value) const noexcept {
         return value && (value == root_ || std::find(recognized_.begin(), recognized_.end(),
@@ -64,13 +73,14 @@ class RecoveryBinding final {
                     Generate origin, ir::ResponseRef root,
                     std::optional<budget::RecoverySeed> seed = {},
                     std::optional<LeftAccess> left = {})
-        : owner_(owner), service_(std::move(service)), endpoint_(std::move(endpoint)),
-          origin_(std::move(origin)), root_(std::move(root)), current_(origin_.request),
-          original_left_(std::move(left)),
+        : owner_(owner), service_(transfer::move(service)), endpoint_(transfer::move(endpoint)),
+          origin_(transfer::move(origin)), root_(transfer::move(root)),
+          original_left_(transfer::move(left)),
           budget_limits_(seed ? std::optional<budget::Limits>(seed->limits) : std::nullopt),
           policy_rules_(seed && seed->facts ? seed->facts->rules : std::nullopt),
           catalogue_owned_(seed && seed->facts && seed->facts->context),
-          budget_facts_(seed ? std::move(seed->facts) : budget::RecoveryFactsRef{}) {}
+          admitted_(Admission{origin_.request, seed ? std::exchange(seed->facts, {})
+                                                    : budget::RecoveryFactsRef{}}) {}
     bool belongs(RecoveryOwnerId owner, std::string_view endpoint) const noexcept {
         return owner_ == owner && endpoint_ == endpoint && bool(service_) && bool(root_) &&
                physically_joined_;
@@ -84,17 +94,17 @@ class RecoveryBinding final {
                 budget_attempt_->state() != recovery::BudgetAttempt::State::Counting) &&
                (!budget_attempt_ ||
                 budget_attempt_->state() != recovery::BudgetAttempt::State::Joined) &&
-               ticket > latest_ticket_ && recognizes(std::move(previous));
+               ticket > latest_ticket_ && recognizes(transfer::move(previous));
     }
     bool begin(std::uint64_t ticket, ir::ResponseRef previous,
                ir::RequestRef request) const noexcept {
-        if (!request || !can_start(ticket, std::move(previous)) || !owns_candidate(ticket, request))
+        if (!request || !can_start(ticket, transfer::move(previous)) ||
+            !owns_candidate(ticket, request))
             return false;
-        if (budget_facts_ && budget_attempt_)
-            budget_facts_ = budget_attempt_->facts();
+        auto facts = admitted_.get().facts && budget_attempt_ ? budget_attempt_->facts()
+                                                              : admitted_.get().facts;
+        admitted_.emplace(Admission{transfer::move(request), transfer::move(facts)});
         active_ticket_ = latest_ticket_ = ticket;
-        settled_response_ = {};
-        current_ = std::move(request);
         return true;
     }
     std::optional<recovery_policy::Input>
@@ -124,7 +134,7 @@ class RecoveryBinding final {
                                       rules.continuations};
     }
     bool has_budget() const noexcept {
-        return bool(budget_facts_) && bool(budget_limits_);
+        return bool(admitted_.get().facts) && bool(budget_limits_);
     }
     bool owns_candidate(std::uint64_t submit, ir::RequestRef request) const noexcept {
         return !has_budget() ||
@@ -139,22 +149,27 @@ class RecoveryBinding final {
             (budget_attempt_ && !budget_attempt_->terminal()))
             return host_failure(FailureKind::invalid_request, Extent::not_submitted,
                                 "native recovery budget authority refused");
-        auto built = recovery::compile_candidate(current_, previous, attempt != 0, upper, attempt);
+        auto built = recovery::compile_candidate(admitted_.get().request, previous, attempt != 0,
+                                                 upper, attempt);
         if (auto* error = std::get_if<ir::Error>(&built))
             return host_failure(FailureKind::invalid_request, Extent::not_submitted,
                                 std::string(error->diagnostic));
-        auto candidate = std::move(std::get<recovery::Candidate>(built));
+        auto candidate = std::get<recovery::Candidate>(transfer::move(built));
         auto limits = *budget_limits_;
         limits.reserved_output = upper;
         limits.verify = true;
-        auto planned = budget::recovery_plan(budget_facts_, candidate.appended, limits);
+        auto planned = budget::recovery_plan(admitted_.get().facts, candidate.appended, limits);
         if (auto* error = std::get_if<ir::Error>(&planned))
             return host_failure(FailureKind::invalid_request, Extent::not_submitted,
                                 std::string(error->diagnostic));
+        auto probe = storage::try_owner<recovery::BudgetAttempt>(
+            ticket, attempt, upper, transfer::move(previous), transfer::move(candidate),
+            std::get<budget::RecoveryPlan>(transfer::move(planned)));
+        if (!probe)
+            return host_failure(FailureKind::unavailable, Extent::not_submitted,
+                                "native recovery attempt allocation refused");
         latest_probe_ = ticket;
-        budget_attempt_ = std::make_unique<recovery::BudgetAttempt>(
-            ticket, attempt, upper, std::move(previous), std::move(candidate),
-            std::move(std::get<budget::RecoveryPlan>(planned)));
+        budget_attempt_.reset(probe.release());
         return std::monostate{};
     }
     std::optional<budget::CountTerms> budget_terms(std::uint64_t ticket) const noexcept {
@@ -169,7 +184,7 @@ class RecoveryBinding final {
         return budget_attempt_ && budget_attempt_->report(ticket, count);
     }
     bool budget_failed(std::uint64_t ticket, Failure error) const {
-        return budget_attempt_ && budget_attempt_->failed(ticket, std::move(error));
+        return budget_attempt_ && budget_attempt_->failed(ticket, transfer::move(error));
     }
     bool budget_joined(std::uint64_t ticket) const noexcept {
         return budget_attempt_ && budget_attempt_->joined(ticket);
@@ -191,17 +206,17 @@ class RecoveryBinding final {
             if (!approved)
                 return ir::Error{ir::ErrorKind::schema,
                                  "native recovery candidate not budget admitted"};
-            return std::move(*approved);
+            return *transfer::move(approved);
         }
-        return recovery::compile_candidate(current_, std::move(previous), attempt != 0, upper,
-                                           attempt);
+        return recovery::compile_candidate(admitted_.get().request, transfer::move(previous),
+                                           attempt != 0, upper, attempt);
     }
     bool accept(std::uint64_t ticket, ir::ResponseRef value) const {
-        if (!value || !active_ticket_ || ticket != active_ticket_ || settled_response_)
+        if (!value || !active_ticket_ || ticket != active_ticket_ || admitted_.get().settled)
             return false;
-        settled_response_ = value;
+        admitted_.get().settled.emplace(value);
         if (!recognizes(value))
-            recognized_.push_back(std::move(value));
+            recognized_.push_back(transfer::move(value));
         return true;
     }
     bool finish(std::uint64_t ticket) const noexcept {
@@ -215,12 +230,13 @@ class RecoveryBinding final {
         if (!physically_joined_ || active_ticket_ || transforming_ ||
             (budget_attempt_ && !budget_attempt_->terminal()))
             return false;
-        auto admitted = access.read([this](RecoveryTransform const& command) {
-            auto accepted = [this](auto const& fragment) { return recognizes(fragment.response); };
-            return !command.retained.empty() &&
-                   std::all_of(command.retained.begin(), command.retained.end(), accepted) &&
-                   std::all_of(command.discarded.begin(), command.discarded.end(), accepted);
-        });
+        auto accepted = [this](ir::ResponseRef response) {
+            return recognizes(transfer::move(response));
+        };
+        bool admitted =
+            !access->retained.empty() &&
+            std::ranges::all_of(access->retained, accepted, &RecoveryFragment::response) &&
+            std::ranges::all_of(access->discarded, accepted, &RecoveryFragment::response);
         transforming_ = admitted;
         return admitted;
     }
@@ -229,7 +245,7 @@ class RecoveryBinding final {
             return false;
         transforming_ = false;
         if (value && !recognizes(value))
-            recognized_.push_back(std::move(value));
+            recognized_.push_back(transfer::move(value));
         return true;
     }
     bool physical_effect_open() const noexcept {
@@ -244,27 +260,27 @@ class RecoveryBinding final {
     }
     bool settled_generation(std::uint64_t ticket, ir::ResponseRef response) const noexcept {
         return physically_joined_ && !active_ticket_ && latest_ticket_ == ticket &&
-               settled_response_ && settled_response_ == response;
+               admitted_.get().settled && *admitted_.get().settled == response;
     }
     bool catalogue_owned() const noexcept {
         return catalogue_owned_;
     }
     std::uint64_t generation_call_id() const noexcept {
-        return budget_facts_ ? budget_facts_->generation_call : 0;
+        return admitted_.get().facts ? admitted_.get().facts->generation_call : 0;
     }
     std::uint64_t catalogue_generation() const noexcept {
-        if (!budget_facts_ || !budget_facts_->context)
+        if (!admitted_.get().facts || !admitted_.get().facts->context)
             return 0;
-        auto const& policy = budget_facts_->context->guard.pin.policy().catalog;
-        return policy ? policy->generation : 0;
+        auto const* policy = &admitted_.get().facts->context->guard.pin.policy()->catalog;
+        return *policy ? (*policy)->generation : 0;
     }
     std::string catalogue_model() const {
-        return budget_facts_ && budget_facts_->context
-                   ? budget_facts_->context->guard.pin.policy().target.model
+        return admitted_.get().facts && admitted_.get().facts->context
+                   ? admitted_.get().facts->context->guard.pin.policy()->target.model
                    : std::string{};
     }
     budget::UsagePrefix usage_prefix() const noexcept {
-        return budget_facts_ ? budget_facts_->usage : budget::UsagePrefix{};
+        return admitted_.get().facts ? admitted_.get().facts->usage : budget::UsagePrefix{};
     }
     bool root_matches(ir::ResponseRef value) const noexcept {
         return bool(root_) && root_ == value;

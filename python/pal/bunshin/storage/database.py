@@ -8,6 +8,7 @@ from typing import Iterator
 from pal.bunshin.config import bunshin_db_path, ensure_bunshin_runtime_settings_schema
 from pal.bunshin.paths import require_bunshin_archive_cutover_complete
 from pal.bunshin.schema import ensure_bunshin_schema, require_current_bunshin_schema
+from pal.bunshin.workspace_identity import managed_key
 from pal.shared.text_search import jieba_fts_text
 
 
@@ -39,6 +40,16 @@ class BunshinDatabase:
             ensure_bunshin_schema(connection)
             ensure_bunshin_runtime_settings_schema(connection)
             self.ensure_task_fts_index_locked(connection)
+            # Only the rebuildable index changes. Signed task history stays intact.
+            legacy = connection.execute("""
+                SELECT t.task_id, t.workspace_key FROM bunshin_task_projection t
+                JOIN bunshin_aggregate_snapshots s ON s.aggregate_type='task' AND s.aggregate_id=t.task_id
+                WHERE t.workspace_key LIKE '/%' AND json_extract(s.payload_json,'$.managed_git')=1
+            """).fetchall()
+            for task_id, key in legacy:
+                connection.execute("UPDATE bunshin_task_projection SET workspace_key=? WHERE task_id=?",
+                                   (managed_key(key), task_id))
+                self.sync_task_fts_locked(connection, task_id)
         self._schema_ready = True
 
     @contextmanager

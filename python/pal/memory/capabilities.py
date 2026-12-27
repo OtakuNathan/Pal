@@ -9,7 +9,7 @@ from pal.execution.tool_semantics import (
     INDIRECT_EXTERNAL_WRITE,
     INDIRECT_LOCAL_WRITE,
 )
-from pal.execution.tool_facade import NextToolHint, ToolGuidance
+from pal.execution.tool_facade import ToolGuidance
 
 from pal.execution.memory_tool_models import (
     MemoryCapabilitiesMemoryIntrospectionProviderRecallInput,
@@ -96,7 +96,7 @@ class MemoryIntrospectionProvider:
     module_id: str = "memory"
 
     @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="dreaming",
-        InputModel=DreamingInput, execution=INDIRECT_LOCAL_WRITE, aliases=("manage_memory_dreaming",),
+        InputModel=DreamingInput, execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False), aliases=("manage_memory_dreaming",),
         async_handler_name="dreaming_async",
         examples=({"operation": "status"}, {"operation": "start", "dry_run": True}),
         guidance=ToolGuidance(search_enum_fields=("operation",), search_objects=('consolidation', 'duplicate', 'duplicates'), search_terms=('deduplicate', 'dedup', 'merge',), purpose="Inspect, configure, enable automatic scheduling, start or resume memory duplicate consolidation.",
@@ -134,7 +134,7 @@ class MemoryIntrospectionProvider:
 
     @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="history",
         InputModel=MemoryHistoryInput, aliases=("read_memory_history",),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         examples=({"query": "prior API preference"},),
         guidance=ToolGuidance(search_terms=('history', 'archived', 'revision', 'revisions', 'version', 'versions', 'previous', 'old', 'successor', 'superseded'), search_intents=('read previous versions of a memory',), search_objects=('history', 'histories', 'memory', 'memories'), purpose="Explicitly read archived original memories and successor references.",
             use_when="Current recall lacks historical details or a memory reference has been replaced.",
@@ -155,7 +155,7 @@ class MemoryIntrospectionProvider:
 
     @capability_action(namespace=OPERATION_NAMESPACE, scope="module", action_name="commit_candidates",
         InputModel=CommitMemoryCandidatesInput, aliases=("commit_memory_candidates",),
-        execution=INDIRECT_EXTERNAL_WRITE,
+        execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
         guidance=ToolGuidance(search_objects=('candidate', 'candidates'), purpose="Commit a memory batch already authorized by the user's final review action.",
             use_when="Retrying a previously authorized memory candidate batch.",
             do_not_use_when="Candidates have not received the user's final batch approval. Use the review UI.",
@@ -214,7 +214,7 @@ class MemoryIntrospectionProvider:
             except ValueError:
                 return {"message": str(exc)}
 
-    @capability_action(namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="show",
+    @capability_action(execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE, scope="module", action_name="show",
         guidance=ToolGuidance(
             search_domain="memory",
             search_domain_description="Remember, recall and update durable facts and preferences.",
@@ -306,24 +306,10 @@ class MemoryIntrospectionProvider:
                 " For backend record counts or health, use inspect_memory_state; detailed indexes and maintenance use pal memory CLI. "
                 "Semantic recall may refresh indexes and does not enumerate the whole store."
             ),
-            next_tool_hints=(
-                NextToolHint(
-                    name="remember_memory",
-                    use_when="No recalled record covers the explicit durable fact, preference, or reusable case.",
-                ),
-                NextToolHint(
-                    name="update_memory",
-                    use_when="A corresponding recalled record needs additional, corrected or superseding information. If it already contains the information, no write is needed; semantic consolidation belongs to dreaming.",
-                ),
-                NextToolHint(
-                    name="forget_memory",
-                    use_when="The user explicitly requests deletion of a recalled memory record.",
-                ),
-            ),
         ),
         metadata={"omit_family_in_canonical": True},
         InputModel=MemoryCapabilitiesMemoryIntrospectionProviderRecallInput,
-        execution=DIRECT_LOCAL_WRITE,
+        execution=DIRECT_LOCAL_WRITE(is_parallel_safe=False),
         aliases=("recall_memory",),
     )
     def recall(self, call: IntrospectionCall) -> IntrospectionResult:

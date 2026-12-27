@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "pal_native/static_flow.hpp"
 #include <algorithm>
@@ -74,18 +75,29 @@ inline constexpr auto preflight_policy =
 template <class Done> struct PlanReceiver {
     using value_type = flux_foundry::result_t<Planned, Reply>;
     Done done;
-    void emplace(value_type&& value) noexcept {
-        done(value.has_value() ? std::move(value).value() : Planned{std::move(value).error(), {}});
+    void emplace(value_type value) noexcept {
+        done(value.has_value() ? transfer::move(value).value()
+                               : Planned{transfer::move(value).error(), {}});
     }
 };
 template <class Done> void plan_budget(Reply measured, Limits limits, Done done) noexcept {
-    auto run =
-        flux_foundry::make_fast_runner_view(preflight_policy, PlanReceiver<Done>{std::move(done)});
+    auto run = flux_foundry::make_fast_runner_view(preflight_policy,
+                                                   PlanReceiver<Done>{transfer::move(done)});
     using InputResult = flux_foundry::result_t<MeasuredBudget, Reply>;
     if (!measured)
         run(InputResult{flux_foundry::error_tag, measured});
     else
         run(MeasuredBudget{measured, limits});
+}
+// This constexpr blueprint has no suspension or dispatch. Its receiver
+// lives only for the duration of the call, before any asynchronous I/O.
+inline Planned local_plan(Reply measured, Limits limits) noexcept {
+    std::optional<Planned> result;
+    plan_budget(measured, limits,
+                [slot = &result](Planned plan) noexcept { slot->emplace(transfer::move(plan)); });
+    if (!result)
+        return {{Code::invalid, "native budget plan missing"}, {}};
+    return *transfer::move(result);
 }
 inline CountSettlement settle_provider_count(CountTerms terms, Tokens count) noexcept {
     auto decision = priced(count, terms.target, terms.premium_threshold, terms.physical);
@@ -130,7 +142,7 @@ inline std::variant<CountSettlement, Failure> settle_count_failure(CountTerms te
         decision.target,
         decision.premium,
         decision.estimate_high,
-        std::move(failure),
+        transfer::move(failure),
         admit(terms.admission, decision.estimate, decision.target, decision.estimate_high)};
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../include/pal_native/transfer.hpp"
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -23,21 +24,21 @@ struct JsonValue {
         content;
 };
 
-inline void append_utf8(std::string& out, std::uint32_t code_point) {
+inline void append_utf8(std::string* out, std::uint32_t code_point) {
     if (code_point <= 0x7FU) {
-        out.push_back(static_cast<char>(code_point));
+        out->push_back(static_cast<char>(code_point));
     } else if (code_point <= 0x7FFU) {
-        out.push_back(static_cast<char>(0xC0U | (code_point >> 6U)));
-        out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+        out->push_back(static_cast<char>(0xC0U | (code_point >> 6U)));
+        out->push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
     } else if (code_point <= 0xFFFFU) {
-        out.push_back(static_cast<char>(0xE0U | (code_point >> 12U)));
-        out.push_back(static_cast<char>(0x80U | ((code_point >> 6U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+        out->push_back(static_cast<char>(0xE0U | (code_point >> 12U)));
+        out->push_back(static_cast<char>(0x80U | ((code_point >> 6U) & 0x3FU)));
+        out->push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
     } else {
-        out.push_back(static_cast<char>(0xF0U | (code_point >> 18U)));
-        out.push_back(static_cast<char>(0x80U | ((code_point >> 12U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | ((code_point >> 6U) & 0x3FU)));
-        out.push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
+        out->push_back(static_cast<char>(0xF0U | (code_point >> 18U)));
+        out->push_back(static_cast<char>(0x80U | ((code_point >> 12U) & 0x3FU)));
+        out->push_back(static_cast<char>(0x80U | ((code_point >> 6U) & 0x3FU)));
+        out->push_back(static_cast<char>(0x80U | (code_point & 0x3FU)));
     }
 }
 
@@ -52,7 +53,7 @@ class JsonParser {
 
     std::optional<JsonValue> document() {
         JsonValue value;
-        if (!parse_value(value, 0)) {
+        if (!parse_value(&value, 0)) {
             return std::nullopt;
         }
         skip_space();
@@ -83,7 +84,7 @@ class JsonParser {
         return true;
     }
 
-    bool parse_value(JsonValue& out, std::size_t depth) {
+    bool parse_value(JsonValue* out, std::size_t depth) {
         skip_space();
         if (position_ >= text_.size() || depth > kMaxDepth) {
             return false;
@@ -95,45 +96,45 @@ class JsonParser {
             return parse_array(out, depth);
         case '"': {
             std::string text;
-            if (!parse_string(text)) {
+            if (!parse_string(&text)) {
                 return false;
             }
-            out.content = std::move(text);
+            out->content.emplace<std::string>(transfer::move(text));
             return true;
         }
         case 't':
             if (!consume("true"))
                 return false;
-            out.content = true;
+            out->content.emplace<bool>(true);
             return true;
         case 'f':
             if (!consume("false"))
                 return false;
-            out.content = false;
+            out->content.emplace<bool>(false);
             return true;
         case 'n':
             if (!consume("null"))
                 return false;
-            out.content = std::nullptr_t{};
+            out->content.emplace<std::nullptr_t>(std::nullptr_t{});
             return true;
         default:
             return parse_number(out);
         }
     }
 
-    bool parse_object(JsonValue& out, std::size_t depth) {
+    bool parse_object(JsonValue* out, std::size_t depth) {
         ++position_; // '{'
         JsonObject object;
         skip_space();
         if (position_ < text_.size() && text_[position_] == '}') {
             ++position_;
-            out.content = std::move(object);
+            out->content.emplace<JsonObject>(transfer::move(object));
             return true;
         }
         while (true) {
             skip_space();
             std::string key;
-            if (position_ >= text_.size() || text_[position_] != '"' || !parse_string(key)) {
+            if (position_ >= text_.size() || text_[position_] != '"' || !parse_string(&key)) {
                 return false;
             }
             skip_space();
@@ -142,10 +143,10 @@ class JsonParser {
             }
             ++position_;
             JsonValue value;
-            if (!parse_value(value, depth + 1)) {
+            if (!parse_value(&value, depth + 1)) {
                 return false;
             }
-            object.emplace_back(std::move(key), std::move(value));
+            object.emplace_back(transfer::move(key), transfer::move(value));
             skip_space();
             if (position_ >= text_.size()) {
                 return false;
@@ -156,28 +157,28 @@ class JsonParser {
             }
             if (text_[position_] == '}') {
                 ++position_;
-                out.content = std::move(object);
+                out->content.emplace<JsonObject>(transfer::move(object));
                 return true;
             }
             return false;
         }
     }
 
-    bool parse_array(JsonValue& out, std::size_t depth) {
+    bool parse_array(JsonValue* out, std::size_t depth) {
         ++position_; // '['
         JsonArray items;
         skip_space();
         if (position_ < text_.size() && text_[position_] == ']') {
             ++position_;
-            out.content = std::move(items);
+            out->content.emplace<JsonArray>(transfer::move(items));
             return true;
         }
         while (true) {
             JsonValue value;
-            if (!parse_value(value, depth + 1)) {
+            if (!parse_value(&value, depth + 1)) {
                 return false;
             }
-            items.push_back(std::move(value));
+            items.push_back(transfer::move(value));
             skip_space();
             if (position_ >= text_.size()) {
                 return false;
@@ -188,14 +189,14 @@ class JsonParser {
             }
             if (text_[position_] == ']') {
                 ++position_;
-                out.content = std::move(items);
+                out->content.emplace<JsonArray>(transfer::move(items));
                 return true;
             }
             return false;
         }
     }
 
-    bool parse_string(std::string& out) {
+    bool parse_string(std::string* out) {
         ++position_; // opening quote
         while (position_ < text_.size()) {
             auto const character = static_cast<unsigned char>(text_[position_]);
@@ -207,7 +208,7 @@ class JsonParser {
                 return false;
             }
             if (character != '\\') {
-                out.push_back(static_cast<char>(character));
+                out->push_back(static_cast<char>(character));
                 ++position_;
                 continue;
             }
@@ -217,28 +218,28 @@ class JsonParser {
             }
             switch (text_[position_]) {
             case '"':
-                out.push_back('"');
+                out->push_back('"');
                 break;
             case '\\':
-                out.push_back('\\');
+                out->push_back('\\');
                 break;
             case '/':
-                out.push_back('/');
+                out->push_back('/');
                 break;
             case 'b':
-                out.push_back('\b');
+                out->push_back('\b');
                 break;
             case 'f':
-                out.push_back('\f');
+                out->push_back('\f');
                 break;
             case 'n':
-                out.push_back('\n');
+                out->push_back('\n');
                 break;
             case 'r':
-                out.push_back('\r');
+                out->push_back('\r');
                 break;
             case 't':
-                out.push_back('\t');
+                out->push_back('\t');
                 break;
             case 'u': {
                 auto const high = parse_hex4();
@@ -292,7 +293,7 @@ class JsonParser {
         return value;
     }
 
-    bool parse_number(JsonValue& out) {
+    bool parse_number(JsonValue* out) {
         auto const start = position_;
         if (position_ < text_.size() && text_[position_] == '-') {
             ++position_;
@@ -338,7 +339,7 @@ class JsonParser {
             std::int64_t number = 0;
             auto const parsed = std::from_chars(token.data(), token.data() + token.size(), number);
             if (parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size()) {
-                out.content = number;
+                out->content.emplace<std::int64_t>(number);
                 return true;
             }
         }
@@ -348,7 +349,7 @@ class JsonParser {
         if (end != text.c_str() + text.size() || !std::isfinite(number)) {
             return false;
         }
-        out.content = number;
+        out->content.emplace<double>(number);
         return true;
     }
 
@@ -356,44 +357,44 @@ class JsonParser {
     std::size_t position_ = 0;
 };
 
-inline void append_quoted(std::string& out, std::string_view text) {
-    out.push_back('"');
+inline void append_quoted(std::string* out, std::string_view text) {
+    out->push_back('"');
     for (char const raw : text) {
         auto const byte = static_cast<unsigned char>(raw);
         switch (raw) {
         case '"':
-            out += "\\\"";
+            *out += "\\\"";
             break;
         case '\\':
-            out += "\\\\";
+            *out += "\\\\";
             break;
         case '\b':
-            out += "\\b";
+            *out += "\\b";
             break;
         case '\f':
-            out += "\\f";
+            *out += "\\f";
             break;
         case '\n':
-            out += "\\n";
+            *out += "\\n";
             break;
         case '\r':
-            out += "\\r";
+            *out += "\\r";
             break;
         case '\t':
-            out += "\\t";
+            *out += "\\t";
             break;
         default:
             if (byte < 0x20U) {
                 constexpr char kHex[] = "0123456789abcdef";
-                out += "\\u00";
-                out.push_back(kHex[byte >> 4U]);
-                out.push_back(kHex[byte & 0x0FU]);
+                *out += "\\u00";
+                out->push_back(kHex[byte >> 4U]);
+                out->push_back(kHex[byte & 0x0FU]);
             } else {
-                out.push_back(raw);
+                out->push_back(raw);
             }
         }
     }
-    out.push_back('"');
+    out->push_back('"');
 }
 
 } // namespace pal::native_v1::detail::json

@@ -726,3 +726,44 @@ def test_legacy_worker_terminal_is_suppressed_not_forged_as_delivery(tmp_path, m
     assert latest["status"] == "suppressed"
     assert deliveries.delivered_task_delivery_parts(row["delivery_id"]) == ()
     assert not deliveries.list_pending_task_deliveries()
+
+
+def test_managed_identity_survives_owner_move_without_rebinding_external_paths(tmp_path):
+    from pal.bunshin.workspace_identity import managed_workspace, portable_workspace, resolve_workspace
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    workspace = managed_workspace(old, {"kind": "managed_git"}, "Notes A", "general")
+    portable = portable_workspace(workspace)
+    assert portable["workspace_id"] == "notes-a" and "repo_path" not in portable
+    for value in (workspace, portable):
+        assert resolve_workspace(new, value)["repo_path"] == str(new / "data/bunshin/general/notes-a")
+    external = {"kind": "existing_repo", "repo_path": str(old / "proactive")}
+    assert resolve_workspace(new, external) == external
+    with pytest.raises(ValueError, match="identity mismatch"):
+        resolve_workspace(new, {**portable, "workspace_id": "../other"})
+    with pytest.raises(ValueError, match="derived"):
+        managed_workspace(new, {**external, "managed_git": True}, "Notes A", "general")
+
+
+def test_managed_identity_excludes_external_task_at_same_location(tmp_path):
+    svc = BunshinWorkflowService(tmp_path)
+    svc.create_task({"title": "Notes", "objective": "Keep notes", "profile": "general.generic",
+                     "workspace": {"kind": "managed_git"}})
+    with pytest.raises(ValueError, match="already belongs"):
+        svc.create_task({"title": "Collision", "objective": "Other", "profile": "general.generic",
+                         "workspace": {"kind": "existing_repo", "repo_path": str(tmp_path / "data/bunshin/general/notes")}})
+
+
+def test_scheduled_archive_uses_current_owner_and_original_occurrence(tmp_path):
+    from pal.bunshin.scheduled_inputs import archive_identity, resolve_archive
+
+    identity = "wf_proactive_" + "a" * 64
+    tail = Path("data/bunshin/scheduled-inputs") / identity / "conversation-history"
+    target = tmp_path / "new" / tail
+    target.mkdir(parents=True)
+    old = str(tmp_path / "old" / tail)
+    assert archive_identity(old) == identity
+    for item in (old, identity):
+        assert resolve_archive(tmp_path / "new", item) == target
+    with pytest.raises(ValueError, match="identity"):
+        resolve_archive(tmp_path, "../conversation-history")

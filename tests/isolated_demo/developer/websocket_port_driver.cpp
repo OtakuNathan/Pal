@@ -15,13 +15,13 @@ void check(bool b, std::source_location l = std::source_location::current()) {
     }
 }
 struct NeverReceiver final : Receiver {
-    void resume(Result&&) noexcept override {
+    void resume(Result) noexcept override {
         check(false);
     }
 };
 struct PreCancelReceiver final : Receiver {
     unsigned calls = 0;
-    void resume(Result&& value) noexcept override {
+    void resume(Result value) noexcept override {
         check(std::holds_alternative<Cancelled>(value));
         check(++calls == 1);
     }
@@ -33,7 +33,7 @@ struct LifetimeReceiver final : Receiver {
     ~LifetimeReceiver() override {
         ++destroyed;
     }
-    void resume(Result&& value) noexcept override {
+    void resume(Result value) noexcept override {
         check(std::holds_alternative<Cancelled>(value));
         ++receipts;
     }
@@ -55,8 +55,12 @@ struct Test {
         socket.shutdown();
         socket.shutdown(); // repeated Stop must have no further effects
         auto never = std::make_shared<NeverReceiver>();
-        check(socket.submit(Open{}, ReceiverPin(never)) == Admission::closed);
-        check(socket.submit(Probe{}, ReceiverPin(never)) == Admission::closed);
+        check(socket.submit(Open{}, ReceiverPin::callback([target = never](auto reply) noexcept {
+                                target->resume(std::move(reply));
+                            })) == Admission::closed);
+        check(socket.submit(Probe{}, ReceiverPin::callback([target = never](auto reply) noexcept {
+                                target->resume(std::move(reply));
+                            })) == Admission::closed);
         ff.close();
     }
     void issue(Action action) noexcept {
@@ -69,9 +73,8 @@ struct Test {
                 owner->receive(std::move(result).value());
             }
         };
-        static constexpr auto blueprint = make_blueprint<Command, WaitFailure>() |
-                                          pal::native_v1::ff_static::await_inline<Awaitable>() |
-                                          end();
+        static const auto blueprint = make_blueprint<Command, WaitFailure>() |
+                                      pal::native_v1::ff_static::await_inline<Awaitable>() | end();
         make_runner_view(blueprint,
                          CommandCompletion{this})(Command{socket.port(), std::move(action)});
     }
@@ -333,7 +336,7 @@ int main(int argc, char** argv) {
             config.ca_bundle = argv[3];
         if (std::string_view(argv[2]) == "limit" || std::string_view(argv[2]) == "chunk_invalid")
             config.max_message_bytes = 10;
-        auto created = Connection::create(loop, std::move(config));
+        auto created = Connection::create(&loop, std::move(config));
         check(std::holds_alternative<std::unique_ptr<Connection>>(created));
         auto& owner = std::get<std::unique_ptr<Connection>>(created);
         if (std::string_view(argv[2]) == "owner_pin") {
@@ -345,14 +348,17 @@ int main(int argc, char** argv) {
                 check(submission.submit(Probe{}, ReceiverPin{}) == Admission::closed);
             });
             other.join();
-            check(submission.submit(Open{}, ReceiverPin(receiver)) == Admission::queued);
+            check(submission.submit(Open{},
+                                    ReceiverPin::callback([target = receiver](auto reply) noexcept {
+                                        target->resume(std::move(reply));
+                                    })) == Admission::queued);
             receiver.reset();
             check(!destroyed);
             owner.reset(); // no live wrapper; the final uv close owns retirement
             check(submission.submit(Probe{}, ReceiverPin{}) == Admission::closed);
             Connect replacement;
             replacement.url = argv[1];
-            auto next = Connection::create(loop, std::move(replacement));
+            auto next = Connection::create(&loop, std::move(replacement));
             check(std::holds_alternative<std::unique_ptr<Connection>>(next));
             auto replacement_owner = std::move(std::get<std::unique_ptr<Connection>>(next));
             check(replacement_owner->port().submit(Probe{}, ReceiverPin{}) == Admission::invalid);
@@ -368,11 +374,20 @@ int main(int argc, char** argv) {
             if (test.mode == "pre_cancel") {
                 auto receiver = std::make_shared<PreCancelReceiver>();
                 auto never = std::make_shared<NeverReceiver>();
-                check(connection.submit(Open{}, ReceiverPin(receiver)) == Admission::queued);
-                check(connection.submit(Probe{}, ReceiverPin(never)) == Admission::busy);
+                check(connection.submit(
+                          Open{}, ReceiverPin::callback([target = receiver](auto reply) noexcept {
+                              target->resume(std::move(reply));
+                          })) == Admission::queued);
+                check(connection.submit(
+                          Probe{}, ReceiverPin::callback([target = never](auto reply) noexcept {
+                              target->resume(std::move(reply));
+                          })) == Admission::busy);
                 connection.shutdown();
                 connection.shutdown();
-                check(connection.submit(Open{}, ReceiverPin(never)) == Admission::closed);
+                check(connection.submit(
+                          Open{}, ReceiverPin::callback([target = never](auto reply) noexcept {
+                              target->resume(std::move(reply));
+                          })) == Admission::closed);
                 ff.close();
                 uv_run(&loop, UV_RUN_DEFAULT);
                 check(receiver->calls == 1);

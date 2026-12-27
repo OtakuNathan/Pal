@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_types.hpp"
 
 namespace pal::native_v1::model::recovery {
@@ -23,17 +24,17 @@ inline ir::Result<Candidate> compile_candidate(ir::RequestRef source, ir::Respon
         return ir::Error{ir::ErrorKind::schema, "invalid native recovery candidate"};
     if (continuation &&
         (truncated->message.state != ir::State::complete ||
-         std::any_of(truncated->message.parts.begin(), truncated->message.parts.end(),
-                     [](auto const& part) { return std::holds_alternative<ir::ToolCall>(part); })))
+         std::ranges::find(truncated->message.parts, ir::Part{ir::ToolCall{}}.index(),
+                           &ir::Part::index) != truncated->message.parts.end()))
         return ir::Error{ir::ErrorKind::schema,
                          "recovery continuation requires sanitized assistant"};
-    auto next = *source;
-    next.policy.max_output_tokens = upper;
     if (!continuation) {
-        auto sealed = ir::NativeValues::seal_request(std::move(next));
-        if (auto* error = std::get_if<ir::Error>(&sealed))
-            return *error;
-        return Candidate{std::move(std::get<ir::RequestRef>(sealed)), {}};
+        auto next = *source.get();
+        next.policy.max_output_tokens = upper;
+        auto sealed = ir::NativeValues::seal_request(transfer::move(next));
+        if (std::holds_alternative<ir::Error>(sealed))
+            return std::get<ir::Error>(transfer::move(sealed));
+        return Candidate{std::get<ir::RequestRef>(transfer::move(sealed)), {}};
     }
 
     // A fixed synthetic instruction ID derives from the exact previous
@@ -41,35 +42,39 @@ inline ir::Result<Candidate> compile_candidate(ir::RequestRef source, ir::Respon
     ir::Message instruction;
     instruction.role = ir::Role::user;
     instruction.state = ir::State::complete;
-    instruction.message_id = truncated->message.message_id + "-recovery-" + std::to_string(attempt);
-    instruction.semantic_kind = "output_continuation";
+    instruction.message_id.assign(truncated->message.message_id + "-recovery-" +
+                                  std::to_string(attempt));
+    instruction.semantic_kind.assign("output_continuation");
     instruction.parts.emplace_back(ir::Text{std::string(continuation_instruction)});
-    auto appended = ir::NativeValues::seal_messages({truncated->message, std::move(instruction)});
-    if (auto* error = std::get_if<ir::Error>(&appended))
-        return *error;
-    auto batch = std::move(std::get<ir::MessageBatch>(appended));
-    if (!source->messages->empty()) {
+    auto appended =
+        ir::NativeValues::seal_messages({truncated->message, transfer::move(instruction)});
+    if (std::holds_alternative<ir::Error>(appended))
+        return std::get<ir::Error>(transfer::move(appended));
+    auto batch = std::get<ir::MessageBatch>(transfer::move(appended));
+    auto promoted = [source]() -> ir::Result<ir::ActiveInput> {
+        if (source->messages->empty())
+            return source->active_input;
         auto full = ir::MessageSlice::select(source->messages, 0, source->messages->size());
-        if (auto* error = std::get_if<ir::Error>(&full))
-            return *error;
+        if (std::holds_alternative<ir::Error>(full))
+            return std::get<ir::Error>(transfer::move(full));
         auto tail =
-            ir::NativeValues::seal_active_input({std::move(std::get<ir::MessageSlice>(full))});
-        if (auto* error = std::get_if<ir::Error>(&tail))
-            return *error;
-        auto active = std::move(std::get<ir::ActiveInput>(tail));
-        if (source->active_input) {
-            auto combined =
-                ir::NativeValues::join_active_input(source->active_input, std::move(active));
-            if (auto* error = std::get_if<ir::Error>(&combined))
-                return *error;
-            next.active_input = std::move(std::get<ir::ActiveInput>(combined));
-        } else
-            next.active_input = std::move(active);
-    }
-    next.messages = batch;
-    auto sealed = ir::NativeValues::seal_request(std::move(next));
-    if (auto* error = std::get_if<ir::Error>(&sealed))
-        return *error;
-    return Candidate{std::move(std::get<ir::RequestRef>(sealed)), std::move(batch)};
+            ir::NativeValues::seal_active_input({std::get<ir::MessageSlice>(transfer::move(full))});
+        if (std::holds_alternative<ir::Error>(tail))
+            return std::get<ir::Error>(transfer::move(tail));
+        auto active = std::get<ir::ActiveInput>(transfer::move(tail));
+        if (source->active_input)
+            return ir::NativeValues::join_active_input(source->active_input,
+                                                       transfer::move(active));
+        return active;
+    }();
+    if (std::holds_alternative<ir::Error>(promoted))
+        return std::get<ir::Error>(transfer::move(promoted));
+    auto next = source->projected(batch, source->left, source->frozen_input,
+                                  std::get<ir::ActiveInput>(transfer::move(promoted)));
+    next.policy.max_output_tokens = upper;
+    auto sealed = ir::NativeValues::seal_request(transfer::move(next));
+    if (std::holds_alternative<ir::Error>(sealed))
+        return std::get<ir::Error>(transfer::move(sealed));
+    return Candidate{std::get<ir::RequestRef>(transfer::move(sealed)), transfer::move(batch)};
 }
 }

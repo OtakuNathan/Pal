@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "snapshot_file_io.hpp"
 
 namespace pal::native_v1::execution::snapshots::files {
@@ -18,14 +20,15 @@ inline DecodedChunk replace_utf8(std::string input, bool final) {
     constexpr std::string_view replacement = "\xef\xbf\xbd";
     std::size_t copied = 0, valid_end = input.size();
     bool changed = false;
-    auto invalid = [&](std::size_t index, std::size_t count) {
-        if (!changed) {
-            result.text.reserve(input.size());
-            changed = true;
+    auto invalid = [out = &result.text, input = std::string_view(input), changed = &changed,
+                    copied = &copied, replacement](std::size_t index, std::size_t count) {
+        if (!*changed) {
+            out->reserve(input.size());
+            *changed = true;
         }
-        result.text.append(input, copied, index - copied);
-        result.text.append(replacement);
-        copied = index + count;
+        out->append(input, *copied, index - *copied);
+        out->append(replacement);
+        *copied = index + count;
     };
     for (std::size_t index = 0; index < input.size();) {
         auto lead = static_cast<unsigned char>(input[index]);
@@ -56,7 +59,7 @@ inline DecodedChunk replace_utf8(std::string input, bool final) {
         if (offset == count)
             index += count;
         else if (offset == input.size() - index && !final) {
-            result.trailing = input.substr(index);
+            result.trailing.assign(input.substr(index));
             valid_end = index;
             break;
         } else {
@@ -68,13 +71,13 @@ inline DecodedChunk replace_utf8(std::string input, bool final) {
     // malformed subparts allocate and copy a replacement representation.
     if (!changed) {
         input.resize(valid_end);
-        result.text = std::move(input);
+        result.text.assign(transfer::move(input));
     } else
         result.text.append(input, copied, valid_end - copied);
     return result;
 }
 inline Opened fail_stream(Writer writer, Failure failure) noexcept {
-    auto cleanup = OpenWriter::abort(std::move(writer));
+    auto cleanup = OpenWriter::abort(transfer::move(writer));
     if (!cleanup.ok())
         failure.cleanup_error = cleanup.system_error ? cleanup.system_error : EIO;
     return {failure};
@@ -84,48 +87,47 @@ inline Opened append_streams(Writer writer, std::vector<StreamRange> streams) {
         return {{FileCode::invalid, FileStage::source_open}};
     constexpr std::size_t chunk_size = 256 * 1024;
     std::vector<char> buffer(chunk_size);
-    for (auto& stream : streams) {
-        if (stream.end < stream.begin ||
-            stream.end > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) ||
-            stream.path.find('\0') != std::string::npos)
-            return fail_stream(std::move(writer), {FileCode::invalid, FileStage::source_range});
-        auto header = OpenWriter::append(std::move(writer), std::move(stream.label) + ":\n");
-        if (!header.failure.ok())
-            return header;
-        writer = std::move(header.value);
-        Descriptor source(::open(stream.path.c_str(), O_RDONLY | O_CLOEXEC));
+    for (auto stream = streams.begin(); stream != streams.end(); ++stream) {
+        if (stream->end < stream->begin ||
+            stream->end > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) ||
+            stream->path.find('\0') != std::string::npos)
+            return fail_stream(std::exchange(writer, {}),
+                               {FileCode::invalid, FileStage::source_range});
+        if (auto status = writer->write_chunk(std::exchange(stream->label, {}) + ":\n");
+            !status.ok())
+            return {status};
+        Descriptor source(::open(stream->path.c_str(), O_RDONLY | O_CLOEXEC));
         if (source.get() < 0)
-            return fail_stream(std::move(writer), system_failure(FileStage::source_open));
+            return fail_stream(std::exchange(writer, {}), system_failure(FileStage::source_open));
         std::string trailing;
-        for (auto offset = stream.begin; offset < stream.end;) {
-            auto requested = std::min<std::uint64_t>(buffer.size(), stream.end - offset);
+        for (auto offset = stream->begin; offset < stream->end;) {
+            auto requested = std::min<std::uint64_t>(buffer.size(), stream->end - offset);
             auto got = ::pread(source.get(), buffer.data(), static_cast<std::size_t>(requested),
                                static_cast<off_t>(offset));
             if (got < 0 && errno == EINTR)
                 continue;
             if (got < 0)
-                return fail_stream(std::move(writer), system_failure(FileStage::source_read));
+                return fail_stream(std::exchange(writer, {}),
+                                   system_failure(FileStage::source_read));
             if (!got)
-                return fail_stream(std::move(writer), system_failure(FileStage::source_read, EIO));
+                return fail_stream(std::exchange(writer, {}),
+                                   system_failure(FileStage::source_read, EIO));
             offset += static_cast<std::uint64_t>(got);
             trailing.append(buffer.data(), static_cast<std::size_t>(got));
-            auto decoded = replace_utf8(std::move(trailing), false);
-            trailing = std::move(decoded.trailing);
-            auto appended = OpenWriter::append(std::move(writer), std::move(decoded.text));
-            if (!appended.failure.ok())
-                return appended;
-            writer = std::move(appended.value);
+            auto decoded = replace_utf8(std::exchange(trailing, {}), false);
+            trailing.assign(std::exchange(decoded.trailing, {}));
+            if (auto status = writer->write_chunk(decoded.text); !status.ok())
+                return {status};
         }
         if (auto error = source.close())
-            return fail_stream(std::move(writer), system_failure(FileStage::source_close, error));
-        auto tail = replace_utf8(std::move(trailing), true);
+            return fail_stream(std::exchange(writer, {}),
+                               system_failure(FileStage::source_close, error));
+        auto tail = replace_utf8(transfer::move(trailing), true);
         tail.text.push_back('\n');
-        auto appended = OpenWriter::append(std::move(writer), std::move(tail.text));
-        if (!appended.failure.ok())
-            return appended;
-        writer = std::move(appended.value);
+        if (auto status = writer->write_chunk(tail.text); !status.ok())
+            return {status};
     }
-    return {{}, std::move(writer)};
+    return {{}, transfer::move(writer)};
 }
 struct PreviewChunks {
     std::string head, tail;
@@ -151,7 +153,7 @@ inline Outcome<std::string> preview_bytes(int descriptor, std::uint64_t offset,
             return {system_failure(FileStage::preview_read, EIO)};
         done += static_cast<std::size_t>(got);
     }
-    return {{}, replace_utf8(std::move(bytes), true).text};
+    return {{}, replace_utf8(transfer::move(bytes), true).text};
 }
 inline Outcome<PreviewChunks> preview_snapshot(std::string root, Ref ref, std::uint64_t budget) {
     if (!valid_identity(ref.id) || ref.path != root + "/" + ref.id + ".txt")
@@ -173,15 +175,13 @@ inline Outcome<PreviewChunks> preview_snapshot(std::string root, Ref ref, std::u
     auto head = preview_bytes(file.get(), 0, omitted ? budget / 2 : ref.size);
     if (!head.failure.ok())
         return {head.failure};
-    Outcome<std::string> tail;
-    if (omitted) {
-        tail = preview_bytes(file.get(), ref.size - budget / 2, budget / 2);
-        if (!tail.failure.ok())
-            return {tail.failure};
-    }
+    auto tail = omitted ? preview_bytes(file.get(), ref.size - budget / 2, budget / 2)
+                        : Outcome<std::string>{};
+    if (!tail.failure.ok())
+        return {tail.failure};
     if (auto error = file.close())
         return {system_failure(FileStage::preview_close, error)};
-    return {{}, {std::move(head.value), std::move(tail.value), omitted}};
+    return {{}, {transfer::move(head).value, transfer::move(tail).value, omitted}};
 }
 
 }

@@ -1,3 +1,4 @@
+#include <utility>
 #include "../../../src/bootstrap/dialogue.hpp"
 #include "../../../src/bootstrap/dialogue_effects.hpp"
 #include "../../../src/bootstrap/tool_execution_port.hpp"
@@ -359,13 +360,13 @@ class FixtureToolPort final : public b::ToolExecutionPort {
         began.push_back(std::move(turn_id));
         return true;
     }
-    void seal_batch(std::string const& turn_id) noexcept override {
+    void seal_batch(std::string turn_id) noexcept override {
         sealed.push_back(turn_id);
     }
-    void interrupt_turn(std::string const& turn_id) noexcept override {
+    void interrupt_turn(std::string turn_id) noexcept override {
         interrupted.push_back(turn_id);
     }
-    void end_turn(std::string const& turn_id) noexcept override {
+    void end_turn(std::string turn_id) noexcept override {
         ended.push_back(turn_id);
     }
 
@@ -415,7 +416,7 @@ struct TestTrace final : n::Observer {
     std::atomic<unsigned> releases{0};
     std::vector<std::pair<std::string, n::TraceOp>> submitted;
     std::function<void(n::Trace const&)> on_trace;
-    void observe(n::Trace const& value) noexcept override {
+    void observe(n::Trace value) noexcept override {
         if (on_trace)
             on_trace(value);
         std::visit(
@@ -436,15 +437,15 @@ struct TestSink final : b::DialogueTextSink {
     std::optional<b::ObservationOpening>
     take_observation(n::BackgroundInput input) noexcept override {
         if (input.turn_id == observation_id && input.reference == 40)
-            return b::ObservationOpening{"denied-binding",
-                                         "not admitted",
-                                         {"fixture", "local", "private-destination", "denied", {}}};
+            return b::ObservationOpening{
+                "denied-binding", "not admitted",
+                n::channel::UserRoute{"fixture", "local", "private-destination", "denied", {}}};
         if (input.turn_id != observation_id || input.reference != 42 || std::exchange(taken, true))
             return {};
         return b::ObservationOpening{
-            "original-binding",
-            "Background package result for demo",
-            {"fixture", "local", "private-destination", "initiating-scope", {}}};
+            "original-binding", "Background package result for demo",
+            n::channel::UserRoute{
+                "fixture", "local", "private-destination", "initiating-scope", {}}};
     }
     void interject(std::string_view, std::string_view message,
                    b::InterjectionAccess) noexcept override {
@@ -515,7 +516,7 @@ run_scenario(std::string const& lib_dir, std::string const& root, std::string co
               tools_enabled(t), tool_fn(std::move(fn)), delay_ms(d), hold_tools(hold),
               raw_port(rp) {}
 
-        bool attach(uv_loop_s& loop) noexcept override {
+        bool attach(uv_loop_s* loop) noexcept override {
             auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
             check(key.failure.ok() && key.key);
             auto owner =
@@ -562,7 +563,7 @@ run_scenario(std::string const& lib_dir, std::string const& root, std::string co
             check(port.attach(loop, std::move(owner), std::move(recipe),
                               std::make_unique<TestSink>(out)));
             if (tools_enabled) {
-                auto tp = std::make_unique<FixtureToolPort>(&loop, make_echo_tools(), tool_fn,
+                auto tp = std::make_unique<FixtureToolPort>(loop, make_echo_tools(), tool_fn,
                                                             delay_ms, hold_tools);
                 raw_port = tp.get();
                 check(port.bind_tool_port(std::move(tp)));
@@ -583,8 +584,8 @@ run_scenario(std::string const& lib_dir, std::string const& root, std::string co
     } service(effects, out, root, lib_dir, server_url, tools_enabled, std::move(tool_fn),
               tool_delay_ms, hold_tools, raw_port);
 
-    auto resident = take<std::unique_ptr<n::Resident>>(
-        n::Resident::create({16, 32, 2}, effects, trace, nullptr, &service));
+    auto resident = take<std::unique_ptr<n::Resident>>(n::Resident::create(
+        {16, 32, 2}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()}));
     check(bool(resident));
     if (hook) {
         trace.on_trace = [&](n::Trace const& ev) { hook(*resident, ev, raw_port); };
@@ -598,22 +599,23 @@ run_scenario(std::string const& lib_dir, std::string const& root, std::string co
     };
     if (observation) {
         for (unsigned i = 0; i < 4; ++i) {
-            auto receive = [expected = i == 2](n::BackgroundReceipt receipt) noexcept {
-                if (auto* started = std::get_if<n::BackgroundAdmitted>(&receipt)) {
-                    check(started->owner.turn_id == observation_id &&
-                          started->owner.kind == n::TurnKind::background);
-                    return;
-                }
-                auto* ended = std::get_if<n::BackgroundEnded>(&receipt);
-                check(ended && ended->owner.turn_id == observation_id &&
-                      ended->close.has_value() == expected);
-                if (expected)
-                    check(ended->exit == n::ExitKind::completed &&
-                          ended->close->memory == n::MemoryStatus::closed &&
-                          ended->close->checkpoint == n::ClosePoint::saved);
-                else
-                    check(ended->exit == n::ExitKind::aborted);
-            };
+            auto receive = ::pal::native_v1::ReceiptSink<n::BackgroundReceipt>{
+                [expected = i == 2](n::BackgroundReceipt receipt) noexcept {
+                    if (auto* started = std::get_if<n::BackgroundAdmitted>(&receipt)) {
+                        check(started->owner.turn_id == observation_id &&
+                              started->owner.kind == n::TurnKind::background);
+                        return;
+                    }
+                    auto* ended = std::get_if<n::BackgroundEnded>(&receipt);
+                    check(ended && ended->owner.turn_id == observation_id &&
+                          ended->close.has_value() == expected);
+                    if (expected)
+                        check(ended->exit == n::ExitKind::completed &&
+                              ended->close->memory == n::MemoryStatus::closed &&
+                              ended->close->checkpoint == n::ClosePoint::saved);
+                    else
+                        check(ended->exit == n::ExitKind::aborted);
+                }};
             check(resident->post(n::BackgroundOffer{{observation_id, i < 2 ? 40u + i : 42u},
                                                     std::move(receive)}) == n::Enqueue::queued);
             await_release(i + 1);
@@ -786,10 +788,10 @@ void test_background(std::string const& lib_dir) {
         take<h::MessageSeries>(restored.memory->records->read_messages(observation_id, key.token));
     check(series && !series->empty());
     auto const& opening = series->front();
-    check(opening.message_id == observation_id &&
-          opening.semantic_kind == "runtime_context_artifact" && opening.role == ir::Role::user);
-    check(std::holds_alternative<std::monostate>(opening.owner.conversation.origin));
-    check(std::get<ir::Text>(opening.parts.at(0)).text == "Background package result for demo");
+    check(opening->message_id == observation_id &&
+          opening->semantic_kind == "runtime_context_artifact" && opening->role == ir::Role::user);
+    check(std::holds_alternative<std::monostate>(opening->owner.conversation.origin));
+    check(std::get<ir::Text>(opening->parts.at(0)).text == "Background package result for demo");
     cleanup_dir(dir);
 }
 void test_side_sealed_round(std::string const& lib_dir) {
@@ -1189,9 +1191,57 @@ void test_text_only_still_refuses_tool_calls(std::string const& lib_dir) {
     check(res.settlements.size() == 1 && res.settlements[0].kind == n::ExitKind::aborted);
     cleanup_dir(dir);
 }
+void test_observation_projection() {
+    b::DialogueTextEffects source;
+    std::vector<ir::Json> frames;
+    auto sink = source.subscribe_core_events([out = &frames](std::string wire) {
+        auto frame = ir::Json::parse(wire, nullptr, false);
+        check(frame.is_object());
+        out->push_back(std::move(frame));
+        return true;
+    });
+    check(sink != 0 && frames.size() == 1 && frames.back().at("topic") == "runtime.snapshot");
+    source.fire_core_event("turn.start", {{"turn_id", "a"}});
+    check(frames.back().at("state").at("turns").size() == 1);
+    source.fire_core_event("turn.start", {{"turn_id", "a"}});
+    check(frames.size() == 3 && !frames.back().contains("state"));
+    source.fire_core_event("turn.start", {{"turn_id", "b"}});
+    source.fire_core_event("turn.start", {{"turn_id", "a"}});
+    check(frames.back().at("state").at("turns") ==
+          ir::Json::array({{{"turn_id", "b"}}, {{"turn_id", "a"}}}));
+    source.fire_core_event("turn.tool_call_before",
+                           {{"turn_id", "a"}, {"call_id", "new"}, {"round", 4}, {"tool_count", 3}});
+    source.fire_core_event("turn.tool_call_after", {{"turn_id", "a"}, {"call_id", "old"}});
+    check(frames.back().at("state").at("turns").at(1).at("tool").at("call_id") == "new");
+    source.fire_core_event("turn.tool_call_after", {{"turn_id", "a"}, {"call_id", "new"}});
+    auto current = frames.back().at("state").at("turns").at(1);
+    check(!current.contains("tool") && current.at("round") == 4 && current.at("tool_count") == 3);
+    source.fire_core_event("turn.end", {{"turn_id", "a"}});
+    check(frames.back().at("state").at("turns").size() == 1);
+    source.fire_core_event("turn.end", {{"turn_id", "a"}});
+    check(!frames.back().contains("state"));
+    source.fire_core_event("failure.started", {{"failure_id", "f"}});
+    source.fire_core_event("failure.safe_mode_started", {{"failure_id", "f"}});
+    source.fire_core_event("failure.finished", {{"failure_id", "f"}});
+    check(frames.back().at("state").at("failures").empty() &&
+          frames.back().at("state").at("safe_modes").size() == 1);
+    source.unsubscribe_core_events(sink);
+    source.fire_core_event("failure.safe_mode_finished", {{"failure_id", "f"}});
+    auto count = frames.size();
+    auto renewed = source.subscribe_core_events([out = &frames](std::string wire) {
+        out->push_back(ir::Json::parse(wire, nullptr, false));
+        return true;
+    });
+    check(renewed != 0 && frames.size() == count + 1 &&
+          frames.back().at("event").at("safe_modes").empty());
+    check(frames.back().at("event").at("turns").size() == 1 &&
+          frames.back().at("event").at("turns").at(0).at("turn_id") == "b");
+    source.unsubscribe_core_events(renewed);
+}
 } // namespace
 
 int main(int argc, char** argv) {
+    test_observation_projection();
     check(argc >= 2);
     std::string lib_dir = argv[1];
     {

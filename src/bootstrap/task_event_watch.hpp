@@ -1,6 +1,7 @@
 #pragma once
+#include "../include/pal_native/storage/owner.hpp"
 #include "task_event.hpp"
-#include <new>
+#include "pal_native/interop/uv/handle.hpp"
 #include <uv.h>
 
 namespace pal::native_v1::bootstrap {
@@ -9,9 +10,12 @@ namespace pal::native_v1::bootstrap {
 class TaskEventWatch final {
     struct Close {
         template <class T> void operator()(T* handle) const noexcept {
-            handle->data = nullptr;
-            uv_close(reinterpret_cast<uv_handle_t*>(handle),
-                     [](uv_handle_t* closed) { delete reinterpret_cast<T*>(closed); });
+            // After uv_close starts only this handle's allocation survives. Break
+            // the application link before libuv takes custody of the final callback.
+            handle->data = handle;
+            uv_close(interop::uv_handle(handle), [](uv_handle_t* closed) {
+                std::unique_ptr<T> retired(static_cast<T*>(uv_handle_get_data(closed)));
+            });
         }
     };
     std::unique_ptr<uv_poll_t, Close> poll_;
@@ -31,8 +35,8 @@ class TaskEventWatch final {
             return UV_EBUSY;
         if (!loop || fd < 0 || !data || !readable)
             return UV_EINVAL;
-        auto poll = std::unique_ptr<uv_poll_t>(new (std::nothrow) uv_poll_t{});
-        auto timer = std::unique_ptr<uv_timer_t>(new (std::nothrow) uv_timer_t{});
+        auto poll = storage::try_owner<uv_poll_t>();
+        auto timer = storage::try_owner<uv_timer_t>();
         if (!poll || !timer)
             return UV_ENOMEM;
         if (int rc = uv_poll_init(loop, poll.get(), fd))
@@ -45,8 +49,8 @@ class TaskEventWatch final {
         ready_timer->data = data;
         if (int rc = uv_poll_start(ready_poll.get(), UV_READABLE, readable))
             return rc;
-        poll_ = std::move(ready_poll);
-        retry_ = std::move(ready_timer);
+        poll_.reset(ready_poll.release());
+        retry_.reset(ready_timer.release());
         readable_ = readable;
         return 0;
     }
@@ -66,8 +70,8 @@ class TaskEventWatch final {
     // The poll stays stopped throughout FF work, channel delivery, a
     // multi-part loan and receipt retry. Only a fresh empty read rearms it.
     [[nodiscard]] bool listening() const noexcept {
-        return poll_ && uv_is_active(reinterpret_cast<uv_handle_t*>(poll_.get())) &&
-               !uv_is_active(reinterpret_cast<uv_handle_t*>(retry_.get()));
+        return poll_ && uv_is_active(interop::uv_handle(poll_.get())) &&
+               !uv_is_active(interop::uv_handle(retry_.get()));
     }
     [[nodiscard]] int withdraw() noexcept {
         if (!listening())

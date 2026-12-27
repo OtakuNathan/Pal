@@ -13,8 +13,6 @@ from pal.execution.file_edit import (
     ERR_MULTIPLE_MATCHES,
     ERR_NO_CHANGE,
     ERR_NOT_FOUND_MATCH,
-    ERR_NOT_READ,
-    ERR_PARTIAL_READ,
     ERR_STALE_FILE,
     FileEditTool,
 )
@@ -44,21 +42,22 @@ class _TempFileMixin:
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
 
-class NotReadErrorTests(_TempFileMixin, unittest.TestCase):
-    """NOT_READ: editing a file that was never read through the cache."""
-
-    def test_edit_without_read_returns_not_read(self) -> None:
+class EditWithoutReadTests(_TempFileMixin, unittest.TestCase):
+    def test_edit_without_read_does_not_grant_overwrite(self) -> None:
         path = self._write_tmp("sample.txt", "hello world")
-        result = self.tool.invoke({"file_path": str(path), "edits": [{"old_string": "hello", "new_string": "goodbye"}]})
-        self.assertNotEqual(result.status, RuntimeStatus.OK)
-        self.assertEqual(result.structured.get("error_code"), ERR_NOT_READ)
+        result = self.tool.invoke({"file_path": str(path), "edits": [{"old_string": "hello", "new_string": "goodbye", "line_hint": 999}]})
+        self.assertEqual(result.status, RuntimeStatus.OK, result.llm_text)
+        self.assertIsNone(self.cache.get_valid_full(path))
+        self.assertEqual(path.read_text(), "goodbye world")
 
-    def test_not_read_error_text_mentions_reading_first(self) -> None:
-        path = self._write_tmp("sample.txt", "hello world")
-        result = self.tool.invoke({"file_path": str(path), "edits": [{"old_string": "hello", "new_string": "goodbye"}]})
-        self.assertIn("not been read", result.text.lower())
+    def test_hint_cannot_disambiguate_duplicate_text(self) -> None:
+        path = self._write_tmp("sample.txt", "hello\nhello")
+        result = self.tool.invoke({"file_path": str(path), "edits": [{"old_string": "hello", "new_string": "goodbye", "line_hint": 1}]})
+        self.assertEqual(result.structured["error_code"], ERR_MULTIPLE_MATCHES)
+        self.assertIn("around line 1", result.llm_text)
+        self.assertEqual(path.read_text(), "hello\nhello")
 
-    def test_sandboxed_continuation_retry_does_not_bypass_missing_read_snapshot(self) -> None:
+    def test_sandboxed_continuation_retry_does_not_bypass_missing_match(self) -> None:
         path = self._write_tmp("retry.txt", "hello world")
 
         with patch.dict(
@@ -70,17 +69,17 @@ class NotReadErrorTests(_TempFileMixin, unittest.TestCase):
             clear=False,
         ):
             result = self.tool.invoke(
-                {"file_path": str(path), "edits": [{"old_string": "hello", "new_string": "goodbye"}]}
+                {"file_path": str(path), "edits": [{"old_string": "absent", "new_string": "goodbye"}]}
             )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
+        self.assertEqual(result.structured["error_code"], ERR_NOT_FOUND_MATCH)
         self.assertEqual(path.read_text(encoding="utf-8"), "hello world")
 
 
 class StaleFileErrorTests(_TempFileMixin, unittest.TestCase):
     """STALE_FILE: file modified on disk after being cached."""
 
-    def test_stale_file_returns_stale_error(self) -> None:
+    def test_changed_target_returns_no_match(self) -> None:
         import time
 
         path = self._write_tmp("stale.txt", "original content")
@@ -92,11 +91,11 @@ class StaleFileErrorTests(_TempFileMixin, unittest.TestCase):
 
         result = self.tool.invoke({"file_path": str(path), "edits": [{"old_string": "original", "new_string": "patched"}]})
         self.assertNotEqual(result.status, RuntimeStatus.OK)
-        self.assertEqual(result.structured.get("error_code"), ERR_STALE_FILE)
+        self.assertEqual(result.structured.get("error_code"), ERR_NOT_FOUND_MATCH)
         self.assertEqual(path.read_text(), "modified externally")
         self.assertNotIn(path, self.cache)
 
-    def test_content_change_is_stale_even_when_mtime_is_restored(self) -> None:
+    def test_content_change_fails_matching_even_when_mtime_is_restored(self) -> None:
         path = self._write_tmp("same-mtime.txt", "alpha\nbeta\n")
         self.cache.mark_read(
             path,
@@ -115,13 +114,12 @@ class StaleFileErrorTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "alpha", "new_string": "ALPHA"}]}
         )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
-        self.assertEqual(result.structured["error_code"], ERR_STALE_FILE)
+        self.assertEqual(result.status, RuntimeStatus.ERROR)
+        self.assertEqual(result.structured["error_code"], ERR_NOT_FOUND_MATCH)
         self.assertEqual(path.read_text(encoding="utf-8"), "omega\nbeta\n")
 
     def test_change_between_validation_and_commit_is_rejected(self) -> None:
         path = self._write_tmp("cas-race.txt", "alpha\nbeta\n")
-        self.cache.mark_read(path, "alpha\nbeta\n")
 
         def competing_write(file_path, **kwargs):
             Path(file_path).write_text("external\nbeta\n", encoding="utf-8")
@@ -190,7 +188,7 @@ class MultipleMatchesErrorTests(_TempFileMixin, unittest.TestCase):
 
 
 class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
-    def test_partial_read_cannot_authorize_edit(self) -> None:
+    def test_partial_read_allows_exact_edit(self) -> None:
         path = self._write_tmp("partial.txt", "alpha\nbeta\n")
         self.cache.mark_read(path, "alpha\nbeta\n", full_view=False)
 
@@ -198,8 +196,8 @@ class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "alpha", "new_string": "gamma"}]}
         )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
-        self.assertEqual(result.structured["error_code"], ERR_PARTIAL_READ)
+        self.assertEqual(result.status, RuntimeStatus.OK, result.llm_text)
+        self.assertIsNone(self.cache.get_valid_full(path))
 
     def test_partial_read_authorizes_exact_visible_line(self) -> None:
         path = self._write_tmp("visible.txt", "alpha\nbeta\ngamma\n")
@@ -217,7 +215,7 @@ class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
         self.assertEqual(result.status, RuntimeStatus.OK)
         self.assertEqual(path.read_text(encoding="utf-8"), "alpha\nBETA\ngamma\n")
 
-    def test_partial_read_rejects_match_outside_visible_lines(self) -> None:
+    def test_partial_read_allows_match_outside_visible_lines(self) -> None:
         path = self._write_tmp("outside.txt", "alpha\nbeta\ngamma\n")
         self.cache.mark_read(
             path,
@@ -230,12 +228,10 @@ class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "gamma", "new_string": "GAMMA"}]}
         )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
-        self.assertEqual(result.structured["error_code"], ERR_PARTIAL_READ)
-        self.assertEqual(result.structured["required_line_ranges"], [[3, 3]])
-        self.assertEqual(result.structured["covered_line_ranges"], [[2, 2]])
+        self.assertEqual(result.status, RuntimeStatus.OK, result.llm_text)
+        self.assertIsNone(self.cache.get_valid_full(path))
 
-    def test_multiline_edit_requires_every_affected_line(self) -> None:
+    def test_multiline_edit_across_visibility_boundary(self) -> None:
         path = self._write_tmp("multiline.txt", "alpha\nbeta\ngamma\n")
         self.cache.mark_read(
             path,
@@ -248,10 +244,10 @@ class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "alpha\nbeta", "new_string": "combined"}]}
         )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
-        self.assertEqual(result.structured["required_line_ranges"], [[1, 2]])
+        self.assertEqual(result.status, RuntimeStatus.OK, result.llm_text)
+        self.assertIsNone(self.cache.get_valid_full(path))
 
-    def test_cr_only_line_boundary_requires_the_following_line(self) -> None:
+    def test_cr_only_line_boundary_outside_read_range(self) -> None:
         content = "alpha\rbeta\rgamma\r"
         path = self._write_tmp("cr-only.txt", content)
         self.cache.mark_read(
@@ -265,10 +261,10 @@ class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "alpha\r", "new_string": "ALPHA\r"}]}
         )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
-        self.assertEqual(result.structured["required_line_ranges"], [[1, 2]])
+        self.assertEqual(result.status, RuntimeStatus.OK, result.llm_text)
+        self.assertIsNone(self.cache.get_valid_full(path))
 
-    def test_replace_all_requires_every_match_to_be_visible(self) -> None:
+    def test_replace_all_includes_unseen_matches(self) -> None:
         path = self._write_tmp("replace-all-partial.txt", "target\nkeep\ntarget\n")
         self.cache.mark_read(
             path,
@@ -281,9 +277,9 @@ class PartialReadErrorTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "target", "new_string": "changed", "replace_all": True}]}
         )
 
-        self.assertEqual(result.status, RuntimeStatus.FORBIDDEN)
-        self.assertEqual(result.structured["required_line_ranges"], [[1, 1], [3, 3]])
-        self.assertEqual(path.read_text(encoding="utf-8"), "target\nkeep\ntarget\n")
+        self.assertEqual(result.status, RuntimeStatus.OK, result.llm_text)
+        self.assertIsNone(self.cache.get_valid_full(path))
+        self.assertEqual(path.read_text(encoding="utf-8"), "changed\nkeep\nchanged\n")
 
 
 class SuccessfulEditTests(_TempFileMixin, unittest.TestCase):
@@ -438,11 +434,11 @@ class ToolProtocolTests(unittest.TestCase):
         import asyncio
 
         tool = FileEditTool()
-        # No file read — should get NOT_READ error
-        result = asyncio.run(
-            tool.ainvoke({"file_path": "/tmp/nope.txt", "edits": [{"old_string": "x", "new_string": "y"}]})
-        )
-        self.assertEqual(result.structured.get("error_code"), ERR_NOT_READ)
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            result = asyncio.run(tool.ainvoke({"file_path": str(Path(root) / "missing"),
+                                               "edits": [{"old_string": "x", "new_string": "y"}]}))
+        self.assertEqual(result.structured.get("error_code"), "FILE_NOT_FOUND")
 
 
 if __name__ == "__main__":

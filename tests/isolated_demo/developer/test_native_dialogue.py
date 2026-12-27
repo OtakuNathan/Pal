@@ -12,8 +12,7 @@ import time
 
 import pytest
 
-from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
-from pal.shared.core_instruction_policy import CORE_SYSTEM_INSTRUCTIONS
+from tests.isolated_demo.developer.resident_preamble import REPOSITORY_WORK_GUIDANCE, CORE_SYSTEM_INSTRUCTIONS
 
 
 def create_channel_endpoint_schema(db):
@@ -2564,7 +2563,7 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 wires = [json.dumps(body) for _, body in seen]
                 assert [wire.count(REPOSITORY_WORK_GUIDANCE) for wire in wires] == [0, 0, 0, 1]
                 for policy in CORE_SYSTEM_INSTRUCTIONS:
-                    expected = json.dumps(policy.content)[1:-1]
+                    expected = json.dumps(policy)[1:-1]
                     assert [wire.count(expected) for wire in wires] == [0, 0, 0, 1]
                 assert seen[0][1]["messages"][0] == seen[1][1]["messages"][0]
                 assert "Old fixed profile" in wires[1] and "Old fixed profile" not in wires[3]
@@ -2598,8 +2597,8 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 assert second[5]["reason"] == "identity_profile"
                 assert len(seen) == 6 and all(not body.get("tools") for _, body in seen)
                 wires = [json.dumps(body) for _, body in seen]
-                assert all("Original Pal" in wire and "Updated Pal" not in wire and "Style: concise" in wire for wire in wires[:4])
-                assert all("Updated Pal" in wire and "Original Pal" not in wire and "Later Pal" not in wire and "Style: detailed" in wire for wire in wires[4:])
+                assert all("Original Pal" in wire and "Updated Pal" not in wire and "Communication style: concise" in wire for wire in wires[:4])
+                assert all("Updated Pal" in wire and "Original Pal" not in wire and "Later Pal" not in wire and "Communication style: detailed" in wire for wire in wires[4:])
                 assert all("Portable profile history." in wire for wire in wires[4:])
                 assert all("favorite: tea" in wire and "Verify facts." in wire for wire in wires)
                 assert all(wire.count(REPOSITORY_WORK_GUIDANCE) == 1 for wire in wires)
@@ -3133,7 +3132,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             ordinary_wire = [body for path, body in seen if path.endswith("/responses")]
             assert len(verify_wire) == len(compact_wire) == compacts
             assert all("Original Pal" in json.dumps(body) and "Updated Pal" not in json.dumps(body) for body in compact_wire)
-            assert all("Updated Pal" in json.dumps(body) and "Style: detailed" in json.dumps(body) and "Original Pal" not in json.dumps(body) for body in verify_wire)
+            assert all("Updated Pal" in json.dumps(body) and "Communication style: detailed" in json.dumps(body) and "Original Pal" not in json.dumps(body) for body in verify_wire)
             assert all("Original Pal" in json.dumps(body) and "Updated Pal" not in json.dumps(body) for body in ordinary_wire[:-1])
             assert ordinary_wire[-1]["input"][:-1] == verify_wire[-1]["input"], seen
             assert sum(item.get("type") == "compaction" for item in ordinary_wire[-1]["input"]) == 1
@@ -3169,13 +3168,13 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                 assert third[1] == {"event": "reply", "text": "portable answer 3", "checkpoint": 5}
                 assert third[2] == {"event": "reply", "text": "portable answer 4", "checkpoint": 6}
                 target = [json.dumps(body) for path, body in seen if path.endswith("/chat/completions")]
-                assert len(target) == 2 and all("Updated Pal" in wire and "Original Pal" not in wire and "Later Pal" not in wire and "Style: detailed" in wire and "Portable continuity fixture." in wire for wire in target)
+                assert len(target) == 2 and all("Updated Pal" in wire and "Original Pal" not in wire and "Later Pal" not in wire and "Communication style: detailed" in wire and "Portable continuity fixture." in wire for wire in target)
             source = [json.dumps(body) for path, body in seen if path.endswith("/responses")]
-            assert len(source) == 3 and "Original Pal" in source[0] and "Style: concise" in source[0]
+            assert len(source) == 3 and "Original Pal" in source[0] and "Communication style: concise" in source[0]
             # Opaque shape replay deliberately suppresses the plaintext
             # preamble. Neither subsequent source request introduces
             # the prospective target persona alongside the opaque seal.
-            assert all("Updated Pal" not in wire and "Style: detailed" not in wire for wire in source)
+            assert all("Updated Pal" not in wire and "Communication style: detailed" not in wire for wire in source)
             assert all("SYNTHETIC_WINDOW_1_" in wire for wire in source[1:])
             assert "Produce a bounded continuity checkpoint" in source[-1]
             assert "SYNTHETIC_WINDOW_1_" in source[-1]

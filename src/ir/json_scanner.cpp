@@ -2,6 +2,8 @@
 #error "Native JSON scanner must compile with exceptions disabled"
 #endif
 #include "pal_native/json_tokens.hpp"
+#include "pal_native/transfer.hpp"
+#include <cstring>
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -112,7 +114,8 @@ __attribute__((target("avx2"))) Masks classify_avx2(std::string_view bytes) noex
     Masks out;
     const unsigned vectors = static_cast<unsigned>(bytes.size() / 32);
     for (unsigned i = 0; i < vectors; ++i) {
-        auto v = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(bytes.data() + i * 32));
+        __m256i v;
+        std::memcpy(&v, bytes.data() + i * 32, sizeof v);
         // Signed byte comparison marks both ASCII controls and high-bit bytes.
         auto reserved =
             _mm256_or_si256(_mm256_cmpgt_epi8(_mm256_set1_epi8(0x20), v),
@@ -198,13 +201,15 @@ template <auto Classify> struct BatchCursor {
             auto next_base = at & ~std::size_t{63};
             if (base != next_base) {
                 base = next_base;
-                masks =
+                const auto block =
                     Classify(input.substr(base, std::min<std::size_t>(64, input.size() - base)));
+                masks.special = block.special;
+                masks.nonspace = block.nonspace;
             }
             auto mask =
                 (in_string ? masks.special : masks.nonspace) & (~std::uint64_t{0} << (at - base));
             if (mask)
-                return base + std::countr_zero(mask);
+                return base + static_cast<std::size_t>(std::countr_zero(mask));
             at = base + std::min<std::size_t>(64, input.size() - base);
         }
         return input.size();
@@ -232,21 +237,21 @@ constexpr int hex(char c) noexcept {
         return c - 'A' + 10;
     return -1;
 }
-void append_utf8(std::string& out, std::uint32_t value) {
+void append_utf8(std::string* out, std::uint32_t value) {
     if (value < 0x80)
-        out.push_back(static_cast<char>(value));
+        out->push_back(static_cast<char>(value));
     else if (value < 0x800) {
-        out.push_back(static_cast<char>(0xc0 | (value >> 6)));
-        out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+        out->push_back(static_cast<char>(0xc0 | (value >> 6)));
+        out->push_back(static_cast<char>(0x80 | (value & 0x3f)));
     } else if (value < 0x10000) {
-        out.push_back(static_cast<char>(0xe0 | (value >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3f)));
-        out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+        out->push_back(static_cast<char>(0xe0 | (value >> 12)));
+        out->push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3f)));
+        out->push_back(static_cast<char>(0x80 | (value & 0x3f)));
     } else {
-        out.push_back(static_cast<char>(0xf0 | (value >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((value >> 12) & 0x3f)));
-        out.push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3f)));
-        out.push_back(static_cast<char>(0x80 | (value & 0x3f)));
+        out->push_back(static_cast<char>(0xf0 | (value >> 18)));
+        out->push_back(static_cast<char>(0x80 | ((value >> 12) & 0x3f)));
+        out->push_back(static_cast<char>(0x80 | ((value >> 6) & 0x3f)));
+        out->push_back(static_cast<char>(0x80 | (value & 0x3f)));
     }
 }
 #if defined(__unix__) || defined(__APPLE__)
@@ -270,7 +275,7 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
     std::size_t pos_ = 0, nodes_ = 0;
     Status failure_;
     bool fail(ErrorKind kind, std::string_view why) noexcept {
-        failure_ = Error{kind, why};
+        failure_.emplace(kind, why);
         return false;
     }
     bool invalid() noexcept {
@@ -301,55 +306,55 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
         pos_ += text.size();
         return true;
     }
-    bool hex4(std::uint32_t& value) noexcept {
+    bool hex4(std::uint32_t* value) noexcept {
         if (input_.size() - pos_ < 4)
             return invalid();
-        value = 0;
+        *value = 0;
         for (unsigned i = 0; i < 4; ++i) {
             int d = hex(input_[pos_++]);
             if (d < 0)
                 return invalid();
-            value = (value << 4) | static_cast<unsigned>(d);
+            *value = (*value << 4) | static_cast<unsigned>(d);
         }
         return true;
     }
-    bool escape(std::string& out) {
+    bool escape(std::string* out) {
         if (!has())
             return invalid();
         switch (input_[pos_++]) {
         case '"':
-            out.push_back('"');
+            out->push_back('"');
             return true;
         case '\\':
-            out.push_back('\\');
+            out->push_back('\\');
             return true;
         case '/':
-            out.push_back('/');
+            out->push_back('/');
             return true;
         case 'b':
-            out.push_back('\b');
+            out->push_back('\b');
             return true;
         case 'f':
-            out.push_back('\f');
+            out->push_back('\f');
             return true;
         case 'n':
-            out.push_back('\n');
+            out->push_back('\n');
             return true;
         case 'r':
-            out.push_back('\r');
+            out->push_back('\r');
             return true;
         case 't':
-            out.push_back('\t');
+            out->push_back('\t');
             return true;
         case 'u': {
             std::uint32_t value;
-            if (!hex4(value))
+            if (!hex4(&value))
                 return false;
             if (value >= 0xd800 && value <= 0xdbff) {
                 if (!consume('\\') || !consume('u'))
                     return invalid();
                 std::uint32_t low;
-                if (!hex4(low))
+                if (!hex4(&low))
                     return false;
                 if (low < 0xdc00 || low > 0xdfff)
                     return invalid();
@@ -381,7 +386,7 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
         pos_ += length;
         return true;
     }
-    bool read_string(std::string& out) {
+    bool read_string(std::string* out) {
         if (!consume('"'))
             return invalid();
         auto segment = pos_;
@@ -394,14 +399,14 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
             if (c == '"') {
                 auto tail = input_.substr(segment, pos_ - segment);
                 if (escaped)
-                    out.append(tail);
+                    out->append(tail);
                 else
-                    out.assign(tail);
+                    out->assign(tail);
                 ++pos_;
                 return true;
             }
             if (c == '\\') {
-                out.append(input_.substr(segment, pos_ - segment));
+                out->append(input_.substr(segment, pos_ - segment));
                 ++pos_;
                 if (!escape(out))
                     return false;
@@ -511,13 +516,13 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
         do {
             space();
             std::string key;
-            if (!read_string(key))
+            if (!read_string(&key))
                 return false;
             if constexpr (StrictKeys)
                 if (!keys.insert(key).second)
                     return fail(ErrorKind::schema, "duplicate JSON object member");
             if constexpr (!Raw)
-                if (!sink_->key(key))
+                if (!sink_->key(transfer::move(key)))
                     return false;
             space();
             if (!consume(':'))
@@ -529,7 +534,7 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
                     return false;
                 if (depth == 0)
                     sink_.push_back(
-                        {std::move(key), std::string(input_.substr(start, pos_ - start))});
+                        {transfer::move(key), std::string(input_.substr(start, pos_ - start))});
             } else if (!value(depth + 1))
                 return false;
             space();
@@ -569,9 +574,9 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
         case '"': {
             std::string token;
             if constexpr (Raw)
-                return read_string(token);
+                return read_string(&token);
             else
-                return read_string(token) && sink_->string(token);
+                return read_string(&token) && sink_->string(transfer::move(token));
         }
         case 't':
             if constexpr (Raw)
@@ -596,7 +601,7 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
   public:
     Scanner(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink)
         requires(!Raw)
-        : input_(input), cursor_{input}, sink_(std::move(sink)) {}
+        : input_(input), cursor_{input}, sink_(transfer::move(sink)) {}
     explicit Scanner(std::string_view input)
         requires Raw
         : input_(input), cursor_{input} {}
@@ -627,10 +632,10 @@ template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner
         if (has())
             return Error{ErrorKind::syntax, "invalid JSON object"};
         std::set<std::string, std::less<>> seen;
-        for (auto const& member : sink_)
-            if (!seen.insert(member.key).second)
+        for (auto member = sink_.cbegin(); member != sink_.cend(); ++member)
+            if (!seen.insert(member->key).second)
                 return Error{ErrorKind::schema, "duplicate JSON object member"};
-        return std::move(sink_);
+        return std::exchange(sink_, {});
     }
 };
 }
@@ -648,9 +653,10 @@ bool json_scan_available(JsonScanMode mode) noexcept {
 #endif
     return true;
 }
-Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode) {
+Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink,
+                 JsonScanMode mode) {
     if (mode == JsonScanMode::reference)
-        return scan_json(input, sink);
+        return scan_json(input, transfer::move(sink));
     if (input.size() > 128 * 1024 * 1024)
         return Error{ErrorKind::limit, "IR JSON byte limit"};
     if (input.find('\0') != input.npos)
@@ -667,18 +673,18 @@ Status scan_json(std::string_view input, JsonTokenSink& sink, JsonScanMode mode)
         return Error{ErrorKind::schema, "requested JSON scanner is unavailable"};
     switch (mode) {
     case JsonScanMode::scalar:
-        return Scanner<DirectCursor>(input, lease::access::make_rw(sink)).run();
+        return Scanner<DirectCursor>(input, transfer::move(sink)).run();
     case JsonScanMode::scalar_batch:
-        return Scanner<BatchCursor<classify_scalar>>(input, lease::access::make_rw(sink)).run();
+        return Scanner<BatchCursor<classify_scalar>>(input, transfer::move(sink)).run();
 #if PAL_JSON_NEON
     case JsonScanMode::neon:
-        return Scanner<BatchCursor<classify_neon>>(input, lease::access::make_rw(sink)).run();
+        return Scanner<BatchCursor<classify_neon>>(input, transfer::move(sink)).run();
 #endif
 #if PAL_JSON_X86_SIMD
     case JsonScanMode::avx2:
-        return Scanner<BatchCursor<classify_avx2>>(input, lease::access::make_rw(sink)).run();
+        return Scanner<BatchCursor<classify_avx2>>(input, transfer::move(sink)).run();
     case JsonScanMode::avx512:
-        return Scanner<BatchCursor<classify_avx512>>(input, lease::access::make_rw(sink)).run();
+        return Scanner<BatchCursor<classify_avx512>>(input, transfer::move(sink)).run();
 #endif
     default:
         return Error{ErrorKind::schema, "invalid JSON scanner selection"};

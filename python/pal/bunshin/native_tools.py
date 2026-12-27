@@ -212,7 +212,7 @@ def register_native_tools(
         search_objects = tuple(str(item) for item in (guidance.get("search_objects") or ()) if str(item).strip())
         search_terms = tuple(str(item) for item in (guidance.get("search_terms") or search_objects) if str(item).strip())
         descriptor = FacetToolDescriptor(
-            alias=alias,
+            is_parallel_safe=False, alias=alias,
             canonical=canonical,
             description=description,
             input_schema=input_model.model_json_schema(mode="validation", union_format="primitive_type_array"),

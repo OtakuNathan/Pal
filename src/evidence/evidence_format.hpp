@@ -2,10 +2,10 @@
 
 // Private helpers of the comparable-evidence v1 artifact. python_boundary_evidence
 // is the sole format owner: producers and consumers use only the declarations in
-// pal_native/python_edge.hpp; the names and framing below stay internal to this
+// pal_native/fixture_contract.hpp; the names and framing below stay internal to this
 // module's writer (Python) and reader (C++) implementations.
 
-#include "pal_native/python_edge.hpp"
+#include "pal_native/fixture_contract.hpp"
 
 #include <array>
 #include <cstdint>

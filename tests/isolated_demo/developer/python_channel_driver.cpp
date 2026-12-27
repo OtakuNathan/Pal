@@ -73,7 +73,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
             if (uv_loop_init(&loop))
                 return recall::FacetReply{};
             std::optional<recall::FacetReply> value;
-            operation->start(loop, std::move(q),
+            operation->start(&loop, std::move(q),
                              std::make_unique<Capture>(lease::access::make_rw(value)));
             uv_run(&loop, UV_RUN_DEFAULT);
             if (uv_loop_close(&loop) || !value)
@@ -92,9 +92,10 @@ int swap_worker(std::string root, std::string id, std::string mode) {
     if (uv_loop_init(&loop))
         return 2;
     std::optional<w::Receipt> joined;
+    w::Lane lane(&loop);
     auto step = [&](w::Command command) -> bool {
         joined.reset();
-        if (w::submit(loop, std::move(command), [&joined](w::Receipt receipt) {
+        if (w::submit(lane.port(), std::move(command), [&joined](w::Receipt receipt) {
                 joined.emplace(std::move(receipt));
             }) != n::Enqueue::queued)
             return false;
@@ -131,7 +132,7 @@ int swap_worker(std::string root, std::string id, std::string mode) {
             std::optional<Owner::ReviewResult> result;
             std::vector<std::pair<std::string, bool>> sleep;
             Owner owner(
-                loop, root,
+                &loop, root,
                 [&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
                     if (++claims == 1)
                         return n::Enqueue::full;
@@ -353,6 +354,57 @@ void require(bool condition) {
     if (!condition)
         std::abort();
 }
+// Drive the real Portal adapter under one isolated CPython interpreter. The
+// fixture retains a callback after completion and calls it again on close.
+int queue_receipts(std::string root) {
+    namespace transfer = pal::native_v1::transfer;
+    struct Facts {
+        unsigned completions{}, destructions{};
+        std::string text;
+    };
+    struct Control final : b::FacetReplyPort<std::string> {
+        lease::access::exclusive_access<Facts> facts;
+        explicit Control(decltype(facts) slot) : facts(transfer::move(slot)) {}
+        void finish(std::string value) noexcept override {
+            ++facts->completions;
+            facts->text.assign(transfer::move(value));
+        }
+        ~Control() override {
+            ++facts->destructions;
+        }
+    };
+    require(
+        PyRun_SimpleString(
+            "from tests.isolated_demo.developer import python_queue_receipt_fixture as fixture\nfixture.install()") ==
+        0);
+    auto ports = b::make_python_language_ports({});
+    require(bool(ports));
+    auto detached = ports->create("fixture", "detached");
+    require(detached && std::get<b::QueueRead>(detached->take_input()) == b::QueueRead::failed &&
+            std::get<b::QueueRead>(detached->take_receipt()) == b::QueueRead::failed &&
+            detached->submit({}) == b::LocalDeliveryCode::io && detached->close());
+    b::ToolFacetMount mount;
+    mount.services.candidates.push_back({"base", "1.0.0"});
+    mount.services.candidates.push_back({"extension", "2.0.0", true, {"base"}, true, false, true});
+    Facts first, malformed, later;
+    auto scope = ports->create_tool_facet(root, transfer::move(mount));
+    require(scope.facet && scope.retirement && !scope.events && !scope.observations);
+    scope.facet->start_control(7, "twice",
+                               std::make_unique<Control>(lease::access::make_rw(first)));
+    require(first.completions == 1 && first.destructions == 1 && first.text == "original");
+    scope.facet->start_control(7, "malformed",
+                               std::make_unique<Control>(lease::access::make_rw(malformed)));
+    require(malformed.completions == 0 && malformed.destructions == 1);
+    scope.facet->start_control(7, "later",
+                               std::make_unique<Control>(lease::access::make_rw(later)));
+    require(scope.facet->lifecycle(b::ToolFacetLifecycleKind::begin_turn, "turn", {},
+                                   {{{"endpoint", "channel", "reply", "scope"}}}));
+    scope.facet.reset();
+    require(scope.retirement->close());
+    require(later.completions == 1 && later.destructions == 1 && later.text == "settled");
+    require(PyRun_SimpleString("fixture.verify()") == 0);
+    return 0;
+}
 int tool_bindings(std::string root) {
     namespace n = pal::native_v1;
     auto ports = b::make_python_language_ports({});
@@ -370,7 +422,7 @@ int tool_bindings(std::string root) {
     require(std::holds_alternative<std::unique_ptr<b::NativeToolExecutionHost>>(created));
     auto host = std::get<std::unique_ptr<b::NativeToolExecutionHost>>(std::move(created));
     auto frozen = host->frozen_tools();
-    auto identity = n::ir::tool_definitions(frozen).data();
+    auto identity = n::ir::tool_definitions(&frozen).data();
     require(identity && host->begin_turn("turn"));
     auto call = [&](std::string name, n::ir::Json args) {
         std::optional<b::ToolCallOutcome> result;
@@ -407,7 +459,7 @@ int tool_bindings(std::string root) {
         auto receipt = binding(b::ToolBindingRelease{retire});
         require(std::holds_alternative<b::ToolBindingReleased>(receipt));
         auto current = host->frozen_tools();
-        require(n::ir::tool_definitions(current).data() == identity);
+        require(n::ir::tool_definitions(&current).data() == identity);
     };
     auto read = [&] { return call("call_tool", {{"alias", "read_checklist"}}); };
     require(call("upsert_checklist", {{"plan", n::ir::Json::array({{{"step", "temporary"}}})}})
@@ -437,7 +489,7 @@ int tool_bindings(std::string root) {
                 result->logical_unload_committed == unloaded && result->generation == generation &&
                 host->generation() == generation);
         auto surface = host->frozen_tools();
-        require(n::ir::tool_definitions(surface).data() == identity);
+        require(n::ir::tool_definitions(&surface).data() == identity);
     };
     require(host->manage_plugin("memory", Action::detach, [](auto) { std::abort(); }) ==
             n::Enqueue::invalid);
@@ -480,7 +532,7 @@ int channel_generations(std::string root) {
     auto* thread = PyEval_SaveThread();
     auto mount = [&](std::string endpoint, std::uint64_t slot) {
         auto transport = factory->create(
-            loop, {std::move(endpoint), "fixture_provider", "fixture-provider", "1.0.0"},
+            &loop, {std::move(endpoint), "fixture_provider", "fixture-provider", "1.0.0"},
             slot << b::human_scope_bits);
         require(transport && transport->start(root, {}));
         return transport;
@@ -517,7 +569,7 @@ int cache_notice_port(std::string root, std::string module) {
     uv_loop_t loop{};
     require(uv_loop_init(&loop) == 0);
     auto transport = b::make_queued_human_transport(
-        loop, {"fixture-external", "fixture_provider", "fixture-provider", "1.0.0"},
+        &loop, {"fixture-external", "fixture_provider", "fixture-provider", "1.0.0"},
         std::uint64_t{1} << b::human_scope_bits, ports->create(std::move(module), "physical-1"));
     require(bool(transport));
     auto* thread = PyEval_SaveThread();
@@ -623,6 +675,13 @@ int main(int argc, char** argv) {
         return 2;
     if (argc == 3 && std::string_view(argv[1]) == "--channel-generations") {
         auto code = channel_generations(argv[2]);
+        auto final = Py_FinalizeEx();
+        return code || final ? 1 : 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--queue-receipts") {
+        int code = 0;
+        for (unsigned i = 0; i < 32 && !code; ++i)
+            code = queue_receipts(argv[2]);
         auto final = Py_FinalizeEx();
         return code || final ? 1 : 0;
     }

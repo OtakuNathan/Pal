@@ -33,7 +33,7 @@ write_action = capability_action(
     ),
     metadata={"omit_family_in_canonical": True, "native_function": True},
     InputModel=MemoryCapabilitiesMemoryIntrospectionProviderWriteInput,
-    execution=INDIRECT_EXTERNAL_WRITE,
+    execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
     aliases=("remember_memory",),
 )
 
@@ -59,7 +59,7 @@ update_action = capability_action(
     ),
     metadata={"omit_family_in_canonical": True, "native_function": True},
     InputModel=MemoryCapabilitiesMemoryIntrospectionProviderUpdateInput,
-    execution=INDIRECT_EXTERNAL_WRITE,
+    execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
     aliases=("update_memory",),
 )
 
@@ -82,6 +82,6 @@ delete_action = capability_action(
     ),
     metadata={"omit_family_in_canonical": True, "native_function": True},
     InputModel=MemoryCapabilitiesMemoryIntrospectionProviderDeleteInput,
-    execution=INDIRECT_EXTERNAL_WRITE,
+    execution=INDIRECT_EXTERNAL_WRITE(is_parallel_safe=False),
     aliases=("forget_memory",),
 )

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../include/pal_native/transfer.hpp"
 #include "pal_native/model_continuation.hpp"
 #include <algorithm>
 #include <deque>
@@ -10,27 +11,29 @@ class ParentBook : public ContinuationPolicy {
   public:
     std::vector<std::string> known(std::string scope) const noexcept override {
         std::vector<std::string> ids;
-        for (auto const& record : records_)
-            if (record.scope == scope)
-                ids.push_back(record.coordinate.message_id);
+        for (auto record = records_.cbegin(); record != records_.cend(); ++record)
+            if (record->scope == scope)
+                ids.push_back(record->coordinate.message_id);
         return ids;
     }
     std::optional<ParentChoice> choose(ParentQuery query) const noexcept override {
         std::optional<ParentChoice> chosen;
         if (query.scope.empty())
             return chosen;
-        for (auto const& candidate : query.candidates) {
-            if (!candidate.items || candidate.items >= query.items ||
-                (chosen && chosen->coordinate.items >= candidate.items))
+        for (auto candidate = query.candidates.cbegin(); candidate != query.candidates.cend();
+             ++candidate) {
+            if (!candidate->items || candidate->items >= query.items ||
+                (chosen && chosen->coordinate.items >= candidate->items))
                 continue;
-            auto found = std::find_if(records_.begin(), records_.end(), [&](auto const& record) {
-                return record.scope == query.scope && record.root_digest == query.root_digest &&
-                       record.coordinate.message_id == candidate.message_id &&
-                       record.coordinate.items == candidate.items &&
-                       record.coordinate.digest == candidate.digest;
-            });
-            if (found != records_.end())
-                chosen = ParentChoice{found->provider_id, candidate};
+            for (auto record = records_.cbegin(); record != records_.cend(); ++record) {
+                if (record->scope == query.scope && record->root_digest == query.root_digest &&
+                    record->coordinate.message_id == candidate->message_id &&
+                    record->coordinate.items == candidate->items &&
+                    record->coordinate.digest == candidate->digest) {
+                    chosen.emplace(ParentChoice{record->provider_id, *candidate});
+                    break;
+                }
+            }
         }
         return chosen;
     }
@@ -39,18 +42,22 @@ class ParentBook : public ContinuationPolicy {
             record.coordinate.message_id.empty() || !record.coordinate.items ||
             record.coordinate.digest.size() != 64)
             return false;
-        std::erase_if(records_, [&](auto const& old) {
-            return old.scope == record.scope &&
-                   old.coordinate.message_id == record.coordinate.message_id;
-        });
-        records_.push_back(std::move(record));
+        // Remember keeps a single record per scoped message, in most-recent order.
+        for (auto old = records_.begin(); old != records_.end(); ++old) {
+            if (old->scope == record.scope &&
+                old->coordinate.message_id == record.coordinate.message_id) {
+                records_.erase(old);
+                break;
+            }
+        }
+        records_.push_back(transfer::move(record));
         if (records_.size() > 256)
             records_.pop_front();
         return true;
     }
     void retire(std::string provider_id) noexcept override {
-        std::erase_if(records_,
-                      [&](auto const& record) { return record.provider_id == provider_id; });
+        auto removed = std::ranges::remove(records_, provider_id, &ParentRecord::provider_id);
+        records_.erase(removed.begin(), removed.end());
     }
 };
 }

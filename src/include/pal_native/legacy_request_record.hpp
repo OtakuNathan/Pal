@@ -10,5 +10,5 @@ struct LegacyRequestRecord {
 };
 
 [[nodiscard]] Result<LegacyRequestRecord> decode_request_record(Json, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<Json> encode_request_record(Request const&, Json owner_metadata);
+[[nodiscard]] Result<Json> encode_request_record(Request const*, Json owner_metadata);
 }

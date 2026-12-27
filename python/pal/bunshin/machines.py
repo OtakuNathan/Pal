@@ -173,15 +173,31 @@ def _spec(
     reducer=_merge_payload,
     effects=_no_effects,
 ) -> TransitionSpec:
+    enters_triage = str(target_state) == "TRIAGE_REQUIRED" and source_state != target_state
+
+    def reduce_triage_entry(payload, action):
+        return {**reducer(payload, action), "triage_entry_id": action.action_id}
+
+    def build_effects(payload, action, target):
+        result = effects(payload, action, target)
+        if enters_triage:
+            return (*result, EffectDraft("notify_triage_required", {
+                **{key: payload[key] for key in ("triage_entry_id", "triage_resume_state", "blocker",
+                                                "verification_artifact_ref", "failure_artifact_ref")
+                   if key in payload},
+                "triaged_at": action.created_at,
+            }))
+        return result
+
     return TransitionSpec(
         aggregate_type=aggregate_type,
         source_state=source_state,
         action_type=action_type,
         target_state=target_state,
-        reducer=reducer,
+        reducer=reduce_triage_entry if enters_triage else reducer,
         guard=guard,
         event_builder=_default_events,
-        effect_builder=effects,
+        effect_builder=build_effects,
     )
 
 

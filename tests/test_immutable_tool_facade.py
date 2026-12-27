@@ -82,7 +82,7 @@ def _execution(
     paging: PagingMode = PagingMode.NEVER,
 ) -> ToolExecutionSemantics:
     return ToolExecutionSemantics(
-        lifecycle_access=LifecycleAccess.SHARED,
+        is_parallel_safe=False, lifecycle_access=LifecycleAccess.SHARED,
         invocation_mode=mode,
         effect_kind=effect,
         idempotency=idempotency,

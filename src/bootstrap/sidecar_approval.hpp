@@ -8,7 +8,10 @@ namespace pal::native_v1::bootstrap::sidecar_host {
 struct Presenter {
     std::string session, ticket, endpoint, kind;
     Id attachment{};
-    bool operator==(Presenter const&) const = default;
+    bool matches(std::optional<Presenter> current) const noexcept {
+        return current && attachment == current->attachment && session == current->session &&
+               ticket == current->ticket && endpoint == current->endpoint && kind == current->kind;
+    }
 };
 struct PendingCard {
     Presenter display;

@@ -3601,8 +3601,13 @@ a resident management declaration. To mount it, include
 `pal.plugins.native_tools` in the explicit tool provider modules. It
 projects the existing indirect `manage_plugin` contract. The native host
 checks the installed roster and owns the management transaction.
-Role roots cannot register this declaration. Only a single-call batch
-can request the operation. The management declaration, Memory,
+Role roots cannot register this declaration. `manage_plugin` requires
+exclusive execution within the batch. Resident drains preceding calls
+before dispatching management, and the direct file-read window stops at
+`call_tool`. This allows a model to request discovery, reload and inspection
+in one batch. Later calls resolve against the resulting live registry, even
+when reload failed. Plugin Hub still checks busy owners and outstanding
+deliveries. The management declaration, Memory,
 and registry inspection cannot be detached
 through this path.
 

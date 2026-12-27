@@ -36,6 +36,66 @@ def test_management_declaration_requires_resident(tmp_path, monkeypatch, guard):
         assert facet.close_tool_facet(root) == 0
 
 
+def test_installed_search_examples_stay_fixed_while_domains_change():
+    requests = []
+    steps = [
+        ("search_tools", {}),
+        ("search_tools", {"domain": "checklist"}),
+        ("call_tool", {"name": "manage_plugin", "args": {"name": "checklist", "operation": "detach"}}),
+        ("search_tools", {}),
+        ("search_tools", {"domain": "checklist"}),
+        ("search_tools", {"query": "list plugins"}),
+    ]
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index == len(steps):
+            return _text_reply("finish", "Checked.")
+        name, args = steps[index]
+        return _tool_calls_reply(f"search{index}", [(f"step{index}", name, args)])
+
+    server, url = _start_model_server(respond)
+    try:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            with installed_services(root, url, "checklist", management=True):
+                frames = _send_socket_turn(root / "pal.sock", "Check discovery.", "search")
+                assert "Checked." in str(frames), frames
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert len(requests) == len(steps) + 1
+    tools = requests[0]["tools"]
+    assert all(request["tools"] == tools for request in requests)
+    search, = [t["function"] for t in tools if t["function"]["name"] == "search_tools"]
+    description = search["description"]
+    for domain in ("artifact", "browser", "checklist", "execution", "plugin", "skill",
+                   "proactive", "web", "bunshin", "lsp", "mcp", "channel", "core", "emotion",
+                   "failure", "file", "llm", "memory", "shell"):
+        assert description.count(f"- {domain}:") == 1
+    assert "search_tools()" in description and "search_tools(domain=...)" in description
+    assert "Omit the domain" in description
+    assert "Common first-party domains" not in _message_texts(requests[0])
+
+    def result(index):
+        message, = [m for m in requests[index + 1]["messages"] if m.get("tool_call_id") == f"step{index}"]
+        return _message_texts({"messages": [message]})
+
+    assert '"available_domains"' in result(0) and '"checklist"' in result(0)
+    assert '"directory"' in result(1) and "read_checklist" in result(1)
+    assert '"attached":false' in result(2)
+    assert '"available_domains"' in result(3) and '"checklist"' not in result(3)
+    assert '"available_domains"' in result(4) and '"plugin"' in result(4)
+    assert "read_checklist" not in result(4)
+    assert "list_plugins" in result(5)
+    for index in (0, 1, 3):
+        assert "No tools matched" not in result(index)
+        assert "Stop repeating discovery" not in result(index)
+    assert "Unknown or unavailable domain" in result(4)
+
+
 def test_installed_domain_alias_follows_the_provider_generation():
     requests = []
     search = ("search_tools", {"domain": "avatar"})
@@ -69,7 +129,8 @@ def test_installed_domain_alias_follows_the_provider_generation():
         server.server_close()
 
 
-def test_installed_management_preserves_or_replaces_the_live_instance():
+@pytest.mark.parametrize("batched", [False, True], ids=["scalar", "one-model-batch"])
+def test_installed_management_preserves_or_replaces_the_live_instance(batched):
     requests = []
 
     def manage(operation, name="checklist"):
@@ -82,12 +143,14 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
         manage("attach"), read, manage("detach", "memory"), read,
     ]
 
+    calls = [(f"call{i}", name, args) for i, (name, args) in enumerate(steps)]
+    batches = [calls] if batched else [[call] for call in calls]
+
     def respond(req):
         n = len(requests)
         requests.append(req)
-        if n < len(steps):
-            name, args = steps[n]
-            return _tool_calls_reply(f"step{n}", [(f"call{n}", name, args)])
+        if n < len(batches):
+            return _tool_calls_reply(f"step{n}", batches[n])
         return _text_reply(f"done{n}", "Checked.")
 
     server, url = _start_model_server(respond)
@@ -97,14 +160,17 @@ def test_installed_management_preserves_or_replaces_the_live_instance():
             with installed_services(root, url, "checklist", management=True):
                 for turn in range(4):
                     frames = _send_socket_turn(root / "pal.sock", "Check tools.", f"check-{turn}")
-                    if len(requests) > len(steps):
+                    if len(requests) > len(batches):
                         break
                 assert "Checked." in "".join(f.get("text") or "" for f in frames), frames
-        assert len(requests) == len(steps) + 1
+        assert len(requests) == len(batches) + 1
         assert all(req["tools"] == requests[0]["tools"] for req in requests)
         assert "manage_plugin" not in {t["function"]["name"] for t in requests[0]["tools"]}
-        results = [_message_texts({"messages": [next(m for m in req["messages"] if m.get("tool_call_id") == f"call{i}")]})
-                   for i, req in enumerate(requests[1:])]
+        if batched:
+            ids = [m["tool_call_id"] for m in requests[1]["messages"] if m["role"] == "tool"]
+            assert ids == [call[0] for call in calls]
+        results = [_message_texts({"messages": [next(m for m in req["messages"] if m.get("tool_call_id") == call_id)]})
+                   for req, batch in zip(requests[1:], batches, strict=True) for call_id, _, _ in batch]
         assert '"generation":1' in results[1] and "keep this item" in results[2], results
         assert '"generation":3' in results[3] and "No active checklist." in results[4], results
         assert '"attached":false' in results[5] and "No active checklist." not in results[6], results
@@ -294,7 +360,7 @@ def register_native_tools(add, root, policy):
         raise ValueError("fixture registration rejected")
     record("+")
     add(FacetToolDescriptor("read_" + name, "op_read_" + name, "Read " + name, {"type":"object"},
-                            mode="indirect", domain="system", module_id=name, namespace="operation", family=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
+                            is_parallel_safe=False, mode="indirect", domain="system", module_id=name, namespace="operation", family=name), lambda *_: (True, name) if (root / "invalid-outcome").exists() else FacetToolOutcome(True, name))
     def close():
         record("-")
         if (root / ("fail-close-" + name)).exists():
@@ -615,10 +681,11 @@ with patch.object(cli, "run_interactive_wizard", return_value=(root, data)), pat
                 assert "Ready." in replies[-1], replies
                 assert '"attached":false' in _message_texts(requests[3])
                 for request in requests[:5]:
-                    assert _message_texts(request).count("<task_flow>") == 1
+                    assert _message_texts(request).count("Use a checklist when multiple delivery phases") == 1
+                    assert "<task_flow>" not in _message_texts(request)
                     assert request["tools"] == requests[0]["tools"]
                 successor = _message_texts(requests[-1])
-                assert "Continue." in successor and "<task_flow>" not in successor
+                assert "Continue." in successor and "Use a checklist when multiple delivery phases" not in successor
                 assert successor.count("<skill_guide>") == 1
                 assert successor.count("<memory_guide>") == 1
     finally:

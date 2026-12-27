@@ -62,31 +62,19 @@ BUNSHIN_START_WORKFLOW_GUIDANCE = ToolGuidance(
     search_terms=('create', 'launch', 'delegate', 'task', 'tasks', 'project',),
     purpose=BUNSHIN_START_WORKFLOW_PURPOSE,
     use_when=(
-        "Use when the requested work is identity-light executor work: a medium-to-large or long-running project, work "
-        "that benefits from architect/coder/verifier gates, or sandboxed changes and investigation delegated to Bunshin. "
-        "Select execution_mode=direct for a clear task or agreed plan; use planned when architecture design is needed. "
-        "Direct supports general and software_engineering new_requirement workflows: it skips Architect and Architect Reviewer, "
-        "and gives Executor and any configured Verifier the same complete task and frozen source inputs in an isolated repository workspace. For recurring general work, select workspace.kind=managed_git to keep a semantic Task directory. "
-        "For ordinary delegated work or research, use profile=general.generic, execution_mode=direct, and managed_git. "
-        "General Direct defaults to result_recipient=resident: Pal can read or wait for the result with read_bunshin_task_result, "
-        "or receive it at the next ordinary user turn without a channel push. Set result_recipient=channel only when the "
-        "user wants the result delivered directly to the current channel. "
-        "Choose by identity binding and task nature, not by prose length or step count. Reuse known skill contracts, "
-        "discovery results, and the user's existing approval for this workflow. Use search_skills only when relevant "
-        "manuals still need discovery; man_tool is needed only for missing contract information. For newly selected "
-        "manuals without approval, ask whether to provide them and wait; pass only explicitly approved names in "
-        "skill_refs. Supply the profile, goal, workspace, and complete task specification as described by their fields. "
-        "The short goal and title are routing metadata only and cannot substitute for the full task specification. "
-        "When the user specifies models for this workflow, set role_endpoints to the enabled endpoint IDs from inspect_llm. "
-        "Do not temporarily edit shared Profile defaults or switch the resident endpoint to select workflow models. "
-        "To recover an unapproved plan after its cancellation settles, supply the same task and restart_cancelled_plan=true."
+        "Delegate identity-light executor work by task and user relationship, not by prose length or step count. "
+        "Use planned for architecture review. Direct supports general and software_engineering new_requirement, "
+        "skips Architect and Architect Reviewer and gives Executor and Verifier the same complete task and frozen source inputs. "
+        "For general work prefer general.generic, direct and managed_git. General Direct defaults to resident delivery. "
+        "Choose channel only for requested direct delivery. "
+        "Reuse known skill contracts and approvals. For new manuals ask whether to provide them and wait. "
+        "Pass only explicitly approved names in skill_refs. Supply inputs as described by their fields. "
+        "Goal and title cannot substitute for the full task specification. "
+        "Use role_endpoints for requested models with enabled IDs from inspect_llm. Keep shared defaults and the resident model unchanged."
     ),
     do_not_use_when=(
-        "Do not use for work strongly bound to Pal's relationship with the user, including conversation, Q&A, "
-        "check-ins, quizzes, or personal technical discussion. A delegated repository investigation can use direct mode. "
-        "Do not inspect or implement a delegated target concurrently in the foreground. After acceptance, do not poll status or create "
-        "a proactive polling task. Clarification and review use callbacks; final results follow result_recipient. "
-        "Read or briefly wait for an internal result when the current conversation needs it."
+        "Conversation or work strongly bound to Pal's relationship with the user. A delegated repository investigation can use direct mode. "
+        "Do not inspect or implement the same delegated target concurrently."
     ),
 )
 
@@ -372,7 +360,7 @@ class BunshinPublicProvider:
             self.service = BunshinWorkflowService(Path(self.runtime_root))
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="bunshin_catalog",
         action_name="read",
         guidance=ToolGuidance(
@@ -473,7 +461,7 @@ class BunshinPublicProvider:
             use_when="The bound external planner or executor has completed its product.",
             do_not_use_when="A Bunshin worker is still responsible for production.",
             ),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def submit_external_product(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -498,7 +486,7 @@ class BunshinPublicProvider:
         InputModel=BunshinCapabilitiesBunshinPublicProviderStartWorkflowInput,
         aliases=("start_bunshin_workflow",),
         guidance=BUNSHIN_START_WORKFLOW_GUIDANCE,
-        execution=DIRECT_CONTROL,
+        execution=DIRECT_CONTROL(is_parallel_safe=False),
     )
     def start_workflow(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -529,7 +517,7 @@ class BunshinPublicProvider:
         try:
             payload = self._request_manager("start_workflow", request)
             self._wake()
-            return _public_result("bunshin workflow created", payload)
+            return workflow_created_result(payload)
         except ValueError as exc:
             return _invalid("Bunshin workflow request invalid", exc)
         except Exception as exc:
@@ -548,7 +536,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSubmitArtifactInput,
         aliases=("submit_bunshin_artifact",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE,
+        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
     )
     def submit_artifact(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -565,7 +553,7 @@ class BunshinPublicProvider:
             return self._write_failure("Bunshin artifact publish failed", exc)
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="bunshin_task",
         action_name="search",
         guidance=ToolGuidance(
@@ -620,7 +608,7 @@ class BunshinPublicProvider:
             )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="bunshin_task",
         action_name="status",
         guidance=ToolGuidance(
@@ -674,7 +662,7 @@ class BunshinPublicProvider:
             use_when="The current conversation needs the background task result.",
             do_not_use_when="Only inspecting progress; use read_bunshin_task_status instead.",
             ),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
     )
     async def read_task_result(self, call: CapabilityCall) -> CapabilityResult:
         import asyncio
@@ -739,7 +727,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderRestartExecutionInput,
         aliases=("restart_bunshin_execution",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def restart_execution(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -774,7 +762,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderResolveTriageInput,
         aliases=("resolve_bunshin_triage",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def resolve_triage(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -810,7 +798,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderSubmitHumanDecisionInput,
         aliases=("submit_bunshin_human_decision",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def submit_human_decision(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -851,7 +839,7 @@ class BunshinPublicProvider:
             use_when="Use only after the user explicitly names a Task and destination channel endpoint.",
             do_not_use_when="Do not use merely because the user contacted Pal from another channel; ordinary conversation never moves Task delivery.",
         ),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def rebind_task_delivery(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -896,7 +884,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderAnswerQuestionInput,
         aliases=("answer_bunshin_question",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def answer_question(self, call: CapabilityCall) -> CapabilityResult:
         try:
@@ -937,7 +925,7 @@ class BunshinPublicProvider:
         ),
         InputModel=BunshinCapabilitiesBunshinPublicProviderControlWorkflowInput,
         aliases=("control_bunshin_workflow",),
-        execution=INDIRECT_CONTROL,
+        execution=INDIRECT_CONTROL(is_parallel_safe=False),
     )
     def control_workflow(self, call: CapabilityCall) -> CapabilityResult:
         operation = call.args.get("operation")
@@ -1074,6 +1062,15 @@ def _dedupe_strings(value: Any) -> list[str]:
             seen.add(text)
             result.append(text)
     return result
+
+
+def workflow_created_result(payload: dict[str, Any]) -> CapabilityResult:
+    advice = "Workflow accepted. Do not poll status or schedule polling. Clarification and review use callbacks."
+    if payload.get("result_recipient") == "resident":
+        advice += " If needed now, use read_bunshin_task_result to read or briefly wait. Otherwise expect delivery on the next ordinary turn."
+    elif payload.get("result_recipient") == "channel":
+        advice += " The result will be delivered to the originating channel."
+    return _public_result("bunshin workflow created", {**payload, "delivery_guidance": advice})
 
 
 def _public_result(title: str, payload: dict[str, Any]) -> CapabilityResult:

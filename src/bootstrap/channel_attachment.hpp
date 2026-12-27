@@ -1,4 +1,8 @@
 #pragma once
+#include "builtin_tool_reply.hpp"
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "channel_send.hpp"
 #include "local_resident_text.hpp"
 
@@ -8,34 +12,26 @@ struct AttachmentReply {
     std::string call;
     NativeToolDone done;
     void finish(Json payload, InvocationReceipt receipt) const {
-        ToolCallResult out;
-        out.provider_id = "builtin:channel";
-        auto& result = out.result.value;
-        result.call_id = call;
-        result.name = "send_channel_attachment";
-        result.ok = receipt.kind == InvocationKind::complete;
-        result.status = result.ok ? "ok" : "error";
-        result.effect = receipt.effect;
-        result.content = payload.dump();
-        out.result.structured_json = result.content;
-        if (result.ok)
-            result.content =
-                "Queued attachment for delivery: " + payload["file_name"].get<std::string>() + ".";
-        if (!result.ok) {
+        std::optional<BuiltinToolReply::Advice> advice;
+        std::optional<std::string> display;
+        if (receipt.kind == InvocationKind::complete)
+            display.emplace(
+                "Queued attachment for delivery: " + payload["file_name"].get<std::string>() + ".");
+        else {
             auto code = payload["error_code"].get<std::string>();
             if (code == "attachment_too_large")
-                out.failure_advice = ToolCallResult::FailureAdvice{
-                    code, "Reduce the attachment size or split the file before sending."};
+                advice.emplace(ToolCallResult::FailureAdvice{
+                    code, "Reduce the attachment size or split the file before sending."});
             else if (code == "invalid_attachment")
-                out.failure_advice = ToolCallResult::FailureAdvice{
-                    code, "Check the file and its attachment metadata before sending."};
+                advice.emplace(ToolCallResult::FailureAdvice{
+                    code, "Check the file and its attachment metadata before sending."});
             else if (code == "delivery_unknown")
-                out.failure_advice = ToolCallResult::FailureAdvice{
+                advice.emplace(ToolCallResult::FailureAdvice{
                     code,
-                    "Confirm receipt with the recipient before sending again. An attachment ID alone does not prove delivery."};
+                    "Confirm receipt with the recipient before sending again. An attachment ID alone does not prove delivery."});
         }
-        out.receipt = receipt;
-        done(std::move(out));
+        done(BuiltinToolReply{"builtin:channel", call, "send_channel_attachment"}.structured(
+            receipt, payload.dump(), transfer::move(display), transfer::move(advice)));
     }
     void reject(std::string code, std::string_view detail = {}) const {
         finish(
@@ -73,14 +69,14 @@ struct AttachmentReply {
         auto id = message_id();
         if (id.empty())
             return fail("attachment_id_unavailable");
-        auto file = std::get<TaskAttachment>(std::move(result));
+        auto file = std::get<TaskAttachment>(transfer::move(result));
         Json data = {{"attachment_id", id},
                      {"path", file.path},
                      {"file_name", file.name},
                      {"mime_type", file.mime}};
-        switch (owner->send_attachment(std::move(turn), id, std::move(file))) {
+        switch (owner->send_attachment(transfer::move(turn), id, transfer::move(file))) {
         case LocalDeliveryCode::ok:
-            return finish(std::move(data), {InvocationKind::complete, ir::Effect::applied});
+            return finish(transfer::move(data), {InvocationKind::complete, ir::Effect::applied});
         case LocalDeliveryCode::wrong_route:
             return reject("attachment_not_supported");
         case LocalDeliveryCode::invalid_frame:
@@ -100,14 +96,10 @@ struct AttachmentReply {
     }
 };
 inline NativeToolSpec attachment(ChannelAccess owner) {
-    NativeToolSpec tool;
-    tool.definition.name = "send_channel_attachment";
-    tool.canonical = "op_channel_send_attachment";
-    tool.domain = "channel";
-    tool.mode = execution::Mode::indirect;
-    tool.definition.description = tool.summary =
+    std::string alias = "send_channel_attachment";
+    auto description =
         "Send a local file attachment back to the channel that started the current turn.";
-    tool.definition.input_schema = {
+    ir::Json schema{
         {"type", "object"},
         {"additionalProperties", false},
         {"required", Json::array({"path"})},
@@ -119,42 +111,10 @@ inline NativeToolSpec attachment(ChannelAccess owner) {
           {"caption",
            {{"type", "string"},
             {"description", "Optional caption to send with the attachment."}}}}}};
-    execution::search::Record rank;
-    rank.alias = rank.lower_alias = tool.definition.name;
-    rank.domain = tool.domain;
-    rank.alias_words = {"send", "channel", "attachment"};
-    rank.alias_action = rank.primary = {"send"};
-    rank.objects = {"attachment", "attachments", "file",  "files",    "image",    "images",
-                    "document",   "documents",   "photo", "photos",   "picture",  "pictures",
-                    "audio",      "video",       "pdf",   "artifact", "artifacts"};
-    rank.vocabulary = {"upload", "deliver", "share", "return"};
-    rank.domain_base = rank.purpose = {"send",    "local",   "file",    "attachment", "back",
-                                       "channel", "started", "current", "turn"};
-    rank.intents = {{{"send", "attachment", "file", "current", "conversation"}, {"send"}},
-                    {{"return", "generated", "image", "user"}, {"return"}},
-                    {{"发送", "文件", "附件", "当前", "会话"}, {"发送"}}};
-    for (auto const& intent : rank.intents)
-        rank.intent_doc.insert(rank.intent_doc.end(), intent.words.begin(), intent.words.end());
-    tool.discovery = NativeDiscovery{
-        "channel",
-        "operation",
-        "channel",
-        std::move(rank),
-        {{"tags", Json::array()},
-         {"execution",
-          {{"effect_kind", "external_write"},
-           {"idempotency", "non_idempotent"},
-           {"lifecycle_access", "shared"},
-           {"paging", "supported"},
-           {"retry_policy", "reconcile_first"}}},
-         {"use_when",
-          "The user asked for a generated file (image, document, code) to be sent back through the channel."},
-         {"do_not_use_when",
-          "For an ordinary text reply to the current turn, respond normally without a sending tool. Use send_channel_message only for a separate initiated text delivery. Writing a local file (use write_file)."}}};
-    tool.handler = NativeToolStart{[owner](ToolCallRequest request, NativeToolDone done) {
-        AttachmentReply reply{std::move(request.call_id), std::move(done)};
-        auto& args = request.arguments;
-        for (auto it = args.begin(); it != args.end(); ++it) {
+    auto prepare = NativeToolStart{[owner](ToolCallRequest request, NativeToolDone done) {
+        AttachmentReply reply{std::exchange(request.call_id, {}), transfer::move(done)};
+        auto* args = &request.arguments;
+        for (auto it = args->begin(); it != args->end(); ++it) {
             if (it.key() != "path" && it.key() != "file_name" && it.key() != "mime_type" &&
                 it.key() != "caption")
                 return reply.reject(
@@ -162,25 +122,68 @@ inline NativeToolSpec attachment(ChannelAccess owner) {
                     "unexpected argument; accepted fields: path, file_name, mime_type, caption");
             if (!it->is_string())
                 return reply.reject("invalid_arguments", it.key() + " must be a string");
-            if (it->get_ref<std::string const&>().find('\0') != std::string::npos)
+            if (it->get_ptr<std::string const*>()->find('\0') != std::string::npos)
                 return reply.reject("invalid_arguments", it.key() + " must not contain NUL");
         }
-        if (!args.contains("path"))
+        if (!args->contains("path"))
             return reply.reject("path_required", "path is required");
-        auto path = text::strip(args.value("path", std::string{}));
+        auto path = text::strip(args->value("path", std::string{}));
         if (path.empty())
             return reply.reject("path_required", "path must not be blank");
-        TaskAttachment file{std::move(path),
-                            text::strip(args.value("file_name", std::string{})),
-                            text::strip(args.value("mime_type", std::string{})),
-                            args.value("caption", std::string{}),
+        TaskAttachment file{transfer::move(path),
+                            text::strip(args->value("file_name", std::string{})),
+                            text::strip(args->value("mime_type", std::string{})),
+                            args->value("caption", std::string{}),
                             {}};
-        owner->prepare_attachment(
-            request.turn_id, std::move(file),
-            [owner, turn = request.turn_id, reply = std::move(reply)](PreparedAttachment result) {
-                reply.deliver(owner, turn, std::move(result));
-            });
+        owner->prepare_attachment(request.turn_id, transfer::move(file),
+                                  [owner, turn = request.turn_id,
+                                   reply = transfer::move(reply)](PreparedAttachment result) {
+                                      reply.deliver(owner, turn, transfer::move(result));
+                                  });
     }};
+    NativeToolSpec tool{ToolSchedule::serial,
+                        {alias, description, transfer::move(schema)},
+                        "op_channel_send_attachment",
+                        "channel",
+                        description,
+                        {},
+                        execution::Mode::indirect,
+                        transfer::move(prepare)};
+    auto rank = execution::search::Record{
+        .alias = alias,
+        .lower_alias = alias,
+        .domain = tool.domain,
+        .alias_words = {"send", "channel", "attachment"},
+        .alias_action = {"send"},
+        .objects = {"attachment", "attachments", "file", "files", "image", "images", "document",
+                    "documents", "photo", "photos", "picture", "pictures", "audio", "video", "pdf",
+                    "artifact", "artifacts"},
+        .vocabulary = {"upload", "deliver", "share", "return"},
+        .purpose = {"send", "local", "file", "attachment", "back", "channel", "started", "current",
+                    "turn"},
+        .primary = {"send"},
+        .intents = {{{"send", "attachment", "file", "current", "conversation"}, {"send"}},
+                    {{"return", "generated", "image", "user"}, {"return"}},
+                    {{"发送", "文件", "附件", "当前", "会话"}, {"发送"}}}};
+    rank.domain_base.assign(rank.purpose.begin(), rank.purpose.end());
+    for (std::size_t i = 0; i < rank.intents.size(); ++i)
+        rank.intent_doc.insert(rank.intent_doc.end(), rank.intents[i].words.begin(),
+                               rank.intents[i].words.end());
+    tool.discovery.emplace(NativeDiscovery{
+        "channel",
+        "operation",
+        "channel",
+        transfer::move(rank),
+        {{"tags", Json::array()},
+         {"execution",
+          {{"effect_kind", "external_write"},
+           {"idempotency", "non_idempotent"},
+           {"paging", "supported"},
+           {"retry_policy", "reconcile_first"}}},
+         {"use_when",
+          "The user asked for a generated file (image, document, code) to be sent back through the channel."},
+         {"do_not_use_when",
+          "For an ordinary text reply to the current turn, respond normally without a sending tool. Use send_channel_message only for a separate initiated text delivery. Writing a local file (use write_file)."}}});
     return tool;
 }
 }

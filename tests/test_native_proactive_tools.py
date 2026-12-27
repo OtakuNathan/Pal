@@ -703,7 +703,7 @@ def test_passive_destination_cannot_supply_a_workflow_control_binding(tmp_path, 
     readers = []
     def register(add, root, policy, capture):
         readers.append(capture)
-        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, mode="indirect"), lambda *_: None)
+        add(facet.FacetToolDescriptor("query", "op_query", "query", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
         return facet.FacetToolSession(events=facet.FacetTaskEvents(42, lambda: 0, lambda *_: 1))
 
     monkeypatch.setattr(native_tools, "register_owned_native_tools", register)
@@ -746,7 +746,7 @@ PAL_TOOL_FACET_API = 2
 
 def register_service_native_tools(add, root, policy):
     add(FacetToolDescriptor("read_notice", "op_read_notice", "Read notice", {"type": "object"},
-                            mode="indirect", domain="system", module_id="notice"), lambda *_: (True, "notice"))
+                            is_parallel_safe=False, mode="indirect", domain="system", module_id="notice"), lambda *_: (True, "notice"))
 
     async def reconcile(port, routes):
         reconcile_failure_reminders(MemoryStorage(root), port, service_ready=True)
@@ -887,7 +887,7 @@ def test_deadline_binding_is_typed_and_generation_scoped(tmp_path, monkeypatch, 
 
     def mount(name, offered, required):
         def register(add, root, policy):
-            add(facet.FacetToolDescriptor(name, "op_" + name, name, {}, mode="indirect"), lambda *_: None)
+            add(facet.FacetToolDescriptor(name, "op_" + name, name, {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
             return facet.FacetToolSession(
                 close=lambda: seen.append(name),
                 deadline_port=(offered, port),

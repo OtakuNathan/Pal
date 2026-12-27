@@ -8,16 +8,31 @@ Guidance information is stored in three places according to "when it is needed",
 
 | Channel | Storage Location | Owner | When It Enters the Model View |
 |---|---|---|---|
-| Static capability understanding | descriptor (`purpose/use_when/do_not_use_when` + `NextToolHint`) | Tool author | Compiled into the stable description; displayed via the same source by `man_tool` |
+| Static capability understanding | descriptor (`purpose/use_when/do_not_use_when`) | Tool author | Compiled into the stable description; displayed via the same source by `man_tool` |
 | Failure recovery | Result-side `recovery_hint` + `affordances` | Required on each provider failure | Only real failure results; the best single source is rendered |
 | Action suggestion for this occasion | Result-side `affordances` (bound to real arguments) | Business owner judges based on the facts of this occasion | Only when supported by result-specific facts |
 
 ## Progressive discovery in the resident
 
-At registration the facet resolves each declared `NextToolHint` against the mounted
-tools visible to the current role. The frozen signature contains the route, field
-names, optionality and types. It omits defaults, enum values and the current call's
-business arguments. Detached or unavailable targets are omitted.
+Keep the frozen description focused on choosing the tool, prerequisites and
+constraints needed before submission. Explain parameters in their schema.
+Put live state, errors and recovery in the receipt.
+
+Declare stable follow-ups together in `next_tool_hints` when most successes
+support the same actions. Do not list every branch of a workflow. For example,
+a successful `pwd` offers no session operations. A later command returning a
+live session can offer a read of that session via a result-side `ToolAffordance`.
+Do not also advertise it in the static list or hardcode a second call in prose.
+If no action applies, emit none. A failure must still explain how to proceed.
+
+Each facet declares only the target alias and `use_when`. An optional target
+can belong to a different plugin. During each generation build, Execution
+resolves these aliases against the tools visible to the role after native and
+sidecar registration. It ignores signatures from older declarations. It derives
+the direct or `call_tool` route and required and optional field types from the
+mounted contract, omitting defaults, enum values and business arguments.
+Unavailable targets are omitted. A closed checklist suppresses follow-ups even
+when the closing step was successful.
 
 After Execution budgets the body, L1 adds `next_tool_hints` to the tool result's
 single metadata object on the first retained success of the source alias. For example,

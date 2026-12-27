@@ -612,19 +612,30 @@ def _build_bwrap_invocation(
     if nvm_root.exists():
         append_bind_path(args, nvm_root, read_only=True)
     files = mount_role_workspace(args, workspace_path, pack.workspace)
-    if role_runtime and pack.profile_group == "general" and pack.profile_name == "proactive_worker":
+    if (role_runtime or native_role is not None) and pack.profile_group == "general" and pack.profile_name == "proactive_worker":
         from pal.foundation.proactive_workspace import proactive_workspace_aliases
-        for alias, source in proactive_workspace_aliases(Path(runtime_root).absolute(), workspace_path):
-            append_dir_scaffold(args, alias.parent)
-            args.extend(["--symlink", str(source), str(alias)])
+
+        if workspace_path is None or not workspace_path.is_dir():
+            raise ValueError("scheduled worker requires a mounted worktree")
+        owner = Path(runtime_root).absolute()
+        # Stored schedules and their scripts can name the pre-sidecar host
+        # paths. Project names inside bwrap only, never bind live host data.
+        roots = [owner]
+        if owner.parts[-2:] == ("sidecars", "bunshin"):
+            roots.append(owner.parent.parent)
+        roots.append(Path("/tmp/home/.pal"))
         archive = pack.workspace.get("scheduled_archive_snapshot")
+        archive_target = owner / "data" / "conversation-history"
         if archive:
-            archive_path = Path(str(archive)).resolve(strict=True)
-            archive_root = (Path(runtime_root) / "data" / "bunshin" / "scheduled-inputs").resolve()
-            if not archive_path.is_relative_to(archive_root) or archive_path.name != "conversation-history":
-                raise ValueError("invalid scheduled archive snapshot")
-            runtime_mounts = (*runtime_mounts, ReadOnlyBind(archive_path,
-                Path(runtime_root).absolute() / "data" / "conversation-history"))
+            from pal.bunshin.scheduled_inputs import resolve_archive
+            runtime_mounts = (*runtime_mounts, ReadOnlyBind(resolve_archive(owner, str(archive)), archive_target))
+        for root in dict.fromkeys(roots):
+            aliases = proactive_workspace_aliases(root, workspace_path)
+            if archive and root != owner:
+                aliases += ((root / "data" / "conversation-history", archive_target),)
+            for alias, source in aliases:
+                append_dir_scaffold(args, alias.parent)
+                args.extend(["--symlink", str(source), str(alias)])
 
     reference_binds = [
         dict(item or {})

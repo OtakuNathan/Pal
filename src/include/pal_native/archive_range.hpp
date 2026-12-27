@@ -1,4 +1,5 @@
 #pragma once
+#include "transfer.hpp"
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -12,13 +13,13 @@ namespace pal::native_v1::persistence::archive_range {
 struct Stamp {
     std::uint64_t device{}, inode{}, size{};
     std::int64_t mseconds{}, mnano{}, cseconds{}, cnano{};
-    bool operator==(Stamp const&) const = default;
+    friend bool operator==(Stamp, Stamp) = default;
 };
 struct Boundary {
     std::optional<Stamp> stamp;
     std::string anchor;
     bool complete{};
-    bool operator==(Boundary const&) const = default;
+    friend bool operator==(Boundary, Boundary) = default;
 };
 // Exceptional late-archive proof: read only the requested day identities.
 // It never authors a range or interprets archive bodies.
@@ -86,7 +87,7 @@ struct BatchReceipt {
 // The outbox task persists its proof before the only publication call.
 class ValidatedBatch {
     PublishBatch value_;
-    explicit ValidatedBatch(PublishBatch value) noexcept : value_(std::move(value)) {}
+    explicit ValidatedBatch(PublishBatch value) noexcept : value_(transfer::move(value)) {}
     friend std::variant<ValidatedBatch, BatchReceipt> validate_batch(PublishBatch value) noexcept;
     friend std::variant<ValidatedBatch, BatchReceipt> author_batch(PublishBatch value) noexcept;
     friend BatchReceipt publish_validated(ValidatedBatch value) noexcept;
@@ -95,7 +96,7 @@ class ValidatedBatch {
     ValidatedBatch(ValidatedBatch const&) = delete;
     ValidatedBatch& operator=(ValidatedBatch const&) = delete;
     ValidatedBatch(ValidatedBatch&&) noexcept = default;
-    ValidatedBatch& operator=(ValidatedBatch&&) noexcept = default;
+    ValidatedBatch& operator=(ValidatedBatch&&) = delete;
     [[nodiscard]] std::vector<Proof> proofs() const;
     [[nodiscard]] std::size_t size() const noexcept {
         return value_.partitions.size();

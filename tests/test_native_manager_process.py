@@ -63,7 +63,6 @@ def test_manager_launch_rejection_has_no_fallback(language, tmp_path, monkeypatc
 @pytest.mark.skipif(sys.platform != "linux", reason="verifies fixture child ownership via procfs")
 @pytest.mark.parametrize("plugin", ["lsp", "mcp", "bunshin"])
 def test_installed_idle_manager_recovery(plugin):
-    import select
     import tempfile
     import time
 
@@ -71,7 +70,7 @@ def test_installed_idle_manager_recovery(plugin):
     from pal.lsp.ipc import LspManagerClient
     from pal.mcp.ipc import McpManagerClient
     from pal.bunshin.ipc import BunshinManagerClient
-    from tests.native_service_fixture import installed_services
+    from tests.native_service_fixture import ServiceDiagnostics, installed_services
     from tests.isolated_demo.developer.test_native_active_tools import (
         _start_model_server, _tool_calls_reply, _text_reply, _send_socket_turn, _message_texts,
     )
@@ -89,7 +88,8 @@ def test_installed_idle_manager_recovery(plugin):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             root = Path(directory)
             client = {"lsp": LspManagerClient, "mcp": McpManagerClient, "bunshin": BunshinManagerClient}[plugin](root / "sidecars" / plugin, request_timeout_seconds=1)
-            with installed_services(root, url, plugin, management=True) as proc:
+            receipts = ServiceDiagnostics()
+            with installed_services(root, url, plugin, management=True, live_diagnostics=receipts) as proc:
                 # A second real crash must retain the backoff even though
                 # the replacement has a new process and catalogue generation.
                 for delay in ((1, 5) if plugin == "lsp" else (1,)):
@@ -100,13 +100,7 @@ def test_installed_idle_manager_recovery(plugin):
                     assert f"PPid:\t{proc.pid}" in Path(f"/proc/{service}/status").read_text().splitlines()
                     start = time.monotonic()
                     def wait_receipt(expected):
-                        evidence = b""
-                        while f"plugin {plugin} attachment {expected}".encode() not in evidence:
-                            remaining = start + delay + 10 - time.monotonic()
-                            assert remaining > 0 and select.select([proc.stderr], [], [], remaining)[0], evidence[-1800:]
-                            chunk = os.read(proc.stderr.fileno(), 4096)
-                            assert chunk, evidence[-1800:]
-                            evidence += chunk
+                        receipts.wait(f"plugin {plugin} attachment {expected}", deadline=start + delay + 10)
 
                     os.kill(pid, signal.SIGKILL)
                     if delay == 5:

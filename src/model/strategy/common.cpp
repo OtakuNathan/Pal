@@ -1,3 +1,4 @@
+#include "../../include/pal_native/transfer.hpp"
 #include "pal_native/model_service.hpp"
 #include "builtin_plan.hpp"
 #include <algorithm>
@@ -18,19 +19,20 @@ class CommonPolicies final : public CommonStrategy {
         if (anchor && anchor != facts.stable)
             paths.push_back(*anchor);
         std::sort(paths.begin(), paths.end());
-        auto fixed = paths.size();
+        auto fixed = std::ssize(paths);
         if (facts.mode == CacheMarkerMode::explicit_tail)
             for (auto it = facts.recent.rbegin();
                  it != facts.recent.rend() && paths.size() < facts.limit; ++it)
                 if (!std::binary_search(paths.begin(), paths.begin() + fixed, *it))
                     paths.push_back(*it);
         std::sort(paths.begin(), paths.end());
-        return {anchor, std::move(paths)};
+        return {anchor, transfer::move(paths)};
     }
 };
 StrategyAccess policy() noexcept {
     static const CommonPolicies instance;
-    static const auto root = lease::access::make_ro(static_cast<CommonStrategy const&>(instance));
+    CommonStrategy const* policy = &instance;
+    static const auto root = lease::access::make_ro(*policy);
     return root;
 }
 }

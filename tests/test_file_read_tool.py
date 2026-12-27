@@ -268,7 +268,7 @@ class CacheIntegrationTests(_TempFileMixin, unittest.TestCase):
         self.assertEqual(edit_result.status, RuntimeStatus.OK)
         self.assertIn("changed\nline 2", path.read_text(encoding="utf-8"))
 
-    def test_partial_read_does_not_authorize_unseen_match(self) -> None:
+    def test_partial_read_allows_exact_unseen_match(self) -> None:
         content = "\n".join(f"line {i}" for i in range(50))
         path = self._write_tmp("outside_cache.txt", content)
         self.tool.invoke({"file_path": str(path), "offset": 1, "limit": 5})
@@ -277,7 +277,7 @@ class CacheIntegrationTests(_TempFileMixin, unittest.TestCase):
             {"file_path": str(path), "edits": [{"old_string": "line 20\n", "new_string": "changed\n"}]}
         )
 
-        self.assertEqual(edit_result.structured["error_code"], "PARTIAL_READ")
+        self.assertIn("changed\n", path.read_text())
 
     def test_partial_edit_preserves_crlf_outside_affected_range(self) -> None:
         path = Path(self._tmpdir) / "crlf.txt"

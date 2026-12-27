@@ -32,13 +32,13 @@ ir::Request request(std::vector<ir::Message> values, std::vector<ir::ToolDefinit
     return r;
 }
 std::string encode(ir::Request const& r) {
-    return ir_test::take(ir::encode_request(r)).dump();
+    return ir_test::take(ir::encode_request(&r)).dump();
 }
 std::string encode(ir::Message const& m) {
-    return ir_test::take(ir::encode_message(m)).dump();
+    return ir_test::take(ir::encode_message(&m)).dump();
 }
 std::uint64_t expected(ir::Request const& r) {
-    return ir_test::take(b::estimate(r));
+    return ir_test::take(b::estimate(&r));
 }
 int main() {
     auto system = text(ir::Role::system, "system", "rules");
@@ -46,24 +46,48 @@ int main() {
     auto user = text(ir::Role::user, "u", "你好");
     auto reply = text(ir::Role::assistant, "a", "response");
     auto next = text(ir::Role::user, "next", "🐔");
+    {
+        // Independent flat measurement covers absent, first and late boundaries,
+        // including tails which skip the only boundary.
+        for (auto rows : std::vector<std::vector<ir::Message>>{{system, expired, reply},
+                                                               {user, expired, reply},
+                                                               {system, expired, user},
+                                                               {expired, user, reply}}) {
+            std::vector<b::Segment> parts;
+            for (auto row : rows)
+                parts.push_back(
+                    ir_test::take(b::segment_facts(ir::MessageRange(batch({std::move(row)})))));
+            b::Sequence aggregated;
+            check(!aggregated.append(ir_test::take(b::aggregate_stable(std::move(parts)))));
+            for (std::size_t first = 0; first <= rows.size(); ++first) {
+                auto tail = batch(std::vector<ir::Message>(rows.begin() + first, rows.end()));
+                auto flat = ir_test::take(b::measure_messages(&tail));
+                auto measured = ir_test::take(b::measure_tail(&aggregated, first));
+                check(flat.chars == measured.chars &&
+                      flat.native_tokens == measured.native_tokens &&
+                      flat.image == measured.image && flat.native_window == measured.native_window);
+            }
+        }
+    }
     auto stable = batch({system, expired});
     auto preamble = ir::Json::array().dump();
     ir::ToolDefinition tool{"read", "工具", {{"x", 1}, {"y", true}}};
     auto first = request({user}, {tool});
     first.request_instructions = "once";
     {
-        auto envelope = ir_test::take(ir::encode_request(first));
+        auto envelope = ir_test::take(ir::encode_request(&first));
         check(std::holds_alternative<ir::Error>(
             ir::decode_request_with_tools(envelope, {}, first.tools)));
         auto inline_copy = ir_test::take(ir::decode_request(envelope));
         check(inline_copy->tools != first.tools &&
-              b::tools_equal(ir::tool_definitions(inline_copy->tools),
-                             ir::tool_definitions(first.tools)));
+              b::tools_equal(ir::tool_definitions(&inline_copy->tools),
+                             ir::tool_definitions(&first.tools)));
         envelope["tools"] = ir::Json::array();
         auto held =
             ir_test::take(ir::decode_request_with_tools(std::move(envelope), {}, first.tools));
         check(held->tools == first.tools && held->tools->unique_names);
-        check(ir_test::take(ir::encode_request(*held)) == ir_test::take(ir::encode_request(first)));
+        check(ir_test::take(ir::encode_request(&*held.get())) ==
+              ir_test::take(ir::encode_request(&first)));
         auto duplicates = ir_test::take(ir::NativeValues::seal_tools({tool, tool}));
         check(!duplicates->unique_names && duplicates->definitions.size() == 2);
         auto invalid = tool;
@@ -75,7 +99,11 @@ int main() {
     auto input = [&](ir::Request const& r, std::vector<ir::MessageBatch> pins = {}) {
         if (pins.empty())
             pins = {stable};
-        return b::Input{{"endpoint", "scope"}, "key", preamble, std::move(pins), encode(r)};
+        return b::Input{{"endpoint", "scope"},
+                        "key",
+                        preamble,
+                        ir::StableBatchList(std::move(pins)),
+                        encode(r)};
     };
     {
         namespace rec = pal::native_v1::model::recovery;
@@ -172,8 +200,8 @@ int main() {
         auto owned = typed_book.measure_request(typed(authored));
         check(raw.reply && owned.reply && raw.reply.estimate == owned.reply.estimate);
         check(owned.right->tools == authored.tools &&
-              ir_test::take(ir::encode_request(*raw.right)) ==
-                  ir_test::take(ir::encode_request(*owned.right)));
+              ir_test::take(ir::encode_request(&*raw.right.get())) ==
+                  ir_test::take(ir::encode_request(&*owned.right.get())));
         auto empty = authored;
         empty.messages = batch({});
         auto first_empty = typed_book.measure_request(typed(empty, false));
@@ -289,7 +317,7 @@ int main() {
         std::vector<b::Segment> parts;
         b::Sequence plain;
         for (auto const& piece : batches) {
-            auto facts = ir_test::take(b::segment_facts(*piece));
+            auto facts = ir_test::take(b::segment_facts(ir::MessageRange(piece)));
             check(!plain.append(facts));
             parts.push_back(std::move(facts));
         }
@@ -297,10 +325,10 @@ int main() {
         check(aggregate->facts.empty() && aggregate->count() == plain.count);
         b::Sequence combined;
         check(!combined.append(aggregate));
-        check(b::prefix_matches(plain, combined) && b::prefix_matches(combined, plain));
+        check(b::prefix_matches(&plain, &combined) && b::prefix_matches(&combined, &plain));
         for (std::size_t offset = 0; offset <= plain.count; ++offset) {
-            auto a = ir_test::take(b::measure_tail(plain, offset));
-            auto c = ir_test::take(b::measure_tail(combined, offset));
+            auto a = ir_test::take(b::measure_tail(&plain, offset));
+            auto c = ir_test::take(b::measure_tail(&combined, offset));
             check(a.chars == c.chars && a.native_tokens == c.native_tokens && a.image == c.image &&
                   a.native_window == c.native_window);
         }

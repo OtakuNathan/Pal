@@ -141,9 +141,9 @@ def test_channel_persistence_failure_keeps_cause_and_restored_state(runtime):
         provider_manager=SimpleNamespace())
     mount_test_capability(runtime, alias='disable_review_channel', canonical_path='op_test_disable_channel',
         InputModel=_TargetName, OutputModel=_Output, examples=({'name': 'test'},),
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
         handler=lambda value: _attach_effect_receipt(provider.disable(IntrospectionCall(
-            name='disable_review_channel', args=value.model_dump())), INDIRECT_LOCAL_WRITE))
+            name='disable_review_channel', args=value.model_dump())), INDIRECT_LOCAL_WRITE(is_parallel_safe=False)))
     result = invoke(runtime, 'disable_review_channel', {'name': 'test'})
     assert not result.ok
     assert result.status != 'output_validation_failed'
@@ -227,7 +227,7 @@ def test_success_guidance_is_visible_in_compiled_contract(module, owner, method,
     blueprint, = getattr(provider, method).__capability_action_blueprints__
     # This is the same description compiler used by the runtime registry.
     description = compile_tool_description(alias=blueprint.aliases[0], guidance=blueprint.guidance,
-        execution=blueprint.execution or INDIRECT_LOCAL_READ, input_schema={}, output_schema={}, example=None)
+        execution=blueprint.execution or INDIRECT_LOCAL_READ(is_parallel_safe=False), input_schema={}, output_schema={}, example=None)
     assert expected.lower() in description.lower()
     assert 'Failure next steps:' not in description
 

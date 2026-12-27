@@ -184,7 +184,7 @@ def broadcast_provider(broadcast: Callable[[str], CapabilityResult], values=()):
         @capability_action(
             namespace=OPERATION_NAMESPACE, scope="module", action_name="show",
             aliases=EMOTION_ALIASES, InputModel=Input, OutputModel=StructuredToolOutput,
-            guidance=guidance, execution=DIRECT_EXTERNAL_WRITE, examples=({"emotion": values[0] if values else "happy"},),
+            guidance=guidance, execution=DIRECT_EXTERNAL_WRITE(is_parallel_safe=False), examples=({"emotion": values[0] if values else "happy"},),
         )
         def show(self, call):
             return broadcast(call.args["emotion"])

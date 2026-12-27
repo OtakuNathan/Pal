@@ -1,6 +1,6 @@
 #pragma once
 #include "secret_file.hpp"
-#include <portal/async.h>
+#include "pal_native/lane_invocation.hpp"
 
 namespace pal::native_v1::security {
 struct SecretNumber {
@@ -32,7 +32,7 @@ using SecretReply = std::variant<SecretAcquired, SecretCommitted, SecretReleased
 // Provider-neutral transactional record mechanism. The caller owns the
 // intent and is responsible for exact release/commit after every acquire.
 struct SecretIo {
-    virtual portal::invocation<SecretReply> exchange(SecretCommand) = 0;
+    virtual lane::Invocation<SecretReply> exchange(SecretCommand) = 0;
     // Only a refused, unsubmitted finishing invocation may use this exact
     // local release. It never cancels a physical file operation or commits.
     virtual StoreStatus abandon_unsubmitted(SecretNumber) noexcept = 0;

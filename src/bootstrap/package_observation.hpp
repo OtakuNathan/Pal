@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "observation_tool.hpp"
 #include "package_completion.hpp"
 #include "../config/package_inventory.hpp"
@@ -13,17 +16,17 @@ inline std::variant<Query, ObservationRejected> parse(ir::Json arguments) {
     namespace pkg = config::packages;
     if (!arguments.is_object())
         return ObservationRejected{"invalid_arguments", "Expected package status arguments."};
-    for (auto const& [key, value] : arguments.items())
+    for (auto [key, value] : arguments.items())
         if (key != "job_id" && key != "wait_ms")
             return ObservationRejected{"invalid_arguments",
                                        "unexpected argument; accepted fields: job_id, wait_ms"};
     pkg::Jobs jobs;
     if (auto id = arguments.find("job_id"); id != arguments.end() && !id->is_null()) {
-        if (!id->is_string() || !pkg::job_id(id->get_ref<std::string const&>()))
+        if (!id->is_string() || !pkg::job_id(*id->get_ptr<std::string const*>()))
             return ObservationRejected{
                 "invalid_arguments",
                 "job_id must be a 32-character lowercase hexadecimal ID from a package job receipt, or null"};
-        jobs.id = id->get<std::string>();
+        jobs.id.emplace(id->get<std::string>());
     }
     if (auto wait = arguments.find("wait_ms"); wait != arguments.end()) {
         if (!wait->is_number_integer() || *wait < 0 || *wait > 5000)
@@ -32,19 +35,15 @@ inline std::variant<Query, ObservationRejected> parse(ir::Json arguments) {
         if (*wait != 0 && !jobs.id)
             return ObservationRejected{"invalid_arguments", "wait_ms requires job_id"};
     }
-    return Query{std::move(jobs),
+    return Query{transfer::move(jobs),
                  arguments.contains("wait_ms") ? arguments["wait_ms"].get<unsigned>() : 0u};
 }
 using Published = std::function<void(package_completion::Stamp, std::string)>;
 inline NativeToolSpec declaration(Inspect inspect, Published published) {
-    NativeToolSpec tool;
-    tool.definition.name = "inspect_package_status";
-    tool.canonical = "intro_plugin_package_status";
-    tool.domain = "plugin";
-    tool.mode = execution::Mode::indirect;
-    tool.definition.description = tool.summary =
+    std::string alias = "inspect_package_status";
+    auto description =
         "Inspect package installation stages, failures, private environments and activation results.";
-    tool.definition.input_schema = {
+    ir::Json schema{
         {"type", "object"},
         {"additionalProperties", false},
         {"properties",
@@ -60,64 +59,79 @@ inline NativeToolSpec declaration(Inspect inspect, Published published) {
             {"default", 0},
             {"description",
              "Optional bounded wait for this job before returning status; requires job_id. Use when no completion notification is available, not for repeated short polling."}}}}}};
-    execution::search::Record rank;
-    rank.alias = rank.lower_alias = tool.definition.name;
-    rank.domain = tool.domain;
-    rank.alias_words = {"inspect", "package", "status"};
-    rank.alias_action = rank.primary = {"inspect"};
-    rank.objects = {"status"};
-    rank.vocabulary = {"status", "state", "show", "get", "installation"};
-    rank.purpose = {"inspect", "package",      "installation", "stages", "failures",
-                    "private", "environments", "activation",   "results"};
-    rank.domain_base = rank.purpose;
+    auto prepare =
+        NativeToolStart{[inspect = transfer::move(inspect), published = transfer::move(published)](
+                            ToolCallRequest req, NativeToolDone done) {
+            auto parsed = parse(std::exchange(req.arguments, {}));
+            auto id = std::holds_alternative<Query>(parsed) ? std::get<Query>(parsed).jobs.id
+                                                            : std::nullopt;
+            auto reply = [req = transfer::move(req), done = transfer::move(done), published,
+                          id = transfer::move(id)](ObservationPayload payload) {
+                std::optional<package_completion::Stamp> stamp;
+                if (auto* document = std::get_if<ir::Json>(&payload); published && id && document)
+                    if (auto found = package_completion::status_stamp(*id, document))
+                        stamp.emplace(*transfer::move(found));
+                if (!dialogue_timestamp())
+                    return done(Fault{FaultKind::unavailable, Extent::not_applied,
+                                      "observation timestamp unavailable"});
+                auto result = inspection_receipt("plugins", req.call_id, req.tool_name,
+                                                 transfer::move(payload));
+                if (auto* value = std::get_if<ToolCallResult>(&result); stamp && value)
+                    lease::access::make_rw(value->full_publication)
+                        .assign(std::function<void(std::string)>{
+                            [published, token = transfer::move(stamp).value()](std::string scope) {
+                                published(token, transfer::move(scope));
+                            }});
+                done(transfer::move(result));
+            };
+            if (std::holds_alternative<ObservationRejected>(parsed))
+                return reply(std::get<ObservationRejected>(transfer::move(parsed)));
+            auto query = std::get<Query>(transfer::move(parsed));
+            inspect(transfer::move(query),
+                    [reply = transfer::move(reply)](config::packages::Outcome result) {
+                        if (auto* failure = std::get_if<config::packages::Failure>(&result))
+                            return reply(ObservationFailure{"package_operation_failed",
+                                                            std::exchange(failure->diagnostic, {}),
+                                                            failure->system});
+                        reply(std::get<ir::Json>(transfer::move(result)));
+                    });
+        }};
+    NativeToolSpec tool{ToolSchedule::owner_managed,
+                        {alias, description, transfer::move(schema)},
+                        "intro_plugin_package_status",
+                        "plugin",
+                        description,
+                        {},
+                        execution::Mode::indirect,
+                        transfer::move(prepare)};
+    auto rank = execution::search::Record{
+        .alias = alias,
+        .lower_alias = alias,
+        .domain = tool.domain,
+        .alias_words = {"inspect", "package", "status"},
+        .alias_action = {"inspect"},
+        .objects = {"status"},
+        .vocabulary = {"status", "state", "show", "get", "installation"},
+        .purpose = {"inspect", "package", "installation", "stages", "failures", "private",
+                    "environments", "activation", "results"},
+        .primary = {"inspect"}};
+    rank.domain_base.assign(rank.purpose.begin(), rank.purpose.end());
     rank.domain_base.insert(rank.domain_base.end(), rank.vocabulary.begin(), rank.vocabulary.end());
-    tool.discovery = NativeDiscovery{
+    tool.discovery.emplace(NativeDiscovery{
         "plugins",
         "introspection",
         "package",
-        std::move(rank),
+        transfer::move(rank),
         {{"tags", ir::Json::array()},
          {"execution",
           {{"effect_kind", "local_read"},
            {"idempotency", "idempotent"},
-           {"lifecycle_access", "owner_managed"},
            {"paging", "supported"},
            {"retry_policy", "automatic"}}},
          {"use_when",
           "Inspecting progress or diagnosing dependencies; use job_id and bounded wait_ms when no completion notification is available."},
          {"do_not_use_when",
-          "Repeated polling when a completion notice is scheduled. Reading a plugin's application data."}}};
-    tool.handler = NativeToolStart{[inspect = std::move(inspect), published = std::move(published)](
-                                       ToolCallRequest req, NativeToolDone done) {
-        auto parsed = parse(std::move(req.arguments));
-        auto* query = std::get_if<Query>(&parsed);
-        auto reply = [req = std::move(req), done = std::move(done), published,
-                      id = query ? query->jobs.id : std::nullopt](ObservationPayload payload) {
-            std::optional<package_completion::Stamp> stamp;
-            if (auto* document = std::get_if<ir::Json>(&payload); published && id && document)
-                stamp = package_completion::status_stamp(*id, *document);
-            auto run = inspection_handler(
-                "plugins", [payload = std::move(payload)](ir::Json, std::string) mutable {
-                    return std::move(payload);
-                });
-            auto result = run(req);
-            if (auto* value = std::get_if<ToolCallResult>(&result); stamp && value)
-                value->full_publication = [published,
-                                           token = std::move(*stamp)](std::string scope) {
-                    published(token, std::move(scope));
-                };
-            done(std::move(result));
-        };
-        if (auto* rejected = std::get_if<ObservationRejected>(&parsed))
-            return reply(std::move(*rejected));
-        inspect(std::get<Query>(std::move(parsed)), [reply = std::move(reply)](
-                                                        config::packages::Outcome result) {
-            if (auto* failure = std::get_if<config::packages::Failure>(&result))
-                return reply(ObservationFailure{"package_operation_failed",
-                                                std::move(failure->diagnostic), failure->system});
-            reply(std::get<ir::Json>(std::move(result)));
-        });
-    }};
+          "Repeated polling when a completion notice is scheduled. Reading a plugin's application data."}}});
     return tool;
 }
 }

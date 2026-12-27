@@ -44,7 +44,7 @@ struct Publication {
     Snapshot snapshot;
 };
 using Plan = std::variant<Provider, std::string>;
-Plan recheck(Installation const& state, ToolServiceProviders::Candidate const& owner,
+Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* owner,
              bool discovered) noexcept;
 std::variant<Declaration, std::string> tokenizer_launch(std::string root,
                                                         LanguageRuntimeOptions runtime) noexcept;
@@ -54,8 +54,8 @@ std::variant<Declaration, std::string> channel_launch(std::string root,
                                                       LanguageRuntimeOptions runtime,
                                                       std::string id, std::string version) noexcept;
 Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMount mount) noexcept;
-Compiled compile(Installation const& installation, std::map<std::string, Id> members, Id generation,
-                 Projections const& views, std::string change = {}) noexcept;
-bool valid_view(Json const& view, std::string const& id) noexcept;
+Compiled compile(Installation const* installation, std::map<std::string, Id> members, Id generation,
+                 Projections const* views, std::string change = {}) noexcept;
+bool valid_view(Json const* view, std::string_view id) noexcept;
 std::optional<Json> read_object(std::string path) noexcept;
 }

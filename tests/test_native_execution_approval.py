@@ -138,7 +138,7 @@ def test_missing_presenter_and_prior_policy_both_fail_closed(tmp_path, monkeypat
     module = ModuleType("consent_test")
     def register_native_tools(register, root, set_approval_policy):
         register(facet.FacetToolDescriptor("guarded", "guarded", "test", {"type": "object"},
-                                           requires_approval=True, consent="required"),
+                                           is_parallel_safe=False, requires_approval=True, consent="required"),
                  lambda *_: attempts.append("handler"))
         set_approval_policy(lambda *_: allowed)
 
@@ -242,3 +242,36 @@ def test_worker_withdrawal_cancels_only_on_owner_loop(tmp_path, approval_image, 
             detach()
 
     asyncio.run(exercise(), debug=True)
+
+
+def test_approval_image_rejects_invalid_calls_without_losing_receiver(approval_image):
+    if not approval_image:
+        pytest.skip("requires PAL_NATIVE_RELEASE_TEST_PREFIX with the candidate approval image")
+    factory = consent.installed_permit()
+    assert factory.__module__ == "_pal_execution_approval"
+    with pytest.raises(TypeError):
+        factory(operation="op")
+    with pytest.raises(TypeError):
+        factory("op", "extra")
+
+    class Permit(factory):
+        pass
+
+    permit = Permit.__new__(Permit)
+    with pytest.raises(RuntimeError, match="no proxy receiver"):
+        permit.identity()
+    with pytest.raises(TypeError):
+        permit.__init__(None)
+    permit.__init__("op")
+    with pytest.raises(RuntimeError, match="already initialized"):
+        permit.__init__("different")
+    with pytest.raises(TypeError):
+        permit.issue("text", 123)
+    with pytest.raises(TypeError):
+        permit.issue_open("text", 1)
+    assert permit.issue_open("text") == 0
+    identity = permit.identity()
+    with pytest.raises(TypeError):
+        permit.settle(identity, "op", "text", -1)
+    assert permit.identity() == identity
+    assert permit.settle(identity, "op", "text", 1) == 1

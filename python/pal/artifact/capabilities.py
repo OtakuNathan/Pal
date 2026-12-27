@@ -84,7 +84,7 @@ class ArtifactIntrospectionProvider:
         InputModel=ArtifactImportInput,
         metadata={"async_required": True},
         aliases=("import_artifact",),
-        execution=INDIRECT_UNSAFE_LOCAL_WRITE,
+        execution=INDIRECT_UNSAFE_LOCAL_WRITE(is_parallel_safe=False),
     )
     async def import_file(self, call: CapabilityCall) -> CapabilityResult:
         return await ArtifactImportTool(service=self.service).ainvoke(
@@ -92,7 +92,7 @@ class ArtifactIntrospectionProvider:
         )
 
     @capability_action(
-        namespace=INTROSPECTION_NAMESPACE,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False), namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="show",
         guidance=ToolGuidance(
@@ -141,7 +141,7 @@ class ArtifactIntrospectionProvider:
         OutputModel=ArtifactCapabilitiesArtifactIntrospectionProviderInfoOutput,
         metadata={"async_required": True},
         aliases=("inspect_artifact_info",),
-        execution=INDIRECT_LOCAL_WRITE,
+        execution=INDIRECT_LOCAL_WRITE(is_parallel_safe=False),
     )
     async def info(self, call: CapabilityCall) -> CapabilityResult:
         return await ArtifactInfoTool(service=self.service).ainvoke(
@@ -164,7 +164,7 @@ class ArtifactIntrospectionProvider:
         OutputModel=ArtifactCapabilitiesArtifactIntrospectionProviderSearchOutput,
         metadata={"async_required": True},
         aliases=("search_artifacts",),
-        execution=INDIRECT_LOCAL_READ,
+        execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
     )
     async def search(self, call: CapabilityCall) -> CapabilityResult:
         return await ArtifactSearchTool(service=self.service).ainvoke(

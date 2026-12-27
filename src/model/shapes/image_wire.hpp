@@ -1,4 +1,7 @@
 #pragma once
+#include "pal_native/interop/octets/character.hpp"
+#include "../../include/pal_native/json_write.hpp"
+#include "../../include/pal_native/transfer.hpp"
 #include "model_failure.hpp"
 #include "shape_validation.hpp"
 #include "wire_json.hpp"
@@ -8,35 +11,30 @@
 
 namespace pal::native_v1::model::shapes {
 inline ir::Json response_image(lease::access::shared_access<ir::Image const> value) {
-    return value.read([](ir::Image const& image) {
-        return ir::Json{{"type", "input_image"}, {"image_url", image.source}};
-    });
+    return ir::Json{{"type", "input_image"}, {"image_url", value->source}};
 }
 inline ir::Json completion_image(lease::access::shared_access<ir::Image const> value) {
-    return value.read([](ir::Image const& image) {
-        return ir::Json{{"type", "image_url"}, {"image_url", {{"url", image.source}}}};
-    });
+    return ir::Json{{"type", "image_url"}, {"image_url", {{"url", value->source}}}};
 }
 inline ir::Json anthropic_image(lease::access::shared_access<ir::Image const> value) {
-    return value.read([](ir::Image const& image) {
-        if (image.source.starts_with("data:") &&
-            image.source.find(";base64,") != std::string::npos) {
-            auto comma = image.source.find(',');
-            auto header = std::string_view(image.source).substr(5, comma - 5);
-            auto semicolon = header.find(';');
-            auto media = image.media_type && !image.media_type->empty()
-                             ? *image.media_type
-                             : std::string(header.substr(0, semicolon));
-            return ir::Json{{"type", "image"},
-                            {"source",
-                             {{"type", "base64"},
-                              {"media_type", std::move(media)},
-                              {"data", image.source.substr(comma + 1)}}}};
-        }
-        return ir::Json{{"type", "image"}, {"source", {{"type", "url"}, {"url", image.source}}}};
-    });
+
+    if (value->source.starts_with("data:") && value->source.find(";base64,") != std::string::npos) {
+        auto comma = value->source.find(',');
+        auto header = std::string_view(value->source).substr(5, comma - 5);
+        auto semicolon = header.find(';');
+        auto media = value->media_type && !value->media_type->empty()
+                         ? *value->media_type
+                         : std::string(header.substr(0, semicolon));
+        return ir::Json{{"type", "image"},
+                        {"source",
+                         {{"type", "base64"},
+                          {"media_type", transfer::move(media)},
+                          {"data", value->source.substr(comma + 1)}}}};
+    }
+    return ir::Json{{"type", "image"}, {"source", {{"type", "url"}, {"url", value->source}}}};
 }
-inline unsigned hex_nibble(unsigned char c) noexcept {
+inline unsigned hex_nibble(char byte) noexcept {
+    auto c = static_cast<unsigned char>(byte);
     if (c >= '0' && c <= '9')
         return c - '0';
     if (c >= 'a' && c <= 'f')
@@ -64,8 +62,7 @@ inline ShapeResult<std::string> percent_base64(std::string_view encoded) {
     if (decoded.empty())
         return std::string{};
     std::string result(4 * ((decoded.size() + 2) / 3) + 1, '\0');
-    auto count = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(result.data()),
-                                 reinterpret_cast<unsigned char const*>(decoded.data()),
+    auto count = EVP_EncodeBlock(interop::octets(result.data()), interop::octets(decoded.data()),
                                  static_cast<int>(decoded.size()));
     if (count < 0 || std::size_t(count) != result.size() - 1)
         return failure(FailureKind::unavailable, Extent::not_submitted,
@@ -74,7 +71,8 @@ inline ShapeResult<std::string> percent_base64(std::string_view encoded) {
     return result;
 }
 inline std::string_view image_path(std::string_view source) noexcept {
-    source = source.substr(0, source.find_first_of("?#"));
+    if (auto end = source.find_first_of("?#"); end != source.npos)
+        source.remove_suffix(source.size() - end);
     auto scheme = source.find(':');
     auto slash = source.find('/');
     if (scheme != source.npos && (slash == source.npos || scheme < slash))
@@ -93,15 +91,15 @@ inline std::string guess_image_media(std::string_view uri) {
         if (dot == value.npos || (slash != value.npos && dot < slash))
             return std::string{};
         std::string result(value.substr(dot + 1));
-        for (char& c : result)
-            if (c >= 'A' && c <= 'Z')
-                c = char(c - 'A' + 'a');
+        for (auto c = result.begin(); c != result.end(); ++c)
+            if (*c >= 'A' && *c <= 'Z')
+                *c = char(*c - 'A' + 'a');
         return result;
     };
     auto ext = extension(path);
     if (ext == "gz" || ext == "bz2" || ext == "xz" || ext == "z") {
-        path = path.substr(0, path.rfind('.'));
-        ext = extension(path);
+        path.remove_suffix(path.size() - path.rfind('.'));
+        ext.assign(extension(path));
     }
     // The image formats recognized by the portable MIME oracle. Explicit
     // media_type always wins; unknown extensions retain an untyped URI.
@@ -138,53 +136,52 @@ inline std::string guess_image_media(std::string_view uri) {
          {"pdf", "application/pdf"}}};
     if (ext == "psd")
         return "image/vnd.adobe.photoshop";
-    for (auto [suffix, kind] : media)
-        if (ext == suffix)
-            return std::string(kind);
+    for (std::size_t i = 0; i < media.size(); ++i)
+        if (ext == media[i].first)
+            return std::string(media[i].second);
     return {};
 }
 inline ShapeResult<ir::Json> gemini_image(lease::access::shared_access<ir::Image const> value) {
-    return value.read([](ir::Image const& image) -> ShapeResult<ir::Json> {
-        if (image.source.starts_with("data:")) {
-            auto comma = image.source.find(',');
-            if (comma == std::string::npos)
-                return invalid_shape_request("invalid Gemini image data URI");
-            auto header = std::string_view(image.source).substr(5, comma - 5);
-            auto semicolon = header.find(';');
-            auto type = header.substr(0, semicolon);
-            auto media = image.media_type && !image.media_type->empty() ? *image.media_type
-                                                                        : std::string(type);
-            bool base64 = false;
-            if (semicolon != header.npos) {
-                auto parameters = header.substr(semicolon + 1);
-                while (true) {
-                    auto separator = parameters.find(';');
-                    if (parameters.substr(0, separator) == "base64")
-                        base64 = true;
-                    if (separator == parameters.npos)
-                        break;
-                    parameters.remove_prefix(separator + 1);
-                }
+
+    if (value->source.starts_with("data:")) {
+        auto comma = value->source.find(',');
+        if (comma == std::string::npos)
+            return invalid_shape_request("invalid Gemini image data URI");
+        auto header = std::string_view(value->source).substr(5, comma - 5);
+        auto semicolon = header.find(';');
+        auto type = header.substr(0, semicolon);
+        auto media = value->media_type && !value->media_type->empty() ? *value->media_type
+                                                                      : std::string(type);
+        bool base64 = false;
+        if (semicolon != header.npos) {
+            auto parameters = header.substr(semicolon + 1);
+            while (true) {
+                auto separator = parameters.find(';');
+                if (parameters.substr(0, separator) == "base64")
+                    base64 = true;
+                if (separator == parameters.npos)
+                    break;
+                parameters.remove_prefix(separator + 1);
             }
-            auto data = std::string_view(image.source).substr(comma + 1);
-            if (base64)
-                return ir::Json{{"type", "image"},
-                                {"mime_type", std::move(media)},
-                                {"data", std::string(data)}};
-            auto rendered = percent_base64(data);
-            if (auto* error = std::get_if<Failure>(&rendered))
-                return std::move(*error);
-            return ir::Json{{"type", "image"},
-                            {"mime_type", std::move(media)},
-                            {"data", std::move(std::get<std::string>(rendered))}};
         }
-        auto media = image.media_type && !image.media_type->empty()
-                         ? *image.media_type
-                         : guess_image_media(image.source);
-        ir::Json result = {{"type", "image"}, {"uri", image.source}};
-        if (!media.empty())
-            result["mime_type"] = std::move(media);
-        return result;
-    });
+        auto data = std::string_view(value->source).substr(comma + 1);
+        if (base64)
+            return ir::Json{{"type", "image"},
+                            {"mime_type", transfer::move(media)},
+                            {"data", std::string(data)}};
+        auto rendered = percent_base64(data);
+        if (std::holds_alternative<Failure>(rendered))
+            return std::get<Failure>(transfer::move(rendered));
+        return ir::Json{{"type", "image"},
+                        {"mime_type", transfer::move(media)},
+                        {"data", std::get<std::string>(transfer::move(rendered))}};
+    }
+    auto media = value->media_type && !value->media_type->empty()
+                     ? *value->media_type
+                     : guess_image_media(value->source);
+    ir::Json result = {{"type", "image"}, {"uri", value->source}};
+    if (!media.empty())
+        wire_json::put(&result, "mime_type", transfer::move(media));
+    return result;
 }
 }

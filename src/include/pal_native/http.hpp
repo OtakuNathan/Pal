@@ -1,4 +1,7 @@
 #pragma once
+#include "transfer.hpp"
+#include "pal_native/http_header.hpp"
+#include "pal_native/receiver_pin.hpp"
 
 #include "pal_native/upload.hpp"
 #include <cstddef>
@@ -16,10 +19,6 @@ namespace pal::native_v1::http {
 
 // HTTP framing only. No endpoint identity, credentials, model schema or
 // provider-specific interpretation belongs to this interface.
-struct Header {
-    std::string name, value;
-    bool operator==(Header const&) const = default;
-};
 enum class Framing { bytes, auto_sse };
 enum class TimeoutMode { total, network_inactivity };
 enum class ProxyPolicy { environment, direct };
@@ -79,75 +78,11 @@ enum class NextAdmission { queued, unknown, busy, closed };
 // One owning continuation pin per next(). Callbacks run on the supplied
 // owner loop, never inside libcurl's callback stack. Cancellation is also
 // an observation.
-struct Receiver {
-    virtual void resume(Observation&&) noexcept = 0;
-    virtual ~Receiver() = default;
-};
-// Move-only lifetime receipt. A one-shot module callback transfers sole
-// ownership; a genuinely shared exchange may retain its own lifetime.
-// FF transfers one retained intrusive reference without a second control block.
-class ReceiverPin {
-    using Intrusive = std::unique_ptr<Receiver, void (*)(Receiver*) noexcept>;
-    std::variant<std::monostate, std::shared_ptr<Receiver>, Intrusive> value_;
-    explicit ReceiverPin(Intrusive value) noexcept : value_(std::move(value)) {}
-    Receiver* address() const noexcept {
-        if (auto* shared = std::get_if<std::shared_ptr<Receiver>>(&value_))
-            return shared->get();
-        if (auto* intrusive = std::get_if<Intrusive>(&value_))
-            return intrusive->get();
-        return nullptr;
-    }
-
-  public:
-    ReceiverPin() noexcept = default;
-    explicit ReceiverPin(std::shared_ptr<Receiver> value) noexcept : value_(std::move(value)) {}
-    ReceiverPin(ReceiverPin&&) noexcept = default;
-    ReceiverPin& operator=(ReceiverPin&&) noexcept = default;
-    ReceiverPin(ReceiverPin const&) = delete;
-    ReceiverPin& operator=(ReceiverPin const&) = delete;
-    explicit operator bool() const noexcept {
-        return address() != nullptr;
-    }
-    template <class T>
-        requires std::derived_from<T, Receiver>
-    static ReceiverPin own(std::unique_ptr<T> receiver) noexcept {
-        return ReceiverPin(Intrusive(
-            receiver.release(), [](Receiver* value) noexcept { delete static_cast<T*>(value); }));
-    }
-    template <class T>
-        requires(std::derived_from<T, Receiver> &&
-                 requires(T& value) {
-                     { value.retain() } noexcept;
-                     { value.release() } noexcept;
-                 })
-    static ReceiverPin retain_intrusive(T& receiver) noexcept {
-        receiver.retain();
-        return ReceiverPin(Intrusive(
-            &receiver, [](Receiver* value) noexcept { static_cast<T*>(value)->release(); }));
-    }
-    void resume(Observation value) && noexcept {
-        auto keep = std::move(*this);
-        if (!keep)
-            std::terminate();
-        keep.address()->resume(std::move(value));
-    }
-};
-
-// The port owns a one-shot callback after admission. No intermediate
-// std::function or shared control block is needed.
+using Receiver = transport_detail::Receiver<Observation>;
+using ReceiverPin = transport_detail::ReceiverPin<Observation>;
 template <class F> ReceiverPin owned_receiver(F callback) noexcept {
-    static_assert(std::is_nothrow_move_constructible_v<F>);
-    struct Callback final : Receiver {
-        F fn;
-        explicit Callback(F value) noexcept : fn(std::move(value)) {}
-        void resume(Observation&& value) noexcept override {
-            fn(std::move(value));
-        }
-    };
-    return ReceiverPin::own(
-        std::unique_ptr<Callback>(new (std::nothrow) Callback(std::move(callback))));
+    return ReceiverPin::callback(transfer::move(callback));
 }
-
 // Construct and use on the thread owning the supplied uv loop. A pool
 // permanently retires; handles already issued may still drain. Destruction
 // cancels and joins its uv handles asynchronously via self-owned state;
@@ -178,7 +113,7 @@ class Pool final {
     // over in place of its host: the host is then only a name, and an https URL
     // is refused at submission. It must be absolute and fit a socket address;
     // anything else refuses the pool (PoolInitCode::socket), never a fallback.
-    [[nodiscard]] static PoolInit create(uv_loop_s&, std::size_t capacity = 8,
+    [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t capacity = 8,
                                          std::optional<std::string> ca_bundle = {},
                                          ProxyPolicy proxy = ProxyPolicy::environment,
                                          std::optional<std::string> unix_socket = {}) noexcept;
@@ -190,14 +125,40 @@ class Pool final {
     static UploadChunk seal_upload_text_chunk(std::string bytes);
     Admission submit(Request) noexcept;
     NextAdmission next(RequestId, ReceiverPin) noexcept;
+    // Queue on this loop. A rejected offer leaves the typed owner with its
+    // caller. On success only the receiver travels, never the slot address.
+    template <class T>
+        requires std::derived_from<T, Receiver>
+    [[nodiscard]] NextAdmission try_next(RequestId id, std::unique_ptr<T>* receiver) noexcept {
+        struct Offered final : NextOffer {
+            std::unique_ptr<T>* slot;
+            explicit Offered(std::unique_ptr<T>* source) noexcept : slot(source) {}
+            ReceiverPin take() noexcept override {
+                return ReceiverPin::own(std::exchange(*slot, {}));
+            }
+        } ready(receiver);
+        return offer_next(id, receiver && *receiver ? &ready : nullptr);
+    }
     bool cancel(RequestId) noexcept;
     void retire() noexcept;
     void shutdown() noexcept;
     bool closed() const noexcept;
 
   private:
+    struct NextOffer {
+        virtual ReceiverPin take() noexcept = 0;
+
+      protected:
+        ~NextOffer() = default;
+    };
+    [[nodiscard]] NextAdmission offer_next(RequestId, NextOffer*) noexcept;
     struct State;
-    explicit Pool(std::unique_ptr<State> state) noexcept;
+    struct Key {};
+
+  public:
+    explicit Pool(Key, std::unique_ptr<State> state) noexcept;
+
+  private:
     std::unique_ptr<State> state_;
 };
 

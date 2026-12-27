@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     uv_loop_t loop{};
     if (uv_loop_init(&loop))
         return 2;
-    auto initialized = h::Pool::create(loop, 1, {}, h::ProxyPolicy::direct);
+    auto initialized = h::Pool::create(&loop, 1, {}, h::ProxyPolicy::direct);
     if (!initialized)
         return 3;
     std::string mode = argv[2];

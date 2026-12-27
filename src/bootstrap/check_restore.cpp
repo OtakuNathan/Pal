@@ -1,3 +1,4 @@
+#include "../include/pal_native/transfer.hpp"
 #include "cold_restore.hpp"
 #include <cstdio>
 #include <fstream>
@@ -24,48 +25,53 @@ std::optional<ColdRestoreInput> read_descriptors(std::string path) {
         !json["host"].is_string() || !json.contains("modules") || !json["modules"].is_array() ||
         !json.contains("replay_shapes") || !json["replay_shapes"].is_array())
         return {};
-    ColdRestoreInput input;
-    input.descriptors = {
-        json["host"].get<std::string>(), {}, persistence::manifest::Mode::compile, {}, {}};
-    for (auto& row : json["modules"]) {
-        if (!row.is_object() || row.size() != 4 || !row.contains("id") || !row["id"].is_string() ||
-            !row.contains("schema") || !row["schema"].is_string() || !row.contains("readable") ||
-            !row["readable"].is_array() || !row.contains("order") ||
-            !row["order"].is_number_integer())
+    ColdRestoreInput input{
+        {json["host"].get<std::string>(), {}, persistence::manifest::Mode::compile, {}, {}},
+        {},
+        {}};
+    for (auto it = json["modules"].cbegin(); it != json["modules"].cend(); ++it) {
+        auto const* row = &*it;
+        if (!row->is_object() || row->size() != 4 || !row->contains("id") ||
+            !(*row)["id"].is_string() || !row->contains("schema") ||
+            !(*row)["schema"].is_string() || !row->contains("readable") ||
+            !(*row)["readable"].is_array() || !row->contains("order") ||
+            !(*row)["order"].is_number_integer())
             return {};
-        if (row["order"].is_number_unsigned() &&
-            row["order"].get<std::uint64_t>() > std::numeric_limits<std::int64_t>::max())
+        if ((*row)["order"].is_number_unsigned() &&
+            (*row)["order"].get<std::uint64_t>() > std::numeric_limits<std::int64_t>::max())
             return {};
-        persistence::manifest::Module module{row["id"].get<std::string>(),
-                                             row["schema"].get<std::string>(),
+        persistence::manifest::Module module{(*row)["id"].get<std::string>(),
+                                             (*row)["schema"].get<std::string>(),
                                              {},
-                                             row["order"].get<std::int64_t>()};
-        for (auto const& version : row["readable"]) {
-            if (!version.is_string())
+                                             (*row)["order"].get<std::int64_t>()};
+        for (auto version = (*row)["readable"].cbegin(); version != (*row)["readable"].cend();
+             ++version) {
+            if (!version->is_string())
                 return {};
-            module.readable.push_back(version.get<std::string>());
+            module.readable.push_back(version->get<std::string>());
         }
-        input.descriptors.current.push_back(std::move(module));
+        input.descriptors.current.push_back(transfer::move(module));
     }
-    for (auto const& shape : json["replay_shapes"]) {
-        if (!shape.is_string() || shape.get_ref<std::string const&>().empty())
+    for (auto shape = json["replay_shapes"].cbegin(); shape != json["replay_shapes"].cend();
+         ++shape) {
+        if (!shape->is_string() || shape->get_ptr<const std::string*>()->empty())
             return {};
-        auto value = shape.get<std::string>();
+        auto value = shape->get<std::string>();
         if (std::ranges::find(input.replay_shapes, value) != input.replay_shapes.end())
             return {};
-        input.replay_shapes.push_back(std::move(value));
+        input.replay_shapes.push_back(transfer::move(value));
     }
     return input;
 }
 
 }
 int check_restore(std::string root, std::string descriptor_path) {
-    auto input = read_descriptors(std::move(descriptor_path));
+    auto input = read_descriptors(transfer::move(descriptor_path));
     if (!input) {
         std::puts("restore: refused (descriptor)");
         return 1;
     }
-    auto result = read_cold_restore(std::move(root), std::move(*input));
+    auto result = read_cold_restore(transfer::move(root), *transfer::move(input));
     if (result.code == ColdRestoreCode::absent) {
         std::puts("restore: absent");
         return 0;

@@ -54,7 +54,7 @@ def test_plugin_load_failure_delivers_cause_now(runtime, host, monkeypatch, acti
     monkeypatch.setattr(host, "_call_plugin_factory", lambda *a, **kw: chained_failure("plugin start failed"))
     provider = PluginsIntrospectionProvider(host)
     mount(runtime, "plugin_load_probe", lambda _: _attach_effect_receipt(getattr(provider, action)(
-        CapabilityCall(name="probe", args={"name": "fidelity_plugin"})), DIRECT_LOCAL_READ))
+        CapabilityCall(name="probe", args={"name": "fidelity_plugin"})), DIRECT_LOCAL_READ(is_parallel_safe=False)))
     result = invoke(runtime, "plugin_load_probe", {})
     assert not result.ok
     assert "underlying cause" in result.llm_text
@@ -109,7 +109,7 @@ def test_plugin_restore_dependent_failure_is_not_success(host, monkeypatch):
 def test_package_wrapper_delivers_exception_chain(runtime):
     provider = PluginsIntrospectionProvider(SimpleNamespace())
     mount(runtime, "package_failure_probe", lambda _: _attach_effect_receipt(
-        provider._package_result(chained_failure), DIRECT_LOCAL_READ))
+        provider._package_result(chained_failure), DIRECT_LOCAL_READ(is_parallel_safe=False)))
     result = invoke(runtime, "package_failure_probe", {})
     assert "underlying cause" in result.llm_text
     assert "hidden-token" not in result.llm_text
@@ -276,7 +276,7 @@ def test_mcp_management_error_cannot_be_overwritten_by_cached_success(runtime, t
     monkeypatch.setattr(provider.client, "request_sync", lambda *a, **kw: chained_failure("current MCP failure"))
     def handler(_):
         raw = getattr(provider, action)(CapabilityCall(name="probe", args={"name": "server"}))
-        return _attach_effect_receipt(raw, DIRECT_LOCAL_READ)
+        return _attach_effect_receipt(raw, DIRECT_LOCAL_READ(is_parallel_safe=False))
     mount(runtime, "mcp_management_probe", handler)
     result = invoke(runtime, "mcp_management_probe", {})
     assert not result.ok

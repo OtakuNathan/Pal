@@ -132,7 +132,7 @@ def test_mixed_line_deltas_transform_inherited_authority(tmp_path):
     assert proven | {4} == {1, 2, 3, 4, 5}
 
 
-def test_reports_all_missing_ranges_and_updated_locations(tmp_path):
+def test_applies_exact_matches_outside_read_ranges_and_reports_missing_text(tmp_path):
     path = tmp_path/'source'
     original = 'alpha\nbeta\ngamma\n'
     tool = tool_for(path, original)
@@ -147,15 +147,12 @@ def test_reports_all_missing_ranges_and_updated_locations(tmp_path):
         ]})
     assert result.status == RuntimeStatus.OK
     assert write.call_count == 1
-    assert path.read_text() == 'A\nB\nbeta\ngamma\n'
-    assert result.structured['edit_count'] == 1
-    assert result.structured['applied_edit_indices'] == [0]
+    assert path.read_text() == 'A\nB\nBETA\nGAMMA\n'
+    assert result.structured['edit_count'] == 3
+    assert result.structured['applied_edit_indices'] == [0, 1, 2]
     errors = result.structured['failed_edits']
-    assert [item['edit_index'] for item in errors] == [1, 2, 3]
-    assert errors[0]['original_required_line_ranges'] == [[2, 2]]
-    assert errors[0]['current_match_line_ranges'] == [[3, 3]]
-    assert errors[1]['current_match_line_ranges'] == [[4, 4]]
-    assert errors[2]['current_match_line_ranges'] == []
+    assert [item['edit_index'] for item in errors] == [3]
+    assert errors[0]['current_match_line_ranges'] == []
 
     # Seeing only diagnostics must not authorize the new file content.
     from pal.execution.session_state import FileDeliveryManifest

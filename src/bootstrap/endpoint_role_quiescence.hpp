@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../persistence/io.hpp"
 #include <algorithm>
 #include <array>
@@ -21,8 +22,8 @@ struct RoleGroupIdentity {
 };
 enum class RoleQuiescence { stopped, live, unverified };
 namespace role_quiescence_detail {
-inline bool decimal(std::string_view value, std::uint64_t& out) noexcept {
-    auto parsed = std::from_chars(value.data(), value.data() + value.size(), out);
+inline bool decimal(std::string_view value, std::uint64_t* out) noexcept {
+    auto parsed = std::from_chars(value.data(), value.data() + value.size(), *out);
     return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
 }
 #if defined(__linux__)
@@ -59,38 +60,47 @@ inline std::optional<ProcStat> parse_stat(std::string_view value) {
     if (end == value.npos)
         return {};
     auto remainder = value.substr(end + 1);
-    std::array<std::string_view, 20> fields;
-    for (auto& field : fields) {
+    ProcStat result;
+    // /proc/<pid>/stat fields 3, 5 and 22 follow the parenthesized name.
+    for (unsigned index = 3; index <= 22; ++index) {
         auto begin = remainder.find_first_not_of(" \t\r\n");
         if (begin == remainder.npos)
             return {};
         remainder.remove_prefix(begin);
         auto stop = remainder.find_first_of(" \t\r\n");
-        field = remainder.substr(0, stop);
-        if (stop == remainder.npos)
-            remainder = {};
-        else
-            remainder.remove_prefix(stop);
+        const auto field = remainder.substr(0, stop);
+        if (index == 3) {
+            if (field.size() != 1)
+                return {};
+            result.state = field.front();
+        } else if (index == 5) {
+            std::uint64_t group = 0;
+            if (!decimal(field, &group) ||
+                group > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()))
+                return {};
+            result.group = static_cast<pid_t>(group);
+        } else if (index == 22) {
+            std::uint64_t start = 0;
+            if (!decimal(field, &start))
+                return {};
+            result.start.assign(field);
+        }
+        remainder.remove_prefix(stop == remainder.npos ? remainder.size() : stop);
     }
-    std::uint64_t group = 0, start = 0;
-    if (fields[0].size() != 1 || !decimal(fields[2], group) ||
-        group > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()) ||
-        !decimal(fields[19], start))
-        return {};
-    return ProcStat{static_cast<pid_t>(group), fields[0].front(), std::string(fields[19])};
+    return result;
 }
 using ProcResult = std::variant<ProcStat, ProcReadCode>;
 inline ProcResult stat(std::string id) {
-    auto read = read_text("/proc/" + std::move(id) + "/stat", 8192);
+    auto read = read_text("/proc/" + transfer::move(id) + "/stat", 8192);
     if (auto* error = std::get_if<ProcReadCode>(&read))
         return *error;
     auto parsed = parse_stat(std::get<std::string>(read));
     if (!parsed)
         return ProcReadCode::invalid;
-    return std::move(*parsed);
+    return *transfer::move(parsed);
 }
-inline bool active(ProcStat const& value) noexcept {
-    return value.state != 'Z' && value.state != 'X';
+inline bool active(ProcStat const* value) noexcept {
+    return value->state != 'Z' && value->state != 'X';
 }
 inline std::optional<std::string> boot_identity() {
     auto read = read_text("/proc/sys/kernel/random/boot_id", 128);
@@ -101,7 +111,7 @@ inline std::optional<std::string> boot_identity() {
         value->pop_back();
     if (value->empty())
         return {};
-    return std::move(*value);
+    return std::get<std::string>(transfer::move(read));
 }
 inline bool boot_format(std::string_view value) noexcept {
     if (value.size() != 36)
@@ -135,7 +145,7 @@ inline RoleQuiescence members(pid_t group) {
             continue;
         auto value = stat(std::string(name));
         if (auto* found = std::get_if<ProcStat>(&value)) {
-            if (found->group == group && active(*found))
+            if (found->group == group && active(found))
                 return RoleQuiescence::live;
         } else
             uncertain |= std::get<ProcReadCode>(value) != ProcReadCode::missing;
@@ -157,13 +167,13 @@ inline RoleQuiescence observe_role_group(RoleGroupIdentity identity) {
     std::uint64_t recorded_start{};
     bool valid_birth =
         separator != identity.birth.npos && d::boot_format(recorded_boot) &&
-        d::decimal(std::string_view(identity.birth).substr(separator + 1), recorded_start);
+        d::decimal(std::string_view(identity.birth).substr(separator + 1), &recorded_start);
     if (valid_birth && recorded_boot != *boot)
         return RoleQuiescence::stopped;
     // Numeric group reuse is not the recorded role's process identity.
     auto leader = d::stat(std::to_string(identity.group));
     if (auto* found = std::get_if<d::ProcStat>(&leader);
-        found && found->group == identity.group && d::active(*found)) {
+        found && found->group == identity.group && d::active(found)) {
         if (!valid_birth)
             return RoleQuiescence::unverified;
         return found->start == std::string_view(identity.birth).substr(separator + 1)
@@ -175,9 +185,9 @@ inline RoleQuiescence observe_role_group(RoleGroupIdentity identity) {
         return members;
     // A leader may have appeared during the scan. Re-observe before claiming
     // the inherited group is the old identity.
-    leader = d::stat(std::to_string(identity.group));
-    if (auto* found = std::get_if<d::ProcStat>(&leader);
-        found && found->group == identity.group && d::active(*found)) {
+    auto observed = d::stat(std::to_string(identity.group));
+    if (auto* found = std::get_if<d::ProcStat>(&observed);
+        found && found->group == identity.group && d::active(found)) {
         if (!valid_birth)
             return RoleQuiescence::unverified;
         if (found->start != std::string_view(identity.birth).substr(separator + 1))

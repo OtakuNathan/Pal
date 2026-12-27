@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <poll.h>
 #include <semaphore>
+#include <thread>
 namespace m = pal::native_v1::model;
 void check(bool value) {
     if (!value)
@@ -57,10 +58,12 @@ int main(int argc, char** argv) {
     check(bool(refused.status) && channel->admit(refused.ticket) &&
           channel->refuse(refused.ticket));
     check(channel->take(refused.ticket).status.code == m::PollCode::stale);
+    check(channel->reusable() && !channel->pending_receipt());
     for (unsigned i = 0; i < 32; ++i) {
         auto admitted = channel->preview();
         check(bool(admitted.status) && channel->admit(admitted.ticket));
         check(channel->preview().status.code == m::PollCode::busy);
+        check(!channel->reusable() && channel->pending_receipt());
         check(channel->close().code == m::PollCode::busy);
         check(channel->take({admitted.ticket.value + 1}).status.code == m::PollCode::stale);
         check(!channel->take(admitted.ticket).value);
@@ -80,6 +83,7 @@ int main(int argc, char** argv) {
         check(std::get<m::Activity>(joined.value->value).http_status == 200);
         check(channel->take(admitted.ticket).status.code == m::PollCode::stale);
         producer.join();
+        check(channel->reusable() && !channel->pending_receipt());
         descriptor.revents = 0;
         check(::poll(&descriptor, 1, 0) == 0); // no stale readiness credit
     }

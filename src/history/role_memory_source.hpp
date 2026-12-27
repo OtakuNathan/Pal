@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/json_tokens.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/text_trim.hpp"
@@ -39,11 +41,11 @@ using SourceOutcome = std::variant<Source, Receipt>;
 
 // Only producer-owned typed facts are read. The remaining JSON members
 // are opaque and never become an execution command or an access path.
-inline std::optional<std::string_view> field(ir::JsonObjectMembers const& fields,
+inline std::optional<std::string_view> field(ir::JsonObjectMembers const* fields,
                                              std::string_view name) {
-    for (auto const& value : fields)
-        if (value.key == name)
-            return value.value;
+    for (auto value = (*fields).cbegin(); value != (*fields).cend(); ++value)
+        if (value->key == name)
+            return value->value;
     return {};
 }
 inline std::optional<std::string> identifier(std::optional<std::string_view> raw,
@@ -67,24 +69,24 @@ inline SourceOutcome parse_source(std::string input) {
     auto* fields = std::get_if<ir::JsonObjectMembers>(&parsed);
     if (!fields)
         return Receipt{Code::invalid_source};
-    auto workflow = identifier(field(*fields, "workflow_id")),
-         task = identifier(field(*fields, "task_id"));
-    auto deps = field(*fields, "source_dependencies");
+    auto workflow = identifier(field(fields, "workflow_id")),
+         task = identifier(field(fields, "task_id"));
+    auto deps = field(fields, "source_dependencies");
     if (!workflow || !task || !deps)
         return Receipt{Code::invalid_source};
     auto dependency = ir::split_json_object_strict(*deps);
     auto* members = std::get_if<ir::JsonObjectMembers>(&dependency);
     if (!members)
         return Receipt{Code::invalid_source};
-    auto epoch = identifier(field(*members, "epoch_id"), true),
-         node = identifier(field(*members, "node_run_id"), true);
-    auto accepted = field(*members, "requires_accepted");
+    auto epoch = identifier(field(members, "epoch_id"), true),
+         node = identifier(field(members, "node_run_id"), true);
+    auto accepted = field(members, "requires_accepted");
     if (!epoch || !node ||
         (accepted && *accepted != "null" && *accepted != "false" && *accepted != "true") ||
         (accepted == "true" && node->empty()))
         return Receipt{Code::invalid_source};
-    return Source{std::move(*workflow), std::move(*task), std::move(*epoch), std::move(*node),
-                  accepted == "true"};
+    return Source{*transfer::move(workflow), *transfer::move(task), *transfer::move(epoch),
+                  *transfer::move(node), accepted == "true"};
 }
 
 struct Row {
@@ -122,7 +124,8 @@ inline RowOutcome observe_row(sqlite3* database, std::string_view type, std::str
         !payload.value || wf.value->find('\0') != wf.value->npos || state.value->empty() ||
         state.value->find('\0') != state.value->npos)
         return malformed;
-    Row value{std::move(*wf.value), std::move(*state.value), std::move(*payload.value)};
+    Row value{std::exchange(*wf.value, {}), std::exchange(*state.value, {}),
+              std::exchange(*payload.value, {})};
     code = sqlite3_step(raw);
     if (code != SQLITE_DONE)
         return code == SQLITE_ROW ? malformed : Receipt{Code::storage, stage, code};
@@ -158,23 +161,23 @@ inline Receipt inspect(sqlite3* database, Source source) {
     auto workflow = observe_row(database, "workflow", source.workflow, Stage::workflow);
     if (auto* failed = std::get_if<Receipt>(&workflow))
         return *failed;
-    auto row = std::get<Row>(std::move(workflow));
+    auto row = std::get<Row>(transfer::move(workflow));
     auto parsed = ir::split_json_object_strict(row.payload);
     auto* fields = std::get_if<ir::JsonObjectMembers>(&parsed);
     if (!fields)
         return {Code::malformed_row, Stage::workflow};
-    auto task = identifier(field(*fields, "task_id"));
-    auto epoch = identifier(field(*fields, "execution_epoch_id"), true);
+    auto task = identifier(field(fields, "task_id"));
+    auto epoch = identifier(field(fields, "execution_epoch_id"), true);
     if (!task || !epoch)
         return {Code::malformed_row, Stage::workflow};
     if (*task != source.task || (!source.epoch.empty() && *epoch != source.epoch))
         return {Code::workflow_mismatch, Stage::workflow};
     if (source.node.empty())
         return {Code::valid, Stage::commit};
-    auto node = observe_row(database, "dag_node_run", std::move(source.node), Stage::node);
+    auto node = observe_row(database, "dag_node_run", std::exchange(source.node, {}), Stage::node);
     if (auto* failed = std::get_if<Receipt>(&node))
         return *failed;
-    auto selected = std::get<Row>(std::move(node));
+    auto selected = std::get<Row>(transfer::move(node));
     if (selected.workflow != source.workflow)
         return {Code::node_mismatch, Stage::node};
     if (selected.state == "STALE" || selected.state == "SUPERSEDED" ||
@@ -184,7 +187,7 @@ inline Receipt inspect(sqlite3* database, Source source) {
     auto* node_fields = std::get_if<ir::JsonObjectMembers>(&node_payload);
     if (!node_fields)
         return {Code::malformed_row, Stage::node};
-    auto node_epoch = identifier(field(*node_fields, "epoch_id"), true);
+    auto node_epoch = identifier(field(node_fields, "epoch_id"), true);
     if (!node_epoch)
         return {Code::malformed_row, Stage::node};
     if (!source.epoch.empty() && *node_epoch != source.epoch)
@@ -194,7 +197,7 @@ inline Receipt inspect(sqlite3* database, Source source) {
 struct FileIdentity {
     dev_t device{};
     ino_t inode{};
-    bool operator==(FileIdentity const&) const = default;
+    friend bool operator==(FileIdentity, FileIdentity) = default;
 };
 using PhysicalIdentity = std::array<FileIdentity, 3>;
 using PhysicalOutcome = std::variant<PhysicalIdentity, Receipt>;
@@ -215,7 +218,8 @@ inline PhysicalOutcome physical_admission(std::string root) {
             return Receipt{Code::storage, Stage::open, 0, errno};
         if (i == 2 ? !S_ISREG(st.st_mode) : !S_ISDIR(st.st_mode))
             return Receipt{Code::storage, Stage::open, 0, EINVAL};
-        identity[i] = {st.st_dev, st.st_ino};
+        identity[i].device = st.st_dev;
+        identity[i].inode = st.st_ino;
     }
     return identity;
 }
@@ -223,7 +227,7 @@ inline PhysicalOutcome physical_admission(std::string root) {
 // One read-only SQLite snapshot owns both observations. No schema creation,
 // WAL bypass, mutation, external connection, or implicit retry is provided.
 inline Receipt verify(std::string root, std::string input) {
-    auto source = parse_source(std::move(input));
+    auto source = parse_source(transfer::move(input));
     if (auto* failed = std::get_if<Receipt>(&source))
         return *failed;
     auto before = physical_admission(root);
@@ -238,14 +242,14 @@ inline Receipt verify(std::string root, std::string input) {
         return {Code::storage, Stage::open, code};
     if ((code = sqlite3_exec(raw, "BEGIN", nullptr, nullptr, nullptr)) != SQLITE_OK)
         return {Code::storage, Stage::begin, code};
-    auto result = inspect(raw, std::get<Source>(std::move(source)));
+    auto result = inspect(raw, std::get<Source>(transfer::move(source)));
     if ((code = sqlite3_exec(raw, "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK)
         return {Code::storage, Stage::commit, code};
     if ((code = sqlite3_close(database.release())) != SQLITE_OK) {
         sqlite3_close_v2(raw);
         return {Code::storage, Stage::cleanup, code};
     }
-    auto after = physical_admission(std::move(root));
+    auto after = physical_admission(transfer::move(root));
     if (auto* failed = std::get_if<Receipt>(&after))
         return *failed;
     if (std::get<PhysicalIdentity>(before) != std::get<PhysicalIdentity>(after))

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "snapshot_file_io.hpp"
 #include <dirent.h>
 
@@ -19,28 +20,23 @@ struct DirectoryStreamDeleter {
     }
 };
 inline SweepEffect sweep_orphans(std::string root, Ids retained) {
-    SweepEffect result{};
+    std::vector<OrphanFailure> failures;
+    std::uint64_t removed = 0;
     int descriptor = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (descriptor < 0) {
-        if (errno != ENOENT)
-            result.failure = system_failure(FileStage::directory);
-        return result;
-    }
+    if (descriptor < 0)
+        return {errno == ENOENT ? Failure{} : system_failure(FileStage::directory)};
     std::unique_ptr<DIR, DirectoryStreamDeleter> stream(::fdopendir(descriptor));
     if (!stream) {
-        result.failure = system_failure(FileStage::scan);
+        auto failure = system_failure(FileStage::scan);
         if (::close(descriptor) != 0)
-            result.failure.cleanup_error = errno;
-        return result;
+            failure.cleanup_error = errno;
+        return {failure};
     }
     while (true) {
         errno = 0;
         auto* entry = ::readdir(stream.get());
-        if (!entry) {
-            if (errno)
-                result.failure = system_failure(FileStage::scan);
+        if (!entry)
             break;
-        }
         // Only managed identity names qualify. Never traverse a child
         // directory or follow a symlink while retiring an orphan entry.
         std::string_view name(entry->d_name);
@@ -52,17 +48,17 @@ inline SweepEffect sweep_orphans(std::string root, Ids retained) {
             retained.contains(id))
             continue;
         if (::unlinkat(::dirfd(stream.get()), entry->d_name, 0) == 0)
-            ++result.removed;
+            ++removed;
         else if (errno != ENOENT)
-            result.failures.push_back({std::string(name), system_failure(FileStage::unlink)});
+            failures.push_back({std::string(name), system_failure(FileStage::unlink)});
     }
-    if (::closedir(stream.release()) != 0) {
-        auto error = errno;
-        if (result.failure.ok())
-            result.failure = system_failure(FileStage::close_directory, error);
-        else
-            result.failure.cleanup_error = error;
-    }
-    return result;
+    const auto scan_error = errno;
+    const auto close_error = ::closedir(stream.release()) != 0 ? errno : 0;
+    if (scan_error)
+        return {{FileCode::system, FileStage::scan, scan_error, close_error},
+                removed,
+                transfer::move(failures)};
+    return {close_error ? system_failure(FileStage::close_directory, close_error) : Failure{},
+            removed, transfer::move(failures)};
 }
 }

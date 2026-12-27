@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "sqlite_mutation.hpp"
 namespace pal::native_v1::memory::changes {
 namespace review = review_coordinator;
@@ -7,7 +10,7 @@ using Review = review::FacetReply;
 inline Review unavailable(
     std::string diagnostic =
         "Memory review provider outcome unconfirmed; inspect or reopen the batch.") noexcept {
-    return {Code::unavailable, {}, {}, {}, {}, std::move(diagnostic)};
+    return {Code::unavailable, {}, {}, {}, {}, transfer::move(diagnostic)};
 }
 inline Review receipt(sqlite3* data, std::string batch) noexcept {
     auto record = one(
@@ -28,35 +31,43 @@ inline Review batch_result(std::string status, Json metadata = Json::object(),
     std::string diagnostic;
     if (status != "ok") {
         auto reason = metadata.value("reason", std::string{});
-        diagnostic = "Batch returned " + status + ". " + (reason.empty() ? "" : reason + "\n") +
-                     "Review decisions are saved. Inspect the provider result before retrying.";
+        diagnostic.assign(
+            "Batch returned " + status + ". " + (reason.empty() ? "" : reason + "\n") +
+            "Review decisions are saved. Inspect the provider result before retrying.");
     }
-    Json payload = {
-        {"status", status}, {"results", std::move(results)}, {"metadata", std::move(metadata)}};
-    return {Code::ok, {}, refs.dump(), payload.dump(), std::move(status), std::move(diagnostic)};
+    Json payload = {{"status", status},
+                    {"results", transfer::move(results)},
+                    {"metadata", transfer::move(metadata)}};
+    return {Code::ok,
+            {},
+            refs.dump(),
+            payload.dump(),
+            transfer::move(status),
+            transfer::move(diagnostic)};
 }
-inline bool valid_item(Json const& item) noexcept {
-    auto fact = item.at("kind") == "fact";
-    if (!fact && item.at("kind") != "case")
+inline bool valid_item(Json const* item) noexcept {
+    auto fact = item->at("kind") == "fact";
+    if (!fact && item->at("kind") != "case")
         return false;
-    if (item.at("scope") != "system" && item.at("scope") != "task")
+    if (item->at("scope") != "system" && item->at("scope") != "task")
         return false;
-    if ((item.at("scope") == "task") != (!item.at("task_id").is_null() && item.at("task_id") != ""))
+    if ((item->at("scope") == "task") !=
+        (!item->at("task_id").is_null() && item->at("task_id") != ""))
         return false;
     for (auto key : {"title", "summary", "search_text"})
-        if (text::strip(item.at(key).get<std::string>()).empty())
+        if (text::strip(item->at(key).get<std::string>()).empty())
             return false;
     for (auto key : star)
-        if (fact ? item.at(key) != "" : text::strip(item.at(key).get<std::string>()).empty())
+        if (fact ? item->at(key) != "" : text::strip(item->at(key).get<std::string>()).empty())
             return false;
     return true;
 }
 inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generation,
-                           vectors::Identity const& id, review::FacetRequest input,
+                           vectors::Identity const* id, review::FacetRequest input,
                            Tokenizer tokenize) noexcept {
-    for (auto& ref : input.refs) {
+    for (auto ref = input.refs.begin(); ref != input.refs.end(); ++ref) {
         auto deleted =
-            one(catalog, "SELECT 'true' FROM deleted_memories WHERE document_id=?1", ref);
+            one(catalog, "SELECT 'true' FROM deleted_memories WHERE document_id=?1", *ref);
         if (!deleted)
             return unavailable();
         if (!deleted->is_null())
@@ -70,11 +81,11 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
     auto items = Json::parse(input.requests, nullptr, false);
     if (!items.is_array() || items.empty())
         return batch_result("invalid");
-    for (auto& raw : items) {
-        auto dto = request(std::move(raw), false);
-        if (!dto || !valid_item(*dto))
+    for (auto raw = items.begin(); raw != items.end(); ++raw) {
+        auto dto = request(std::exchange(*raw, {}), false);
+        if (!dto || !valid_item(&*dto))
             return batch_result("invalid");
-        raw = std::move(*dto);
+        wire_json::replace(&*raw, *transfer::move(dto));
     }
     auto fingerprint = digest(items);
     if (!fingerprint)
@@ -84,24 +95,25 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
     if (prior.code == Code::ok) {
         if (prior.digest != *fingerprint)
             return batch_result("conflict", {{"reason", "batch content changed"}});
-        refs = Json::parse(prior.refs, nullptr, false);
+        wire_json::replace(&refs, Json::parse(prior.refs, nullptr, false));
         if (!refs.is_array() || refs.size() != items.size())
             return unavailable();
-        for (auto& ref : refs) {
-            if (!ref.is_string() || ref == "")
+        for (auto ref = refs.begin(); ref != refs.end(); ++ref) {
+            if (!ref->is_string() || *ref == "")
                 return unavailable();
             results.push_back({{"status", "ok"},
-                               {"document_id", ref},
+                               {"document_id", *ref},
                                {"hit", Json::object()},
                                {"projected_entry", nullptr},
                                {"metadata", {{"replayed", true}}}});
         }
-        return batch_result("ok", {{"replayed", true}}, std::move(results), std::move(refs));
+        return batch_result("ok", {{"replayed", true}}, transfer::move(results),
+                            transfer::move(refs));
     }
     if (prior.code != Code::absent || !execute(data, "SAVEPOINT review_items"))
         return unavailable();
-    for (auto& dto : items) {
-        auto reply = write(data, catalog, generation, id, std::move(dto), tokenize, false);
+    for (auto dto = items.begin(); dto != items.end(); ++dto) {
+        auto reply = write(data, catalog, generation, id, std::exchange(*dto, {}), tokenize, false);
         if (!reply)
             return unavailable();
         auto meta = Json::parse(reply->metadata, nullptr, false);
@@ -111,7 +123,7 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
             if (!execute(data, "ROLLBACK TO review_items") ||
                 !execute(data, "RELEASE review_items"))
                 return unavailable();
-            return batch_result(std::move(reply->status), std::move(meta));
+            return batch_result(std::exchange(reply->status, {}), transfer::move(meta));
         }
         auto hit = Json::parse(reply->hit, nullptr, false);
         if (!hit.is_object())
@@ -119,9 +131,9 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
         refs.push_back(reply->document);
         results.push_back({{"status", "ok"},
                            {"document_id", reply->document},
-                           {"hit", std::move(hit)},
+                           {"hit", transfer::move(hit)},
                            {"projected_entry", nullptr},
-                           {"metadata", std::move(meta)}});
+                           {"metadata", transfer::move(meta)}});
     }
     if (!execute(
             data,
@@ -129,6 +141,7 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
             {input.batch, *fingerprint, refs.dump()}) ||
         !execute(data, "RELEASE review_items"))
         return unavailable();
-    return batch_result("ok", {{"projection_failed", false}}, std::move(results), std::move(refs));
+    return batch_result("ok", {{"projection_failed", false}}, transfer::move(results),
+                        transfer::move(refs));
 }
 }

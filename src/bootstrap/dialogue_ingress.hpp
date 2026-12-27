@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
+#include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include <algorithm>
 #include <array>
@@ -24,13 +26,7 @@ using InputLine = std::variant<std::string, InputEnd, InputPending>;
 // no business owner or command execution capability.
 class DialogueIngress final {
     struct Phase final : jacquard::DialogueIngressPhase::Machine<Phase> {
-        struct Rules {
-            template <State F, Event E, State T>
-            constexpr bool operator()(trans_t<F, E, T>, Phase&) const noexcept {
-                return true;
-            }
-        };
-        using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+        using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
     };
     static_assert(Phase::validate_rulebook());
     using S = Phase::State;
@@ -41,7 +37,7 @@ class DialogueIngress final {
     bool file_ = false, poll_initialized_ = false, poll_joined_ = false, file_pending_ = false,
          stopped_ = false;
     bool close_ok_ = true;
-    std::function<void()> close_wake_;
+    std::optional<std::function<void()>> close_wake_;
     uv_poll_t poll_{};
     uv_fs_t read_{};
     static constexpr std::size_t chunk_size = 8192;
@@ -106,7 +102,7 @@ class DialogueIngress final {
     }
     void notify_close() noexcept {
         if (phase_.state() == S::Closing && close_ready() && close_wake_)
-            close_wake_();
+            (*close_wake_)();
     }
     void issue_file() noexcept {
         if (file_pending_ || phase_.state() != S::Reading)
@@ -358,17 +354,18 @@ class DialogueIngress final {
     void begin_close(std::function<void()> wake = {}) noexcept {
         if (phase_.state() == S::Closed || phase_.state() == S::Closing)
             return;
-        close_wake_ = std::move(wake);
+        if (wake)
+            close_wake_.emplace(transfer::move(wake));
         move_phase<E::Close>();
         stop_poll();
         if (poll_initialized_)
-            uv_close(reinterpret_cast<uv_handle_t*>(&poll_), [](uv_handle_t* handle) {
+            uv_close(interop::uv_handle(&poll_), [](uv_handle_t* handle) {
                 auto* self = static_cast<DialogueIngress*>(handle->data);
                 self->poll_joined_ = true;
                 self->notify_close();
             });
         if (file_pending_)
-            (void)uv_cancel(reinterpret_cast<uv_req_t*>(&read_));
+            (void)uv_cancel(interop::uv_request(&read_));
     }
     [[nodiscard]] bool close_ready() const noexcept {
         return phase_.state() == S::Closed ||
@@ -388,7 +385,7 @@ class DialogueIngress final {
             fd_ = -1;
         }
         move_phase<E::Joined>();
-        close_wake_ = {};
+        close_wake_.reset();
         return close_ok_;
     }
     // Standalone cold adapters may drive their own loop. A Resident's

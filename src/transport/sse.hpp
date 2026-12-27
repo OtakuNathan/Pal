@@ -19,13 +19,7 @@ struct SseResult {
     std::optional<SseEvent> event{};
 };
 struct SseMachine final : jacquard::SseLinePhase::Machine<SseMachine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, SseMachine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(SseMachine::validate_rulebook());
 class SseParser {
@@ -84,8 +78,8 @@ class SseParser {
         if (line.empty()) {
             if (has_data_) {
                 data_.pop_back(); // remove the one appended line separator
-                result.emplace(SseEvent{event_.empty() ? "message" : std::move(event_), id_,
-                                        std::move(data_), retry_});
+                result.emplace(SseEvent{event_.empty() ? "message" : std::exchange(event_, {}), id_,
+                                        std::exchange(data_, {}), retry_});
             }
             event_.clear();
             data_.clear();
@@ -111,11 +105,11 @@ class SseParser {
                 std::uint64_t n{};
                 auto rc = std::from_chars(value.data(), value.data() + value.size(), n);
                 if (rc.ec == std::errc{} && rc.ptr == value.data() + value.size())
-                    retry_ = n;
+                    retry_.emplace(n);
             }
         }
         line_.clear();
-        return {SseCode::ok, std::move(result)};
+        return {SseCode::ok, transfer::move(result)};
     }
 };
 

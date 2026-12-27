@@ -42,7 +42,7 @@ int main() {
     assert(std::holds_alternative<c::Fault>(passive->acquire(Q::cache_inspect)));
     assert(std::holds_alternative<c::Fault>(passive->acquire(Q::cache_configure)));
     auto retained = std::get<c::Lease>(passive->acquire(Q::control_inspect));
-    assert(!passive->settle(std::move(retained)));
+    assert(!passive->settle(lease::access::make_rw(retained)));
     assert(!passive->close());
     auto installed = declarations();
     installed.push_back({D::plugins, {Q::plugins_inspect}});
@@ -58,7 +58,7 @@ int main() {
         c::Directory::build(std::move(installed), b::CacheControlMount::configured, true));
     auto plugins = std::get<c::Lease>(with_plugins->acquire(Q::plugins_inspect));
     assert(plugins.domain() == D::plugins && with_plugins->close()->module == k::ModuleCode::busy);
-    assert(!with_plugins->settle(std::move(plugins)) && !with_plugins->close());
+    assert(!with_plugins->settle(lease::access::make_rw(plugins)) && !with_plugins->close());
     auto a = std::get<std::unique_ptr<c::Directory>>(c::Directory::build(declarations()));
     auto other = std::get<std::unique_ptr<c::Directory>>(c::Directory::build(declarations()));
     assert(a->admitted() && other->admitted());
@@ -72,11 +72,11 @@ int main() {
     assert(a->admitted());
     auto model = std::get<c::Lease>(a->acquire(Q::cache_configure));
     assert(model.domain() == D::model);
-    auto refused = other->settle(std::move(model));
+    auto refused = other->settle(lease::access::make_rw(model));
     assert(refused && model.valid());
     c::Lease moved(std::move(model));
     assert(moved.valid() && !model.valid());
-    assert(a->settle(std::move(model)));
+    assert(a->settle(lease::access::make_rw(model)));
     bool foreign = false;
     std::thread worker([&] {
         auto response = a->acquire(Q::control_inspect);
@@ -86,10 +86,10 @@ int main() {
     });
     worker.join();
     assert(foreign && a->admitted());
-    assert(!a->settle(std::move(identity)) && !identity.valid());
-    assert(!a->settle(std::move(moved)) && !moved.valid());
+    assert(!a->settle(lease::access::make_rw(identity)) && !identity.valid());
+    assert(!a->settle(lease::access::make_rw(moved)) && !moved.valid());
     assert(a->close()->module == k::ModuleCode::busy);
-    assert(!a->settle(std::move(memory)) && !memory.valid());
+    assert(!a->settle(lease::access::make_rw(memory)) && !memory.valid());
     assert(!a->close() && !a->admitted());
     assert(std::holds_alternative<c::Fault>(a->acquire(Q::memory_inspect)));
     assert(!a->close());

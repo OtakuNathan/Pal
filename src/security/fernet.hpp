@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/interop/octets/character.hpp"
+#include <cstring>
+#include "../include/pal_native/transfer.hpp"
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -31,7 +34,7 @@ using Bytes = std::vector<unsigned char>;
 
 template <class Buffer> struct Cleansed {
     Buffer value;
-    explicit Cleansed(Buffer input) noexcept : value(std::move(input)) {}
+    explicit Cleansed(Buffer input) noexcept : value(transfer::move(input)) {}
     Cleansed(Cleansed const&) = delete;
     Cleansed& operator=(Cleansed const&) = delete;
     ~Cleansed() {
@@ -42,7 +45,7 @@ template <class Buffer> struct Cleansed {
 
 inline Outcome<Bytes> decode(std::string input, std::size_t bound,
                              std::size_t limit = max_plaintext) {
-    Cleansed encoded(std::move(input));
+    Cleansed encoded(transfer::move(input));
     if (limit > max_wire_plaintext || bound > limit + prefix_size + block_size + tag_size)
         return Failure::limit;
     if (encoded.value.empty() || encoded.value.size() % 4)
@@ -50,7 +53,8 @@ inline Outcome<Bytes> decode(std::string input, std::size_t bound,
     if (encoded.value.size() > ((bound + 2) / 3) * 4)
         return Failure::limit;
     std::size_t padding = 0;
-    for (char& c : encoded.value) {
+    for (auto it = encoded.value.begin(); it != encoded.value.end(); ++it) {
+        auto c = *it;
         if (c == '=') {
             if (++padding > 2)
                 return Failure::malformed;
@@ -59,15 +63,14 @@ inline Outcome<Bytes> decode(std::string input, std::size_t bound,
         if (padding)
             return Failure::malformed;
         if (c == '-')
-            c = '+';
+            *it = '+';
         else if (c == '_')
-            c = '/';
+            *it = '/';
         else if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))
             return Failure::malformed;
     }
     Cleansed value(Bytes(encoded.value.size() / 4 * 3));
-    auto length = EVP_DecodeBlock(value.value.data(),
-                                  reinterpret_cast<unsigned char const*>(encoded.value.data()),
+    auto length = EVP_DecodeBlock(value.value.data(), interop::octets(encoded.value.data()),
                                   static_cast<int>(encoded.value.size()));
     if (length < 0 || std::size_t(length) < padding)
         return Failure::malformed;
@@ -77,22 +80,23 @@ inline Outcome<Bytes> decode(std::string input, std::size_t bound,
     if (padding)
         OPENSSL_cleanse(value.value.data() + decoded_size, padding);
     value.value.resize(decoded_size);
-    return std::move(value.value);
+    return std::exchange(value.value, {});
 }
 inline Outcome<std::string> encode(Bytes value, std::size_t limit = max_plaintext) {
     if (limit > max_wire_plaintext || value.size() > limit + prefix_size + block_size + tag_size)
         return Failure::limit;
     std::string text(4 * ((value.size() + 2) / 3) + 1, '\0');
-    auto length = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(text.data()), value.data(),
-                                  static_cast<int>(value.size()));
+    auto length =
+        EVP_EncodeBlock(interop::octets(text.data()), value.data(), static_cast<int>(value.size()));
     if (length < 0 || std::size_t(length) != text.size() - 1)
         return Failure::unavailable;
     text.resize(std::size_t(length));
-    for (char& c : text) {
+    for (auto it = text.begin(); it != text.end(); ++it) {
+        auto c = *it;
         if (c == '+')
-            c = '-';
+            *it = '-';
         else if (c == '/')
-            c = '_';
+            *it = '_';
     }
     return text;
 }
@@ -108,33 +112,34 @@ class Key {
   public:
     Key(Key const&) = delete;
     Key& operator=(Key const&) = delete;
-    Key(Key&& other) noexcept : value_(other.value_) {
+    Key(Key&& other) noexcept {
+        std::memcpy(value_.data(), other.value_.data(), value_.size());
         OPENSSL_cleanse(other.value_.data(), other.value_.size());
     }
     ~Key() {
         OPENSSL_cleanse(value_.data(), value_.size());
     }
     static Outcome<Key> from_bytes(Bytes raw) {
-        Cleansed value(std::move(raw));
+        Cleansed value(transfer::move(raw));
         if (value.value.size() != 32)
             return Failure::malformed;
-        return Key(std::move(value.value));
+        return Key(std::exchange(value.value, {}));
     }
     static Outcome<Key> from_encoded(std::string text) {
         // The encoded key is also sensitive.
-        auto raw = decode(std::move(text), 32);
+        auto raw = decode(transfer::move(text), 32);
         if (auto* error = std::get_if<Failure>(&raw))
             return *error;
-        auto value = std::move(std::get<Bytes>(raw));
+        auto value = std::get<Bytes>(transfer::move(raw));
         if (value.size() != 32) {
             OPENSSL_cleanse(value.data(), value.size());
             return Failure::malformed;
         }
-        return Key(std::move(value));
+        return Key(transfer::move(value));
     }
     Outcome<std::string> seal(std::string plaintext, std::uint64_t timestamp,
                               std::size_t limit = max_plaintext) const {
-        Cleansed input(std::move(plaintext));
+        Cleansed input(transfer::move(plaintext));
         if (limit > max_wire_plaintext || input.value.size() > limit)
             return Failure::limit;
         Bytes token(prefix_size + input.value.size() + block_size + tag_size);
@@ -149,7 +154,7 @@ class Key {
             EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, value_.data() + 16,
                                token.data() + 9) != 1 ||
             EVP_EncryptUpdate(ctx.get(), token.data() + prefix_size, &written,
-                              reinterpret_cast<unsigned char const*>(input.value.data()),
+                              interop::octets(input.value.data()),
                               static_cast<int>(input.value.size())) != 1 ||
             EVP_EncryptFinal_ex(ctx.get(), token.data() + prefix_size + written, &final) != 1)
             return Failure::unavailable;
@@ -160,15 +165,16 @@ class Key {
             size != tag_size)
             return Failure::unavailable;
         token.resize(authenticated + tag_size);
-        return encode(std::move(token), limit);
+        return encode(transfer::move(token), limit);
     }
     Outcome<std::string> open(std::string token, std::size_t limit = max_plaintext) const {
         if (limit > max_wire_plaintext)
             return Failure::limit;
-        auto decoded = decode(std::move(token), limit + prefix_size + block_size + tag_size, limit);
+        auto decoded =
+            decode(transfer::move(token), limit + prefix_size + block_size + tag_size, limit);
         if (auto* error = std::get_if<Failure>(&decoded))
             return *error;
-        auto raw = std::move(std::get<Bytes>(decoded));
+        auto raw = std::get<Bytes>(transfer::move(decoded));
         if (raw.size() < prefix_size + block_size + tag_size || raw[0] != 0x80 ||
             (raw.size() - prefix_size - tag_size) % block_size)
             return Failure::malformed;
@@ -188,11 +194,9 @@ class Key {
         auto ciphertext = authenticated - prefix_size;
         Cleansed plaintext(std::string(ciphertext + block_size, '\0'));
         int written = 0, final = 0;
-        if (EVP_DecryptUpdate(ctx.get(), reinterpret_cast<unsigned char*>(plaintext.value.data()),
-                              &written, raw.data() + prefix_size,
-                              static_cast<int>(ciphertext)) != 1 ||
-            EVP_DecryptFinal_ex(ctx.get(),
-                                reinterpret_cast<unsigned char*>(plaintext.value.data()) + written,
+        if (EVP_DecryptUpdate(ctx.get(), interop::octets(plaintext.value.data()), &written,
+                              raw.data() + prefix_size, static_cast<int>(ciphertext)) != 1 ||
+            EVP_DecryptFinal_ex(ctx.get(), interop::octets(plaintext.value.data()) + written,
                                 &final) != 1)
             return Failure::authentication;
         auto length = std::size_t(written) + std::size_t(final);

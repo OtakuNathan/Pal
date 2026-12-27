@@ -13,7 +13,7 @@ owns its view and cursors; gates, services and gate execution belong to the edge
 | --- | --- |
 | `packages/<script>.<wire>.<sha256>.palcorpus` | Immutable authored packages, one per `Replay` × `Wire` selection (11 × 2). Committed bytes; never written at run time. |
 | `pal_native_corpus.py` | Python reader: `open_fixture`, `FixtureView.records`/`close` (`tests/native_support/contracts/pal_native_corpus.pyi`). |
-| `fixture_corpus.cpp` | C++ `select_fixture` / `fixture_input` from `include/pal_native/python_edge.hpp`. |
+| `fixture_corpus.cpp` | C++ `select_fixture` and `read_fixture_input` from `include/pal_native/fixture_contract.hpp`. The pinned edge adapts these envelopes to `UserInput` in `python_edge.hpp` via `fixture_input`. |
 | `author_corpus.py` | Deterministic authoring tool for the packages; `--check` proves the committed bytes still match this source. |
 
 ## Resolution without a mutable index

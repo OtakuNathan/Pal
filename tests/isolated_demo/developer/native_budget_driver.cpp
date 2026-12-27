@@ -17,13 +17,13 @@ int main(int argc, char** argv) {
         ir::Result<std::uint64_t> result =
             ir::Error{ir::ErrorKind::schema, "invalid budget driver mode"};
         if (mode == "json")
-            result = budget::json_bytes(value);
+            result = budget::json_bytes(&value);
         else if (mode == "request") {
             auto request = ir::decode_request(std::move(value));
             if (auto* error = std::get_if<ir::Error>(&request))
                 result = *error;
             else
-                result = budget::estimate(*std::get<0>(request));
+                result = budget::estimate(&*std::get<0>(request).get());
         }
         if (auto* error = std::get_if<ir::Error>(&result))
             out.push_back(

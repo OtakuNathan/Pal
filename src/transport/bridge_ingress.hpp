@@ -6,7 +6,11 @@
 #endif
 #include "../detail/blocking_replies.hpp"
 #include <algorithm>
-#include <atomic>
+#include "../detail/notification.hpp"
+#include "pal_native/interop/uv/handle.hpp"
+#include "pal_native/thread_affinity.hpp"
+#include "pal_native/storage/owner.hpp"
+#include <latch>
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
@@ -26,7 +30,7 @@ template <class Phase> struct OwnerIngress {
     using Ticket = Replies::Ticket;
     Replies replies;
     template <class T> void deliver(Ticket ticket, T value) noexcept {
-        replies.complete(ticket, std::move(value));
+        replies.complete(ticket, transfer::move(value));
     }
     template <class T> T take(Ticket ticket) noexcept {
         return replies.template take<T>(ticket);
@@ -34,8 +38,20 @@ template <class Phase> struct OwnerIngress {
     std::optional<Executor> executor;
     // This is a published projection of the generated owner phase, not a
     // second lifecycle machine. The terminal handoff is release-published.
-    std::atomic<Phase> status{Phase::Fresh};
-    std::atomic<bool> finalized{false};
+    // The phase is monotone; check the latest published milestone first.
+    detail::Notification opened, closing, joined, finalized;
+    std::latch terminal_ready{1};
+    Phase status() const noexcept {
+        if (joined.sent())
+            return Phase::Joined;
+        if (closing.sent())
+            return Phase::Closing;
+        return opened.sent() ? Phase::Open : Phase::Fresh;
+    }
+    std::optional<ThreadAffinity> thread;
+    bool on_owner() const noexcept {
+        return thread && thread->here();
+    }
     int ready_read = -1, ready_write = -1;
     explicit OwnerIngress(std::size_t capacity)
         : replies(64 + 2 * std::min<std::size_t>(2016, capacity)) {
@@ -57,16 +73,22 @@ template <class Phase> struct OwnerIngress {
             ::close(ready_write);
     }
     void publish(Phase phase) noexcept {
-        status.store(phase, std::memory_order_release);
+        if (phase == Phase::Open)
+            opened.notify();
+        else if (phase == Phase::Closing)
+            closing.notify();
+        else if (phase == Phase::Joined)
+            joined.notify();
         if (phase != Phase::Fresh && ready_write >= 0)
             ::close(std::exchange(ready_write, -1));
     }
     void finish() noexcept {
-        finalized.store(true, std::memory_order_release);
-        finalized.notify_all();
+        if (!finalized.try_notify())
+            std::terminate();
+        terminal_ready.count_down();
     }
     bool await_ready() noexcept {
-        if (status.load(std::memory_order_acquire) == Phase::Fresh && ready_read >= 0) {
+        if (status() == Phase::Fresh && ready_read >= 0) {
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             pollfd fd{ready_read, POLLIN, 0};
             for (;;) {
@@ -78,18 +100,17 @@ template <class Phase> struct OwnerIngress {
                     break;
             }
         }
-        return status.load(std::memory_order_acquire) == Phase::Open;
+        return status() == Phase::Open;
     }
-    template <class State, class F>
-    std::optional<Ticket> enqueue(std::shared_ptr<State> keep, F fn) noexcept {
-        auto current = status.load(std::memory_order_acquire);
+    template <class Pin, class F> std::optional<Ticket> enqueue(Pin keep, F fn) noexcept {
+        auto current = status();
         if (current != Phase::Open && current != Phase::Closing)
             return {};
         auto ticket = replies.try_reserve();
         if (!ticket)
             return {};
-        Task task{[keep = std::move(keep), ticket = *ticket,
-                   fn = std::move(fn)]() mutable noexcept { fn(*keep, ticket); }};
+        Task task{[keep = transfer::move(keep), ticket = *ticket,
+                   fn = transfer::move(fn)]() mutable noexcept { fn(keep, ticket); }};
         if (executor->try_dispatch_batch(&task, 1) != 1) {
             replies.refuse(*ticket);
             return {};

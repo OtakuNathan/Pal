@@ -16,7 +16,7 @@ struct WaitFailure {
     explicit WaitFailure(Admission a) noexcept : kind(Kind::admission), admission(a) {}
     explicit WaitFailure(Kind k) noexcept : kind(k) {}
     explicit WaitFailure(std::exception_ptr e) noexcept
-        : kind(Kind::unexpected), exception(std::move(e)) {}
+        : kind(Kind::unexpected), exception(transfer::move(e)) {}
 };
 }
 namespace flux_foundry {
@@ -39,22 +39,22 @@ class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Resu
 
   public:
     using async_result_type = flux_foundry::result_t<Result, WaitFailure>;
-    explicit Awaitable(flux_foundry::result_t<Command, WaitFailure>&& input) noexcept
-        : command_(input.has_value() ? std::move(input).value() : Command{{}, Open{}}) {}
+    explicit Awaitable(flux_foundry::result_t<Command, WaitFailure> input) noexcept
+        : command_(input.has_value() ? transfer::move(input).value() : Command{{}, Open{}}) {}
     bool available() noexcept {
         return bool(command_.connection);
     }
     int submit() noexcept {
         return static_cast<int>(
-            available() ? command_.connection.submit(std::move(command_.action),
-                                                     ReceiverPin::retain_intrusive(*this))
+            available() ? command_.connection.submit(std::exchange(command_.action, Action{Open{}}),
+                                                     ReceiverPin::retain_intrusive(this))
                         : Admission::closed);
     }
     WaitFailure make_submit_error(int code) const noexcept {
         return WaitFailure(static_cast<Admission>(code));
     }
-    void resume(Result&& value) noexcept override {
-        Base::resume(async_result_type(flux_foundry::value_tag, std::move(value)));
+    void resume(Result value) noexcept override {
+        Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value)));
     }
 };
 }

@@ -33,7 +33,7 @@ class Provider:
     def build_mounted_subtree(self, **kwargs):
         return build_test_capability_handle(alias="demo_read", canonical_path="op_test_demo_read",
             InputModel=EmptyToolInput, OutputModel=EmptyToolOutput,
-            handler=lambda _: self.services["handler"](), execution=DIRECT_NONE,
+            handler=lambda _: self.services["handler"](), execution=DIRECT_NONE(is_parallel_safe=False),
             module_id="demo").mounted_subtree
 class Plugin:
     def __init__(self, services): self.services = services
@@ -230,7 +230,7 @@ def test_queued_binding_fences_mount_incarnation(live_plugin, monkeypatch, chang
             await wait_for_reader(1)
             if change == 'unrelated':
                 mount_test_capability(runtime, alias='other', canonical_path='op_test_other',
-                    InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE)
+                    InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE(is_parallel_safe=False))
             else:
                 runtime.unmount_subtree(handle)
                 if change == 'remount':
@@ -328,7 +328,7 @@ def test_stale_empty_subtree_cannot_withdraw_replacement(live_plugin):
     stale = SimpleNamespace(mounted_subtree=MountedSubtreeHandle(module_id='empty-owner'))
     runtime.mount_subtree(stale)
     replacement = mount_test_capability(runtime, alias='replacement', canonical_path='op_test_replacement',
-        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE)
+        InputModel=EmptyToolInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE(is_parallel_safe=False))
     runtime.unmount_subtree(replacement)
     replacement.mounted_subtree.module_id = 'empty-owner'
     runtime.mount_subtree(replacement)
@@ -376,7 +376,7 @@ def test_targeted_alias_uses_selected_live_target_not_retired_representative(liv
     handles = []
     for target in ('a', 'b'):
         handles.append(mount_test_capability(runtime, alias='target_read', canonical_path='op_test_target_read',
-            InputModel=TargetInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE,
+            InputModel=TargetInput, OutputModel=EmptyToolOutput, handler=lambda _: {}, execution=DIRECT_NONE(is_parallel_safe=False),
             target_id=target, metadata={'target_argument': 'target'}, examples=({'target': 'a'},)))
     captured = runtime.registry_generation
     runtime.unmount_subtree(handles[0])

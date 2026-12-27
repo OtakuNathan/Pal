@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import time
 
 import pytest
 
@@ -72,10 +73,45 @@ def checklist_probe(directory: Path) -> Path:
     return folder / "native_tools.py"
 
 
+class ServiceDiagnostics:
+    """Read ordered receipts without draining or seeking the child's log."""
+
+    def __init__(self):
+        self._source = None
+
+    def bind(self, process, log) -> None:
+        self._source = (process, log)
+        self._offset = 0
+
+    def wait(self, text: str, *, deadline: float) -> None:
+        assert self._source is not None, "service diagnostics have not been bound"
+        process, log = self._source
+        # A positioned read leaves the child's write offset alone. Consume
+        # through this receipt only, even if the next one is already visible.
+        target = text.encode()
+        evidence = bytearray()
+        while time.monotonic() < deadline:
+            exited = process.poll() is not None
+            chunk = os.pread(log.fileno(), 65536, self._offset + len(evidence))
+            if chunk:
+                start = max(0, len(evidence) - len(target) + 1)
+                evidence.extend(chunk)
+                index = evidence.find(target, start)
+                if index >= 0:
+                    self._offset += index + len(target)
+                    return
+            elif exited:
+                break
+            else:
+                time.sleep(0.01)
+        pytest.fail(f"Missing {text!r}, last diagnostics: {bytes(evidence[-1800:])!r}")
+
+
 @contextmanager
 def installed_services(root, url, *plugins, restart=False, management=False, execution=False, shell_execution=False,
                        memory=False, public_cli=False, package_fixture=None, channel_fixture=None, endpoint_fixture=None,
-                       passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None):
+                       passive_plugins=(), observation_plugins=None, role_models=False, host_plan=None, state_fixture=None, ready_event=None, closed_event=None, memcheck_dir=None, diagnostics=None,
+                       expected_unresolved_effects=None, live_diagnostics=None):
     location = os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX")
     if not location:
         pytest.skip("requires an isolated installation")
@@ -213,32 +249,39 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
         memcheck_dir.mkdir(mode=0o700)
         report = memcheck_dir / "resident.log"
         cmd = [*memcheck_command(report), "--track-fds=yes", *cmd]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=root)
-    started = False
-    try:
-        event = _read_ready_event(proc, timeout=90 if memcheck_dir is not None else 20)
-        started = True
-        if ready_event is not None:
-            ready_event.update(event)
-        yield proc
-        if memcheck_dir is not None:
-            images = mapped_images(proc.pid)
-            verify_images(images, prefix / "bin/pal-native", tools=True)
-    finally:
-        # A startup error is emitted before rollback completes and can
-        # precede installation of the host's signal handlers.
-        if started and proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
+    # A diagnostic pipe drained only at communicate() deadlocks the running
+    # service once checked SDK traces exceed the pipe capacity.
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, env=env, cwd=root)
+        started = False
         try:
-            out, err = proc.communicate(timeout=90 if memcheck_dir is not None else 25)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.communicate()
-            raise
-        if diagnostics is not None:
-            diagnostics.append(err)
-        if not started and err:
-            print("Failed startup diagnostic", err[-3000:])
+            event = _read_ready_event(proc, timeout=90 if memcheck_dir is not None else 20)
+            started = True
+            if ready_event is not None:
+                ready_event.update(event)
+            if live_diagnostics is not None:
+                live_diagnostics.bind(proc, log)
+            yield proc
+            if memcheck_dir is not None:
+                images = mapped_images(proc.pid)
+                verify_images(images, prefix / "bin/pal-native", tools=True)
+        finally:
+            # A startup error is emitted before rollback completes and can
+            # precede installation of the host's signal handlers.
+            if started and proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            try:
+                out, _ = proc.communicate(timeout=90 if memcheck_dir is not None else 25)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise
+            log.seek(0)
+            err = log.read().decode()
+            if diagnostics is not None:
+                diagnostics.append(err)
+            if not started and err:
+                print("Failed startup diagnostic", err[-3000:])
     if memcheck_dir is not None:
         closed = [json.loads(line) for line in out.splitlines() if line.strip()]
         assert sum(event.get("event") == "closed" for event in closed) == 1
@@ -251,6 +294,16 @@ def installed_services(root, url, *plugins, restart=False, management=False, exe
         assert proc.returncode == 0 and not any(
             value for key, value in totals.items() if key != "still reachable"
         ), (memcheck_dir, totals)
+    if expected_unresolved_effects is not None:
+        assert expected_unresolved_effects and proc.returncode > 0, (out, err)
+        terminal, = [json.loads(line) for line in out.splitlines() if line.strip()]
+        assert terminal["event"] == "error" and terminal["stage"] == "common_resident_close"
+        assert terminal["drain_clean"] is False and terminal["unresolved_effects"] == expected_unresolved_effects
+        assert terminal["channel_closed"] and terminal["channel_cleanup_complete"] and terminal["channel_directory_closed"]
+        assert terminal["language_retired"] and terminal["cache_owner_clean"] and terminal["remaining_hubs"] == 0
+        assert not terminal["listener_failed"] and not terminal["configuration_failure"] and terminal["configuration_closed"]
+        assert terminal["signal_cleanup"] == 0 and terminal["unresolved_control"] is None
+        return
     assert proc.returncode == 0, (out, err)
     if closed_event is not None:
         events = [json.loads(line) for line in out.splitlines() if line.strip()]

@@ -353,9 +353,10 @@ A one-shot libuv deadline exists only while a delivery receipt is
 outstanding. A missing receipt retains unresolved credit and refuses
 clean retirement rather than replaying an unknown delivery.
 
-`bootstrap/human_queue_import.def` declares six Portal operations:
-open, take input, read exact route snapshot, submit presentation, take
-receipt, close. The optional
+The six basic queue operations in `bootstrap/human_queue_import.def` open
+a channel, take input, read the exact route snapshot, submit presentation,
+take a receipt and close the channel. Additional bindings cover generation
+replacement and the provider's optional capabilities. The optional
 CPython backend translates Portal conversion/exception failures before
 returning to the exception-disabled transport. The ordinary standalone
 executable does not link that backend or libpython. The optional host

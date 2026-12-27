@@ -25,7 +25,7 @@ struct ProbeState {
 struct Probe final : Receiver {
     std::shared_ptr<ProbeState> state;
     explicit Probe(std::shared_ptr<ProbeState> value) : state(std::move(value)) {}
-    void resume(Observation&& value) noexcept override {
+    void resume(Observation value) noexcept override {
         ++state->calls;
         state->cancelled = std::holds_alternative<Cancelled>(value);
     }
@@ -117,9 +117,9 @@ int main() {
 
     uv_loop_t loop{};
     check(uv_loop_init(&loop) == 0);
-    auto refused = Pool::create(loop, 0);
+    auto refused = Pool::create(&loop, 0);
     check(!refused && refused.status.code == PoolInitCode::invalid_capacity);
-    auto created = Pool::create(loop, 2, {}, ProxyPolicy::direct);
+    auto created = Pool::create(&loop, 2, {}, ProxyPolicy::direct);
     check(bool(created));
     auto pool = std::move(created.pool);
     std::thread foreign([&] {
@@ -138,7 +138,7 @@ int main() {
     check(uv_run(&loop, UV_RUN_DEFAULT) == 0 && pool->closed());
     pool->shutdown();
     pool.reset();
-    auto second = Pool::create(loop, 2, {}, ProxyPolicy::direct);
+    auto second = Pool::create(&loop, 2, {}, ProxyPolicy::direct);
     check(bool(second));
     pool = std::move(second.pool);
     auto issued = pool->submit(Request{"GET", "http://127.0.0.1:1"});
@@ -147,12 +147,17 @@ int main() {
     auto observation = std::make_shared<ProbeState>();
     auto owner = std::make_shared<Probe>(observation);
     std::weak_ptr<Probe> lifetime = owner;
-    check(pool->next(id, ReceiverPin(owner)) == NextAdmission::queued);
+    check(pool->next(id, ReceiverPin::callback([target = owner](auto reply) noexcept {
+                         target->resume(std::move(reply));
+                     })) == NextAdmission::queued);
     owner.reset();
     check(!lifetime.expired());
     auto refused_owner = std::make_shared<Probe>(observation);
     std::weak_ptr<Probe> refused_lifetime = refused_owner;
-    check(pool->next(id, ReceiverPin(std::move(refused_owner))) == NextAdmission::busy);
+    check(pool->next(
+              id, ReceiverPin::callback([target = std::move(refused_owner)](auto reply) noexcept {
+                  target->resume(std::move(reply));
+              })) == NextAdmission::busy);
     check(refused_lifetime.expired());
     check(pool->cancel(id));
     pool->retire();

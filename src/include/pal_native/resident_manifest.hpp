@@ -11,7 +11,7 @@ struct Module {
     std::string id, schema;
     std::vector<std::string> readable;
     std::int64_t order{};
-    bool operator==(Module const&) const = default;
+    friend bool operator==(Module, Module) = default;
 };
 struct StoredModule {
     std::string id, schema;

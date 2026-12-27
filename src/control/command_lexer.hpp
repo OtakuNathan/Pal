@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/utf8_whitespace.hpp"
 #include <optional>
 #include <string>
@@ -13,27 +14,27 @@ struct CommandLexeme {
     std::string raw;
 };
 
-inline std::string trim(std::string value) {
+inline std::string trim(std::string_view value) {
     auto [start, length] = utf8::trim_extent(value);
-    return value.substr(start, length);
+    return std::string(value.substr(start, length));
 }
 
-inline std::string name_token(std::string value) {
-    value = trim(std::move(value));
+inline std::string name_token(std::string_view input) {
+    auto value = trim(input);
     if (value.starts_with('/'))
         value.erase(0, 1);
     if (auto at = value.find('@'); at != std::string::npos)
         value.resize(at);
-    for (auto& c : value)
-        if (c >= 'A' && c <= 'Z')
-            c = static_cast<char>(c + ('a' - 'A'));
+    for (auto pos = value.begin(); pos != value.end(); ++pos)
+        if (*pos >= 'A' && *pos <= 'Z')
+            *pos = static_cast<char>(*pos + ('a' - 'A'));
     return value;
 }
 
 // Called only by the authenticated channel ingress adapter, not by the
 // model or execution tool router. A structured slash indication remains a
 // control candidate; registry resolution decides whether it is known.
-inline bool slash_candidate(std::string text, bool explicit_slash) noexcept {
+inline bool slash_candidate(std::string_view text, bool explicit_slash) noexcept {
     if (explicit_slash)
         return true;
     auto start = utf8::first_nonspace(text);
@@ -81,7 +82,7 @@ inline std::optional<std::vector<std::string>> quoted_words(std::string_view inp
             } else
                 word += c;
         }
-        words.push_back(std::move(word));
+        words.push_back(transfer::move(word));
     }
     return words;
 }
@@ -91,7 +92,7 @@ inline std::vector<std::string> whitespace_words(std::string_view input) {
     std::size_t start = 0;
     for (std::size_t pos = 0; pos < input.size();) {
         auto boundary = pos;
-        if (utf8::consume_whitespace(input, pos)) {
+        if (utf8::consume_whitespace(input, &pos)) {
             if (start < boundary)
                 result.emplace_back(input.substr(start, boundary - start));
             start = pos;
@@ -102,23 +103,23 @@ inline std::vector<std::string> whitespace_words(std::string_view input) {
     return result;
 }
 
-inline CommandLexeme lex_command(std::string text) {
-    text = trim(std::move(text));
+inline CommandLexeme lex_command(std::string_view raw) {
+    auto text = trim(raw);
     if (text.empty())
         return {};
     std::string_view body = text;
     if (body.starts_with('/'))
         body.remove_prefix(1);
     auto quoted = quoted_words(body);
-    auto words = quoted ? std::move(*quoted) : whitespace_words(body);
+    auto words = quoted ? transfer::move(quoted).value() : whitespace_words(body);
     if (words.empty())
         return {};
-    CommandLexeme result{true, name_token(std::move(words.front())), {}, std::move(text)};
+    CommandLexeme result{true, name_token(words.front()), {}, transfer::move(text)};
     result.arguments.reserve(words.size() - 1);
     for (std::size_t i = 1; i < words.size(); ++i) {
-        auto word = trim(std::move(words[i]));
+        auto word = trim(words[i]);
         if (!word.empty())
-            result.arguments.push_back(std::move(word));
+            result.arguments.push_back(transfer::move(word));
     }
     return result;
 }
@@ -130,12 +131,12 @@ struct ExplicitCommand {
 };
 
 inline CommandLexeme explicit_command(ExplicitCommand input) {
-    CommandLexeme result{true, name_token(std::move(input.name)), {}, trim(std::move(input.raw))};
+    CommandLexeme result{true, name_token(input.name), {}, trim(input.raw)};
     result.arguments.reserve(input.arguments.size());
-    for (auto& argument : input.arguments) {
-        auto word = trim(std::move(argument));
+    for (auto argument = input.arguments.begin(); argument != input.arguments.end(); ++argument) {
+        auto word = trim(*argument);
         if (!word.empty())
-            result.arguments.push_back(std::move(word));
+            result.arguments.push_back(transfer::move(word));
     }
     return result;
 }

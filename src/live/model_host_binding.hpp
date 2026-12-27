@@ -7,6 +7,7 @@
 #include "../model/recovery_policy.hpp"
 #include "../model/recovery_transaction.hpp"
 #include "../model/recovery_binding.hpp"
+#include "../model/recovery_grant.hpp"
 #include <Python.h>
 namespace portal::pal_live {
 class CompactAdmission : public ::pal::native_v1::model::compact::Admission {
@@ -16,15 +17,15 @@ class CompactAdmission : public ::pal::native_v1::model::compact::Admission {
 // Detached pure transform capability. The Portal converter transfers it
 // once into the FF model-host operation; the producer never exposes pins
 // as Python response lists.
-using RecoveryWeakBinding = std::weak_ptr<::pal::native_v1::model::RecoveryBinding const>;
+using RecoveryTicket = ::pal::native_v1::model::RecoveryClaimRef;
 struct RecoveryCommand {
     std::optional<::pal::native_v1::model::HostRecoveryTransform> value;
-    RecoveryWeakBinding binding;
+    RecoveryTicket claim;
     bool bound = false;
 };
 struct RecoveryGenerationCommand {
     struct Payload {
-        RecoveryWeakBinding binding;
+        RecoveryTicket claim;
         std::uint64_t ticket, attempt, upper;
         ::pal::native_v1::ir::ResponseRef previous;
     };
@@ -32,14 +33,14 @@ struct RecoveryGenerationCommand {
 };
 struct RecoveryBudgetProbeCommand {
     struct Payload {
-        RecoveryWeakBinding binding;
+        RecoveryTicket claim;
         std::uint64_t ticket, attempt, upper;
         ::pal::native_v1::ir::ResponseRef previous;
     };
     std::optional<Payload> value;
 };
 struct RecoveryBudgetFinishCommand {
-    RecoveryWeakBinding binding;
+    RecoveryTicket claim;
     std::uint64_t ticket = 0;
 };
 class RecoveryTransaction {
@@ -50,13 +51,16 @@ class RecoveryTransaction {
     using Fragment = ::pal::native_v1::model::RecoveryFragment;
     std::string endpoint_;
     Binding binding_;
+    std::optional<::pal::native_v1::model::RecoveryIssuer> issuer_{std::in_place, binding_};
     std::optional<::pal::native_v1::model::recovery_policy::Input> policy_;
     ::pal::native_v1::model::recovery::Transaction value_;
     std::uint64_t issued_ = 0, probe_issued_ = 0;
     Step settle(Step step) noexcept {
         if (step.action == Action::complete || step.action == Action::original ||
-            step.action == Action::aborted)
-            binding_.reset();
+            step.action == Action::aborted) {
+            issuer_.reset();
+            binding_ = {};
+        }
         return step;
     }
     static Fragment bound_first(Binding binding, std::string_view endpoint, Fragment first) {
@@ -111,7 +115,7 @@ class RecoveryTransaction {
             return {};
         return RecoveryCommand{
             ::pal::native_v1::model::HostRecoveryTransform{endpoint_, std::move(*command), {}},
-            binding_, bool(binding_)};
+            issuer_ ? issuer_->issue() : RecoveryTicket{}, bool(binding_)};
     }
     RecoveryBudgetProbeCommand probe(Ticket ticket) {
         auto step = value_.step();
@@ -120,14 +124,14 @@ class RecoveryTransaction {
             return {};
         probe_issued_ = ticket.value;
         return RecoveryBudgetProbeCommand{RecoveryBudgetProbeCommand::Payload{
-            binding_, step.ticket, step.attempt, step.upper, value_.current_response()}};
+            issuer_->issue(), step.ticket, step.attempt, step.upper, value_.current_response()}};
     }
     RecoveryBudgetFinishCommand finish_probe(Ticket ticket) {
         auto step = value_.step();
         if (!binding_ || step.ticket != ticket.value || probe_issued_ != ticket.value ||
             (step.action != Action::probe_escalation && step.action != Action::probe_continuation))
             return {};
-        return RecoveryBudgetFinishCommand{binding_, step.ticket};
+        return RecoveryBudgetFinishCommand{issuer_->issue(), step.ticket};
     }
     RecoveryGenerationCommand permit(Ticket ticket) {
         auto step = value_.step();
@@ -137,7 +141,7 @@ class RecoveryTransaction {
             return {};
         issued_ = ticket.value;
         return RecoveryGenerationCommand{RecoveryGenerationCommand::Payload{
-            binding_, step.ticket, step.attempt, step.upper, value_.current_response()}};
+            issuer_->issue(), step.ticket, step.attempt, step.upper, value_.current_response()}};
     }
 };
 struct CompactEvidenceOpening {
@@ -145,15 +149,15 @@ struct CompactEvidenceOpening {
 };
 // The same immutable prefix is retained by evidence and a sealed marker.
 struct CompactPrefixView {
-    std::shared_ptr<const ::pal::native_v1::ir::Json> value;
+    flux_foundry::lite_ptr<const ::pal::native_v1::ir::Json> value;
 };
 inline std::string read_compact_prefix(CompactPrefixView prefix) {
     return prefix.value->dump();
 }
 inline bool select_compact_prefix(CompactPrefixView source, CompactPrefixView successor) {
     auto decimal = [](std::uint32_t cp) { return Py_UNICODE_ISDECIMAL(cp); };
-    return ::pal::native_v1::history::compact_preamble::covers_successor(*source.value,
-                                                                         *successor.value, decimal);
+    return ::pal::native_v1::history::compact_preamble::covers_successor(
+        &*source.value, &*successor.value, decimal);
 }
 using CompactMarkerFacts = ::pal::native_v1::model::compact::MarkerFacts;
 using CompactMarkerPin = ::pal::native_v1::model::replay::CompactMarkerPin;

@@ -1,0 +1,11 @@
+Before architecture assessment, code changes, troubleshooting or
+verification in a repository, read the root AGENTS.md when present
+and consult the README for implementation constraints, branch and
+worktree discipline, build procedures and test entry points.
+
+Check applicable local AGENTS.md files when entering a submodule.
+Follow relevant documentation references on demand.
+
+For authorized changes, identify the relevant interfaces, make scoped
+edits, run focused checks and then applicable acceptance gates.
+Keep read-only assessments read-only.

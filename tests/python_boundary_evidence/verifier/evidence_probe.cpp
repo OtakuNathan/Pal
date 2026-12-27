@@ -1,7 +1,7 @@
 // Verifier-owned probe for the comparable-evidence v1 module.
 //
 // It links the module's own translation units and drives only the two public
-// C++ surfaces declared in pal_native/python_edge.hpp:
+// C++ surfaces declared in pal_native/fixture_contract.hpp:
 //
 //   evidence_probe read <dir> <origin> <script> <wire> <digest>
 //       open one reader, dump header/records/EOF, or the diagnostic (exit 3)
@@ -13,8 +13,8 @@
 // independent of the producer's own expectations.
 
 #include "evidence_format.hpp"
-#include "pal_native/python_edge.hpp"
-#include "pal_native/resident.hpp"
+#include "pal_native/fixture_contract.hpp"
+#include "pal_native/resident_trace.hpp"
 
 #include <cstdint>
 #include <exception>

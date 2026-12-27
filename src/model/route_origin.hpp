@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 #include "canonical_json_digest.hpp"
 #include <optional>
 #include <vector>
@@ -12,7 +13,7 @@ struct Input {
 // The historic origin used by the portable alias resolver is a six- or
 // seven-member ASCII JSON list, with comma-space separators.
 inline canonical_json_digest::Digest compile(Input input) {
-    auto fields = std::move(input.fields);
+    auto fields = std::exchange(input.fields, {});
     using D = canonical_json_digest::Code;
     if (!input.valid || (fields.size() != 6 && fields.size() != 7))
         return {D::invalid};

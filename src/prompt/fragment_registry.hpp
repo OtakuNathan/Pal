@@ -1,7 +1,8 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include <algorithm>
 #include <string>
-#include <thread>
+#include "../include/pal_native/thread_affinity.hpp"
 #include <vector>
 
 namespace pal::native_v1::prompt::fragments {
@@ -25,13 +26,13 @@ struct View {
 // requires external serialization and a shared Lease at its language ABI.
 template <bool resident_affine> class RegistryValue {
     const unsigned version_;
-    const std::thread::id thread_ = std::this_thread::get_id();
+    const ThreadAffinity thread_{};
     std::vector<Entry> entries_;
     std::vector<std::string> modules_;
 
     [[nodiscard]] Code status() const noexcept {
         if constexpr (resident_affine)
-            if (thread_ != std::this_thread::get_id())
+            if (!thread_.here())
                 return Code::wrong_owner;
         return version_ == 1 ? Code::ok : Code::invalid_version;
     }
@@ -48,7 +49,7 @@ template <bool resident_affine> class RegistryValue {
             return {Code::duplicate, found->module};
         if (std::ranges::find(modules_, module) == modules_.end())
             modules_.push_back(module);
-        entries_.push_back({std::move(provider), std::move(module)});
+        entries_.push_back({transfer::move(provider), transfer::move(module)});
         return {};
     }
     [[nodiscard]] MutationReceipt remove(std::string provider) noexcept {
@@ -65,10 +66,11 @@ template <bool resident_affine> class RegistryValue {
         if (auto code = status(); code != Code::ok)
             return {code};
         MutationReceipt receipt;
-        for (auto const& item : entries_)
-            if (item.module == module)
-                receipt.removed.push_back(item.provider);
-        std::erase_if(entries_, [&](auto const& item) { return item.module == module; });
+        for (auto item = entries_.cbegin(); item != entries_.cend(); ++item)
+            if (item->module == module)
+                receipt.removed.push_back(item->provider);
+        auto kept = std::ranges::remove(entries_, module, &Entry::module);
+        entries_.erase(kept.begin(), kept.end());
         std::erase(modules_, module);
         return receipt;
     }

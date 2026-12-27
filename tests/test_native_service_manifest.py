@@ -102,9 +102,9 @@ temperature={temperature}
         register(facet.FacetToolDescriptor(
             "foreign" if case == "foreign" else "summarize",
             "op_other" if case == "renamed" else "op_summarize",
-            "Summarize", {}, mode="direct" if case == "direct" else "indirect",
+            "Summarize", {}, is_parallel_safe=False, mode="direct" if case == "direct" else "indirect",
         ), lambda *_: None)
-        register(facet.FacetToolDescriptor("other", "op_other", "Other", {}, mode="indirect"), lambda *_: None)
+        register(facet.FacetToolDescriptor("other", "op_other", "Other", {}, is_parallel_safe=False, mode="indirect"), lambda *_: None)
         return lambda: closed.append(root)
 
     provider = SimpleNamespace(PAL_TOOL_FACET_API=2, register_service_native_tools=mount)
@@ -142,7 +142,7 @@ def test_generations_keep_registration_until_last_release(tmp_path, monkeypatch,
             history.append(("open", marker))
             alias = "second" if failure == "duplicate" and version == 3 else name
             mode = "direct" if failure == "direct" and version == 3 else "indirect"
-            add(facet.FacetToolDescriptor(alias, "op_" + name, name, {}, mode=mode),
+            add(facet.FacetToolDescriptor(alias, "op_" + name, name, {}, is_parallel_safe=False, mode=mode),
                 lambda *_: facet.FacetToolOutcome(True, marker))
 
             def close():
@@ -223,7 +223,7 @@ PAL_TOOL_FACET_API = 2
 
 def register_native_tools(add, root, policy):
     from .private import marker
-    add(FacetToolDescriptor("sample", "op_sample", "Sample", {}, mode="indirect"),
+    add(FacetToolDescriptor("sample", "op_sample", "Sample", {}, is_parallel_safe=False, mode="indirect"),
         lambda *_: FacetToolOutcome(True, "old-" + marker))
 ''')
     helper.write_text('marker = "one"')

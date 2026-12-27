@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "cache_notice_projection.hpp"
 #include "cache_hot_cancel.hpp"
@@ -10,20 +11,15 @@
 #include <functional>
 #include <limits>
 #include <optional>
-#include <thread>
+#include <pal_native/thread_affinity.hpp>
 #include <utility>
 #define SM_DEF "cache_paid_deadline_phase.inc"
 #include "jacquard/machine.hpp"
 
 namespace pal::native_v1::bootstrap::cache_paid {
 struct Machine final : jacquard::CachePaidDeadlinePhase::Machine<Machine> {
-    struct Rules {
-        template <State F, Event E, State T>
-        constexpr bool operator()(trans_t<F, E, T>, Machine&) const noexcept {
-            return true;
-        }
-    };
-    using Hooks = jacquard::overload<Rules, jacquard::allow_all, jacquard::ignore_illegal>;
+
+    using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
 };
 static_assert(Machine::validate_rulebook());
 
@@ -70,7 +66,7 @@ class Owner final {
         bool cancel_admitted = false, cancel_decided = false;
         std::optional<Receipt> outcome;
         std::optional<HotReceipt> hot;
-        explicit Entry(Plan value) : plan(std::move(value)) {}
+        explicit Entry(Plan value) : plan(transfer::move(value)) {}
     };
     TimerPort schedule_;
     CancelTimer cancel_timer_;
@@ -79,7 +75,7 @@ class Owner final {
     HotRun hot_run_;
     HotCancel hot_cancel_;
     Report report_;
-    const std::thread::id owner_ = std::this_thread::get_id();
+    const ThreadAffinity owner_{};
     std::optional<Entry> entry_;
     std::optional<TimerReceipt> timer_receipt_;
     std::optional<std::optional<Receipt>> action_receipt_;
@@ -88,7 +84,7 @@ class Owner final {
     std::uint64_t generation_ = 0;
     bool clean_ = true;
     bool on_owner() const noexcept {
-        return owner_ == std::this_thread::get_id();
+        return owner_.here();
     }
     static double now() noexcept {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -98,7 +94,7 @@ class Owner final {
         if (unresolved)
             clean_ = false;
         if (report_)
-            report_(std::move(text));
+            report_(transfer::move(text));
     }
     template <E Event> void advance() noexcept {
         if (!entry_->phase.dispatch<Event>())
@@ -112,17 +108,18 @@ class Owner final {
         const auto delay = std::ceil(std::max(0., when - current) * 1000.);
         if (!std::isfinite(delay) || delay >= std::ldexp(1., 64))
             return false;
-        auto offered =
-            schedule_(static_cast<std::uint64_t>(delay),
-                      [this, generation = generation_](TimerReceipt receipt) noexcept {
-                          if (!on_owner() || generation != generation_ || !entry_ || timer_receipt_)
-                              return ReceiptDelivery::refused;
-                          timer_receipt_ = receipt;
-                          return ReceiptDelivery::delivered;
-                      });
+        auto offered = schedule_(
+            static_cast<std::uint64_t>(delay),
+            ::pal::native_v1::ReceiptSink<::pal::native_v1::TimerReceipt>{
+                [this, generation = generation_](TimerReceipt receipt) noexcept {
+                    if (!on_owner() || generation != generation_ || !entry_ || timer_receipt_)
+                        return ReceiptDelivery::refused;
+                    timer_receipt_.emplace(receipt);
+                    return ReceiptDelivery::delivered;
+                }});
         if (offered.outcome != Enqueue::queued || !offered.identity)
             return false;
-        entry_->timer = offered.identity;
+        entry_->timer.emplace(offered.identity);
         entry_->armed_at = when;
         if (offered.identity <= entry_->last_timer) {
             warn("Paid cache timer identity reused.", true);
@@ -167,8 +164,7 @@ class Owner final {
     }
     void action_join() {
         if (hot_receipt_) {
-            auto receipt = std::move(*hot_receipt_);
-            hot_receipt_.reset();
+            auto receipt = std::exchange(hot_receipt_, {}).value();
             if (!entry_ || entry_->plan.action != model::keepalive::Decision::compact ||
                 (entry_->phase.state() != S::Running && entry_->phase.state() != S::Retiring)) {
                 warn("Paid hot Compact receipt out of phase.", true);
@@ -176,14 +172,16 @@ class Owner final {
             }
             if (!receipt || !receipt->clean)
                 warn("Paid hot Compact cleanup or publication unconfirmed.", true);
-            entry_->hot = std::move(receipt);
+            if (receipt)
+                entry_->hot.emplace(transfer::move(receipt).value());
+            else
+                entry_->hot.reset();
             advance<E::Finish>();
             return;
         }
         if (!action_receipt_)
             return;
-        auto result = std::move(*action_receipt_);
-        action_receipt_.reset();
+        auto result = std::exchange(action_receipt_, {}).value();
         if (!entry_ ||
             (entry_->phase.state() != S::Running && entry_->phase.state() != S::Retiring)) {
             warn("Paid cache action receipt out of phase.", true);
@@ -193,14 +191,16 @@ class Owner final {
             warn("Paid cache action receipt unconfirmed.", true);
         else if (result->physical_cleanup || result->carrier_cleanup)
             warn("Paid cache action cleanup unconfirmed.", true);
-        entry_->outcome = std::move(result);
+        if (result)
+            entry_->outcome.emplace(transfer::move(result).value());
+        else
+            entry_->outcome.reset();
         advance<E::Finish>();
     }
     void cancel_join() {
         if (!cancel_receipt_)
             return;
-        auto receipt = std::move(*cancel_receipt_);
-        cancel_receipt_.reset();
+        auto receipt = std::exchange(cancel_receipt_, {}).value();
         if (!entry_ || !entry_->cancel_admitted) {
             warn("Paid cache cancellation receipt mismatch.", true);
             return;
@@ -221,7 +221,7 @@ class Owner final {
                                       return;
                                   if (generation != generation_ || !entry_ || hot_receipt_)
                                       return warn("Paid hot Compact receipt mismatch.", true);
-                                  hot_receipt_.emplace(std::move(receipt));
+                                  hot_receipt_.emplace(transfer::move(receipt));
                               });
         } else
             result = run_({entry_->plan.key, entry_->plan.expires_at},
@@ -230,7 +230,7 @@ class Owner final {
                                   return;
                               if (generation != generation_ || !entry_ || action_receipt_)
                                   return warn("Paid cache action receipt mismatch.", true);
-                              action_receipt_.emplace(std::move(receipt));
+                              action_receipt_.emplace(transfer::move(receipt));
                           });
         if (result == Enqueue::full)
             return retry();
@@ -259,7 +259,7 @@ class Owner final {
                     return;
                 if (generation != generation_ || !entry_ || cancel_receipt_)
                     return warn("Paid cache cancellation receipt mismatch.", true);
-                cancel_receipt_.emplace(std::move(receipt));
+                cancel_receipt_.emplace(transfer::move(receipt));
             });
         if (result == Enqueue::full)
             return;
@@ -274,9 +274,10 @@ class Owner final {
   public:
     Owner(TimerPort schedule, CancelTimer cancel_timer, Run run, Cancel cancel, Report report,
           HotRun hot_run = {}, HotCancel hot_cancel = {})
-        : schedule_(std::move(schedule)), cancel_timer_(std::move(cancel_timer)),
-          run_(std::move(run)), cancel_(std::move(cancel)), hot_run_(std::move(hot_run)),
-          hot_cancel_(std::move(hot_cancel)), report_(std::move(report)) {}
+        : schedule_(transfer::move(schedule)), cancel_timer_(transfer::move(cancel_timer)),
+          run_(transfer::move(run)), cancel_(transfer::move(cancel)),
+          hot_run_(transfer::move(hot_run)), hot_cancel_(transfer::move(hot_cancel)),
+          report_(transfer::move(report)) {}
     Owner(Owner const&) = delete;
     Owner& operator=(Owner const&) = delete;
     bool open(Plan plan) {
@@ -295,7 +296,7 @@ class Owner final {
         if (generation_ == std::numeric_limits<std::uint64_t>::max())
             return false;
         ++generation_;
-        entry_.emplace(std::move(plan));
+        entry_.emplace(transfer::move(plan));
         if (!arm(entry_->plan.notice_at)) {
             retire();
             warn("Paid cache deadline timer refused.");
@@ -352,8 +353,9 @@ class Owner final {
             entry_->cancel_admitted || timer_receipt_ || action_receipt_ || hot_receipt_ ||
             cancel_receipt_)
             return {};
-        Joined result{std::move(entry_->plan), entry_->retired, std::move(entry_->outcome),
-                      entry_->action_admitted, std::move(entry_->hot)};
+        Joined result{std::exchange(entry_->plan, {}), entry_->retired,
+                      std::exchange(entry_->outcome, {}), entry_->action_admitted,
+                      std::exchange(entry_->hot, {})};
         entry_.reset();
         return result;
     }

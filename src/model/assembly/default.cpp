@@ -1,3 +1,5 @@
+#include "../../include/pal_native/storage/owner.hpp"
+#include "../../include/pal_native/transfer.hpp"
 #include "builtin_binding_policy.hpp"
 #include "pal_native/model_assembly.hpp"
 #include "api_key_access.hpp"
@@ -7,25 +9,25 @@ namespace {
 class DefaultAssembler final : public ModelAssembler {
   public:
     BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
-        return assembly::binding::compile(std::move(query));
+        return assembly::binding::compile(transfer::move(query));
     }
     CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override {
-        return assembly::builtin_cache_lifetime(std::move(query));
+        return assembly::builtin_cache_lifetime(transfer::move(query));
     }
 
     ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape,
                         StrategyAccess strategy) noexcept override {
         if (!shape || config.model_id.empty() || config.base_url.empty())
             return {{RegistryCode::invalid_identity}};
-        config.strategy.emplace(std::move(strategy));
-        return api_key::bind(std::move(config), std::move(ports), std::move(shape));
+        config.strategy.emplace(transfer::move(strategy));
+        return api_key::bind(transfer::move(config), transfer::move(ports), transfer::move(shape));
     }
 };
 ModelAssembler* create() noexcept {
-    return new DefaultAssembler;
+    return storage::try_owner<DefaultAssembler>().release();
 }
 void destroy(ModelAssembler* value) noexcept {
-    delete value;
+    std::unique_ptr<ModelAssembler> retired(value);
 }
 }
 }

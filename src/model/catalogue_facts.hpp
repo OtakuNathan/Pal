@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_host_values.hpp"
 #include "pal_native/utf8_validate.hpp"
 #include "request_policy.hpp"
@@ -34,13 +36,14 @@ struct Receipt {
     std::optional<HostEndpointFacts> facts;
 };
 inline ir::Json optional_text(std::optional<std::string> value) {
-    return value ? ir::Json(std::move(*value)) : ir::Json(nullptr);
+    return value ? ir::Json(*transfer::move(value)) : ir::Json(nullptr);
 }
-inline std::optional<std::string> reminder(Declaration const& d) {
+inline std::optional<std::string> reminder(Declaration const* d) {
     canonical_json_digest::Writer writer;
     if (!writer.append("["))
         return {};
-    std::array<std::string_view, 5> fields{d.endpoint, d.model, d.provider_lower, d.shape, d.url};
+    std::array<std::string_view, 5> fields{d->endpoint, d->model, d->provider_lower, d->shape,
+                                           d->url};
     for (std::size_t i = 0; i < fields.size(); ++i)
         if ((i && !writer.append(",")) || !ir::valid_utf8(fields[i]) || !writer.string(fields[i]))
             return {};
@@ -49,19 +52,19 @@ inline std::optional<std::string> reminder(Declaration const& d) {
     auto digest = writer.finish();
     if (digest.code != canonical_json_digest::Code::ok)
         return {};
-    return std::move(digest.digest);
+    return transfer::move(digest).digest;
 }
 inline Receipt compile(Input input) {
-    auto& d = input.declaration;
-    auto& route = input.route;
-    auto& cold = input.cold;
-    if (!input.valid || d.endpoint.empty() || d.model.empty() || d.shape.empty() ||
-        input.origin.empty() || input.digest.empty() || d.capabilities_document.size() < 2 ||
-        d.capabilities_document.front() != '{' || d.capabilities_document.back() != '}' ||
-        !d.cache_options.is_object() || (!route.counter.empty() && route.counter != d.shape) ||
-        route.compact.empty())
+    auto* d = &input.declaration;
+    auto* route = &input.route;
+    auto* cold = &input.cold;
+    if (!input.valid || d->endpoint.empty() || d->model.empty() || d->shape.empty() ||
+        input.origin.empty() || input.digest.empty() || d->capabilities_document.size() < 2 ||
+        d->capabilities_document.front() != '{' || d->capabilities_document.back() != '}' ||
+        !d->cache_options.is_object() || (!route->counter.empty() && route->counter != d->shape) ||
+        route->compact.empty())
         return {};
-    replay::Binding target{d.shape, d.endpoint, d.model};
+    replay::Binding target{d->shape, d->endpoint, d->model};
     std::set<replay::Binding> accepted(input.ordered.begin(), input.ordered.end());
     if (accepted.size() != input.ordered.size() || !accepted.contains(target))
         return {};
@@ -69,64 +72,69 @@ inline Receipt compile(Input input) {
     if (!binding)
         return {Code::digest};
     auto updates = !input.effort_append.empty();
-    HostEndpointFacts facts{d.endpoint, std::move(input.digest), std::move(input.origin)};
-    facts.supports_effort_updates = updates;
-    facts.portable_effort_updates = updates;
-    facts.effort_append = std::move(input.effort_append);
-    facts.declared_levels = d.levels;
-    facts.replay_policy = replay::Policy{std::move(target),
-                                         facts.replay_origin,
-                                         std::move(accepted),
-                                         std::move(input.aliases),
-                                         {d.levels.begin(), d.levels.end()},
-                                         updates,
-                                         {},
-                                         cold.history};
-    facts.generation_rules = HostGenerationRules{d.output, cold.reasoning_context,
-                                                 std::move(input.effort_allowed), d.default_level};
-    facts.budget_rules = HostBudgetRules{route.physical_window, route.max_input,
-                                         route.standard_input, d.context, !route.counter.empty()};
-    auto compact_target = route.physical_window;
-    for (auto bound : {route.max_input, route.standard_input, d.context})
+    HostEndpointFacts facts{d->endpoint,
+                            std::exchange(input.digest, {}),
+                            std::exchange(input.origin, {}),
+                            false,
+                            updates,
+                            updates,
+                            std::exchange(input.effort_append, {}),
+                            d->levels};
+    facts.replay_policy.emplace(replay::Policy{transfer::move(target),
+                                               facts.replay_origin,
+                                               transfer::move(accepted),
+                                               std::exchange(input.aliases, {}),
+                                               {d->levels.begin(), d->levels.end()},
+                                               updates,
+                                               {},
+                                               cold->history});
+    facts.generation_rules.emplace(HostGenerationRules{d->output, cold->reasoning_context,
+                                                       std::exchange(input.effort_allowed, {}),
+                                                       d->default_level});
+    facts.budget_rules.emplace(HostBudgetRules{route->physical_window, route->max_input,
+                                               route->standard_input, d->context,
+                                               !route->counter.empty()});
+    auto compact_target = route->physical_window;
+    for (auto bound : {route->max_input, route->standard_input, d->context})
         if (bound)
             compact_target = compact_target ? std::min(compact_target, bound) : bound;
-    facts.compact_route = HostCompactRoute{
-        route.compact == "semantic_checkpoint" ? HostCompactMode::semantic_checkpoint
-                                               : HostCompactMode::opaque_window,
+    facts.compact_route.emplace(HostCompactRoute{
+        route->compact == "semantic_checkpoint" ? HostCompactMode::semantic_checkpoint
+                                                : HostCompactMode::opaque_window,
         compact_target
             ? std::max<std::uint64_t>(1, std::min<std::uint64_t>(20000, compact_target / 2))
             : 20000,
-        route.compact_with_tools};
-    facts.supports_vision = d.vision;
-    facts.supports_streaming = d.streaming;
-    facts.recovery_rules = HostRecoveryRules{
-        cold.recovery_enabled, std::min(d.output, policy::maximum_output_tokens),
-        std::min(cold.recovery_upper, policy::maximum_output_tokens), cold.recovery_attempts};
-    facts.cache_declaration = HostCacheDeclaration{
-        d.provider, d.url, std::move(d.cache_options),
-        HostCacheReminderDeclaration{std::move(input.cache_mode), std::move(*binding),
-                                     cold.paid_carrier_capture, cold.cache_turn_plan}};
+        route->compact_with_tools});
+    facts.supports_vision.emplace(d->vision);
+    facts.supports_streaming = d->streaming;
+    facts.recovery_rules.emplace(HostRecoveryRules{
+        cold->recovery_enabled, std::min(d->output, policy::maximum_output_tokens),
+        std::min(cold->recovery_upper, policy::maximum_output_tokens), cold->recovery_attempts});
+    facts.cache_declaration.emplace(HostCacheDeclaration{
+        d->provider, d->url, std::exchange(d->cache_options, {}),
+        HostCacheReminderDeclaration{std::exchange(input.cache_mode, {}), *transfer::move(binding),
+                                     cold->paid_carrier_capture, cold->cache_turn_plan}});
     ir::Json presentation{
-        {"context_window", optional_text(std::move(d.context_decimal))},
-        {"max_output_tokens", optional_text(std::move(d.output_decimal))},
+        {"context_window", optional_text(std::exchange(d->context_decimal, {}))},
+        {"max_output_tokens", optional_text(std::exchange(d->output_decimal, {}))},
         {"max_output_tokens_upper_limit",
-         cold.recovery_upper ? ir::Json(std::to_string(cold.recovery_upper)) : ir::Json(nullptr)},
-        {"supports_streaming", d.streaming},
-        {"supports_tools", d.tools},
-        {"supports_vision", d.vision},
-        {"input_modalities", std::move(d.input_modalities)},
-        {"output_modalities", std::move(d.output_modalities)},
-        {"capabilities_wire", std::move(d.capabilities_document)},
-        {"thinking_levels", std::move(d.levels)},
-        {"default_thinking_level", std::move(d.default_level)},
-        {"direct_projection", d.direct},
-        {"display_name", optional_text(std::move(d.display_name))},
-        {"provider", std::move(d.provider)},
-        {"priority", std::move(d.priority)},
-        {"enabled", d.enabled},
-        {"transport", std::move(d.transport)}};
-    facts.public_declaration = HostPublicMetadataDeclaration{
-        cold.instructions, true, std::move(input.ordered), std::move(presentation)};
-    return {Code::ok, std::move(facts)};
+         cold->recovery_upper ? ir::Json(std::to_string(cold->recovery_upper)) : ir::Json(nullptr)},
+        {"supports_streaming", d->streaming},
+        {"supports_tools", d->tools},
+        {"supports_vision", d->vision},
+        {"input_modalities", std::exchange(d->input_modalities, {})},
+        {"output_modalities", std::exchange(d->output_modalities, {})},
+        {"capabilities_wire", std::exchange(d->capabilities_document, {})},
+        {"thinking_levels", std::exchange(d->levels, {})},
+        {"default_thinking_level", std::exchange(d->default_level, {})},
+        {"direct_projection", d->direct},
+        {"display_name", optional_text(std::exchange(d->display_name, {}))},
+        {"provider", std::exchange(d->provider, {})},
+        {"priority", std::exchange(d->priority, {})},
+        {"enabled", d->enabled},
+        {"transport", std::exchange(d->transport, {})}};
+    facts.public_declaration.emplace(HostPublicMetadataDeclaration{
+        cold->instructions, true, std::exchange(input.ordered, {}), transfer::move(presentation)});
+    return {Code::ok, transfer::move(facts)};
 }
 }

@@ -1,4 +1,6 @@
 #pragma once
+#include "../include/pal_native/drain.hpp"
+#include "../include/pal_native/transfer.hpp"
 #include "snapshot_orphan_io.hpp"
 #include "snapshot_stream_io.hpp"
 #include "snapshot_handoff.hpp"
@@ -37,7 +39,7 @@ struct RemoveBatch {
 struct RemovalTicket {
     ClaimNumber ticket;
     std::string id;
-    auto operator<=>(RemovalTicket const&) const = default;
+    friend auto operator<=>(RemovalTicket, RemovalTicket) = default;
 };
 struct RemovalResult {
     RemovalTicket ticket;
@@ -81,15 +83,17 @@ inline Completion refused(Operation operation, WorkExtent extent, int status) no
             Completion result{extent, status};
             if constexpr (std::is_same_v<T, AppendJob> || std::is_same_v<T, AppendStreamsJob> ||
                           std::is_same_v<T, FinishJob> || std::is_same_v<T, AbortJob>)
-                result.writer = std::move(op.writer);
+                return {extent, status, {}, transfer::move(op).writer};
             else if constexpr (std::is_same_v<T, RemoveBatch>) {
                 result.removals.reserve(op.claims.size());
-                for (auto& claim : op.claims)
-                    result.removals.push_back({{claim.ticket, std::move(claim.ref.id)}});
+                for (auto claim : transfer::Drain{transfer::move(op).claims}) {
+                    auto ticket = claim.ticket;
+                    result.removals.push_back({{ticket, transfer::move(claim).ref.id}});
+                }
             }
             return result;
         },
-        std::move(operation));
+        transfer::move(operation));
 }
 inline Completion perform(Operation operation) {
     return std::visit(
@@ -100,57 +104,62 @@ inline Completion perform(Operation operation) {
                     auto identity = fresh_identity();
                     if (!identity.failure.ok())
                         return {WorkExtent::completed, 0, identity.failure};
-                    op.identity = std::move(identity.value);
+                    op.identity.assign(transfer::move(identity).value);
                 }
-                auto opened = OpenWriter::open(std::move(op));
-                return {WorkExtent::completed, 0, opened.failure, std::move(opened.value)};
+                auto opened = OpenWriter::open(transfer::move(op));
+                return {WorkExtent::completed, 0, opened.failure, transfer::move(opened).value};
             } else if constexpr (std::is_same_v<T, AppendJob>) {
-                auto appended = OpenWriter::append(std::move(op.writer), std::move(op.bytes));
-                return {WorkExtent::completed, 0, appended.failure, std::move(appended.value)};
+                auto appended =
+                    OpenWriter::append(std::exchange(op.writer, {}), std::exchange(op.bytes, {}));
+                return {WorkExtent::completed, 0, appended.failure, transfer::move(appended).value};
             } else if constexpr (std::is_same_v<T, AppendStreamsJob>) {
-                auto appended = append_streams(std::move(op.writer), std::move(op.streams));
-                return {WorkExtent::completed, 0, appended.failure, std::move(appended.value)};
+                auto appended =
+                    append_streams(std::exchange(op.writer, {}), std::exchange(op.streams, {}));
+                return {WorkExtent::completed, 0, appended.failure, transfer::move(appended).value};
             } else if constexpr (std::is_same_v<T, FinishJob>) {
-                auto finished = OpenWriter::finish(std::move(op.writer));
+                auto finished = OpenWriter::finish(transfer::move(op).writer);
                 if (!finished.failure.ok())
                     return {WorkExtent::completed, 0, finished.failure};
-                return {WorkExtent::completed, 0, {}, {}, std::move(finished.value)};
+                return {WorkExtent::completed, 0, {}, {}, transfer::move(finished).value};
             } else if constexpr (std::is_same_v<T, AbortJob>) {
-                return {WorkExtent::completed, 0, OpenWriter::abort(std::move(op.writer))};
+                return {WorkExtent::completed, 0, OpenWriter::abort(transfer::move(op).writer)};
             } else if constexpr (std::is_same_v<T, AdoptBatch>) {
-                auto result = adopt_files(std::move(op));
+                auto result = adopt_files(transfer::move(op));
                 Completion out{WorkExtent::completed, 0, result.failure};
                 if (result.failure.ok())
-                    out.adopted = std::move(result.value);
+                    out.adopted.emplace(transfer::move(result).value);
                 return out;
             } else if constexpr (std::is_same_v<T, RetractBatch>) {
-                return {WorkExtent::completed, 0, retract_files(std::move(op))};
+                return {WorkExtent::completed, 0, retract_files(transfer::move(op))};
             } else if constexpr (std::is_same_v<T, RemoveJob>) {
                 return {WorkExtent::completed, 0,
-                        remove_snapshot(std::move(op.root), std::move(op.ref))};
+                        remove_snapshot(std::exchange(op.root, {}), std::exchange(op.ref, {}))};
             } else if constexpr (std::is_same_v<T, RemoveBatch>) {
                 Completion out{WorkExtent::completed};
                 out.removals.reserve(op.claims.size());
-                for (auto& claim : op.claims) {
+                auto root = std::exchange(op.root, {});
+                for (auto claim : transfer::Drain{transfer::move(op).claims}) {
+                    auto ticket = claim.ticket;
                     auto id = claim.ref.id;
-                    auto failure = remove_snapshot(op.root, std::move(claim.ref));
-                    out.removals.push_back({{claim.ticket, std::move(id)}, true, failure});
+                    auto failure = remove_snapshot(root, transfer::move(claim).ref);
+                    out.removals.push_back({{ticket, transfer::move(id)}, true, failure});
                 }
                 return out;
             } else if constexpr (std::is_same_v<T, SweepJob>) {
                 Completion out{WorkExtent::completed};
-                out.sweep = sweep_orphans(std::move(op.root), std::move(op.retained));
+                out.sweep.emplace(
+                    sweep_orphans(std::exchange(op.root, {}), std::exchange(op.retained, {})));
                 return out;
             } else {
-                Completion out{WorkExtent::completed};
-                auto preview = preview_snapshot(std::move(op.root), std::move(op.ref), op.budget);
-                out.failure = preview.failure;
+                auto preview = preview_snapshot(std::exchange(op.root, {}),
+                                                std::exchange(op.ref, {}), op.budget);
+                Completion out{WorkExtent::completed, 0, preview.failure};
                 if (preview.failure.ok())
-                    out.preview = std::move(preview.value);
+                    out.preview.emplace(transfer::move(preview).value);
                 return out;
             }
         },
-        std::move(operation));
+        transfer::move(operation));
 }
 struct FlowFailure {
     enum class Kind { allocation, admission, cancelled };
@@ -246,24 +255,25 @@ class FileAwaitable final
     static void work(uv_work_t* request) noexcept {
         CryptoThreadScope crypto;
         auto* self = static_cast<FileAwaitable*>(request->data);
-        self->result_.emplace(perform(std::move(self->job_.operation)));
+        self->result_.emplace(perform(std::exchange(self->job_.operation, {})));
     }
     static void joined(uv_work_t* request, int status) noexcept {
         auto* self = static_cast<FileAwaitable*>(request->data);
         if (self->result_) {
             self->result_->backend_status = status;
-            self->resume(async_result_type(flux_foundry::value_tag, std::move(*self->result_)));
+            self->resume(async_result_type(flux_foundry::value_tag,
+                                           std::exchange(self->result_, {}).value()));
             return;
         }
-        self->resume(
-            async_result_type(flux_foundry::value_tag, refused(std::move(self->job_.operation),
-                                                               WorkExtent::cancelled, status)));
+        self->resume(async_result_type(
+            flux_foundry::value_tag,
+            refused(std::exchange(self->job_.operation, {}), WorkExtent::cancelled, status)));
     }
 
   public:
     using async_result_type = flux_foundry::result_t<Completion, FlowFailure>;
-    explicit FileAwaitable(flux_foundry::result_t<Job, FlowFailure>&& input) noexcept
-        : job_(input.has_value() ? std::move(input.value()) : Job{}) {}
+    explicit FileAwaitable(flux_foundry::result_t<Job, FlowFailure> input) noexcept
+        : job_(input.has_value() ? transfer::move(input).value() : Job{}) {}
     bool available() const noexcept {
         return true;
     }
@@ -275,7 +285,7 @@ class FileAwaitable final
             // callback is allowed on this path.
             resume(async_result_type(
                 flux_foundry::value_tag,
-                refused(std::move(job_.operation), WorkExtent::not_submitted, status)));
+                refused(std::exchange(job_.operation, {}), WorkExtent::not_submitted, status)));
         }
         return 0;
     }

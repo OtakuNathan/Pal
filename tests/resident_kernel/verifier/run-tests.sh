@@ -37,6 +37,11 @@ if [ -z "$jj" ]; then
         'that pinned include tree. The corpus never substitutes a hand-written table.' >&2
     exit 2
 fi
+lease=${PAL_NATIVE_LEASE_INCLUDE_DIR:-}
+if [ -z "$lease" ]; then
+    printf '%s\n' 'input blocker: PAL_NATIVE_LEASE_INCLUDE_DIR is empty.' >&2
+    exit 2
+fi
 scratch=${VERIFIER_SCRATCH:-${TMPDIR:-/tmp}/pal_native_resident_verifier.$$}
 cache_root=${VERIFIER_CACHE:-${TMPDIR:-/tmp}/pal_native_resident_verifier_cache}
 
@@ -67,14 +72,11 @@ cache_key() {
     {
         printf 'flags:%s\n' "$1"
         "$cxx" --version 2>/dev/null | head -1
-        cat "$include/pal_native/resident.hpp" "$include/pal_native/effects.hpp" "$include/pal_native/owner_work.hpp" "$include/pal_native/control_work.hpp" "$include/pal_native/receipt_sink.hpp" \
-            "$kernel" "$corpus" "$(dirname "$kernel")/resident_phase.inc" \
-            "$(dirname "$kernel")/turn_program_phase.inc" "$(dirname "$kernel")/foreground.hpp" "$(dirname "$kernel")/foreground_phase.inc" "$(dirname "$kernel")/timer_transfer_phase.inc" "$(dirname "$kernel")/resident_phase.hpp" "$jj/jacquard/machine.hpp"
-        # The executor headers are inputs too: a changed pin must miss the cache.
-        for header in flux_foundry/executor/uv_executor.h executor/uv_executor.h \
-            flux_foundry/utility/close_gate.h utility/close_gate.h; do
-            [ -f "$ff/$header" ] && cat "$ff/$header"
-        done
+        # Hash all private and public inputs including generated relations.
+        cat "$kernel" "$corpus" "$here/run-tests.sh"
+        find "$include/pal_native" "$workspace/src/detail" "$(dirname "$kernel")" "$lease/lease" "$jj/jacquard" "$ff" \
+            -type f \( -name '*.h' -o -name '*.inc' -o -name '*.hpp' -o -name '*.inl' \) -print | LC_ALL=C sort | \
+            while IFS= read -r header; do sha256sum "$header"; done
     } | sha256sum | cut -d' ' -f1
 }
 
@@ -91,7 +93,7 @@ build_cached() {
         fi
     fi
     # shellcheck disable=SC2086
-    "$cxx" -std=c++20 $flags -pthread -I "$include" -I "$ff" -I "$jj" \
+    "$cxx" -std=c++20 $flags -pthread -I "$include" -I "$ff" -I "$jj" -I "$lease" -I "$workspace/src/detail/atomic" \
         -I "$(dirname "$kernel")" "$kernel" "$corpus" \
         -luv -o "$output" || return 1
     if [ "$use_cache" = 1 ]; then
@@ -171,7 +173,7 @@ fi
 
 # ---- stage 4: positive consumer compile probe ----------------------------
 build_consumer() {
-    "$cxx" -std=c++20 -Wall -Wextra -Wpedantic -Werror -I "$include" \
+    "$cxx" -std=c++20 -Wall -Wextra -Wpedantic -Werror -I "$include" -I "$ff" -I "$jj" -I "$lease" -I "$workspace/src/detail/atomic" \
         -c "$here/compile_probe_consumer.cpp" -o "$scratch/consumer.o"
 }
 run_stage 'consumer compile probe' build_consumer
@@ -181,7 +183,7 @@ reject_probe() {
     probe_file=$1
     label=$2
     output="$scratch/reject.log"
-    if "$cxx" -std=c++20 -I "$include" -c "$probe_file" -o "$scratch/reject.o" > "$output" 2>&1; then
+    if "$cxx" -std=c++20 -I "$include" -I "$ff" -I "$jj" -I "$lease" -I "$workspace/src/detail/atomic" -c "$probe_file" -o "$scratch/reject.o" > "$output" 2>&1; then
         printf 'rejected use compiled unexpectedly: %s\n' "$label"
         return 1
     fi

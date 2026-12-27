@@ -93,7 +93,7 @@ ir::Json finish(m::ModelHostPort& host, m::HostNumber id) {
     for (unsigned i = 0; i < 1000; ++i) {
         auto value = host.next(id).value;
         if (auto* complete = std::get_if<m::Completed>(&value)) {
-            auto encoded = ir::encode_response(*complete->response);
+            auto encoded = ir::encode_response(&*complete->response.get());
             check(std::holds_alternative<ir::Json>(encoded));
             check(std::holds_alternative<m::Joined>(host.close(id)));
             return std::move(std::get<ir::Json>(encoded));
@@ -531,7 +531,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
             if (auto* complete = std::get_if<m::Completed>(&event)) {
                 if (scoped)
                     std::cerr << "paid fixture usage "
-                              << ir::encode_usage_facts(complete->response->usage).dump() << "\n";
+                              << ir::encode_usage_facts(&complete->response->usage).dump() << "\n";
                 completed = terminal = true;
                 break;
             }
@@ -686,7 +686,7 @@ int human_reminder_generation(std::string image, std::string url, std::string db
                             "Produce a bounded continuity checkpoint for the preceding conversation."}},
                         "compact:request"};
                     tail.semantic_kind = "compaction_request";
-                    auto encoded = std::get<ir::Json>(ir::encode_message(tail));
+                    auto encoded = std::get<ir::Json>(ir::encode_message(&tail));
                     m::budget::Input budget{{"endpoint", "pal:resident"},
                                             m::budget::BoundaryProfile{1, digest},
                                             "[]",
@@ -1103,7 +1103,7 @@ int main(int argc, char** argv) {
                                      ? "opaque_window"
                                      : "semantic_checkpoint"},
                                 {"compact_visible_tokens", actual.compact_route->visible_tokens},
-                                {"accepted", replay.pin->policy().accepted.size()}});
+                                {"accepted", replay.pin->policy()->accepted.size()}});
                 bindings.push_back(*actual.binding);
             }
             // Refused candidate must not publish any part of its new generation.
@@ -1164,8 +1164,9 @@ int main(int argc, char** argv) {
                 for (auto ttl : {"30m", "5m", "1h"}) {
                     m::CacheLifetimeQuery q{r.provider,  r.model_id,  r.wire_shape, r.base_url,
                                             r.auth_kind, r.transport, {ttl}};
-                    auto terms = m::declared_paid_terms(row.declaration.request_capabilities.value(
-                        "prompt_cache", ir::Json::object()));
+                    auto cache_config = row.declaration.request_capabilities.value(
+                        "prompt_cache", ir::Json::object());
+                    auto terms = m::declared_paid_terms(&cache_config);
                     check(terms.has_value());
                     q.paid_terms = *terms;
                     auto l = host.cache_lifetime({row.assembly.path, std::move(q)});
@@ -1419,18 +1420,26 @@ int main(int argc, char** argv) {
         auto prepared_value = std::move(*prepared.prepared->input);
         // An opening missing the measured native active pin is refused before
         // it can reach the provider; carry the exact owner-issued input.
-        auto wrong =
-            generate({{prepared_value, {0, "[]", {}}, mount(argv[2], argv[3]), {}, 3000, stream},
-                      "wrong-input",
-                      stream});
+        auto wrong = generate({{prepared_value,
+                                {0, "[]", {}},
+                                m::MountRequest(mount(argv[2], argv[3])),
+                                {},
+                                3000,
+                                stream},
+                               "wrong-input",
+                               stream});
         auto* failure = std::get_if<m::Failure>(&wrong);
         check(failure && failure->extent == m::Extent::not_submitted);
         m::CountProjection projection{0, "[]", {}};
         projection.active_input = prepared_value.active_input;
-        auto opening =
-            generate({{prepared_value, projection, mount(argv[2], argv[3]), {}, 3000, stream},
-                      "typed-response",
-                      stream});
+        auto opening = generate({{prepared_value,
+                                  projection,
+                                  m::MountRequest(mount(argv[2], argv[3])),
+                                  {},
+                                  3000,
+                                  stream},
+                                 "typed-response",
+                                 stream});
         check(std::holds_alternative<m::HostOpened>(opening));
         auto id = std::get<m::HostOpened>(opening).id;
         ir::Json final;
@@ -1439,7 +1448,7 @@ int main(int argc, char** argv) {
             for (unsigned i = 0; i < 1000; ++i) {
                 auto value = consumer.call<m::Observed>(m::AsyncObserve{id, stream}).raw().value;
                 if (auto* complete = std::get_if<m::Completed>(&value)) {
-                    auto encoded = ir::encode_response(*complete->response);
+                    auto encoded = ir::encode_response(&*complete->response.get());
                     check(std::holds_alternative<ir::Json>(encoded));
                     final = std::get<ir::Json>(std::move(encoded));
                     check(std::holds_alternative<m::Joined>(
@@ -1457,7 +1466,7 @@ int main(int argc, char** argv) {
                 check(text == "native typed answer");
             auto cancelled_opening = generate({{std::move(prepared_value),
                                                 std::move(projection),
-                                                mount(argv[2], argv[3]),
+                                                m::MountRequest(mount(argv[2], argv[3])),
                                                 {},
                                                 3000,
                                                 stream},
@@ -1530,7 +1539,7 @@ int main(int argc, char** argv) {
         auto read = [&](bool confirmed = false, a::Tick at = 101) {
             return book.select({"pal:resident", "endpoint", confirmed}, at);
         };
-        auto first = book.prepared(1, candidate("first"), evidence, 100);
+        auto first = book.prepared(1, candidate("first"), &evidence, 100);
         check(bool(first));
         auto selected = read();
         auto* material = std::get_if<a::Selection>(&selected);
@@ -1538,12 +1547,12 @@ int main(int argc, char** argv) {
               material->compact_scope_safe && !material->read_confirmed);
         book.observe(*first, {100, true}, 101); // own write cannot confirm
         check(std::holds_alternative<std::monostate>(read(true)));
-        check(!book.prepared(2, candidate("side", true), evidence, 102));
-        auto later = book.prepared(3, candidate("later"), evidence, 103);
-        check(bool(later) && !book.prepared(2, candidate("stale"), evidence, 104));
+        check(!book.prepared(2, candidate("side", true), &evidence, 102));
+        auto later = book.prepared(3, candidate("later"), &evidence, 103);
+        check(bool(later) && !book.prepared(2, candidate("stale"), &evidence, 104));
         book.observe(*later, {100, false}, 105); // missing provider field is not a read
         check(std::holds_alternative<std::monostate>(read(true, 106)));
-        later = book.prepared(4, candidate("later"), evidence, 107);
+        later = book.prepared(4, candidate("later"), &evidence, 107);
         book.observe(*later, {100, true}, 108);
         selected = read(true, 109);
         material = std::get_if<a::Selection>(&selected);
@@ -1551,7 +1560,7 @@ int main(int argc, char** argv) {
               material->shell.find("first") != std::string::npos);
         book.renew(3, 1000000); // stale stream cannot renew
         check(std::holds_alternative<std::monostate>(read(false, 1800101)));
-        later = book.prepared(5, candidate("new"), evidence, 1800102);
+        later = book.prepared(5, candidate("new"), &evidence, 1800102);
         check(bool(later));
         book.renew(5, 2000000);
         check(std::holds_alternative<a::Selection>(read(false, 3800000)));
@@ -1897,7 +1906,7 @@ int main(int argc, char** argv) {
         check(std::holds_alternative<m::HostObservation>(combined));
         auto merged = std::get<m::Completed>(std::get<m::HostObservation>(combined).value).response;
         check(merged->provider_response_count == 2 && merged->attempt_ids.size() == 2);
-        binding.reset();
+        binding = {};
         auto replacement = opened(host, candidate.dump(), "replacement");
         check(finish(host, replacement).at("finish_reason") == "stop");
         check(bool(host.shutdown()));

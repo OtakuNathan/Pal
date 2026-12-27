@@ -46,7 +46,7 @@ def test_nullable_output_survives_runtime_delivery(runtime, direct, asynchronous
     mount_test_capability(
         runtime, alias="nullable_state", canonical_path="op_test_nullable_state",
         InputModel=EmptyToolInput, OutputModel=_NullableOutput,
-        execution=DIRECT_LOCAL_READ if direct else INDIRECT_LOCAL_READ,
+        execution=DIRECT_LOCAL_READ(is_parallel_safe=False) if direct else INDIRECT_LOCAL_READ(is_parallel_safe=False),
         handler=lambda _: ToolHandlerResult(output=PAYLOAD, effect_receipt=EffectReceipt(outcome=EffectOutcome.NONE)),
     )
     result = invoke(runtime, "nullable_state", {}, asynchronous=asynchronous)

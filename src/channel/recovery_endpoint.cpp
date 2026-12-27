@@ -1,3 +1,4 @@
+#include <utility>
 #include "recovery_endpoint.hpp"
 #include "endpoint_configuration.hpp"
 #include "pal_native/sqlite_helpers.hpp"
@@ -15,7 +16,7 @@ class Store {
     sqlite::Database db_;
 
   public:
-    explicit Store(sqlite::Database db) : db_(std::move(db)) {}
+    explicit Store(sqlite::Database db) : db_(transfer::move(db)) {}
     RecoveryConfigFailure failure(Stage stage, int code = 0) const noexcept {
         RecoveryConfigFailure result{stage, code};
         if (!sqlite3_get_autocommit(db_.get())) {
@@ -34,7 +35,7 @@ class Store {
         auto before = configuration::read(db_.get());
         if (auto* fault = std::get_if<configuration::Fault>(&before))
             return failure(Stage::inventory, fault->sqlite_code);
-        auto expected = std::get<configuration::Inventory>(std::move(before));
+        auto expected = std::get<configuration::Inventory>(transfer::move(before));
         // First choice is the existing ID carrying the exact recovery binding.
         // Otherwise the reserved wizard ID may migrate its old socket path.
         {
@@ -52,14 +53,14 @@ class Store {
                 auto found = sqlite::column_text(select.get(), 0);
                 if (!found.valid || !found.value || !configuration::valid_identity(*found.value))
                     return failure(Stage::identity);
-                value.endpoint = std::move(*found.value);
+                value.endpoint.assign(*transfer::move(found).value);
                 if ((code = sqlite3_step(select.get())) != SQLITE_DONE)
                     return failure(Stage::identity, code);
             } else if (code != SQLITE_DONE)
                 return failure(Stage::inspect, code);
         }
         if (value.endpoint.empty()) {
-            value.endpoint = "socket_default";
+            value.endpoint.assign("socket_default");
             sqlite3_stmt* raw = nullptr;
             auto code = sqlite3_prepare_v2(
                 db_.get(),
@@ -137,20 +138,22 @@ class Store {
         auto after = configuration::read(db_.get());
         if (auto* fault = std::get_if<configuration::Fault>(&after))
             return failure(Stage::inventory, fault->sqlite_code);
-        auto observed = std::get<configuration::Inventory>(std::move(after));
-        auto found = std::ranges::find_if(
-            expected, [&](auto const& row) { return row.id == value.endpoint; });
-        configuration::Endpoint recovery{value.endpoint, "socket", true, false};
+        auto observed = std::get<configuration::Inventory>(transfer::move(after));
+        auto found = std::ranges::find(expected, value.endpoint, &configuration::Endpoint::id);
         if (found == expected.end())
-            expected.push_back(std::move(recovery));
-        else
-            *found = std::move(recovery);
+            expected.push_back({value.endpoint, "socket", true, false});
+        else {
+            found->kind.assign("socket");
+            found->enabled = true;
+            found->detached = false;
+        }
         std::ranges::sort(expected, {}, &configuration::Endpoint::id);
         if (expected != observed)
             return failure(Stage::inventory, SQLITE_MISMATCH);
-        value.unmounted = std::ranges::count_if(observed, [&](auto const& row) {
-            return row.id != value.endpoint && row.enabled && !row.detached;
-        });
+        value.unmounted = 0;
+        for (auto row = observed.begin(); row != observed.end(); ++row)
+            if (row->id != value.endpoint && row->enabled && !row->detached)
+                ++value.unmounted;
         if (auto code = sqlite3_exec(db_.get(), "COMMIT", nullptr, nullptr, nullptr);
             code != SQLITE_OK)
             return failure(Stage::commit, sqlite3_extended_errcode(db_.get()));
@@ -179,7 +182,8 @@ RecoveryConfigResult ensure_recovery_endpoint(std::string root) {
         SQLITE_OK)
         return RecoveryConfigFailure{Stage::open, code};
     auto binding = root + "/pal.sock";
-    Store store(std::move(db));
-    return store.ensure({std::move(root), {}, std::move(binding)}, std::move(clock->recorded_at));
+    Store store(transfer::move(db));
+    return store.ensure({transfer::move(root), {}, transfer::move(binding)},
+                        std::exchange(clock->recorded_at, {}));
 }
 }

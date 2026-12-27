@@ -78,9 +78,9 @@ struct LanguageComposition {
     std::unique_ptr<LanguagePortFactory> ports;
     [[nodiscard]] std::optional<ReviewProviderRegistration>
     review(std::string_view provider) const {
-        for (auto const& entry : reviews)
-            if (entry.provider == provider)
-                return entry;
+        for (auto entry = reviews.begin(); entry != reviews.end(); ++entry)
+            if (entry->provider == provider)
+                return *entry;
         return {};
     }
 };

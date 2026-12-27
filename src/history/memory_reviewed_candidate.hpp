@@ -1,4 +1,7 @@
 #pragma once
+#include "../include/pal_native/json_write.hpp"
+#include <utility>
+#include "../include/pal_native/transfer.hpp"
 #include "memory_swap_precommit.hpp"
 
 namespace pal::native_v1::memory::publication {
@@ -29,7 +32,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
     auto binding = metadata::detail::read_binding(db, source);
     if (auto* error = std::get_if<int>(&binding))
         return fault(swap::Stage::read, *error);
-    auto selected = std::get<std::optional<metadata::detail::Binding>>(std::move(binding));
+    auto selected = std::get<std::optional<metadata::detail::Binding>>(transfer::move(binding));
     if (!selected || !valid_provider_id(selected->provider))
         return fault(swap::Stage::guard, SQLITE_MISMATCH);
     auto identity = metadata::detail::parse_profile(db, selected->json);
@@ -38,13 +41,13 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
     if (std::get<metadata::Profile>(identity).empty())
         return fault(swap::Stage::guard, SQLITE_MISMATCH);
     auto profile = Json::parse(selected->json, nullptr, false);
-    if (!swap::detail::valid_profile(profile))
+    if (!swap::detail::valid_profile(&profile))
         return fault(swap::Stage::read, SQLITE_CORRUPT);
     // Refuse an existing owner before sealing its candidate. Repeat under
     // the catalogue writer transaction to close the admission race.
     bool journal = false;
     if (auto code = exists(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
-                           "memory_swap_jobs", journal);
+                           "memory_swap_jobs", &journal);
         code != SQLITE_OK)
         return fault(swap::Stage::read, code);
     if (journal) {
@@ -53,7 +56,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
             db,
             "SELECT 1 FROM memory_swap_jobs WHERE job_id=json_extract(?1,'$[0]') OR candidate_generation=json_extract(?1,'$[1]') "
             "OR json_extract(state_json,'$.dreaming_run_id')=json_extract(?1,'$[2]') LIMIT 1",
-            Json::array({id, candidate, approval->run}).dump(), taken);
+            Json::array({id, candidate, approval->run}).dump(), &taken);
         if (code != SQLITE_OK)
             return fault(swap::Stage::read, code);
         if (taken)
@@ -66,7 +69,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
              {"candidate_generation", candidate},
              {"phase", swap::spelling(State::Preparing)},
              {"cursor", approval->source_cursor},
-             {"profile", std::move(profile)},
+             {"profile", transfer::move(profile)},
              {"verified_digest", approval->candidate_digest},
              {"source_digest", approval->source_digest},
              {"dreaming_run_id", approval->run},
@@ -82,7 +85,7 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
         job.dump());
     if (auto* error = std::get_if<int>(&prepared))
         return fault(swap::Stage::read, *error);
-    auto stmt = std::get<sqlite::Statement>(std::move(prepared));
+    auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
     int index = 2;
     for (std::string_view value : std::initializer_list<std::string_view>{
              approval->run, source, approval->report, candidate})
@@ -101,10 +104,10 @@ inline Result reviewed_projection(sqlite3* db, std::string id, std::string sourc
     auto decoded = swap::detail::decode_job(*row.value);
     if (!decoded)
         return fault(swap::Stage::read, SQLITE_CORRUPT);
-    decoded->original = std::move(*row.value);
-    if ((code = canonical_job(db, *decoded)) != SQLITE_OK)
+    decoded->original.assign(std::exchange(*row.value, {}));
+    if ((code = canonical_job(db, &*decoded)) != SQLITE_OK)
         return fault(swap::Stage::read, code);
-    return std::move(*decoded);
+    return *transfer::move(decoded);
 }
 
 inline Result adopt_reviewed(sqlite3* db, Job job, std::string stamp) {
@@ -124,8 +127,8 @@ inline Result adopt_reviewed(sqlite3* db, Job job, std::string stamp) {
          job.dreaming});
     if (code != SQLITE_OK)
         return fault(swap::Stage::write, code);
-    job.value["phase"] = swap::spelling(job.phase);
-    return readback(db, std::move(job));
+    wire_json::put(&job.value, "phase", swap::spelling(job.phase));
+    return readback(db, transfer::move(job));
 }
 }
 }

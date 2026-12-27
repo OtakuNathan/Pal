@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pal.execution.tool_facade import LifecycleAccess
 
 from dataclasses import dataclass, replace
 import inspect
@@ -15,10 +14,6 @@ from pal.execution.tool_facade import (
     EffectKind,
     EffectOutcome,
     EffectReceipt,
-    Idempotency,
-    InvocationMode,
-    PagingMode,
-    RetryPolicy,
     ToolExecutionSemantics,
     model_validation_schema,
 )
@@ -125,7 +120,7 @@ def compile_provider_subtree(provider: Any, *, module_id: str, lifecycle_scope: 
                 InputModel=input_model,
                 OutputModel=action_blueprint.OutputModel,
                 guidance=action_blueprint.guidance,
-                execution=action_blueprint.execution or _default_execution(action_blueprint),
+                execution=action_blueprint.execution,
                 examples=_bound_examples(
                     action_blueprint,
                     representative,
@@ -372,22 +367,6 @@ def _bound_examples(
     if target.target_id != SINGLETON_TARGET:
         example[_target_argument_name(node_blueprint)] = target.target_id
     return (example,)
-
-
-def _default_execution(action_blueprint: CapabilityActionBlueprint) -> ToolExecutionSemantics:
-    if action_blueprint.namespace != "introspection":
-        raise TypeError(
-            "operation capability "
-            f"{action_blueprint.handler_name!r} requires explicit execution semantics"
-        )
-    return ToolExecutionSemantics(
-        lifecycle_access=LifecycleAccess.SHARED,
-        invocation_mode=InvocationMode.INDIRECT,
-        effect_kind=EffectKind.LOCAL_READ,
-        idempotency=Idempotency.IDEMPOTENT,
-        retry_policy=RetryPolicy.AUTOMATIC,
-        paging=PagingMode.SUPPORTED,
-    )
 
 
 def _model_name(value: str) -> str:

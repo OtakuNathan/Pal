@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/transfer.hpp"
 #include "../control/pending_control.hpp"
 #include "plugin_control.hpp"
 #include <utility>
@@ -34,7 +35,7 @@ class PluginConfirmation final {
         if (receipt.code != control::PendingCode::ok || receipt.retired || !receipt.token ||
             receipt.stage != control::PendingStage::waiting)
             return false;
-        draft_.emplace(Draft{scope, receipt.token, std::move(id), std::move(action)});
+        draft_.emplace(Draft{scope, receipt.token, transfer::move(id), transfer::move(action)});
         return true;
     }
     [[nodiscard]] bool discard() {
@@ -62,10 +63,10 @@ class PluginConfirmation final {
                 return Code::invalid;
             return begun.code;
         }
-        auto action = std::move(draft_->action);
+        auto action = std::exchange(draft_->action, {});
         if (!discard())
             return Code::invalid;
-        return ConfirmedPluginAction{std::move(action)};
+        return ConfirmedPluginAction{transfer::move(action)};
     }
 };
 }

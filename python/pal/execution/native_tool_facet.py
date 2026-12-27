@@ -76,6 +76,13 @@ ToolFacetRequest = _Call | tuple[*_Call, tuple[bool, str]] | tuple[*_Call, str]
 
 @dataclass(frozen=True)
 class FacetToolDescriptor:
+    is_parallel_safe: bool = field(kw_only=True)
+    lifecycle_access: str = field(default="shared", kw_only=True)
+
+    def __post_init__(self):
+        if type(self.is_parallel_safe) is not bool or self.lifecycle_access not in ("shared", "exclusive", "owner_managed") or (self.is_parallel_safe and self.lifecycle_access != "shared"):
+            raise ValueError(f"{self.alias}: invalid scheduling contract")
+
     alias: str
     canonical: str
     description: str
@@ -216,7 +223,7 @@ class _RegisteredTool:
 
 
 TaskAttachment = tuple[str, str, str, str, str]  # path, filename, MIME, caption, content SHA-256
-TaskCardPacket = tuple[str, str]  # open or resolve, public projection JSON
+TaskCardPacket = tuple[str, str]  # open/resolve projection JSON or private observation text
 TaskProposalPacket = tuple[str, str, str]  # stable batch, candidate JSON, source JSON
 TaskSelection = tuple[str, str, str | None, str, str, str]
 TaskEventPacket = tuple[str, str, str | TaskAttachment | TaskCardPacket | TaskProposalPacket, str, str, str, str]
@@ -228,6 +235,7 @@ class FacetTaskEvents:
     take: Callable[[], int | TaskEventPacket]
     settle: Callable[[str, int], int | TaskEventPacket]
     select: Callable[[TaskSelection], int] | None = None
+    poll: Callable[[bool], int | TaskEventPacket] | None = None
 
 
 @dataclass(frozen=True)
@@ -685,7 +693,7 @@ def _load_declared_providers(session: _RootToolSession) -> None:
                     if str(row.get("consent") or "none") != "none":
                         raise ValueError("isolated community tool cannot claim consent authority")
                     descriptor = FacetToolDescriptor(
-                        alias=str(row["alias"]),
+                        is_parallel_safe=row["is_parallel_safe"], lifecycle_access=row["lifecycle_access"], alias=str(row["alias"]),
                         canonical=str(row["canonical"]),
                         description=str(row["description"]),
                         input_schema=dict(row["input_schema"]),
@@ -1312,11 +1320,10 @@ def describe_tool_facet(root: str) -> str:
         return _refusal("tool facet describe failed")
 
 
-def _success_hints(session: _ToolBindings, source: FacetToolDescriptor) -> list[dict[str, str]]:
+def success_hint_declarations(source: FacetToolDescriptor) -> list[dict[str, str]]:
     if not source.next_tool_hints:
         return []
     from pal.execution.tool_facade import NextToolHint
-    from pal.execution.tool_registry import compile_tool_hint_signature
     from pal.shared.diagnostics import diagnostic_text
 
     hints = []
@@ -1326,12 +1333,9 @@ def _success_hints(session: _ToolBindings, source: FacetToolDescriptor) -> list[
         if name == source.alias or name in seen:
             raise ValueError(f"invalid next-tool relation for {source.alias}")
         seen.add(name)
-        target = session.tools.get(name)
-        if target is None:
-            continue  # optional dependency detached or outside this role
-        desc = target.descriptor
-        compiled = compile_tool_hint_signature(name, hint.use_when, desc.input_schema, direct=desc.mode == "direct")
-        hints.append({"name": name, "signature": compiled.signature, "use_when": diagnostic_text(compiled.use_when)})
+        # Cross-plugin peers may not be mounted in this independent sidecar.
+        # Execution resolves these links against the final role generation.
+        hints.append({"name": name, "use_when": diagnostic_text(hint.use_when.strip())})
     return hints
 
 
@@ -1340,6 +1344,7 @@ def _describe(session: _ToolBindings, *, extension: bool = False, turn_destinati
     for alias in sorted(session.tools):
         desc = session.tools[alias].descriptor
         tools_list.append({
+            "is_parallel_safe": desc.is_parallel_safe, "lifecycle_access": desc.lifecycle_access,
             "alias": desc.alias,
             "canonical": desc.canonical,
             "mode": desc.mode,
@@ -1368,7 +1373,7 @@ def _describe(session: _ToolBindings, *, extension: bool = False, turn_destinati
             tools_list[-1]["context_purpose"] = desc.context_purpose
         if desc.echo_tag:
             tools_list[-1]["echo_tag"] = desc.echo_tag
-        if hints := _success_hints(session, desc):
+        if hints := success_hint_declarations(desc):
             tools_list[-1]["next_tool_hints"] = hints
         if desc.output_schema is not None:
             tools_list[-1]["output_schema"] = desc.output_schema

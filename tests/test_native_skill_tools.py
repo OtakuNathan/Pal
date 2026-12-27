@@ -261,6 +261,41 @@ def test_resident_skill_file_failure_rolls_back_database(resident_skills, monkey
     assert not _invoke(root, tools["read_skill"], {"name": "demo.check"})[1]
 
 
+def test_installed_skill_discovery_explains_indirect_injection(tmp_path):
+    from tests.isolated_demo.developer.test_native_active_tools import (
+        _message_texts, _send_socket_turn, _start_model_server, _text_reply, _tool_calls_reply,
+    )
+    from tests.native_service_fixture import installed_services
+
+    calls = [(tool, alias) for tool in ("search_tools", "man_tool") for alias in ("read_skill", "inject_skill")]
+    requests = []
+
+    def respond(req):
+        index = len(requests)
+        requests.append(req)
+        if index >= len(calls):
+            return _text_reply("done", "Checked.")
+        tool, alias = calls[index]
+        args = {"domain": "skill", "query": alias} if tool == "search_tools" else {"name": alias}
+        return _tool_calls_reply(f"step{index}", [(f"call{index}", tool, args)])
+
+    server, url = _start_model_server(respond)
+    try:
+        with installed_services(tmp_path, url, "skill"):
+            frames = _send_socket_turn(tmp_path / "pal.sock", "Inspect skill contracts.")
+            assert len(requests) == len(calls) + 1, frames
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    for index, (tool, alias) in enumerate(calls):
+        message, = [m for m in requests[index + 1]["messages"] if m.get("tool_call_id") == f"call{index}"]
+        body = _message_texts({"messages": [message]})
+        assert "inject_skill through call_tool" in body, (tool, alias, body)
+        if alias == "inject_skill":
+            assert "Skip read_skill" in body
+
+
 def test_installed_skill_commit_update_and_restart():
     import tempfile
     from tests.isolated_demo.developer.test_native_active_tools import (
