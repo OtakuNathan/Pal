@@ -2359,7 +2359,7 @@ struct NativeToolExecutionHost::Impl {
                     transfer::move(finish),
                     make_error_result(
                         {req.call_id, req.tool_name}, "invalid_route",
-                        "This side question permits read-only tools only. Leave changes to the main conversation."));
+                        "This read-only side question only permits search_tools, man_tool, read_file and read_result_snapshot when available. Leave other calls to the main conversation."));
         }
         if (req.transform && (!discovery_builtins_ || req.tool_name != "call_tool"))
             return schedule_deferred(

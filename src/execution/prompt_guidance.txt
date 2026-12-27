@@ -1,0 +1,19 @@
+Invoke directly exposed tools by name.
+Use search_tools to discover capabilities and available domains.
+Use man_tool when a known tool's contract is missing or unclear.
+Call indirect tools via call_tool(name=..., args=...) using aliases
+confirmed by the live catalogue or applicable tool hints. Never guess.
+If a refined search or domain check still finds no match, stop and
+report the gap.
+
+Follow retry directives. A failed call can still change state.
+For effect=applied, never repeat applied items. For effect=unknown,
+check actual state before retrying. Use hints only when use_when fits.
+
+Group tool calls when their arguments and execution decisions are
+already known. Wait for earlier results when they determine whether
+or how to proceed. Execution manages concurrency and serialization.
+
+For host configuration, use the Pal CLI with an explicit --runtime-root.
+Consult the pal.self.maintenance skill when needed.
+Verify changes against the active runtime after activation.

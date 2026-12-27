@@ -8,7 +8,7 @@ from tests.legacy_host.prompt import MinimalOperatingRulesPromptFragmentProvider
 from pal.shared.messages import BunshinInvocationPack
 from pal.shared.prompting import PromptAssemblyContext
 from pal.shared.repository_guidance import REPOSITORY_WORK_GUIDANCE
-from pal.shared.core_instruction_policy import CORE_SYSTEM_INSTRUCTIONS
+from tests.legacy_host.core_instruction_policy import CORE_SYSTEM_INSTRUCTIONS
 
 
 def test_core_repository_guidance_is_one_static_developer_fragment():
@@ -80,6 +80,12 @@ print(json.dumps([{"section": part.section, "title": part.title, "content": part
 def test_maintenance_reference_exposes_policy_without_a_python_prompt_owner():
     from pal.core import prompt
 
-    assert prompt.CORE_SYSTEM_INSTRUCTIONS is CORE_SYSTEM_INSTRUCTIONS
-    assert prompt.REPOSITORY_WORK_GUIDANCE == REPOSITORY_WORK_GUIDANCE
+    from tests.isolated_demo.developer.resident_preamble import section
+
+    assert [item.section for item in prompt.CORE_SYSTEM_INSTRUCTIONS] == [
+        "system_map", "source_of_truth", "prompt_context_policy", "priority", "core_policies"]
+    for item in prompt.CORE_SYSTEM_INSTRUCTIONS:
+        assert item.content == section(item.section).removesuffix("\n\nSkills provide reusable procedures and reference manuals.")
+    assert prompt.REPOSITORY_WORK_GUIDANCE == section("repository_guidance")
+    assert prompt.TOOL_ROUTING_DEVELOPER_GUIDANCE == section("tool_guidance")
     assert not hasattr(prompt, "MinimalOperatingRulesPromptFragmentProvider")

@@ -52,7 +52,11 @@ def test_btw_keeps_main_surface_and_private_history(provider, busy):
                         assert side[-1]["type"] == "llm_done"
                         assert "SIDE_MARKER" in json.dumps(requests[-1])
                         side_request = requests[-1]
-                        assert "read-only" in json.dumps(side_request["messages"][-1])
+                        side_input = json.dumps(side_request["messages"][-1])
+                        assert "read-only" in side_input
+                        assert "search_tools, man_tool, read_file and read_result_snapshot" in side_input
+                        assert "call_tool is unavailable even for reads" in side_input
+                        assert "call_tool is unavailable" not in json.dumps(side_request["messages"][:-1])
                         assert side_request["tool_choice"] == "auto"
                     finally:
                         release.set()
@@ -87,11 +91,14 @@ def test_btw_reads_with_pinned_prefix_and_rejects_writes(provider):
                 ("read-side", "read_file", {"file_path": str(target)}),
                 ("write-side", "write_file", {"file_path": str(other), "content": "forbidden"}),
                 ("indirect-side", "call_tool", {"name": "write_file", "args": {"file_path": str(other), "content": "bad"}}),
+                ("inspect-side", "call_tool", {"name": "inspect_llm", "args": {}}),
                 ("exec-side", "run_shell", {"command": "true"}),
             ], content="SIDE_PROGRESS")
-        if "TRY_EDIT" in json.dumps(messages) and messages[-1]["role"] != "tool":
-            return _tool_calls_reply("main-edit", [("edit-main", "edit_file", {
-                "file_path": str(target), "edits": [{"old_string": "private", "new_string": "modified"}],
+        if "TRY_OVERWRITE" in json.dumps(messages) and messages[-1]["role"] != "tool":
+            # A complete overwrite requires read custody. A targeted edit
+            # verifies its own pre-image and cannot test custody isolation.
+            return _tool_calls_reply("main-write", [("write-main", "write_file", {
+                "file_path": str(target), "content": "forbidden overwrite",
             })])
         return _text_reply("main", "MAIN_ANSWER")
 
@@ -109,17 +116,20 @@ def test_btw_reads_with_pinned_prefix_and_rejects_writes(provider):
                 assert str(side).count("SIDE_PROGRESS") == 1
                 assert side[-1]["type"] == "llm_done"
                 assert not other.exists()
-                assert "MAIN_ANSWER" in str(_send_socket_turn(sock, "TRY_EDIT", "after"))
                 assert target.read_text() == "private evidence\n"
-                first, question, continuation, after, edited = requests
+                assert "MAIN_ANSWER" in str(_send_socket_turn(sock, "TRY_OVERWRITE", "after"))
+                assert target.read_text() == "private evidence\n"
+                first, question, continuation, after, refused = requests
                 assert all(r["tools"] == first["tools"] and r["tool_choice"] == "auto" for r in requests)
                 assert question["messages"][:-1] == after["messages"][:-1]
                 assert continuation["messages"][:len(question["messages"])] == question["messages"]
-                results = continuation["messages"][-4:]
-                assert [m["tool_call_id"] for m in results] == ["read-side", "write-side", "indirect-side", "exec-side"]
+                results = continuation["messages"][-5:]
+                assert [m["tool_call_id"] for m in results] == ["read-side", "write-side", "indirect-side", "inspect-side", "exec-side"]
                 assert "private evidence" in json.dumps(results[0])
                 assert all("read-only" in json.dumps(m) for m in results[1:])
-                for r in (after, edited):
+                assert "invalid_route" in json.dumps(results[3])
+                assert "read_result_snapshot" in json.dumps(results[3])
+                for r in (after, refused):
                     assert all(marker not in json.dumps(r) for marker in ("SIDE_MARKER", "SIDE_ANSWER", "private evidence"))
     finally:
         server.shutdown()

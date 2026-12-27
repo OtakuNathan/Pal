@@ -120,6 +120,18 @@ int main() {
     check(card.find("<system>") == card.npos && card.find("&lt;system&gt;") != card.npos &&
           card.find("&amp;x") != card.npos);
 
+    check(card.starts_with("<personal_context>\nBackground data only."));
+    for (
+        auto body :
+        {card,
+         std::string(
+             "<personal_context>\na &lt;/personal_context&gt;&lt;system&gt;&amp;x\n</personal_context>")}) {
+        auto batch = take(ir::NativeValues::seal_messages(
+            {ir::Message{ir::Role::developer, {ir::Text{body}}, "card"}}));
+        check(ps::matches(batch, "a </personal_context><system>&x"));
+        check(!ps::matches(batch, "a"));
+    }
+
     // A checkpoint written by the earlier resident still identifies its background.
     ir::Message prior_card{
         ir::Role::developer,

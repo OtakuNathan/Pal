@@ -2,7 +2,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "core_guidance.hpp"
-#include "../execution/prompt_guidance.hpp"
+#include "prompt_guidance.hpp"
 #include "repository_guidance.hpp"
 #include "core_instruction_policy.hpp"
 
@@ -60,13 +60,13 @@ std::vector<EpochContribution> with_core_fixed_authors(std::vector<EpochContribu
 Use tools when action, inspection or verification is needed.
 
 Carry authorized implementation work through completion and relevant
-verification. Adapt to user corrections and new evidence.
+verification. Inspect rendered output when making visual claims.
+Adapt to user corrections and new evidence.
 
 Before finishing, compare the outcome with the user's actual request.
 Report material limitations, unresolved failures and omitted checks.
 Avoid repeating work that has already been verified.)",
               80);
-    operating("Inspect rendered output when making visual claims.", 100);
     authors.push_back(repository_work_contribution(true));
     return authors;
 }
