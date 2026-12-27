@@ -78,7 +78,7 @@ struct Control {
   bool respond(const api::Request &q, bool ok, std::string data = {}) {
     api::w::bytes packet;
     if (output.bytes.size() > 2 * 1024 * 1024 ||
-        api::respond(packet, q.method,
+        api::respond(&packet, q.method,
                      {q.attachment, q.serial, ok, std::move(data)}) !=
             api::w::errc::ok)
       return false;
