@@ -7,16 +7,34 @@ namespace pal::native_v1::bootstrap::model_observation {
 using Observe = std::function<std::variant<ModelObservation, DialogueFault>()>;
 inline NativeToolSpec declaration(Observe observe) {
   std::string alias = "inspect_llm";
-  ir::Json schema{{"type", "object"}, {"properties", ir::Json::object()}, {"additionalProperties", false}};
+  ir::Json schema{{"type", "object"},
+                  {"properties", {{"endpoint_id", {{"type", "string"}, {"minLength", 1}}}, {"all_endpoints", {{"type", "boolean"}}}}},
+                  {"additionalProperties", false}};
   auto description =
-      "Inspect the LLM runtime and all loaded enabled endpoints, their capabilities, limits, current thinking and process usage in one call. The selected endpoint is labelled (active).";
-  auto prepare = observation_handler("llm", alias, [observe = transfer::move(observe)](std::string timestamp) -> ObservationPayload {
+      "Inspect LLM capabilities, limits and usage for the active endpoint by default. Set endpoint_id for one endpoint or all_endpoints=true to list all. Thinking and total usage are runtime-wide.";
+  auto prepare = inspection_handler("llm", [observe = transfer::move(observe)](ir::Json args, std::string timestamp) -> ObservationPayload {
+    auto id = args.find("endpoint_id");
+    auto all = args.find("all_endpoints");
+    if(!args.is_object() || args.size() != std::size_t(id != args.end()) + std::size_t(all != args.end()) ||
+       (id != args.end() && (!id->is_string() || id->get_ptr<std::string const*>()->empty())) ||
+       (all != args.end() && (!all->is_boolean() || (*all == true && id != args.end()))))
+      return ObservationRejected{"invalid_arguments", "Use endpoint_id for one endpoint or all_endpoints=true for the catalogue."};
     auto snapshot = observe();
     if(auto* error = std::get_if<DialogueFault>(&snapshot))
       return Fault{FaultKind::unavailable, Extent::not_applied,
                    "model observation unavailable, dialogue code " + std::to_string(static_cast<int>(error->code))};
     auto payload = model::inspection::render(std::get<ModelObservation>(transfer::move(snapshot)), transfer::move(timestamp));
     if(!payload) return Fault{FaultKind::unavailable, Extent::not_applied, "invalid public model catalogue"};
+    if(all == args.end() || *all == false) {
+      auto* selected = id == args.end() ? &payload->at("effective_primary_endpoint_id") : &*id;
+      auto* rows = &payload->at("endpoints");
+      ir::Json filtered = ir::Json::array();
+      for(auto row = rows->begin(); row != rows->end(); ++row)
+        if(row->at("endpoint_id") == *selected) filtered.push_back(std::exchange(*row, {}));
+      if(id != args.end() && filtered.empty())
+        return ObservationRejected{"invalid_arguments", "Unknown endpoint_id. Use all_endpoints=true to list enabled endpoints."};
+      wire_json::replace(rows, transfer::move(filtered));
+    }
     return *transfer::move(payload);
   });
   NativeToolSpec tool{
@@ -52,7 +70,7 @@ inline NativeToolSpec declaration(Observe observe) {
       {{"tags", ir::Json::array()},
        {"execution", {{"effect_kind", "local_read"}, {"idempotency", "idempotent"}, {"paging", "supported"}, {"retry_policy", "automatic"}}},
        {"use_when",
-        "Checking the current model, listing endpoints, or diagnosing model capabilities and token/cost/cache accounting. Takes no arguments and always returns the same snapshot. Statistics cover the resident process, not the current turn or account balance."},
+        "Checking the current model, listing endpoints, or diagnosing model capabilities and token/cost/cache accounting. Statistics cover the resident process, not the current turn or account balance."},
        {"do_not_use_when",
         "Switching endpoints or changing thinking settings; selection is user-controlled through /model. This passive snapshot does not probe endpoint connectivity."}}});
   return tool;

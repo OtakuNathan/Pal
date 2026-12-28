@@ -443,6 +443,37 @@ def _message_texts(req: dict) -> str:
     return "\n".join(parts)
 
 
+@pytest.mark.parametrize("spill", [False, True])
+def test_repeated_search_results(tmp_path, spill):
+    from tests.native_service_fixture import installed_services
+
+    requests = []
+    query = "checklist" + (" " + "z" * 6000 if spill else "")
+
+    def model(req):
+        requests.append(req)
+        index = len(requests)
+        if index <= 4:
+            return _tool_calls_reply(f"r{index}", [(f"search-{index}", "search_tools", {"query": query})])
+        return _text_reply("stop", "Unexpected fourth search")
+
+    server, url = _start_model_server(model)
+    try:
+        with installed_services(tmp_path, url, "checklist"):
+            _send_socket_turn(tmp_path / "pal.sock", "Find the checklist")
+        assert len(requests) == 4
+        messages = requests[-1]["messages"]
+        assert messages[-1]["role"] == "user"  # finalization directive
+        results = [_message_texts({"messages": [msg]}) for msg in messages if msg["role"] == "tool"]
+        assert ["No new information" in text for text in results] == [False, True, False]
+        assert all(("spilled snapshot_id" in text) == spill for text in results)
+        if spill:
+            assert len({text.split('snapshot_id="')[1].split('"')[0] for text in results}) == 3
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_pal_native_runs_real_builtin_plugin_tools(tmp_path):
     """The real builtin checklist plugin runs through the Portal tool facet.
 

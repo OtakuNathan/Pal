@@ -867,7 +867,20 @@ def test_independent_installed_model_discovery(legacy_root):
     resident = run_discovery_queries(legacy_root, Path(prefix).resolve() / "bin/pal", queries)
     for before, after in zip(legacy, resident, strict=True):
         assert [item["alias"] for item in before["hits"]] == ["inspect_llm"]
-        assert before["hits"] == after["hits"]
+        # As in directory discovery, lifecycle access is scheduler-private.
+        # The frozen catalogue predates the active-only default and selectors.
+        expected = before["hits"][0]
+        assert expected["execution"].pop("lifecycle_access") == "shared"
+        assert expected["input_contract"]["properties"] == {}
+        expected["input_contract"]["properties"] = {
+            "endpoint_id": {"type": "string", "minLength": 1}, "all_endpoints": {"type": "boolean"},
+        }
+        expected["purpose"] = (
+            "Inspect LLM capabilities, limits and usage for the active endpoint by default. Set endpoint_id for one endpoint "
+            "or all_endpoints=true to list all. Thinking and total usage are runtime-wide."
+        )
+        expected["use_when"] = expected["use_when"].replace("Takes no arguments and always returns the same snapshot. ", "")
+        assert [expected] == after["hits"]
         assert before["applied_filters"] == after["applied_filters"]
         assert before["total_count"] == after["total_count"]
 

@@ -1466,6 +1466,9 @@ class DialogueTextEffects::Impl {
                                                  turn_guard::ResultFields{tool_ok, {transfer::move(structured)}, transfer::move(text)}});
     const bool stagnated = verdict.code == turn_guard::DigestCode::ok && verdict.verdict.kind != turn_guard::Kind::ok;
     auto advice = (result.finalization_required || stagnated) ? ToolLoopAdvice::finalize : ToolLoopAdvice::continue_loop;
+    if(tool_ok && tool_name == "search_tools" && verdict.code == turn_guard::DigestCode::ok && verdict.verdict.last_repeated &&
+       advice == ToolLoopAdvice::continue_loop)
+      result.result.value.content.append("\nNo new information from this identical search. Reuse the previous result or change the query or filters.");
     // The admitted Invoke owns the completion through commit and final ACK.
     // Publishing the context can fail independently after a successful commit.
     bool whole = result.publishes_full_result() && active_->opening_route && !active_->opening_route->scope.empty();

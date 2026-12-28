@@ -115,7 +115,7 @@ def test_llm_inspection_distinguishes_configured_selection_from_effective_primar
     runtime = LLMRuntime(endpoint_resolver=EndpointResolver(endpoints=(_endpoint("available"),)),
                          settings_repository=_Settings(active_endpoint_id="missing"))
     provider = LLMIntrospectionProvider(runtime)
-    result = provider.inspect(IntrospectionCall(name="inspect_llm"))
+    result = provider.inspect(IntrospectionCall(name="inspect_llm", args={"all_endpoints": True}))
     assert result.structured["configured_active_endpoint_id"] == "missing"
     assert result.structured["effective_primary_endpoint_id"] is None
     endpoint, = result.structured["endpoints"]

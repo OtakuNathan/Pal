@@ -288,6 +288,9 @@ void budget_receipt(ToolCallResult* out, std::size_t limit, std::string_view roo
       remaining -= execution::catalog_text_detail::scalar_count(*text);
       return;
     }
+    // The random snapshot handle and the clipped preview are presentation only.
+    // Preserve facet-supplied comparison text when present.
+    if(text == &out->result.value.content && !out->stagnation_text) out->stagnation_text.emplace(*text);
     auto receipt = execution::spill_or_clamp(std::exchange(*text, {}), remaining, root);
     remaining = 0;
     text->assign(std::exchange(receipt.text, {}));

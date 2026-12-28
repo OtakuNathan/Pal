@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections import Counter
 
-from pal.execution.tool_facade import ToolGuidance
+from pydantic import Field
+
+from pal.execution.tool_facade import StrictToolModel, ToolGuidance
 from pal.execution.tool_semantics import INDIRECT_LOCAL_READ
 
 from dataclasses import dataclass
@@ -91,6 +93,11 @@ class LLMThinkLevelSnapshot:
     available_levels: tuple[str, ...]
 
 
+class LLMInspectionInput(StrictToolModel):
+    endpoint_id: str = Field(default=None, min_length=1)
+    all_endpoints: bool = False
+
+
 @capability_node(
     namespace=INTROSPECTION_NAMESPACE,
     scope="module",
@@ -124,6 +131,7 @@ class LLMIntrospectionProvider:
         namespace=INTROSPECTION_NAMESPACE,
         scope="module",
         action_name="inspect",
+        InputModel=LLMInspectionInput,
         guidance=ToolGuidance(
             search_domain="llm",
             search_domain_description="Inspect model endpoints, active settings, token usage and cost.",
@@ -135,18 +143,27 @@ class LLMIntrospectionProvider:
             search_terms=('list', 'status', 'state', 'current', 'active', 'selected', 'show', 'get',
                           'check', 'info', 'information', 'metadata', 'thinking', 'reasoning', 'effort',
                           'details', 'capabilities', 'context', 'window', 'limit', 'limits', 'health'),
-            purpose="Inspect the LLM runtime and all loaded enabled endpoints, their capabilities, limits, current thinking and process usage in one call. The selected endpoint is labelled (active).",
-            use_when="Checking the current model, listing endpoints, or diagnosing model capabilities and token/cost/cache accounting. Takes no arguments and always returns the same snapshot. Statistics cover the resident process, not the current turn or account balance.",
+            purpose="Inspect LLM capabilities, limits and usage for the active endpoint by default. Set endpoint_id for one endpoint or all_endpoints=true to list all. Thinking and total usage are runtime-wide.",
+            use_when="Checking the current model, listing endpoints, or diagnosing model capabilities and token/cost/cache accounting. Statistics cover the resident process, not the current turn or account balance.",
             do_not_use_when="Switching endpoints or changing thinking settings; selection is user-controlled through /model. This passive snapshot does not probe endpoint connectivity.",
         ),
         execution=INDIRECT_LOCAL_READ(is_parallel_safe=False),
         aliases=("inspect_llm",),
     )
     def inspect(self, call: IntrospectionCall) -> IntrospectionResult:
-        _ = call
+        endpoint_id = call.args.get("endpoint_id")
+        all_endpoints = call.args.get("all_endpoints", False)
+        if (set(call.args) - {"endpoint_id", "all_endpoints"} or not isinstance(all_endpoints, bool)
+                or ("endpoint_id" in call.args and (not isinstance(endpoint_id, str) or not endpoint_id or all_endpoints))):
+            message = "Use endpoint_id for one endpoint or all_endpoints=true for the catalogue."
+            return IntrospectionResult(status=RuntimeStatus.INVALID, text=message, llm_text=message)
         catalogue = self.runtime.catalogue_snapshot()
         endpoints = catalogue.endpoints
         active_id = catalogue.effective
+        selected = endpoint_id or active_id
+        if endpoint_id and not any(row.endpoint_id == selected for row in endpoints):
+            message = "Unknown endpoint_id. Use all_endpoints=true to list enabled endpoints."
+            return IntrospectionResult(status=RuntimeStatus.INVALID, text=message, llm_text=message)
         payload = inspection_snapshot({
             "configured_active_endpoint_id": catalogue.selected,
             "effective_primary_endpoint_id": active_id,
@@ -154,7 +171,7 @@ class LLMIntrospectionProvider:
             "endpoints": [
                 {**_model_snapshot(endpoint).__dict__,
                  "label": endpoint.endpoint_id + (" (active)" if endpoint.endpoint_id == active_id else "")}
-                for endpoint in endpoints
+                for endpoint in endpoints if all_endpoints or endpoint.endpoint_id == selected
             ],
         }, sections={
             "thinking": lambda: {

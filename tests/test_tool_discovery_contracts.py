@@ -343,7 +343,7 @@ def test_model_list_contains_selection_capabilities_without_credentials():
         catalogue_snapshot=lambda: LLMModelCatalogueSnapshot("text", "text", tuple(endpoints)),
         thinking_status=lambda: {'available': False, 'current': None},
         usage_snapshot=lambda: {'scope': 'resident_process', 'by_endpoint': []})
-    result = LLMIntrospectionProvider(runtime).inspect(IntrospectionCall(name='inspect_llm'))
+    result = LLMIntrospectionProvider(runtime).inspect(IntrospectionCall(name='inspect_llm', args={'all_endpoints': True}))
     assert [item['endpoint_id'] for item in result.structured['endpoints'] if item['supports_vision']] == ['vision']
     assert all(item['context_window'] == 64000 for item in result.structured['endpoints'])
     assert all(item['transport'] == 'http' for item in result.structured['endpoints'])

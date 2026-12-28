@@ -552,7 +552,7 @@ def test_passive_native_catalogue_view_owns_order_and_selection(native_module, t
 
         monkeypatch.setattr(host, "read_catalogue_view", count)
         provider = LLMIntrospectionProvider(runtime)
-        report = provider.inspect(IntrospectionCall(name="inspect_llm")).structured
+        report = provider.inspect(IntrospectionCall(name="inspect_llm", args={"all_endpoints": True})).structured
         assert calls == 1
         assert report["configured_active_endpoint_id"] == selected
         assert report["effective_primary_endpoint_id"] == effective
@@ -604,7 +604,7 @@ finally:
         sources[0].display_name = "foreign"
         sources[0].priority = -40
         assert runtime.catalogue_snapshot().endpoints == original.presentations
-        assert [item["endpoint_id"] for item in provider.inspect(IntrospectionCall(name="inspect_llm")).structured["endpoints"]] == ["b", "a", "c"]
+        assert [item["endpoint_id"] for item in provider.inspect(IntrospectionCall(name="inspect_llm", args={"all_endpoints": True})).structured["endpoints"]] == ["b", "a", "c"]
     finally:
         runtime.close()
         host.close()
