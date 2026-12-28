@@ -149,8 +149,8 @@ inline std::optional<BindingRoutePolicy> route_policy(BindingPolicyQuery query) 
   if(strategy == "anthropic_messages") {
     if(options->contains("count_input") && !truth_field(options, "count_input")) return {};
     result.counter.assign(query.shape);
-    result.compact_with_tools = true;
   }
+  result.compact_with_tools = strategy == "anthropic_messages" || strategy == "openai_responses";
   result.compact.assign(transfer::move(strategy));
   result.max_input = options->value("max_input", std::uint64_t{0});
   if(!truth_field(&query.capabilities, "allow_long_context_pricing")) result.standard_input = options->value("standard_input", std::uint64_t{0});

@@ -92,7 +92,7 @@ def test_native_auxiliary_full_projection(shape, mode, compact_case, instruction
         assert seen[0][1] == count_payload(shape, wire)
         assert result["count"] == 17
         if shape == WireShape.OPENAI_RESPONSE:
-            compact_payload = {"model": "offline", "input": wire["input"]}
+            compact_payload = {"model": "offline", "input": wire["input"], "tools": wire["tools"]}
             assert [item[1] for item in seen[1:]] == [compact_payload, compact_payload]
             assert seen[1][0].endswith("/responses/input_tokens")
             assert seen[2][0].endswith("/responses/compact")

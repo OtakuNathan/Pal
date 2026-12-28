@@ -1085,6 +1085,10 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
     opaque = mode.startswith("opaque_")
     count_only = mode in ("opaque_count_held", "opaque_count_fits")
     tight = mode == "opaque_tight"
+    if mode == "valid":
+        with sqlite3.connect(db) as connection:
+            connection.execute("UPDATE llm_endpoints SET capabilities_blob=?", (json.dumps({
+                **DECLARATION, "prompt_cache": {"protocol": "openai_automatic", "mode": "implicit"}}),))
     debug = mode in ("valid", "bad_compact")
     log_path = root / "private-debug/pal.log"
     def operation(body):
@@ -1101,7 +1105,8 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
         manifest.write_text(json.dumps({"schema": "pal.native.dialogue.v4", "modules": ["memory", "checklist", "execution"],
             "shapes": [artifact("openai_response")], "assemblies": [artifact("fixture_opaque_assembly")],
             "strategies": [artifact("common_strategies")], "transport": {"ca": "", "direct": True}}))
-        declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_opaque_assembly"}}
+        declaration = {"native_model": {**DECLARATION["native_model"], "assembly": "fixture_opaque_assembly"},
+                       "prompt_cache": {"protocol": "openai_automatic", "mode": "implicit"}}
         with sqlite3.connect(db) as connection:
             connection.execute("UPDATE llm_endpoints SET endpoint_id='fixture-gpt-6.2-sol',wire_shape='openai_response',capabilities_blob=?,model_id='gpt-6.2-sol',supports_streaming=0,default_thinking_level='low',thinking_levels_blob=?",
                                (json.dumps(declaration), json.dumps(["low", "high"])))
@@ -1179,6 +1184,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                     assert operations().count("responses") == 2 and operations().count("compact") == (0 if count_only else 1), operations()
                 else:
                     assert len(seen) == 3
+                    assert seen[0]["prompt_cache_key"] == seen[1]["prompt_cache_key"] == seen[2]["prompt_cache_key"]
             elif held:
                 assert second[-1]["type"] == "llm_done" and second[-1]["finish_reason"] == "interrupted", second
                 if opaque:
@@ -1263,6 +1269,7 @@ def test_common_bundle_automatic_compact_budget_retains_active_turn(tmp_path, pr
                 assert len(json.dumps(pending_counts[0])) // 4 > COMPACT_CONTEXT_WINDOW - 64 - 16
         else:
             index = operations().index("compact")
+            assert seen[index]["prompt_cache_key"] == generations[0]["prompt_cache_key"]
             compact = json.dumps(seen[index])
             successor_count = seen[index + 1]
             assert operation(successor_count) == "input_tokens", operations()

@@ -57,7 +57,11 @@ inline ShapeStatus append_cache_affinity(EndpointConfig const* config, ir::Reque
   if(!profile.empty()) wire_json::put(&identity, "cache_profile", profile);
   wire_json::put(&identity, "endpoint", config->endpoint_id);
   wire_json::put(&identity, "model", config->model_id);
-  wire_json::put(&identity, "scope", request->logical_scope_id.empty() ? empty_scope : std::string_view(request->logical_scope_id));
+  // Detached checkpoints keep a private operation scope for admission and
+  // continuation, but their frozen prefix belongs to the resident cache.
+  auto const scope = std::string_view(request->logical_scope_id);
+  auto const resident_checkpoint = request->frozen_input && scope.starts_with("compact:");
+  wire_json::put(&identity, "scope", resident_checkpoint ? std::string_view("pal:resident") : (scope.empty() ? empty_scope : scope));
   wire_json::put(&identity, "shape", config->shape.value);
   if(auto error = validate_wire_json(&identity)) return request_ir_failure(error->kind, std::string(error->diagnostic));
   auto bytes = identity.dump();

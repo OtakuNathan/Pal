@@ -1110,11 +1110,16 @@ struct ResponsesConverter {
     return ProjectedBody{std::get<0>(transfer::move(body_result))}.post(
         [config, streaming](ir::Json* body) -> ShapeResult<http::Request> { return prepare_http(config, body, streaming); });
   }
+  static ir::Json compact_source(ir::Json* body) {
+    ir::Json projected = {{"model", body->at("model")}, {"input", std::exchange(body->at("input"), {})}};
+    if(body->contains("tools")) wire_json::put(&projected, "tools", std::exchange(body->at("tools"), {}));
+    return projected;
+  }
   static ShapeResult<http::Request> prepare_count_http(EndpointConfig const* config, ir::Json* body, CountMode mode) {
     if(mode != CountMode::generation && mode != CountMode::compact_source) return invalid_shape_request("invalid responses count mode");
-    ir::Json projected = {{"model", body->at("model")}, {"input", std::exchange(body->at("input"), {})}};
+    auto projected = compact_source(body);
     if(mode == CountMode::generation)
-      for(auto key : {"tools", "tool_choice", "reasoning", "instructions"})
+      for(auto key : {"tool_choice", "reasoning", "instructions"})
         if(body->contains(key)) wire_json::put(&projected, key, std::exchange(body->at(key), {}));
     wire_json::replace(body, transfer::move(projected));
     auto url = trim_slash(config->base_url);
@@ -1125,10 +1130,12 @@ struct ResponsesConverter {
     return http::Request{"POST", transfer::move(url), transfer::move(headers), std::nullopt};
   }
   static ShapeStatus finalize_compact_payload(EndpointConfig const* config, ir::Request const* request, ProjectionState* state, ir::Json* body) {
-    // The standalone compact schema has its own controls; never inherit
-    // generation tools, reasoning, instructions or hybrid anchors.
-    wire_json::replace(body, ir::Json{{"model", body->at("model")}, {"input", std::exchange(body->at("input"), {})}});
-    if(!state->compact_markers()) return {};
+    wire_json::replace(body, compact_source(body));
+    if(!state->compact_markers()) {
+      if(auto error = apply_cache_affinity(config, request, body)) return error;
+      body->erase("session_id");
+      return {};
+    }
     auto option = config->model_options.find("compact_cache_marker_policy");
     if(option == config->model_options.end() || !compact_marker_option(&*option) || !state->markers)
       return invalid_shape_request("missing responses compact marker projection");

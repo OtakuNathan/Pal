@@ -185,6 +185,8 @@ reload alone is insufficient. Never restart Pal's host from its own active turn.
 
 Native OpenAI compaction uses the visible closed input prefix and the same
 explicit chase-tail selector as ordinary generation when configured. The compact
-transport includes cache controls and the routing key via its own schema; it
-never adds generation tools or ephemeral suffix instructions. Cache telemetry
+request and its source count include the frozen tool definitions and omit
+ephemeral generation instructions. Both native and semantic checkpoints use
+the resident scope for the prompt cache key when enabled. Their private
+operation scopes still isolate admission and continuation. Cache telemetry
 for this operation is separate, and cross-operation cache reuse is not assumed.

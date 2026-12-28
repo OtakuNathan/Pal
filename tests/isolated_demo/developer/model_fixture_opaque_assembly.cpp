@@ -21,7 +21,7 @@ public:
     if(!result.valid || !result.cold) return result;
     result.route.compact = shape == "openai_response" ? "openai_responses" : shape;
     result.route.counter = shape;
-    result.route.compact_with_tools = shape == "anthropic_messages";
+    result.route.compact_with_tools = true;
     result.cold->mount_options["compact"] = true;
     result.cold->mount_options["count_input"] = true;
     result.cold->mount_options["native_origin"] = std::move(origin);
