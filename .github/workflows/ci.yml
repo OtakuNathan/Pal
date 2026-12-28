@@ -69,17 +69,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e '.[test]'
 
-      - name: Install shell test dependencies
+      - name: Install shell and native test dependencies
         shell: bash
         run: |
           packages=()
           command -v rg >/dev/null 2>&1 || packages+=(ripgrep)
           command -v tree >/dev/null 2>&1 || packages+=(tree)
+          # Nested tests alternate between the two Bunshin batches.
+          if [[ '${{ matrix.batch }}' == bunshin-* ]]; then
+            if [[ "$RUNNER_OS" == "macOS" ]]; then
+              brew list --versions libuv >/dev/null || packages+=(libuv)
+            else
+              packages+=(libuv1-dev)
+            fi
+          fi
           if (( ${#packages[@]} > 0 )); then
             if [[ "$RUNNER_OS" == "macOS" ]]; then
               brew install "${packages[@]}"
             else
-              # Both tools ship in Ubuntu. Unrelated runner feeds can reject
+              # These packages ship in Ubuntu. Unrelated runner feeds can reject
               # apt updates even when the Ubuntu archive is healthy.
               sources=()
               if [[ -s /etc/apt/sources.list.d/ubuntu.sources ]]; then
@@ -89,6 +97,11 @@ jobs:
               sudo apt-get "${sources[@]}" update
               sudo apt-get "${sources[@]}" install -y "${packages[@]}"
             fi
+          fi
+
+          if [[ "$RUNNER_OS" == "macOS" && '${{ matrix.batch }}' == bunshin-* ]]; then
+            libuv_prefix=$(brew --prefix libuv)
+            echo "CMAKE_PREFIX_PATH=$libuv_prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
           fi
 
       - name: Run test batch
