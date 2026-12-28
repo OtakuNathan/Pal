@@ -179,24 +179,24 @@ def test_installed_builtin_services(tmp_path, scenario):
         items = [item if isinstance(item, str) else "".join(part["text"] for part in item) for item in replies]
         assert len(items) == len(actions), items
         if scenario == "file":
-            assert "+after" in items[0] and "after" in items[2] and "EDIT_FAILED" in items[3], items
+            assert items[0] == "Done" and "after" in items[2] and "EDIT_FAILED" in items[3], items
             assert "NOT_READ" in items[1] or "PARTIAL_READ" in items[1], items
-            assert "+replaced" in items[5] and path.read_text() == "replaced\n", items
+            assert items[5] == "Done" and path.read_text() == "replaced\n", items
         if scenario == "guard":
             assert "multiple matches" in items[0] and "around line 999" in items[0], items
             assert "immutable_result_snapshot" in items[1] and snapshot.read_text() == "before\n", items
-            assert "multiple matches" in items[2] and "+middle" in items[2], items
+            assert "multiple matches" in items[2] and "+middle" not in items[2] and '"index":0' in items[2], items
             assert path.read_text() == "before\nmiddle\nbefore\n"
         if scenario == "long":
             assert "snapshot_id" in items[0] and "before" not in items[0]
-            assert "+after" in items[1] and "after" in items[2] and "EDIT_FAILED" in items[3], items[1:]
+            assert items[1] == "Done" and "after" in items[2] and "EDIT_FAILED" in items[3], items[1:]
         if scenario == "stale":
-            assert "+after" in items[1] and "external edit" in items[2], items
+            assert items[1] == "Done" and "external edit" in items[2], items
             assert path.read_text() == "after\nexternal edit\n"
         if scenario == "shell":
-            assert "first" in items[0] and "warning" in items[0] and "exit_code: 7" in items[1], items
+            assert items[0] == "stdout:\nfirst\nstderr:\nwarning" and "exit_code: 7" in items[1], items
             assert "timed out" in items[2] and all("never" not in item for item in items[3:6]), items
-            assert "command exited with code 0" in items[-1], items
+            assert items[-1] == "Done", items
     finally:
         server.shutdown()
         server.server_close()

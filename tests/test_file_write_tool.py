@@ -47,6 +47,7 @@ class CreateTests(_TempFileMixin, unittest.TestCase):
         result = self.tool.invoke({"file_path": str(path), "content": "hello\n"})
 
         self.assertEqual(result.status, RuntimeStatus.OK)
+        self.assertEqual(result.llm_text, "Done")
         self.assertTrue(result.structured["created"])
         self.assertEqual(result.structured["operation"], "create")
         self.assertEqual(result.structured["bytes_written"], 6)

@@ -139,7 +139,8 @@ def test_partial_edit_leads_with_failure_and_recovers_only_failed_items(runtime,
         {"old_string": "absent", "new_string": "unused"},
     ]})
     assert result.ok
-    assert result.llm_text.startswith("Applied 1 of 2 edits; edit 1 failed")
+    assert '"edit_index":1' in result.llm_text and "NOT_FOUND_MATCH" in result.llm_text
+    assert "+changed" not in result.llm_text and "applied_edit_indices" not in result.llm_text
     assert metadata(result)["effect"] == "applied"
     assert "do not resubmit applied edits" in metadata(result)["recovery"]
     assert result.structured["applied_edit_indices"] == [0]

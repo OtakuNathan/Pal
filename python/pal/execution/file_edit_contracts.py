@@ -291,18 +291,11 @@ def present_edit(file_path: str, resolved: Path, edits: list[Any], failures: dic
         if isinstance(edit, dict) and isinstance(edit.get("old_string"), str) and edit["old_string"]:
             item["current_match_line_ranges"] = ([list(r) for r in plan.failures[item["edit_index"]][3]] if plan is not None else
                 [list(_line_range_for_match(new_content, start, end)) for start, end in _match_offsets(new_content, edit["old_string"])])
-    report = json.dumps({"applied_edit_indices": applied, "failed_edits": failed}, ensure_ascii=False) + "\n"
+    llm_text = "Done"
     recovery_hint = ""
     if failed:
-        failed_indices = ", ".join(str(item["edit_index"]) for item in failed)
-        subject = f"edits {failed_indices} failed and were" if len(failed) > 1 else f"edit {failed_indices} failed and was"
-        codes = ", ".join(dict.fromkeys(str(item.get("error_code") or "unknown") for item in failed))
-        report = f"Applied {len(applied)} of {len(edits)} edits; {subject} not applied ({codes}; see failed_edits).\n" + report
-        recovery_hint = (
-            f"Only the failed edits ({failed_indices}) need attention; do not resubmit applied edits. "
-            "Use current_match_line_ranges and the patch below to re-plan them."
-        )
-    llm_text = report + patch
+        llm_text = json.dumps({"failed_edits": failed}, ensure_ascii=False, separators=(",", ":"))
+        recovery_hint = "Retry only the failed edits. Use current_match_line_ranges and do not resubmit applied edits."
     if plan is not None:
         standalone_ranges, inherited_ranges = plan.standalone, plan.inherited
     else:
@@ -316,15 +309,16 @@ def present_edit(file_path: str, resolved: Path, edits: list[Any], failures: dic
                 else cached_state.covered_ranges
             ),
         )
-    proof_length = max(1, len(patch))
+    # The complete receipt confirms which submitted replacements took effect.
+    proof_length = len(llm_text)
     manifest = FileDeliveryManifest(
         file_key=str(resolved),
         digest=plan.digest if plan is not None else content_digest(new_content),
         total_lines=plan.total_lines if plan is not None else count_text_lines(new_content),
         spans=tuple(
             FileDeliverySpan(
-                start_offset=len(report),
-                end_offset=len(report) + proof_length,
+                start_offset=0,
+                end_offset=proof_length,
                 start_line=start_line,
                 end_line=end_line,
                 visible_start_in_line=0,

@@ -127,7 +127,7 @@ def test_origin_bound_claims_and_shutdown(monkeypatch):
 
 
 @pytest.mark.skipif(os.environ.get("PAL_TEST_SHELL_NATIVE") != "1", reason="requires installed native Shell")
-def test_silent_shell_exit_has_status(tmp_path):
+def test_shell_only_reports_unsuccessful_exit_metadata(tmp_path):
     seen = []
 
     def model(req):
@@ -136,6 +136,7 @@ def test_silent_shell_exit_has_status(tmp_path):
             return _tool_calls_reply("silent", [
                 ("success", "run_shell", {"cmd": "exit 0", "wait_ms": 2000}),
                 ("failure", "run_shell", {"cmd": "exit 7", "wait_ms": 2000}),
+                ("streams", "run_shell", {"cmd": "printf out; printf warning >&2", "wait_ms": 2000}),
             ])
         return _text_reply("answer", "done")
 
@@ -144,15 +145,16 @@ def test_silent_shell_exit_has_status(tmp_path):
         with installed_services(tmp_path, url, shell_execution=True):
             frames = _send_socket_turn(tmp_path / "pal.sock", "exercise")
             echoes = [frame for frame in frames if frame["type"] == "tool_echo"]
-            assert len(echoes) == 2
+            assert len(echoes) == 3
             assert all(e["tool_name"] == "run_shell" and e["payload"] == {} and render_tool_echo(e) is None for e in echoes)
             assert "exit 7" not in json.dumps(echoes) and "returncode" not in json.dumps(echoes)
             assert len(seen) == 2
-            receipts = [str(m["content"]).replace(" ", "") for m in seen[-1] if m["role"] == "tool"]
-            assert len(receipts) == 2
-            for receipt, code in zip(receipts, (0, 7)):
-                assert f'"returncode":{code}' in receipt, receipt
-                assert "read_shell_session" not in receipt
+            receipts = ["".join(part["text"] for part in m["content"]) for m in seen[-1] if m["role"] == "tool"]
+            assert len(receipts) == 3
+            assert receipts[0] == "Done"
+            assert receipts[2] == "stdout:\nout\nstderr:\nwarning"
+            assert '"returncode":7' in receipts[1]
+            assert all("read_shell_session" not in receipt for receipt in receipts)
     finally:
         server.shutdown()
         server.server_close()
@@ -183,6 +185,8 @@ def test_workspace_file_and_background_session(tmp_path):
             frames = [json.loads(line) for line in (tmp_path / "activity").read_text().splitlines()]
             assert len(frames) == 4, frames
             assert "new line" in frames[1]["activity"]["patch"]
+            write = next(m for m in seen[1]["messages"] if m.get("tool_call_id") == "file")
+            assert "".join(part["text"] for part in write["content"]) == "Done"
             assert frames[3]["activity"]["background"] and frames[3]["activity"]["session_id"] > 0
     finally:
         server.shutdown()

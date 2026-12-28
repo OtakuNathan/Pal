@@ -40,10 +40,14 @@ ToolFacetInvokeReply finish(Json request, local::Result result) {
     display.assign(code.empty() || stderr_text.empty() ? stdout_text : stderr_text);
     if(display.empty()) display.assign("command exited with code " + status);
   }
-  std::string body = "exit_code: " + status;
-  if(display != stdout_text && display != stderr_text) body += "\n" + display;
-  if(!stdout_text.empty()) body += "\nstdout:\n" + stdout_text;
-  if(!stderr_text.empty()) body += "\nstderr:\n" + stderr_text;
+  std::string body;
+  if(!code.empty()) {
+    body.assign("exit_code: " + status);
+    if(display != stdout_text && display != stderr_text) body += "\n" + display;
+  }
+  if(!stdout_text.empty()) body += (body.empty() ? "stdout:\n" : "\nstdout:\n") + stdout_text;
+  if(!stderr_text.empty()) body += (body.empty() ? "stderr:\n" : "\nstderr:\n") + stderr_text;
+  if(body.empty()) body.assign("Done");
   Json facts = {{"target", 0},
                 {"cmd", request["cmd"]},
                 {"cwd", request["cwd"]},

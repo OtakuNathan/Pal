@@ -100,7 +100,7 @@ def test_execution_provider_switch(case):
                 elif action == "read_file":
                     assert "before-edit" in text or "basic-edit" in text or "File unchanged" in text, text
                 elif action == "edit_file":
-                    assert "+" + args["edits"][0]["new_string"] in text, text
+                    assert text == "Done", text
                 elif "wait_ms" in args:
                     assert '"status":"running"' in text, text
                     metadata = json.loads(text.rsplit("Tool result metadata: ", 1)[1])
@@ -113,7 +113,7 @@ def test_execution_provider_switch(case):
                     word = args["cmd"].split()[-1]
                     assert word in text, text
                     assert "next_tool_hints" not in text and "affordances" not in text, text
-                    assert ('"details":{"shell":' in text) == (word != "basic"), text
+                    assert "Tool result metadata:" not in text, text
     finally:
         server.shutdown()
         server.server_close()

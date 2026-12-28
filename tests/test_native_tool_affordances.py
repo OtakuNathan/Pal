@@ -142,7 +142,7 @@ def test_model_metadata_carries_partial_edit_facts_and_excludes_private_fields()
     assert _result_metadata(result, {"patch": "diff body"}, "") == {}
     meta = _result_metadata(result, {"patch": "diff body", "applied_edit_indices": [0], "failed_edits": failed},
                             "Read the failed range; do not repeat the applied edit.")
-    assert meta == {"details": {"applied_edit_indices": [0], "failed_edits": failed},
+    assert meta == {"details": {"failed_edits": failed},
                     "recovery": "Read the failed range; do not repeat the applied edit."}
 
 

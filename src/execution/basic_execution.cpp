@@ -222,15 +222,14 @@ class Basic final : public BuiltinService {
       if(value->grant) delivered.parents.assign(value->grant->result_ids.begin(), value->grant->result_ids.end());
     }
     std::string patch(view(&plan->patch));
-    std::string title = edit ? "File edited" : value->created ? "File created" : "File written";
-    std::string body = title + ": " + *key + (patch.empty() ? "" : "\n" + patch);
+    std::string body = "Done";
     Json facts = {
         {"file_path", *key}, {"created", value->created}, {"patch", transfer::move(patch)}, {"digest", delivered.digest}, {"total_lines", plan->total}};
     if(edit) {
       auto errors = edit_errors(value);
       if(!errors.empty()) {
         wire_json::put(&facts, "failed_edits", errors);
-        body.assign("Some edits failed. Retry only the failed indices: " + errors.dump() + "\n" + body);
+        body.assign("Retry only the failed edits: " + errors.dump());
       }
     }
     reserve(id, transfer::move(delivered), receipt(transfer::move(body), transfer::move(facts), Effect::applied), true);

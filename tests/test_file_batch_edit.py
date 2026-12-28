@@ -154,12 +154,13 @@ def test_applies_exact_matches_outside_read_ranges_and_reports_missing_text(tmp_
     assert [item['edit_index'] for item in errors] == [3]
     assert errors[0]['current_match_line_ranges'] == []
 
-    # Seeing only diagnostics must not authorize the new file content.
+    # A truncated receipt cannot transfer inherited coverage.
     from pal.execution.session_state import FileDeliveryManifest
     manifest = FileDeliveryManifest.from_dict(result.context_delivery)
-    patch_offset = result.llm_text.index('--- ')
-    assert manifest.slice(0, patch_offset) is None
-    assert manifest.slice(patch_offset, len(result.llm_text)).spans
+    assert '--- ' not in result.llm_text and 'applied_edit_indices' not in result.llm_text
+    assert 'failed_edits' in result.llm_text and 'edit_index":3' in result.llm_text
+    assert not manifest.slice(0, len(result.llm_text) - 1).inherited_ranges
+    assert manifest.slice(0, len(result.llm_text)).spans
 
 
 def test_all_conflicting_items_fail_including_nested_and_replace_all(tmp_path):

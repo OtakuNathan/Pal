@@ -430,7 +430,6 @@ def present_write(
 ) -> CapabilityResult:
     bytes_written = len(content.encode("utf-8"))
     operation = "create" if created else "update"
-    action = "Created" if created else "Updated"
     patch = plan.patch if plan is not None else "".join(
         difflib.unified_diff(
             old_content.splitlines(keepends=True),
@@ -440,7 +439,7 @@ def present_write(
             n=3,
         )
     )
-    text = f"{action} {resolved} ({bytes_written} bytes)"
+    text = "Done"
     total_lines = plan.total_lines if plan is not None else count_text_lines(content)
     proof_length = max(1, len(text))
     manifest = FileDeliveryManifest(

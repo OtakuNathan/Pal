@@ -126,7 +126,7 @@ def _result_metadata(result: CapabilityResult, structured: dict[str, Any] | None
         meta["recovery"] = hint
     if fields.get("failed_edits"):
         # Partial edits are an applied effect, not a failed whole request.
-        meta.setdefault("details", {}).update(_edit_facts(fields))
+        meta.setdefault("details", {})["failed_edits"] = fields["failed_edits"]
     return meta
 
 

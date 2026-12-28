@@ -306,13 +306,13 @@ class SuccessfulEditTests(_TempFileMixin, unittest.TestCase):
         self.assertIn("-line two", patch)
         self.assertIn("+line zwei", patch)
 
-    def test_result_llm_text_has_diff(self) -> None:
+    def test_result_llm_text_omits_diff(self) -> None:
         path = self._write_tmp("llm.txt", "alpha\nbeta\n")
         self.cache.mark_read(path, "alpha\nbeta\n")
 
         result = self.tool.invoke({"file_path": str(path), "edits": [{"old_string": "alpha", "new_string": "gamma"}]})
-        self.assertIn("-", result.llm_text)
-        self.assertIn("+", result.llm_text)
+        self.assertEqual(result.llm_text, "Done")
+        self.assertIn("+gamma", result.structured["patch"])
 
     def test_match_count_in_structured(self) -> None:
         path = self._write_tmp("cnt.txt", "unique_line\n")
