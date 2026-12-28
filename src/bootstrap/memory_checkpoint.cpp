@@ -71,6 +71,7 @@ std::variant<SnapshotCompactCut, TableOutcome> snapshot_compact_cut(ColdMemory c
   auto refs = memory->records->initial_snapshot_references();
   if(!refs.outcome) return refs.outcome;
   SnapshotCompactCut result{whole, {identity.table}, {identity.table}};
+  result.summary.token = memory->records->compact_summary_token();
   auto bind = [](SnapshotCustodyFacts* target, ToolReferenceValue const* row, std::uint64_t token) {
     if(!token || !target->turns.emplace(row->turn_id, token).second) return false;
     for(auto ref = row->refs.cbegin(); ref != row->refs.cend(); ++ref) {
@@ -86,6 +87,8 @@ std::variant<SnapshotCompactCut, TableOutcome> snapshot_compact_cut(ColdMemory c
     if(key == keys.end() || !bind(&result.before, &*pin->value, key->second.first) ||
        (key->second.second && !bind(&result.after, &*pin->value, key->second.first)))
       return TableOutcome{TableCode::schema, "inconsistent physical compact ownership"};
+    if(!key->second.second)
+      for(auto ref = pin->value->refs.cbegin(); ref != pin->value->refs.cend(); ++ref) result.source.emplace(ref->snapshot_id, *ref);
   }
   if(auto valid = memory->records->check_snapshot_epoch(refs.epoch); !valid) return valid;
   return result;
@@ -714,13 +717,14 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory* memory,
   ir::Message message{ir::Role::assistant, {}, summary_id};
   message.semantic_kind.assign("runtime_context_summary");
   if(std::holds_alternative<std::string>(document)) {
-    auto validated = prepare_compact_text(std::get<std::string>(transfer::move(document)));
+    auto selected_ids = proofs.physical ? proofs.physical->selected() : std::set<std::string>{};
+    auto validated = prepare_compact_text(std::get<std::string>(transfer::move(document)), true, selected_ids);
     if(std::holds_alternative<CompactCandidateFailure>(validated))
       return {{MemoryCheckpointCode::history, {}, {TableCode::schema, "compact candidate refused"}},
               false,
               std::get<CompactCandidateFailure>(transfer::move(validated))};
     auto seed = std::get<CompactTextCandidate>(transfer::move(validated));
-    if(seed.identity != candidate) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
+    if(seed.identity != candidate || seed.retained != selected_ids) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
     message.parts.emplace_back(ir::Text{std::exchange(seed.rendered, {})});
     message.owner.conversation.text_summary.emplace(transfer::move(seed).summary);
   } else {
@@ -732,6 +736,10 @@ MemoryCompactInstall MemoryCheckpoint::begin_install_compact(ColdMemory* memory,
               CompactCandidateFailure{error->code, std::exchange(error->diagnostic, {})}};
     if(seed.identity != candidate || std::get<std::string>(exact) != candidate) return {{MemoryCheckpointCode::cut, {}, {}, Status::candidate_conflict}};
     message.replay.emplace(transfer::move(seed).replay);
+  }
+  if(proofs.physical) {
+    auto rows = proofs.physical->summary_rows();
+    if(!rows.empty()) wire_json::put(&message.metadata, "result_snapshots", transfer::move(rows));
   }
   auto archive = ir::parse_json(staged_->header);
   auto* header = std::get_if<ir::Json>(&archive);

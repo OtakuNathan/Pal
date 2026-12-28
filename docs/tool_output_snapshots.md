@@ -54,8 +54,12 @@ This is a file-tool contract, not a sandbox against arbitrary shell commands.
 When a source read itself overflows, only the source ranges actually shown in its
 preview acquire authority; the full copy does not grant authority for omitted text.
 
-Compact may return `retained_result_refs` containing IDs from its source inventory.
-Unknown IDs are rejected. The summary acquires the selected references in the same
+Semantic compact may return `retained_result_refs` containing IDs from its
+visible source inventory. Duplicate IDs collapse and unknown IDs reject the
+candidate. A prose mention alone does not select an ID. For opaque windows
+the resident intersects visible replay handles with known source IDs. It
+never infers references from encrypted content or accepts a model-supplied
+file path. The summary acquires the selected references in the same
 L1 replacement that retires old L; R is unaffected. Omitted references retire once
 in-flight pins are released. Snapshot refs persist in runtime checkpoints; restore
 reconstructs L1 ownership before sweeping orphaned managed files. No user-turn TTL

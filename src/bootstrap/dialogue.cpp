@@ -547,6 +547,7 @@ class DialogueOwner::Impl {
     DialogueCompactInput input;
     DialogueCompactReport report;
     pr::CompactProjection source;
+    std::set<std::string> available_snapshots{};
     std::variant<std::monostate, SemanticCompactProjection, OpaqueCompactProjection> model_projection;
     std::optional<m::HostNumber> stream;
     ir::ResponseRef response;
@@ -1829,8 +1830,8 @@ class DialogueOwner::Impl {
     if(handoff_ && selected.binding->endpoint != handoff_->proposal.expected_active.value_or("")) return finish_compact(true, fault(DialogueCode::stale));
     (void)reconcile_pending_personal();
     if(!input->hot_compact && !handoff_ && selected.compact_route && selected.compact_route->mode == m::HostCompactMode::opaque_window) {
-      auto projection =
-          OpaqueCompactProjection::prepare(&current->source, transfer::move(selected), transfer::move(policy), input->limits, input->run, input->frozen_tools);
+      auto projection = OpaqueCompactProjection::prepare(&current->source, transfer::move(selected), transfer::move(policy), input->limits, input->run,
+                                                         input->frozen_tools, input->tool_choice);
       if(std::holds_alternative<h::TableOutcome>(projection)) return finish_compact(true, history_fault(std::get<h::TableOutcome>(transfer::move(projection))));
       auto* owned = &current->model_projection.emplace<OpaqueCompactProjection>(std::get<OpaqueCompactProjection>(transfer::move(projection)));
       preparation.emplace(owned->preparation());
@@ -1840,7 +1841,7 @@ class DialogueOwner::Impl {
           &current->source, transfer::move(selected), transfer::move(policy), input->limits, input->run,
           handoff_ ? std::optional<m::HostPortableHandoff>{{handoff_->proposal.target, handoff_->history_budget}} : std::nullopt,
           current->input.memory_proposals, input->hot_compact, input->frozen_tools, input->tool_choice,
-          current->source.next_preamble && current->input.next_authors ? personal_ : std::nullopt);
+          current->source.next_preamble && current->input.next_authors ? personal_ : std::nullopt, current->available_snapshots);
       if(std::holds_alternative<h::TableOutcome>(projection)) return finish_compact(true, history_fault(std::get<h::TableOutcome>(transfer::move(projection))));
       auto* owned = &current->model_projection.emplace<SemanticCompactProjection>(std::get<SemanticCompactProjection>(transfer::move(projection)));
       preparation.emplace(owned->preparation());
@@ -2156,6 +2157,28 @@ class DialogueOwner::Impl {
     if(auto* text = std::get_if<SemanticCompactCandidate>(&current->candidate)) identity.assign(text->value.identity);
     else if(auto* opaque = std::get_if<CompactOpaqueCandidate>(&current->candidate)) identity.assign(opaque->identity);
     else return finish_compact(false, fault(DialogueCode::invariant));
+    if(!current->available_snapshots.empty()) {
+      auto* text = std::get_if<SemanticCompactCandidate>(&current->candidate);
+      auto keep =
+          text ? text->value.retained : visible_snapshot_handles(&std::get<CompactOpaqueCandidate>(current->candidate).replay, &current->available_snapshots);
+      if(!keep.empty()) {
+        // Rebuild the detached successor only when the validated result
+        // selected handles. No live owner changes before durable publication.
+        const auto count = current->source.source_pin.value->turns.size();
+        auto plan = memory_->read()->logical_cut(count);
+        if(std::holds_alternative<h::TableOutcome>(plan)) return finish_compact(true, history_fault(std::get<h::TableOutcome>(transfer::move(plan))));
+        auto facts = memory_->read()->snapshot_cut(count);
+        if(std::holds_alternative<h::TableOutcome>(facts)) return finish_compact(true, history_fault(std::get<h::TableOutcome>(transfer::move(facts))));
+        auto cut = std::get<SnapshotCompactCut>(transfer::move(facts));
+        if(!passive_plan_ || !passive_modules_ || !cut.retain(&keep)) return finish_compact(true, fault(DialogueCode::reference_owner));
+        auto prepared = passive_plan_->prepare_snapshot_compact(&*passive_modules_, std::get<h::LogicalResultCut>(transfer::move(plan)), transfer::move(cut));
+        if(std::holds_alternative<PassiveModuleFault>(prepared))
+          return finish_compact(true, fault(DialogueCode::module_state, std::get<PassiveModuleFault>(transfer::move(prepared))));
+        current->retirement.emplace(std::get<PassiveRetirementCandidate>(transfer::move(prepared)));
+        auto checked = memory_->read()->admit_retirement(count, &*current->retirement);
+        if(checked.code != MemoryCheckpointCode::ok) return finish_compact(true, fault(DialogueCode::storage, transfer::move(checked)));
+      }
+    }
     auto status = memory_->write->ready_run(current->input.run, identity);
     if(status != h::Status::ok)
       return finish_compact(false, fault(DialogueCode::history, MemoryCheckpointAdmission{MemoryCheckpointCode::cut, {}, {}, status}));
@@ -2850,10 +2873,25 @@ public:
     if(std::holds_alternative<h::TableOutcome>(plan)) return history_fault(std::get<h::TableOutcome>(transfer::move(plan)));
     std::optional<PassiveRetirementCandidate> retirement;
     auto cut = std::get<h::LogicalResultCut>(transfer::move(plan));
+    std::set<std::string> available;
     if(passive_modules_->has_snapshot_records()) {
       if(!passive_plan_) return fault(DialogueCode::invariant);
       auto facts = memory_->read()->snapshot_cut(result_cut);
       if(std::holds_alternative<h::TableOutcome>(facts)) return history_fault(std::get<h::TableOutcome>(transfer::move(facts)));
+      auto const* pin = &*source.source_pin.value;
+      if(!pin->compact_reference_messages) return fault(DialogueCode::reference_owner);
+      if(!pin->compact_reference_messages->empty()) {
+        std::set<std::string_view> visible(source.source.ids.begin(), source.source.ids.end());
+        for(auto position : *pin->compact_reference_messages) {
+          auto const* msg = pin->turns[position.turn].messages.at(position.message);
+          if(!visible.contains(msg->message_id) && !(msg->semantic_kind == "runtime_context_summary" && visible.contains("continuity:" + msg->message_id)))
+            continue;
+          auto refs = h::tool_reference_facts("compact-source", std::array{msg});
+          auto* row = std::get_if<h::ToolReferencePin>(&refs);
+          if(!row || !row->value || row->value->legacy) return fault(DialogueCode::reference_owner);
+          for(auto ref = row->value->refs.cbegin(); ref != row->value->refs.cend(); ++ref) available.insert(ref->snapshot_id);
+        }
+      }
       auto prepared = passive_plan_->prepare_snapshot_compact(&*passive_modules_, transfer::move(cut), std::get<SnapshotCompactCut>(transfer::move(facts)));
       if(std::holds_alternative<PassiveModuleFault>(prepared)) return fault(DialogueCode::module_state, std::get<PassiveModuleFault>(transfer::move(prepared)));
       retirement.emplace(std::get<PassiveRetirementCandidate>(transfer::move(prepared)));
@@ -2875,7 +2913,7 @@ public:
     advice_.reset();
     auto id = input.run;
     const bool debug = source.active_tail && turn_ ? turn_->prompt_debug : prompt_debug_;
-    compact_.emplace(CompactCurrent{transfer::move(input), {transfer::move(id)}, transfer::move(source)});
+    compact_.emplace(CompactCurrent{transfer::move(input), {transfer::move(id)}, transfer::move(source), transfer::move(available)});
     compact_->prompt_debug = debug;
     if(retirement) compact_->retirement.emplace(transfer::move(retirement).value());
     return std::get<DialogueWait>(transfer::move(operation));

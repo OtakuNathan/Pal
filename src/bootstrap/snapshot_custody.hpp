@@ -44,6 +44,21 @@ inline bool same_snapshot_custody(SnapshotCustodyFacts const* a, SnapshotCustody
 struct SnapshotCompactCut {
   std::uint64_t whole{};
   SnapshotCustodyFacts before, after;
+  SnapshotInventory source{};
+  SnapshotHistoryRecord summary{"compact-summary", 0, {}};
+  // Rebind only captured immutable identities. Paths and coverage never
+  // come from model output, and shared suffix references stay protected.
+  bool retain(std::set<std::string> const* ids) {
+    if(ids->empty()) return true;
+    if(!summary.token || !after.turns.emplace(summary.turn, summary.token).second) return false;
+    for(auto id = ids->cbegin(); id != ids->cend(); ++id) {
+      auto match = source.find(*id);
+      if(match == source.end()) return false;
+      summary.references.push_back(match->second);
+      after.references.emplace(*id, match->second);
+    }
+    return true;
+  }
 };
 class PassiveCheckpointModules;
 class PassiveCheckpointPlan;
@@ -134,7 +149,19 @@ class SnapshotCompactProof final {
   friend class PassiveCheckpointPlan;
 
 public:
-  [[nodiscard]] bool matches(SnapshotCompactCut const* cut) const noexcept {
+  [[nodiscard]] std::set<std::string> selected() const {
+    std::set<std::string> ids;
+    for(auto it = cut_.summary.references.cbegin(); it != cut_.summary.references.cend(); ++it) ids.insert(it->snapshot_id);
+    return ids;
+  }
+  [[nodiscard]] ir::Json summary_rows() const {
+    auto rows = ir::Json::array();
+    for(auto it = cut_.summary.references.cbegin(); it != cut_.summary.references.cend(); ++it) rows.push_back(snapshot_row(&*it));
+    return rows;
+  }
+  [[nodiscard]] bool matches(SnapshotCompactCut* cut) const noexcept {
+    auto ids = selected();
+    if(!cut->retain(&ids)) return false;
     return cut_.whole == cut->whole && same_snapshot_custody(&cut_.before, &cut->before) && same_snapshot_custody(&cut_.after, &cut->after);
   }
   [[nodiscard]] bool matches_contributions(std::vector<persistence::ModuleContribution> const* values) const {

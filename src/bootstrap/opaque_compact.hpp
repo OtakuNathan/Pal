@@ -19,7 +19,8 @@ class OpaqueCompactProjection {
 public:
   using Prepared = std::variant<OpaqueCompactProjection, history::TableOutcome>;
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const* source, model::HostCatalogueBindingReceipt selected,
-                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run, ir::ToolBatch tools = {}) {
+                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run, ir::ToolBatch tools = {},
+                                        std::string tool_choice = "none") {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        selected.compact_route->mode != model::HostCompactMode::opaque_window)
@@ -35,7 +36,10 @@ public:
       return h::TableOutcome{h::TableCode::invalid, "opaque compact requires exact frozen L and admitted successor R"};
     auto scope = "compact:" + run;
     ir::Policy surface;
-    surface.tool_choice.assign("none");
+    // Standalone compact shapes omit tool_choice. The retained surface
+    // also seeds the real successor count, which must keep the generation choice.
+    if(selected.compact_route->retain_tools && tools) surface.tool_choice.assign(transfer::move(tool_choice));
+    else surface.tool_choice.assign("none");
     model::budget::Input budget{.key = {binding.endpoint, scope},
                                 .boundary = model::budget::BoundaryProfile{binding.generation, binding.digest},
                                 .preamble = "[]",
@@ -69,7 +73,7 @@ public:
        seed.opaque_prefix != prefix_ || seed.opaque_successor != preparation_.opaque_successor || seed.semantic_prefix || seed.active_input || !seed.right ||
        (preparation_.budget.request.frozen_tools ? preparation_.budget.request.frozen_tools != seed.right->tools
                                                  : !ir::tool_definitions(&seed.right->tools).empty()) ||
-       seed.right->policy.tool_choice != "none")
+       seed.right->policy.tool_choice != preparation_.budget.request.surface->policy.tool_choice)
       return m::host_failure(m::FailureKind::invalid_request, m::Extent::not_submitted, "opaque compact measured binding changed");
     m::CountProjection layout{.detached = prefix_};
     return m::BoundOpaqueAdvance{receipt.attempt, m::BoundGenerateOpening{transfer::move(seed), transfer::move(layout), timeout, false}, false,

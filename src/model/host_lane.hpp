@@ -115,7 +115,7 @@ inline bool valid_human_tools(ir::RequestRef request, bool allows_calls) {
   if(!allows_calls) return ir::tool_definitions(&request->tools).empty() && request->policy.tool_choice == "none";
   return request->policy.tool_choice == "none" || request->policy.tool_choice == "auto";
 }
-inline bool valid_semantic_compact_tools(ir::ToolBatch const* tools, std::string_view choice) noexcept {
+inline bool valid_compact_tools(ir::ToolBatch const* tools, std::string_view choice) noexcept {
   if(ir::tool_definitions(tools).empty()) return choice == "none";
   return *tools && (*tools)->unique_names && (choice == "auto" || choice == "none");
 }
@@ -1272,6 +1272,28 @@ public:
   [[nodiscard]] std::optional<HostCompactRoute> compact_route(replay::CatalogBinding binding) const noexcept {
     if(pending_catalog_) return {};
     return endpoint_configuration_.compact_route(transfer::move(binding));
+  }
+  // Maximize the visible checkpoint subject to its own output reservation.
+  // The same resolved allowance is used for preflight and submission.
+  bool bound_semantic_output(replay::CatalogBinding binding, std::uint64_t visible, std::uint64_t margin, policy::RetainedDecision* decision) const {
+    auto rules = endpoint_configuration_.budget_rules(transfer::move(binding));
+    if(!rules || !visible || !decision->resolved) return false;
+    auto allowance = [limit = decision->resolved->max_output_tokens](std::uint64_t n) {
+      return std::min(limit, n + std::max<std::uint64_t>(2048, (n + 3) / 4));
+    };
+    std::uint64_t low = 1, high = std::min<std::uint64_t>(20000, visible);
+    while(low < high) {
+      auto mid = low + (high - low + 1) / 2;
+      budget::Limits limits{rules->window, rules->max_input, allowance(mid), margin, rules->standard, rules->watermark, false, rules->counter, true};
+      auto target = budget::bind_limits({{}, limits}).target;
+      if(!target || mid <= target / 2) low = mid;
+      else high = mid - 1;
+    }
+    auto output = allowance(low);
+    if(decision->resolved->thinking_budget_tokens && *decision->resolved->thinking_budget_tokens >= output) return false;
+    decision->decision.output = output;
+    decision->resolved->max_output_tokens = output;
+    return true;
   }
   settings::Reply apply_settings(settings::Command value) noexcept { return settings_.apply(transfer::move(value)); }
   settings::SnapshotReceipt snapshot_settings(settings::SnapshotCommand value) noexcept { return settings_.snapshot(transfer::move(value)); }
@@ -2668,8 +2690,16 @@ public:
       done(OwnedSuccessorResult(std::exchange(*refusal, {})));
       return;
     }
-    HostAux args{
-        {input.mount.spec()->endpoint_id, {}, input.timeout_ms}, AuxKind::count, CountMode::generation, 0, std::exchange(input.mount, {}), input.poll, {}};
+    // Preserve the checked catalogue binding. Dropping it remounts the
+    // converter and loses the exact-count cache before ordinary preflight.
+    HostAux args{{input.mount.spec()->endpoint_id, {}, input.timeout_ms},
+                 AuxKind::count,
+                 CountMode::generation,
+                 0,
+                 std::exchange(input.mount, {}),
+                 input.poll,
+                 {},
+                 measured.catalog};
     prepare_scored_count(transfer::move(args), std::get<compact::CountTerms>(reserved), transfer::move(request),
                          [pending = ff_static::pending(transfer::move(done))](HostBudgetOpening result) mutable noexcept {
                            auto done = pending.steal();
@@ -2747,9 +2777,7 @@ public:
     std::optional<HumanUsageEvidence> accounting;
     if(account_human) {
       auto identity = opening.seed.catalog ? human_identity(*opening.seed.catalog) : std::nullopt;
-      if(operation != compact::OwnedOp::submit || !identity ||
-         !valid_semantic_compact_tools(&opening.seed.right->tools, opening.seed.right->policy.tool_choice) ||
-         opening.seed.right->policy.tool_choice != "none") {
+      if(operation != compact::OwnedOp::submit || !identity || !valid_compact_tools(&opening.seed.right->tools, opening.seed.right->policy.tool_choice)) {
         done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid human compact accounting binding"));
         return;
       }
@@ -2976,7 +3004,7 @@ public:
     if(!id.value || input.submit || !seed->catalog || seed->semantic_prefix || !seed->opaque_prefix || !seed->opaque_successor || !seed->right ||
        seed->active_input || seed->endpoint != seed->catalog->endpoint || layout->detached != seed->opaque_prefix || layout->active || layout->active_input ||
        layout->skip || !layout->leading.empty() || !layout->preamble.empty() || !opening.timeout_ms || opening.poll ||
-       !valid_semantic_compact_tools(&seed->right->tools, seed->right->policy.tool_choice) || seed->right->policy.tool_choice != "none") {
+       !valid_compact_tools(&seed->right->tools, seed->right->policy.tool_choice)) {
       done(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native opaque compact source binding changed"));
       return;
     }
@@ -4797,10 +4825,18 @@ private:
          !input.require_active_route || !input.retain_input || input.retain_usage || !input.check_route || !input.check_history || input.compact ||
          input.generation_call.value || !request->frozen_input || request->active_input || request->right_batch || !request->stable.empty() ||
          !request->right.empty() || request->preamble != "[]" || !request->surface ||
-         !valid_semantic_compact_tools(&request->frozen_tools, request->surface->policy.tool_choice) ||
+         !valid_compact_tools(&request->frozen_tools, request->surface->policy.tool_choice) ||
          (input.hot_compact ? request->key.scope != "pal:resident" : !request->key.scope.starts_with("compact:")) ||
          request->surface->logical_scope_id != request->key.scope || !request->surface->request_instructions.empty()) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
+        return;
+      }
+      auto visible = route->visible_tokens;
+      if(input.portable_handoff && input.portable_handoff->history_budget)
+        visible = std::min(visible, std::max<std::uint64_t>(1, input.portable_handoff->history_budget / 2));
+      if(!state->host->bound_semantic_output(*policy->catalog, visible, input.budget.limits.safety_margin, &admission.result)) {
+        done(HostCataloguePrepared{
+            {HostCatalogCode::invalid}, {}, {0}, host_failure(FailureKind::invalid_request, Extent::not_submitted, "invalid semantic compact output budget")});
         return;
       }
     }
@@ -4811,10 +4847,10 @@ private:
       if(!route || route->mode != HostCompactMode::opaque_window || !input.require_active_route || !input.retain_input || input.retain_usage ||
          !input.check_route || !input.check_history || input.compact || input.generation_call.value || !request->frozen_input || request->active_input ||
          request->right_batch || (request->frozen_tools && (!route->retain_tools || !request->frozen_tools->unique_names)) || !request->stable.empty() ||
-         !request->right.empty() || request->preamble != "[]" || !request->surface || request->surface->policy.tool_choice != "none" ||
-         !request->key.scope.starts_with("compact:") || request->surface->logical_scope_id != request->key.scope ||
-         !request->surface->request_instructions.empty() || !request->surface->suffix.empty() || input.budget.limits.verify || !input.budget.limits.compact ||
-         !replay::ordinary_successor_layout(input.opaque_successor, policy->history)) {
+         !request->right.empty() || request->preamble != "[]" || !request->surface ||
+         !valid_compact_tools(&request->frozen_tools, request->surface->policy.tool_choice) || !request->key.scope.starts_with("compact:") ||
+         request->surface->logical_scope_id != request->key.scope || !request->surface->request_instructions.empty() || !request->surface->suffix.empty() ||
+         input.budget.limits.verify || !input.budget.limits.compact || !replay::ordinary_successor_layout(input.opaque_successor, policy->history)) {
         done(HostCataloguePrepared{{HostCatalogCode::invalid}});
         return;
       }
@@ -5501,7 +5537,7 @@ private:
       if(!route || (route->mode != HostCompactMode::semantic_checkpoint && !handoff && !opening->seed.hot_compact) ||
          (opening->seed.semantic_handoff && !handoff) || selected.code != HostCatalogCode::ok ||
          selected.endpoint != std::optional<std::string>(opening->seed.endpoint) || opening->projection.detached != opening->seed.semantic_prefix ||
-         !opening->seed.right || !valid_semantic_compact_tools(&opening->seed.right->tools, opening->seed.right->policy.tool_choice)) {
+         !opening->seed.right || !valid_compact_tools(&opening->seed.right->tools, opening->seed.right->policy.tool_choice)) {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "semantic compact binding changed")));
         return;
       }

@@ -2970,12 +2970,20 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             if self.path.endswith("/input_tokens"):
                 # Refuse precisely the first attempt's successor, not the
                 # source count (nor the later explicit user request).
-                failed = refuse in ("successor", "opaque-profile-refusal") and compacts == 1 and seen[-2][0].endswith("/compact")
+                failed = "SYNTHETIC_WINDOW_OVERSIZED_" in json.dumps(body) or (
+                    refuse == "opaque-profile-refusal" and compacts == 1 and seen[-2][0].endswith("/compact")
+                )
                 result = {"object": "response.input_tokens", "input_tokens": 10**9 if failed else 41}
             elif self.path.endswith("/compact"):
                 compacts += 1
                 if compacts == 1 and malformed:
                     result = {"output": [*output(1), {"type": "compaction", "encrypted_content": " "}]}
+                elif compacts == 1 and refuse == "successor":
+                    # The oversized proposal must differ from the retry. Identical
+                    # windows have the same token count, including on rejection.
+                    window = output(1)
+                    window[-1]["encrypted_content"] = "SYNTHETIC_WINDOW_OVERSIZED_" * 100
+                    result = {"output": window, "usage": {"input_tokens": 80, "output_tokens": 41}}
                 elif compacts == 1 and refuse == "submit":
                     status = 429
                     result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
@@ -3250,9 +3258,9 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         assert failed["opaque_joins"] == (2 if refuse == "submit" else 3)
         assert "opaque_settlement" in failed and not failed.get("opaque_unsettled")
         assert first[4]["installed"] and first[4]["checkpoint"] == 2
-        # Same exact measured source may reuse its joined count after a
-        # submitted provider refusal; the physical receipts stay explicit.
-        assert first[4]["opaque_joins"] == (2 if refuse == "submit" else 3), (first, [path for path, _ in seen])
+        # Either refusal leaves the source unchanged. Only the new compact
+        # submission and the new successor count need physical receipts.
+        assert first[4]["opaque_joins"] == 2, (first, [path for path, _ in seen])
         usage = first[5]["usage"]
         assert usage["scope"] == "joined_human_model_submissions"
         total = usage["total"]
@@ -3281,7 +3289,7 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
         assert all(not body.get("tools") for _, body in seen)
         assert authorizations == ["Bearer private-fixture-key"] * len(seen)
         operations = [path.removeprefix("/v1/responses") for path, _ in seen]
-        assert operations == ["", "/input_tokens", "/compact"] + (["/input_tokens", "/input_tokens"] if refuse == "successor" else []) + [
+        assert operations == ["", "/input_tokens", "/compact"] + (["/input_tokens"] if refuse == "successor" else []) + [
             "/compact", "/input_tokens", "", "/input_tokens", "/compact", "/input_tokens", ""]
         compact_wire = [body for path, body in seen if path.endswith("/compact")]
         assert compact_wire[0] == compact_wire[1]

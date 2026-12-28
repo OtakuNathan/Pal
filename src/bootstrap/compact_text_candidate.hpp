@@ -3,17 +3,19 @@
 #include "../include/pal_native/transfer.hpp"
 #include "../history/compact_checkpoint.hpp"
 #include "compact_proposal_draft.hpp"
+#include <set>
 
 namespace pal::native_v1::bootstrap {
 // The portable semantic checkpoint schema remains the validation authority.
-// This is an ordinary-text candidate only, with neither references nor
-// provider/tool authority. The digest binds the validated document to
+// Only captured snapshot IDs can survive. They confer no mutation or
+// tool authority. The digest binds the validated document and IDs to
 // the READY run and the subsequent durable archive receipt.
 struct CompactTextCandidate {
   std::string identity, rendered;
   ir::TextSummaryRecord summary;
   std::optional<CompactProposalDraft> proposal;
   std::size_t proposal_diagnostics = 0;
+  std::set<std::string> retained{};
 };
 struct CompactCandidateFailure {
   history::checkpoint::Code code;
@@ -21,10 +23,12 @@ struct CompactCandidateFailure {
 };
 using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFailure>;
 
-[[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw, bool accepts_candidates = true) {
+[[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw, bool accepts_candidates = true, std::set<std::string> available = {}) {
   namespace checkpoint = history::checkpoint;
   if(raw.size() > 1024 * 1024) return CompactCandidateFailure{checkpoint::Code::validation, "compact checkpoint exceeds text bound"};
-  auto candidate = checkpoint::validate(transfer::move(raw), std::string(checkpoint::schema), "pal", accepts_candidates, "[]");
+  auto rows = ir::Json::array();
+  for(auto id = available.cbegin(); id != available.cend(); ++id) rows.push_back({{"snapshot_id", *id}});
+  auto candidate = checkpoint::validate(transfer::move(raw), std::string(checkpoint::schema), "pal", accepts_candidates, rows.dump(), true);
   if(candidate.code != checkpoint::Code::ok) return CompactCandidateFailure{candidate.code, std::exchange(candidate.diagnostic, {})};
   auto parsed = ir::parse_json(candidate.payload);
   auto* document = std::get_if<ir::Json>(&parsed);
@@ -42,6 +46,11 @@ using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFai
   auto digest = history::prompt_context::digest("pal.native.compact.text.v1:" + document->dump());
   auto* identity = std::get_if<std::string>(&digest);
   if(!identity) return CompactCandidateFailure{checkpoint::Code::capture, "compact candidate digest unavailable"};
+  std::set<std::string> retained;
+  if(auto rows = document->find("result_snapshots"); rows != document->end()) {
+    for(auto row = rows->cbegin(); row != rows->cend(); ++row) retained.insert(row->at("snapshot_id").get<std::string>());
+    document->erase(rows);
+  }
   document->erase("schema");
   document->erase("kind");
   document->erase("memory_candidates");
@@ -50,6 +59,7 @@ using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFai
                               transfer::move(candidate).rendered,
                               {ir::TextSummaryKind::pal, std::get<ir::Json>(transfer::move(parsed))},
                               transfer::move(proposal),
-                              diagnostic_count};
+                              diagnostic_count,
+                              transfer::move(retained)};
 }
 }

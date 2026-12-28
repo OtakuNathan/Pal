@@ -516,7 +516,8 @@ PassiveOutcome<PassiveRetirementCandidate> PassiveCheckpointPlan::prepare_snapsh
   auto retained = found->owner->snapshot_history_records();
   auto original = std::exchange(retained, {});
   for(auto row : transfer::Drain{transfer::move(original)})
-    if(cut.after.turns.contains(row.turn)) retained.push_back(transfer::move(row));
+    if(auto next = cut.after.turns.find(row.turn); next != cut.after.turns.end() && next->second == row.token) retained.push_back(transfer::move(row));
+  if(!cut.summary.references.empty()) retained.push_back(cut.summary);
   SnapshotCustodyFacts retained_facts{cut.after.table, {}, {}};
   for(auto row = retained.cbegin(); row != retained.cend(); ++row) {
     if(!retained_facts.turns.emplace(row->turn, row->token).second) return snapshot_failure(PassiveStage::prepare, snapshots::Code::conflict);

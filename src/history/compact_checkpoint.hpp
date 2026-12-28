@@ -153,15 +153,18 @@ inline std::string render(Host host, std::string_view summary, ir::Json const* c
     for(auto ref = (*refs).cbegin(); ref != (*refs).cend(); ++ref) {
       result += "\n- ";
       result += ref->at("snapshot_id").get_ref<std::string const&>();
-      result += ": ";
-      result += ref->at("path").get_ref<std::string const&>();
+      if(ref->contains("path")) {
+        result += ": ";
+        result += ref->at("path").get_ref<std::string const&>();
+      } else result += " (use read_result_snapshot)";
       result += " (historical output, not current source state)";
     }
   }
   result += "\n</compact_context>";
   return result;
 }
-inline Validated validate(std::string raw, std::string policy, std::string kind, bool accepts_candidates, std::string available_payload) {
+inline Validated validate(std::string raw, std::string policy, std::string kind, bool accepts_candidates, std::string available_payload,
+                          bool handles_only = false) {
   if(policy != schema || (kind != "pal" && kind != "bunshin")) return refused("unsupported checkpoint contract", Code::capture);
   auto host = kind == "pal" ? Host::pal : Host::bunshin;
   auto parsed = extract(raw);
@@ -192,7 +195,7 @@ inline Validated validate(std::string raw, std::string policy, std::string kind,
     auto found = read_range::first(available_refs->rbegin(), available_refs->rend(),
                                    [id](auto const* ref) { return ref->is_object() && ref->contains("snapshot_id") && ref->at("snapshot_id") == *id; });
     if(found == available_refs->rend()) return refused("retained_result_refs contains an unknown snapshot ID");
-    if(!found->contains("path") || !found->at("path").is_string()) return refused("invalid captured snapshot path", Code::capture);
+    if(!handles_only && (!found->contains("path") || !found->at("path").is_string())) return refused("invalid captured snapshot path", Code::capture);
     refs.push_back(*found);
   }
   if(auto error = exact_fields(&payload, {"schema", "kind", "summary", "continuity"}, "checkpoint"); !error.empty()) return refused(transfer::move(error));

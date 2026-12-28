@@ -1940,6 +1940,9 @@ public:
       if(visible_at(record, n - 1)->message_id == identity) return {{}, true};
     return {{}, false};
   }
+  // The summary is always the first new record of the compact install.
+  // Its prospective token is rechecked before publication, never reserved here.
+  [[nodiscard]] std::uint64_t compact_summary_token() const noexcept { return on_owner() ? next_token_ : 0; }
   [[nodiscard]] InitialSnapshotReferences initial_snapshot_references() const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     InitialSnapshotReferences batch{{}, {epoch_}};

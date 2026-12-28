@@ -26,15 +26,16 @@ class SemanticCompactProjection {
   model::HostCataloguePreparation preparation_;
   std::optional<std::uint64_t> measured_visible_;
   bool accepts_candidates_;
+  std::set<std::string> available_;
   std::optional<personal_semantics::Snapshot> personal_;
   ir::FrozenInput personal_source_;
 
   SemanticCompactProjection(model::replay::CatalogBinding binding, model::HostCompactRoute route, ir::FrozenInput prefix, ir::ToolBatch frozen_tools,
                             std::string tool_choice, model::HostCataloguePreparation input, bool accepts_candidates,
-                            std::optional<personal_semantics::Snapshot> personal, ir::FrozenInput personal_source)
+                            std::optional<personal_semantics::Snapshot> personal, ir::FrozenInput personal_source, std::set<std::string> available)
       : binding_(transfer::move(binding)), route_(route), prefix_(transfer::move(prefix)), frozen_tools_(transfer::move(frozen_tools)),
         tool_choice_(transfer::move(tool_choice)), preparation_(transfer::move(input)), accepts_candidates_(accepts_candidates),
-        personal_(transfer::move(personal)), personal_source_(transfer::move(personal_source)) {}
+        available_(transfer::move(available)), personal_(transfer::move(personal)), personal_source_(transfer::move(personal_source)) {}
   static std::uint64_t visible_estimate(std::string_view text) noexcept {
     std::uint64_t ascii = 0, other = 0;
     for(char raw_byte : text) {
@@ -51,7 +52,8 @@ public:
                                         model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run,
                                         std::optional<model::HostPortableHandoff> handoff = {}, bool accepts_candidates = false,
                                         std::optional<model::budget::PaidHotCompact> hot = {}, ir::ToolBatch frozen_tools = {},
-                                        std::string tool_choice = "none", std::optional<personal_semantics::Snapshot> personal = {}) {
+                                        std::string tool_choice = "none", std::optional<personal_semantics::Snapshot> personal = {},
+                                        std::set<std::string> available = {}) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        (selected.compact_route->mode != model::HostCompactMode::semantic_checkpoint && !handoff && !hot) || !selected.compact_route->visible_tokens)
@@ -69,13 +71,20 @@ public:
       return h::TableOutcome{h::TableCode::invalid, "invalid semantic compact source or policy"};
     std::string instruction =
         "Produce a bounded continuity checkpoint for the preceding closed conversation as JSON only. "
-        "Do not call tools or continue any task. Frozen L is the only source; preserve the user's relevant intent, "
-        "requirements, facts, decisions, unresolved questions and uncertainty. Do not invent results, action plans "
-        "or permissions. Use exactly this schema (all continuity values are arrays of non-empty strings):\n"
+        "This record will replace the preceding history. Give the next model enough context to resume without "
+        "repeating completed work or investigation. Do not call tools or continue the task. Use only the preceding conversation. "
+        "In summary.summary state the user's current goal, status and what remains, if anything. "
+        "In constraints preserve active requirements, preferences, boundaries and essential exact wording. "
+        "In state distinguish completed and verified work from plans, failures, blockers, open questions and uncertainties. "
+        "In decisions explain choices, corrections and rejected approaches with reasons. Prefer the latest correction. "
+        "In references keep useful paths, locations, commands, commits and evidence instead of raw logs. "
+        "Never invent results, next steps or permissions. Use empty arrays when appropriate. "
+        "Use this schema (all continuity values are arrays of non-empty strings):\n"
         R"({"schema":"pal.compaction.continuity.v1","kind":"pal","summary":{"summary":"Non-empty current context"},"continuity":{"constraints":[],"state":[],"decisions":[],"references":[]},"retained_result_refs":[]})"
-        "\nNo external snapshots are available. Retained references must be empty. "
+        "\nKeep retained_result_refs empty unless listed snapshot IDs are needed to resume. Prose alone does not retain files. "
         "The final visible JSON checkpoint must not exceed " +
         std::to_string(route.visible_tokens) + " tokens.";
+    if(!available.empty()) instruction += "\nAvailable snapshot IDs for retained_result_refs: " + ir::Json(available).dump();
     if(accepts_candidates)
       instruction += "\nOptional memory_candidates: at most five useful durable facts or reusable cases. Empty is valid. "
                      "All candidates require human approval before durable storage. Each has kind (fact or case), title, summary, source_excerpt; "
@@ -129,7 +138,7 @@ public:
                                           .portable_handoff = transfer::move(handoff),
                                           .hot_compact = transfer::move(hot)};
     return SemanticCompactProjection(transfer::move(binding), route, source->source.wire, transfer::move(frozen_tools), transfer::move(tool_choice),
-                                     transfer::move(input), accepts_candidates, transfer::move(personal), source->source.raw);
+                                     transfer::move(input), accepts_candidates, transfer::move(personal), source->source.raw, transfer::move(available));
   }
   [[nodiscard]] model::HostCataloguePreparation preparation() const { return preparation_; }
   using Binding = std::variant<model::BoundGenerateOpening, model::HostCataloguePrepared, model::Failure>;
@@ -176,7 +185,7 @@ public:
       return CompactCandidateFailure{history::checkpoint::Code::validation, "semantic compact visible output exceeds bound"};
     auto split = personal_ ? personal_semantics::take_update(transfer::move(document), &*personal_, personal_source_)
                            : personal_semantics::Extracted{transfer::move(document), {}};
-    auto validated = prepare_compact_text(split.document, accepts_candidates_);
+    auto validated = prepare_compact_text(split.document, accepts_candidates_, available_);
     if(std::holds_alternative<CompactCandidateFailure>(validated)) return std::get<CompactCandidateFailure>(transfer::move(validated));
     auto value = std::get<CompactTextCandidate>(transfer::move(validated));
     if(visible_estimate(value.rendered) > *measured_visible_)

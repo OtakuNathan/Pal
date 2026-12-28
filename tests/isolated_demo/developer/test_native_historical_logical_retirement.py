@@ -122,13 +122,15 @@ def historical_provider(shape, operation):
                 if operation == "opaque_failed":
                     response["content"][0].pop("signature")
             elif self.path.endswith("/responses/compact"):
-                assert (operation.startswith("opaque_") or operation == "custody-opaque-compact") and not body.get("tools")
+                assert (operation.startswith("opaque_") or operation.startswith("custody-opaque-compact")) and not body.get("tools")
                 seen.append(body)
                 response = {"output": [{"type": "message", "role": "user",
                                         "content": [{"type": "input_text", "text": "private compacted left"}]},
                                        {"type": "compaction", "id": "cmp_fixture",
                                         "encrypted_content": "SYNTHETIC_WINDOW_" * 10}],
                             "usage": {"input_tokens": 1800, "output_tokens": 80}}
+                if operation == "custody-opaque-compact-keep":
+                    response["output"][0]["content"][0]["text"] = '[spilled snapshot_id="' + "a" * 32 + '" total_bytes=44]'
                 if operation == "opaque_jpeg":
                     response["output"][0]["content"].append({
                         "type": "input_image", "detail": "auto",
@@ -156,6 +158,10 @@ def historical_provider(shape, operation):
                                        "summary": {"summary": "Private left summary."},
                                        "continuity": {"constraints": [], "state": [], "decisions": [], "references": []},
                                        "retained_result_refs": []})
+                    if operation in {"custody-compact-keep", "custody-compact-unknown"}:
+                        assert "a" * 32 in json.dumps(body)
+                        selection = ("a" if operation == "custody-compact-keep" else "b") * 32
+                        text = json.dumps({**json.loads(text), "retained_result_refs": [selection, selection]})
                     if operation in {"failed", "custody-compact-failed"}:
                         text = "invalid checkpoint fixture"
                 if shape == "openai_completion":
@@ -333,6 +339,8 @@ def test_historical_inline_result_retirement_on_actual_resident(tmp_path, histor
      ("openai_completion", "custody-unknown-debt"), ("openai_completion", "custody-reset-failed"),
      ("openai_completion", "custody-reset-published-failed"),
      ("openai_completion", "custody-cleanup-failed"), ("openai_completion", "custody-mixed"),
+     ("openai_completion", "custody-compact-keep"), ("openai_completion", "custody-compact-unknown"),
+     ("openai_response", "custody-opaque-compact-keep"),
      ("openai_completion", "custody-compact-mixed"), ("openai_completion", "custody-compact-failed"),
      ("openai_completion", "custody-compact-cleanup-failed"), ("openai_response", "custody-opaque-compact"),
      ("openai_completion", "custody-compact-shared-right"), ("openai_completion", "custody-compact-unbound")])
@@ -350,7 +358,7 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
                            (shape, json.dumps(capabilities)))
     build = _build()
     executable = build / "pal-native"
-    opaque = operation == "custody-opaque-compact"
+    opaque = operation.startswith("custody-opaque-compact")
     extra = ()
     if opaque:
         def artifact(identity):
@@ -488,8 +496,8 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
 
     if operation.startswith("custody-compact") or opaque:
         fail_cleanup = operation == "custody-compact-cleanup-failed"
-        fail_candidate = operation == "custody-compact-failed"
-        retired = operation != "custody-compact-unbound"
+        fail_candidate = operation in {"custody-compact-failed", "custody-compact-unknown"}
+        retired = operation != "custody-compact-unbound" and not operation.endswith("-keep")
         retained = ([reference] if not retired else []) + ([unbound] if unbound else [])
         wrong = b"x" * len(content)
         def corrupt(line):
@@ -551,6 +559,15 @@ def test_historical_snapshot_custody_on_actual_resident(tmp_path, historical_pro
         after = open_resident_journal(root, read_only=True).read()
         assert after["sequence"] == ready["checkpoint"] + 3
         assert after["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": retained}
+        if operation.endswith("-keep"):
+            assert identity in json.dumps(seen[-1])
+            assert content.decode() not in json.dumps(seen[-1])
+            assert path.read_bytes() == content
+            ready, replies = asyncio.run(_resident(root, executable, ["/compact"], extra=extra))
+            assert replies[0][-1]["type"] == "done", replies
+            assert path.read_bytes() == content
+            assert str(path) not in json.dumps(seen)
+            assert open_resident_journal(root, read_only=True).read()["modules"]["execution"]["payload"]["result_snapshots"] == {"refs": retained}
         return
 
     if operation in {"custody-reset-failed", "custody-reset-published-failed"}:

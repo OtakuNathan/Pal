@@ -148,10 +148,12 @@ bound is retained for read-only switch advice. Exact checks count the effective
 request exactly.
 
 Native compaction does not make an extra text-generation call or produce memory
-candidates. It conservatively retains source file-result snapshot references,
-including references inherited from earlier native windows. A later semantic
-handoff can select the references still needed; reset and normal history ownership
-continue to govern cleanup.
+candidates. It carries forward known snapshot handles present in visible
+replay text. Encrypted fields and provider metadata are never searched for
+handles. Semantic checkpoints select IDs from the visible source inventory
+using `retained_result_refs`. Both paths keep references held by surviving R.
+The successor count uses the next generation's tool selection. The standalone
+compact call and its source count omit that selection.
 
 Cross-model or replay-incompatible switches compact on the old endpoint using
 the semantic policy, then apply the new selection. Compatible same-model routes
