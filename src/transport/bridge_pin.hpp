@@ -12,13 +12,20 @@ namespace pal::native_v1::transport_detail {
 // bridge until their callback returns. Only the loop touches live entries.
 // ABI callers can use only the ingress and the published terminal index.
 template <class T> class BridgePin {
-  flux_foundry::lite_ptr<std::unique_ptr<T>> pin_;
+    flux_foundry::lite_ptr<std::unique_ptr<T>> pin_;
 
-public:
-  BridgePin() noexcept = default;
-  explicit BridgePin(std::unique_ptr<T> state) noexcept : pin_(flux_foundry::in_place, transfer::move(state)) {}
-  explicit operator bool() const noexcept { return pin_ && *pin_; }
-  T* get() const noexcept { return pin_->get(); }
-  T* operator->() const noexcept { return get(); }
+  public:
+    BridgePin() noexcept = default;
+    explicit BridgePin(std::unique_ptr<T> state) noexcept
+        : pin_(flux_foundry::in_place, transfer::move(state)) {}
+    explicit operator bool() const noexcept {
+        return pin_ && *pin_;
+    }
+    T* get() const noexcept {
+        return pin_->get();
+    }
+    T* operator->() const noexcept {
+        return get();
+    }
 };
 }

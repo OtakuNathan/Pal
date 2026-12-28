@@ -7,18 +7,18 @@ namespace pal::native_v1::bootstrap {
 // names an actual supported facet, not a whole-plugin activation receipt.
 enum class PluginFacet { checklist_state, cache_control, memory_review };
 struct PluginBinding {
-  std::string plugin, version, module;
-  PluginFacet facet;
-  std::string provider{};
-  std::uint64_t mount{};
-  bool selected{};
+    std::string plugin, version, module;
+    PluginFacet facet;
+    std::string provider{};
+    std::uint64_t mount{};
+    bool selected{};
 };
 struct PluginInventoryFailure {
-  InstalledLanguageFailure evidence;
+    InstalledLanguageFailure evidence;
 };
 struct PluginInventoryReceipt {
-  config::plugins::Roster declarations;
-  std::vector<PluginBinding> bindings;
-  std::optional<config::plugins::Roster> current{};
+    config::plugins::Roster declarations;
+    std::vector<PluginBinding> bindings;
+    std::optional<config::plugins::Roster> current{};
 };
 }

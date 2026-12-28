@@ -15,41 +15,49 @@ using Done = sidecar_host::Once<ToolFacetInvokeReply>;
 using execution::Retry;
 using ir::Effect;
 inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effect = Effect::none) {
-  ToolFacetInvokeReply out;
-  out.transport_ok = out.ok = true;
-  out.provider_id.assign("execution");
-  out.status.assign("ok");
-  out.content.assign(transfer::move(text));
-  out.structured_json.assign(payload.dump(-1, ' ', false, Json::error_handler_t::replace));
-  out.receipt.emplace(InvocationReceipt{InvocationKind::complete, effect});
-  return out;
+    ToolFacetInvokeReply out;
+    out.transport_ok = out.ok = true;
+    out.provider_id.assign("execution");
+    out.status.assign("ok");
+    out.content.assign(transfer::move(text));
+    out.structured_json.assign(payload.dump(-1, ' ', false, Json::error_handler_t::replace));
+    out.receipt.emplace(InvocationReceipt{InvocationKind::complete, effect});
+    return out;
 }
-inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery, Effect effect = Effect::not_started,
-                                   Retry retry = Retry::correct_input, Json facts = Json::object()) {
-  bool rejected = effect == Effect::not_started;
-  wire_json::put(&facts, "error_code", code);
-  wire_json::put(&facts, "error", {{"code", code}, {"message", reason}});
-  auto reply = receipt(transfer::move(reason), transfer::move(facts), effect);
-  reply.ok = false;
-  reply.status.assign(rejected ? "rejected" : "error");
-  reply.receipt.emplace(InvocationReceipt{rejected ? InvocationKind::rejected : InvocationKind::failed, effect, retry});
-  reply.model_metadata_json.assign(Json{{"code", transfer::move(code)}, {"recovery", transfer::move(recovery)}}.dump());
-  return reply;
+inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery,
+                                   Effect effect = Effect::not_started,
+                                   Retry retry = Retry::correct_input,
+                                   Json facts = Json::object()) {
+    bool rejected = effect == Effect::not_started;
+    wire_json::put(&facts, "error_code", code);
+    wire_json::put(&facts, "error", {{"code", code}, {"message", reason}});
+    auto reply = receipt(transfer::move(reason), transfer::move(facts), effect);
+    reply.ok = false;
+    reply.status.assign(rejected ? "rejected" : "error");
+    reply.receipt.emplace(InvocationReceipt{
+        rejected ? InvocationKind::rejected : InvocationKind::failed, effect, retry});
+    reply.model_metadata_json.assign(
+        Json{{"code", transfer::move(code)}, {"recovery", transfer::move(recovery)}}.dump());
+    return reply;
 }
-inline ToolFacetInvokeReply invalid(std::string detail) { return *invocation_failure("invalid_arguments", "execution", transfer::move(detail)); }
+inline ToolFacetInvokeReply invalid(std::string detail) {
+    return *invocation_failure("invalid_arguments", "execution", transfer::move(detail));
+}
 inline std::string unexpected(Json const* value, std::initializer_list<std::string_view> keys) {
-  for(auto [key, field] : value->items())
-    if(std::ranges::find(keys, key) == keys.end()) return "Unknown field " + key + ".";
-  return {};
+    for (auto [key, field] : value->items())
+        if (std::ranges::find(keys, key) == keys.end())
+            return "Unknown field " + key + ".";
+    return {};
 }
 inline bool number(Json const* object, std::string_view key, Id low, Id high) {
-  auto entry = object->find(key);
-  return entry == object->end() || (entry->is_number_unsigned() && entry->get<Id>() >= low && entry->get<Id>() <= high);
+    auto entry = object->find(key);
+    return entry == object->end() ||
+           (entry->is_number_unsigned() && entry->get<Id>() >= low && entry->get<Id>() <= high);
 }
 class ProcessHandle {
-public:
-  virtual void cancel() const noexcept = 0;
-  virtual ~ProcessHandle() = default;
+  public:
+    virtual void cancel() const noexcept = 0;
+    virtual ~ProcessHandle() = default;
 };
 using CancelPort = lease::access::shared_access<ProcessHandle const>;
 std::optional<CancelPort> run_shell(Loop, Json, Done) noexcept;

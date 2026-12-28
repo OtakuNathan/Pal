@@ -7,9 +7,9 @@ namespace pal::native_v1::posix {
 // POSIX defines MAP_FAILED as (void*)-1. It is an error sentinel, never storage.
 inline void* failed_mapping() noexcept {
 #ifdef PAL_LIMITED_CPP
-  return lcpp::unsafe_reinterpret_cast<void*>(-1);
+    return lcpp::unsafe_reinterpret_cast<void*>(-1);
 #else
-  return MAP_FAILED;
+    return MAP_FAILED;
 #endif
 }
 }

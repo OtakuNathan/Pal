@@ -9,16 +9,16 @@ namespace pal::native_v1::interop {
 // address family, object lifetime and size paired for the entire call.
 inline int connect_unix(int fd, sockaddr_un const* address) noexcept {
 #ifdef PAL_LIMITED_CPP
-  return ::connect(fd, lcpp::unsafe_reinterpret_cast<sockaddr const*>(address), sizeof(*address));
+    return ::connect(fd, lcpp::unsafe_reinterpret_cast<sockaddr const*>(address), sizeof(*address));
 #else
-  return ::connect(fd, reinterpret_cast<sockaddr const*>(address), sizeof(*address));
+    return ::connect(fd, reinterpret_cast<sockaddr const*>(address), sizeof(*address));
 #endif
 }
 inline int bind_unix(int fd, sockaddr_un const* address) noexcept {
 #ifdef PAL_LIMITED_CPP
-  return ::bind(fd, lcpp::unsafe_reinterpret_cast<sockaddr const*>(address), sizeof(*address));
+    return ::bind(fd, lcpp::unsafe_reinterpret_cast<sockaddr const*>(address), sizeof(*address));
 #else
-  return ::bind(fd, reinterpret_cast<sockaddr const*>(address), sizeof(*address));
+    return ::bind(fd, reinterpret_cast<sockaddr const*>(address), sizeof(*address));
 #endif
 }
 }

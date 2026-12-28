@@ -8,17 +8,18 @@ namespace pal::native_v1::config::packages::artifact {
 [[nodiscard]] bool safe_path(std::string_view);
 using Files = std::map<std::string, std::string, std::less<>>;
 struct Snapshot {
-  Record target;
-  std::string version, sha256;
-  std::optional<std::string> wheel, hooks;
-  Files files;
+    Record target;
+    std::string version, sha256;
+    std::optional<std::string> wheel, hooks;
+    Files files;
 };
 using Result = std::variant<Snapshot, Failure>;
 struct ProviderWheel {
-  std::string id, version, sha256;
-  Files host;
+    std::string id, version, sha256;
+    Files host;
 };
-[[nodiscard]] std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_token stop);
+[[nodiscard]] std::variant<ProviderWheel, Failure> provider_wheel(std::string path,
+                                                                  std::stop_token stop);
 [[nodiscard]] Result cached(CachedArtifact);
 [[nodiscard]] Result archive_file(std::string path, std::stop_token stop = {});
 // Caller holds the runtime installation lock through cache publication.
