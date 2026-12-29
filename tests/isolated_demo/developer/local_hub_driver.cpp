@@ -1,3 +1,10 @@
+#include <pal_native/transfer.hpp>
+#include "loop_receipt.hpp"
+#include "fixture_worker.hpp"
+#include <pal_native/interop/posix/open/file.hpp>
+#include <pal_native/interop/posix/unix_address.hpp>
+#include <pal_native/interop/uv/handle.hpp>
+#include <pal_native/bind_once.hpp>
 #include <utility>
 #include "../../../src/bootstrap/queued_human_transport.hpp"
 #include <fcntl.h>
@@ -17,6 +24,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+namespace transfer = pal::native_v1::transfer;
 
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Local hub driver requires exception-disabled compilation
@@ -25,6 +33,7 @@
 namespace b = pal::native_v1::bootstrap;
 namespace c = pal::native_v1::channel;
 namespace ir = pal::native_v1::ir;
+namespace n = pal::native_v1;
 namespace {
 class Root {
   char path_[32] = "/tmp/pal-local-hub-XXXXXX";
@@ -84,7 +93,7 @@ int send_human(std::string path) {
   address.sun_family = AF_UNIX;
   assert(path.size() < sizeof(address.sun_path));
   std::copy(path.begin(), path.end(), address.sun_path);
-  assert(!::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+  assert(!n::interop::connect_unix(fd, &address));
   auto message = ir::Json::to_msgpack(ir::Json{{"type", "user_message"}, {"request_id", "fixture"}, {"text", "hello"}});
   std::vector<std::uint8_t> wire;
   for(int shift = 24; shift >= 0; shift -= 8) wire.push_back(static_cast<std::uint8_t>(message.size() >> shift));
@@ -97,11 +106,11 @@ int send_human(std::string path) {
   }
   return fd;
 }
-b::LocalSocketMessage opening(uv_loop_t* loop, b::LocalHumanSocket& owner) {
+b::LocalSocketMessage opening(uv_loop_t* loop, b::LocalHumanSocket* owner) {
   for(unsigned trial = 0; trial < 1000; ++trial) {
     uv_run(loop, UV_RUN_NOWAIT);
-    auto next = owner.take();
-    if(auto* message = std::get_if<b::LocalSocketMessage>(&next)) return std::move(*message);
+    auto next = owner->take();
+    if(std::holds_alternative<b::LocalSocketMessage>(next)) return std::get<b::LocalSocketMessage>(transfer::move(next));
     auto* error = std::get_if<b::LocalSocketError>(&next);
     assert(error && (*error == b::LocalSocketError::again || *error == b::LocalSocketError::pending));
     ::usleep(1000);
@@ -114,11 +123,13 @@ void attached_and_retired() {
   b::LocalHumanSocket owner(&loop.loop);
   assert(owner.lifecycle().value == c::HubSnapshot{});
   assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::listener_failed);
-  std::thread foreign([&] {
-    assert(owner.lifecycle().code == c::HubCode::foreign_owner);
-    assert(owner.start(root.path())->hub == c::HubCode::foreign_owner);
-    assert(owner.close()->hub == c::HubCode::foreign_owner);
-  });
+  fixture::Worker foreign(n::ff_static::bind_once(
+      [](auto socket, std::string path) noexcept {
+        assert(socket->lifecycle().code == c::HubCode::foreign_owner);
+        assert(socket->start(path)->hub == c::HubCode::foreign_owner);
+        assert(socket->close()->hub == c::HubCode::foreign_owner);
+      },
+      lease::access::make_rw<lease::access::shared>(owner), root.path()));
   foreign.join();
   assert(!owner.start(root.path()));
   auto attached = owner.lifecycle();
@@ -132,7 +143,7 @@ void attached_and_retired() {
     assert(!contender.close() && std::filesystem::is_socket(root.socket()));
   }
   auto fd = send_human(root.socket());
-  auto request = opening(&loop.loop, owner);
+  auto request = opening(&loop.loop, &owner);
   assert(std::get<std::string>(request.envelope.input) == "hello" && request.request_id == "fixture");
   auto route = request.envelope.route;
   assert(owner.deliver({route.scope, route.request + 1}, "fixture", {c::MessageEnd{}}).code == b::LocalDeliveryCode::wrong_route);
@@ -165,7 +176,7 @@ void attachment_receipts() {
   const auto link = root.path() + "/file";
   assert(std::get<AttachmentFailure>(prepare({file, {}, {}, {}, {}})) == AttachmentFailure::missing);
   assert(std::get<AttachmentFailure>(prepare({root.path(), {}, {}, {}, {}})) == AttachmentFailure::missing);
-  auto fd = ::open(file.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
+  auto fd = n::posix::open_file(file.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
   assert(fd >= 0);
   assert(::write(fd, "abc", 3) == 3 && !::close(fd));
   assert(::symlink(file.c_str(), link.c_str()) == 0);
@@ -180,172 +191,189 @@ void attachment_receipts() {
   assert(std::get<AttachmentFailure>(prepare({link, {}, {}, {}, {}})) == AttachmentFailure::missing);
 }
 
-void observation_routing() {
-  namespace n = pal::native_v1;
+struct ObservationProbe {
   Root root;
   Loop loop;
   c::HubDirectory directory;
-  b::LocalResidentTextChannel channel;
   n::View view{};
   std::optional<n::UserInput> user;
-  n::HumanLoopIngress ingress{[&](n::UserInput input) {
-                                user.emplace(std::move(input));
-                                return n::Enqueue::queued;
-                              },
-                              [] { return std::optional<n::Lease>{}; },
-                              [](auto) { return n::Enqueue::closed; },
-                              [&] { return view; },
-                              [] { std::abort(); },
-                              {},
-                              {},
-                              {},
-                              {}};
-  auto refuse = [](auto...) { return n::Enqueue::closed; };
-  auto frames = [](auto...) { return c::HumanFrames{}; };
-  b::LocalResidentTextChannel::ControlPorts controls{.catalogue = refuse,
-                                                     .review = refuse,
-                                                     .classify = [](auto) { return b::HumanControlPlan{}; },
-                                                     .retire_advice = [](auto) { return true; },
-                                                     .status = frames,
-                                                     .side_port = {refuse, [](auto...) { return false; }},
-                                                     .configuration_port = refuse,
-                                                     .terminal_render = frames,
-                                                     .panel = {},
-                                                     .panel_view = {}};
-  assert(channel.start(&loop.loop, root.path(), {{{root.path(), "first", root.socket()}}, {}}, lease::access::make_rw(directory), n::transfer::move(ingress),
-                       n::transfer::move(controls), {}, {}));
-  auto until = [&](auto ready) {
-    for(unsigned i = 0; i < 3000 && !ready(); ++i) {
+  unsigned writes{}, completed{}, claims{};
+  std::optional<n::BackgroundOffer> offer;
+  std::optional<c::UserRoute> route;
+  n::LoopCommands<ObservationProbe> commands{lease::access::make_rw(*this)};
+  b::LocalResidentTextChannel channel;
+  template <auto Method> auto bind() const noexcept {
+    return [p = commands.port()](auto... args) noexcept { return p->template call<Method>(transfer::move(args)...); };
+  }
+  n::Enqueue enter(n::UserInput input) {
+    user.emplace(transfer::move(input));
+    return n::Enqueue::queued;
+  }
+  n::View inspect() const { return view; }
+  void written(b::PreferenceReceipt nested) {
+    assert(nested.system != UV_EBUSY);
+    ++writes;
+  }
+  void first_write(b::PreferenceReceipt result) {
+    written(result);
+    channel.save_endpoint("first", "socket", b::ToolPluginAction::detach, bind<&ObservationProbe::written>());
+  }
+  void finish(b::PreparedAttachment result) {
+    auto failure = std::get<b::AttachmentFailure>(result);
+    assert(failure != b::AttachmentFailure::inactive && failure != b::AttachmentFailure::worker);
+    ++completed;
+  }
+  void chain(b::PreparedAttachment result) {
+    finish(transfer::move(result));
+    channel.prepare_attachment(user->message_id, {}, bind<&ObservationProbe::finish>());
+  }
+  n::Enqueue observe(n::BackgroundOffer value) {
+    assert(!offer);
+    offer.emplace(transfer::move(value));
+    return n::Enqueue::queued;
+  }
+  b::ObservationOpening claim() {
+    ++claims;
+    return b::ObservationOpening{"binding", "observation", *route};
+  }
+  b::ObservationClaim peek() {
+    if(claims) return {};
+    return bind<&ObservationProbe::claim>();
+  }
+  template <class Check> void until(Check ready) {
+    for(unsigned i = 0; i < 3000 && !ready(this); ++i) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
       ::usleep(1000);
     }
-    assert(ready());
-  };
-  // A completion can dispatch another write before the old receiver dies.
-  unsigned writes = 0;
-  channel.save_endpoint("first", "socket", b::ToolPluginAction::attach, [&](auto result) {
-    assert(result.system != UV_EBUSY);
-    ++writes;
-    channel.save_endpoint("first", "socket", b::ToolPluginAction::detach, [&](auto nested) {
-      assert(nested.system != UV_EBUSY);
-      ++writes;
-    });
-  });
-  until([&] { return writes == 2; });
-  auto connect_user = [&] {
+    assert(ready(this));
+  }
+  auto connect_user() {
     int fd = send_human(root.socket());
-    until([&] { return bool(user); });
+    until([](auto* p) { return bool(p->user); });
     auto context = channel.take_opening_context(user->binding, user->message_id);
     assert(context.route);
-    unsigned completed = 0;
-    auto finish = [&](b::PreparedAttachment result) {
-      auto failure = std::get<b::AttachmentFailure>(result);
-      assert(failure != b::AttachmentFailure::inactive && failure != b::AttachmentFailure::worker);
-      ++completed;
-    };
-    channel.prepare_attachment(user->message_id, {}, [&](auto result) {
-      finish(std::move(result));
-      channel.prepare_attachment(user->message_id, {}, finish);
-    });
-    channel.prepare_attachment(user->message_id, {}, finish);
+    completed = 0;
+    channel.prepare_attachment(user->message_id, {}, bind<&ObservationProbe::chain>());
+    channel.prepare_attachment(user->message_id, {}, bind<&ObservationProbe::finish>());
     assert(!completed);
-    until([&] { return completed == 3; });
+    until([](auto* p) { return p->completed == 3; });
     auto before = channel.report().delivered;
     assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({user->binding, user->message_id, "hello"})));
     channel.settled({user->binding, user->message_id, n::ExitKind::completed, n::MemoryStatus::closed, n::ClosePoint::saved, {}, {}});
     user.reset();
-    until([&] { return channel.report().delivered > before; });
+    until([before](auto* p) { return p->channel.report().delivered > before; });
     char data[4096];
     assert(::recv(fd, data, sizeof(data), MSG_DONTWAIT) > 0);
-    return std::pair{fd, std::move(*context.route)};
-  };
-  auto first = connect_user();
-  auto other = connect_user();
-  unsigned claims = 0;
-  std::optional<n::BackgroundOffer> offer;
-  view.pending_users = 1;
-  channel.bind_observations(
-      [&](n::BackgroundOffer value) {
-        assert(!offer);
-        offer.emplace(std::move(value));
-        return n::Enqueue::queued;
-      },
-      [&]() -> b::ObservationClaim {
-        if(claims) return {};
-        return [&] {
-          ++claims;
-          return b::ObservationOpening{"binding", "observation", first.second};
-        };
-      });
-  uv_run(&loop.loop, UV_RUN_NOWAIT);
-  assert(!offer);
-  view.pending_users = 0;
-  until([&] { return bool(offer); });
-  auto stale = offer->input;
-  assert(!channel.take_observation(stale));
-  assert(offer->receive(n::BackgroundRefused{n::Admission::user_priority}) == n::ReceiptDelivery::delivered);
-  auto retained_receiver = offer->receive;
-  offer.reset();
-  until([&] { return bool(offer); });
-  n::Lease owner{offer->input.turn_id, n::TurnKind::background, 3};
-  assert(offer->receive(n::BackgroundAdmitted{owner}) == n::ReceiptDelivery::delivered);
-  assert(!channel.take_observation(stale) && !claims);
-  auto opening = channel.take_observation(offer->input);
-  assert(opening && claims == 1 && !channel.take_observation(offer->input));
-  assert(std::holds_alternative<n::DeliveryRejected>(channel.enqueue({"wrong", owner.turn_id, "wrong"})));
-  assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({"binding", owner.turn_id, "only-first"})));
-  assert(std::holds_alternative<n::DeliveryRejected>(channel.enqueue({"binding", owner.turn_id, "duplicate"})));
-  assert(offer->receive(n::BackgroundEnded{owner, n::ExitKind::completed, n::CloseCode{n::MemoryStatus::closed, n::ClosePoint::saved, {}}}) ==
-         n::ReceiptDelivery::delivered);
-  offer.reset();
-  until([&] { return channel.report().delivered == 3 && channel.report().observation_completed == 1; });
-  char data[4096];
-  auto size = ::recv(first.first, data, sizeof(data), MSG_DONTWAIT);
-  assert(size > 0 && std::string_view(data, static_cast<std::size_t>(size)).find("only-first") != std::string_view::npos);
-  assert(::recv(other.first, data, sizeof(data), MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
-  assert(!::close(first.first) && !::close(other.first));
-  channel.begin_shutdown();
-  until([&] { return channel.report().closed; });
-  assert(!channel.report().system && !channel.report().observation_failed && claims == 1);
-  assert(!uv_run(&loop.loop, UV_RUN_DEFAULT));
+    return std::pair{fd, transfer::move(context).route.value()};
+  }
+  void run() {
+    n::HumanLoopIngress ingress{bind<&ObservationProbe::enter>(),
+                                [] { return std::optional<n::Lease>{}; },
+                                [](auto) { return n::Enqueue::closed; },
+                                bind<&ObservationProbe::inspect>(),
+                                [] { std::abort(); },
+                                {},
+                                {},
+                                {},
+                                {}};
+    auto refuse = [](auto...) { return n::Enqueue::closed; };
+    auto frames = [](auto...) { return c::HumanFrames{}; };
+    b::LocalResidentTextChannel::ControlPorts controls{.catalogue = refuse,
+                                                       .review = refuse,
+                                                       .classify = [](auto) { return b::HumanControlPlan{}; },
+                                                       .retire_advice = [](auto) { return true; },
+                                                       .status = frames,
+                                                       .side_port = {refuse, [](auto...) { return false; }},
+                                                       .configuration_port = refuse,
+                                                       .terminal_render = frames,
+                                                       .panel = {},
+                                                       .panel_view = {}};
+    assert(channel.start(&loop.loop, root.path(), {{{root.path(), "first", root.socket()}}, {}}, lease::access::make_rw(directory), n::transfer::move(ingress),
+                         n::transfer::move(controls), {}, {}));
+
+    // A completion can dispatch another write before the old receiver dies.
+    channel.save_endpoint("first", "socket", b::ToolPluginAction::attach, bind<&ObservationProbe::first_write>());
+    until([](auto* p) { return p->writes == 2; });
+    auto first = connect_user();
+    auto other = connect_user();
+    route.emplace(first.second);
+    view.pending_users = 1;
+    channel.bind_observations(bind<&ObservationProbe::observe>(), bind<&ObservationProbe::peek>());
+    uv_run(&loop.loop, UV_RUN_NOWAIT);
+    assert(!offer);
+    view.pending_users = 0;
+    until([](auto* p) { return bool(p->offer); });
+    auto stale = offer->input;
+    assert(!channel.take_observation(stale));
+    assert(offer->receive(n::BackgroundRefused{n::Admission::user_priority}) == n::ReceiptDelivery::delivered);
+    auto retained_receiver = offer->receive;
+    offer.reset();
+    until([](auto* p) { return bool(p->offer); });
+    n::Lease owner{offer->input.turn_id, n::TurnKind::background, 3};
+    assert(offer->receive(n::BackgroundAdmitted{owner}) == n::ReceiptDelivery::delivered);
+    assert(!channel.take_observation(stale) && !claims);
+    auto opening = channel.take_observation(offer->input);
+    assert(opening && claims == 1 && !channel.take_observation(offer->input));
+    assert(std::holds_alternative<n::DeliveryRejected>(channel.enqueue({"wrong", owner.turn_id, "wrong"})));
+    assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({"binding", owner.turn_id, "only-first"})));
+    assert(std::holds_alternative<n::DeliveryRejected>(channel.enqueue({"binding", owner.turn_id, "duplicate"})));
+    assert(offer->receive(n::BackgroundEnded{owner, n::ExitKind::completed, n::CloseCode{n::MemoryStatus::closed, n::ClosePoint::saved, {}}}) ==
+           n::ReceiptDelivery::delivered);
+    offer.reset();
+    until([](auto* p) { return p->channel.report().delivered == 3 && p->channel.report().observation_completed == 1; });
+    char data[4096];
+    auto size = ::recv(first.first, data, sizeof(data), MSG_DONTWAIT);
+    assert(size > 0 && std::string_view(data, static_cast<std::size_t>(size)).find("only-first") != std::string_view::npos);
+    assert(::recv(other.first, data, sizeof(data), MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    assert(!::close(first.first) && !::close(other.first));
+    channel.begin_shutdown();
+    until([](auto* p) { return p->channel.report().closed; });
+    assert(!channel.report().system && !channel.report().observation_failed && claims == 1);
+    assert(!uv_run(&loop.loop, UV_RUN_DEFAULT));
+  }
+};
+void observation_routing() {
+  ObservationProbe probe;
+  probe.run();
 }
+
 #endif
+auto drain(uv_loop_t* loop, b::LocalHumanSocket* owner, int fd, b::LocalDeliveryAdmission sent) {
+  assert(sent.accepted());
+  for(unsigned i = 0; i < 1000; ++i) {
+    uv_run(loop, UV_RUN_NOWAIT);
+    if(auto receipt = owner->take_delivery()) {
+      assert(receipt->route == sent.route && receipt->code == b::LocalDeliveryCode::ok && receipt->written == sent.total);
+      std::vector<std::uint8_t> data(sent.total);
+      assert(::recv(fd, data.data(), data.size(), MSG_WAITALL) == static_cast<ssize_t>(data.size()));
+      return data;
+    }
+  }
+  std::abort();
+}
 void task_notices() {
   Root root;
   Loop loop;
   b::LocalHumanSocket owner(&loop.loop);
   assert(!owner.start(root.path()));
   auto fd = send_human(root.socket());
-  auto message = opening(&loop.loop, owner);
+  auto message = opening(&loop.loop, &owner);
   auto route = message.envelope.route;
   auto target = owner.user_route(route, "fixture", "resident", true);
   assert(target);
   assert(owner.task_notice(*target, "d1", "wait").code == b::LocalDeliveryCode::busy);
-  auto drain = [&](b::LocalDeliveryAdmission sent) {
-    assert(sent.accepted());
-    for(unsigned i = 0; i < 1000; ++i) {
-      uv_run(&loop.loop, UV_RUN_NOWAIT);
-      if(auto receipt = owner.take_delivery()) {
-        assert(receipt->route == sent.route && receipt->code == b::LocalDeliveryCode::ok && receipt->written == sent.total);
-        std::vector<std::uint8_t> data(sent.total);
-        assert(::recv(fd, data.data(), data.size(), MSG_WAITALL) == static_cast<ssize_t>(data.size()));
-        return data;
-      }
-    }
-    std::abort();
-  };
-  drain(owner.deliver(route, "fixture", {c::MessageEnd{}}));
+  drain(&loop.loop, &owner, fd, owner.deliver(route, "fixture", {c::MessageEnd{}}));
   auto wrong = *target;
   wrong.scope += "other";
   assert(owner.task_notice(wrong, "d1", "secret").code == b::LocalDeliveryCode::wrong_route);
-  wrong = *target;
-  wrong.reply_target = "{}";
-  assert(owner.task_notice(wrong, "d1", "secret").code == b::LocalDeliveryCode::wrong_route);
+  auto wrong_reply = *target;
+  wrong_reply.reply_target.assign("{}");
+  assert(owner.task_notice(wrong_reply, "d1", "secret").code == b::LocalDeliveryCode::wrong_route);
   assert(owner.task_notice(*target, "", "hello").code == b::LocalDeliveryCode::invalid_frame);
   auto sent = owner.task_notice(*target, "d1", "task done");
   assert(sent.route.scope == route.scope && sent.route.request != route.request);
   assert(owner.task_notice(*target, "d2", "next").code == b::LocalDeliveryCode::busy);
-  auto bytes = drain(sent);
+  auto bytes = drain(&loop.loop, &owner, fd, sent);
   std::size_t pos = 0;
   for(auto kind : {"text_delta", "done"}) {
     assert(bytes.size() - pos >= 4);
@@ -360,10 +388,10 @@ void task_notices() {
   assert(pos == bytes.size() && !owner.output_pending());
   assert(!::close(fd));
   auto other = send_human(root.socket());
-  auto next = opening(&loop.loop, owner);
+  auto next = opening(&loop.loop, &owner);
   assert(next.envelope.route.scope != route.scope);
   fd = other;
-  drain(owner.deliver(next.envelope.route, "fixture", {c::MessageEnd{}}));
+  drain(&loop.loop, &owner, fd, owner.deliver(next.envelope.route, "fixture", {c::MessageEnd{}}));
   for(unsigned i = 0; i < 20; ++i) {
     uv_run(&loop.loop, UV_RUN_NOWAIT);
     (void)owner.take();
@@ -371,15 +399,23 @@ void task_notices() {
   assert(owner.task_notice(*target, "d3", "secret").code == b::LocalDeliveryCode::wrong_route);
   assert(!owner.close() && !::close(other));
 }
+struct WakeCounter {
+  unsigned count{};
+  n::LoopCommands<WakeCounter> commands{lease::access::make_rw(*this)};
+  void wake() noexcept { ++count; }
+  auto callback() const {
+    return [p = commands.port()]() noexcept { p->call<&WakeCounter::wake>(); };
+  }
+};
 void asynchronous_close_and_reuse() {
+  WakeCounter wakes;
   Root root;
   Loop loop;
   b::LocalHumanSocket owner(&loop.loop);
   assert(!owner.start(root.path()));
-  unsigned wakes = 0;
-  assert(owner.close_wakeup([&] { ++wakes; }));
+  assert(owner.close_wakeup(wakes.callback()));
   auto first = send_human(root.socket());
-  auto request = opening(&loop.loop, owner);
+  auto request = opening(&loop.loop, &owner);
   auto route = request.envelope.route;
   assert(owner.deliver(route, "fixture", {c::MessageEnd{}}).accepted());
   for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
@@ -397,7 +433,7 @@ void asynchronous_close_and_reuse() {
   } pump{&owner};
   uv_check_t check{};
   assert(!uv_check_init(&loop.loop, &check));
-  check.data = &pump;
+  uv_handle_set_data(n::interop::uv_handle(&check), &pump);
   assert(!uv_check_start(&check, [](uv_check_t* handle) {
     auto* state = static_cast<Pump*>(handle->data);
     assert(!state->active);
@@ -409,15 +445,15 @@ void asynchronous_close_and_reuse() {
     }
     state->active = false;
   }));
-  for(unsigned i = 0; i < 1000 && (!wakes || !pump.scans); ++i) uv_run(&loop.loop, UV_RUN_NOWAIT);
-  assert(wakes && pump.scans);
+  for(unsigned i = 0; i < 1000 && (!wakes.count || !pump.scans); ++i) uv_run(&loop.loop, UV_RUN_NOWAIT);
+  assert(wakes.count && pump.scans);
   assert(!uv_check_stop(&check));
   bool check_joined = false;
-  check.data = &check_joined;
-  uv_close(reinterpret_cast<uv_handle_t*>(&check), [](uv_handle_t* handle) { *static_cast<bool*>(handle->data) = true; });
+  uv_handle_set_data(n::interop::uv_handle(&check), &check_joined);
+  uv_close(n::interop::uv_handle(&check), [](uv_handle_t* handle) { *static_cast<bool*>(handle->data) = true; });
   while(!check_joined) uv_run(&loop.loop, UV_RUN_NOWAIT);
   auto second = send_human(root.socket());
-  auto successor = opening(&loop.loop, owner);
+  auto successor = opening(&loop.loop, &owner);
   assert(successor.envelope.route.scope != route.scope);
   assert(owner.deliver(successor.envelope.route, "fixture", {c::MessageEnd{}}).accepted());
   for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
@@ -439,17 +475,17 @@ void asynchronous_close_and_reuse() {
     auto early = state->owner->poll_close();
     assert(!early.ready && !early.failure);
     state->called = true;
-    uv_close(reinterpret_cast<uv_handle_t*>(handle), [](uv_handle_t* closed) { static_cast<Closing*>(closed->data)->joined = true; });
+    uv_close(n::interop::uv_handle(handle), [](uv_handle_t* closed) { static_cast<Closing*>(closed->data)->joined = true; });
   }));
-  initiate.data = &closing;
+  uv_handle_set_data(n::interop::uv_handle(&initiate), &closing);
   assert(!uv_async_send(&initiate));
-  auto before = wakes;
+  auto before = wakes.count;
   b::LocalHubCloseReceipt receipt;
   for(unsigned i = 0; i < 1000 && (!receipt.ready || !closing.joined); ++i) {
     uv_run(&loop.loop, UV_RUN_NOWAIT);
-    if(closing.called) receipt = owner.poll_close();
+    if(closing.called) lease::access::make_rw(receipt).assign(owner.poll_close());
   }
-  assert(closing.called && closing.joined && receipt.ready && !receipt.failure && wakes > before);
+  assert(closing.called && closing.joined && receipt.ready && !receipt.failure && wakes.count > before);
   assert(owner.lifecycle().value == c::HubSnapshot{} && !std::filesystem::exists(root.socket()));
   assert(owner.poll_close().ready && !owner.poll_close().failure && !owner.close());
   assert(!::close(second));
@@ -516,7 +552,7 @@ public:
   bool framed_ingress() const noexcept { return false; }
   bool receive_ready() noexcept { return false; }
   explicit AckPort(AckCase mode) : mode_(mode) {}
-  bool open(std::string, c::ExternalChannelDeclaration) noexcept { return ::pipe(fd_) == 0 && !::fcntl(fd_[0], F_SETFL, O_NONBLOCK); }
+  bool open(std::string, c::ExternalChannelDeclaration) noexcept { return ::pipe(fd_) == 0 && n::posix::set_nonblocking(fd_[0]); }
   int wake_fd() noexcept { return fd_[0]; }
   b::QueuedHumanIngress take_input() noexcept {
     if(!std::exchange(initial_, false)) return b::QueueRead::empty;
@@ -531,7 +567,7 @@ public:
     using Code = b::LocalDeliveryCode;
     if(p.kind == b::LocalDeliveryKind::preview) {
       assert(p.ticket == 2);
-      preview_ = {p.ticket, Code::ok, p.extent};
+      lease::access::make_rw(preview_).assign(b::QueuedHumanReceipt{p.ticket, Code::ok, p.extent});
     } else {
       assert(p.ticket == 3);
       replies_.push_back({p.ticket, Code::ok, p.extent});
@@ -566,7 +602,7 @@ public:
   bool retire(bool joined) noexcept { return joined; }
   explicit AckFactory(AckCase mode) : mode_(mode) {}
   pal::native_v1::port::Owner<b::HumanPhysicalTransport> create(uv_loop_s* loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept {
-    return b::make_queued_human_transport(loop, std::move(d), prefix, pal::native_v1::port::make<b::HumanQueuePort, AckPort>(mode_));
+    return b::make_queued_human_transport(loop, transfer::move(d), prefix, pal::native_v1::port::make<b::HumanQueuePort, AckPort>(mode_));
   }
 };
 void receipt_order(AckCase mode) {
@@ -576,9 +612,9 @@ void receipt_order(AckCase mode) {
   c::ConfiguredChannelPlan plan;
   plan.sockets.push_back({root.path(), "recovery", root.socket()});
   plan.external.push_back({"external", "fixture", "provider", "1"});
-  assert(!owner.start_provider_group(root.path(), std::move(plan),
+  assert(!owner.start_provider_group(root.path(), transfer::move(plan),
                                      {{{"fixture", "provider", "1"}}, pal::native_v1::port::make<b::ExternalChannelFactoryPort, AckFactory>(mode)}));
-  auto request = opening(&loop.loop, owner);
+  auto request = opening(&loop.loop, &owner);
   auto route = request.envelope.route;
   auto task = owner.task_notice({"external", "fixture", "{}", "actor", {}}, "task", "hello");
   assert(task.accepted());
@@ -596,7 +632,7 @@ void receipt_order(AckCase mode) {
   assert(std::get<b::LocalSocketError>(owner.take()) == b::LocalSocketError::pending);
   assert(!owner.ready());
   auto fd = send_human(root.socket());
-  auto local = opening(&loop.loop, owner);
+  auto local = opening(&loop.loop, &owner);
   assert(owner.endpoint(local.envelope.route) == "recovery");
   assert(owner.deliver(local.envelope.route, local.request_id, {c::MessageEnd{}}).accepted());
   for(unsigned i = 0; i < 1000 && owner.output_pending(); ++i) {
@@ -605,11 +641,13 @@ void receipt_order(AckCase mode) {
   }
   assert(!owner.output_pending() && !::close(fd));
   if(mode != AckCase::reorder) {
-    std::optional<b::ToolPluginReceipt> changed;
-    owner.change_provider("provider", b::ToolPluginAction::reload, [&](auto result) { changed.emplace(std::move(result)); });
+    fixture::LoopReceipt<b::ToolPluginReceipt> reload;
+    owner.change_provider("provider", b::ToolPluginAction::reload, reload.callback());
     for(unsigned i = 0; i < 1000 && !owner.poll_provider_change(); ++i) uv_run(&loop.loop, UV_RUN_NOWAIT);
-    assert(changed && changed->ok && changed->attached && changed->changed);
-    auto replacement = opening(&loop.loop, owner);
+    assert(reload.ready());
+    auto changed = reload.join(&loop.loop);
+    assert(changed.ok && changed.attached && changed.changed);
+    auto replacement = opening(&loop.loop, &owner);
     assert(replacement.envelope.route != route && owner.endpoint(replacement.envelope.route) == "external");
     assert(!owner.endpoint(route));
   }
@@ -624,7 +662,7 @@ void unresolved_delivery() {
     b::LocalHumanSocket owner(&loop.loop, lease::access::make_rw(directory));
     assert(!owner.start(root.path()));
     auto fd = send_human(root.socket());
-    auto request = opening(&loop.loop, owner);
+    auto request = opening(&loop.loop, &owner);
     auto route = request.envelope.route;
     // A second peer must wait while the first request owns the route.
     auto waiting = send_human(root.socket());
@@ -640,7 +678,7 @@ void unresolved_delivery() {
     assert(!closing.ready && !closing.failure);
     for(unsigned trial = 0; !closing.ready && trial < 1000; ++trial) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
-      closing = owner.poll_close();
+      lease::access::make_rw(closing).assign(owner.poll_close());
     }
     assert(closing.ready && closing.failure && closing.failure->stage == b::LocalHubStage::transport_cleanup);
     auto refused = closing.failure;
@@ -667,34 +705,35 @@ void multiple_hubs() {
     assert(!owner.start_provider_group(root.path(), {{{root.path(), "first", root.socket()}, {root.path(), "second", second}}, {{"discard", "1.0.0"}}}));
     auto published = owner.hub_view();
     assert(published.code == c::HubCode::ok && published.rows.size() == 3);
-    auto sink = std::ranges::find_if(published.rows, [](auto const& row) { return row.identity.endpoint == "discard"; });
+    auto sink = published.rows.begin();
+    while(sink != published.rows.end() && sink->identity.endpoint != "discard") ++sink;
     assert(sink != published.rows.end() && sink->identity.provider == "null_channel" && sink->identity.kind == "null");
     assert(sink->lifecycle.value.published && sink->lifecycle.value.transport);
     auto fd1 = send_human(root.socket());
-    auto one = opening(&loop.loop, owner);
+    auto one = opening(&loop.loop, &owner);
     assert(owner.endpoint(one.envelope.route) == "first");
-    auto check_sink = [&](b::ToolPluginAction action, bool attached, bool changed, std::uint64_t revision) {
-      std::optional<b::ToolPluginReceipt> receipt;
-      owner.change_provider("null_channel", action, [&](b::ToolPluginReceipt result) {
-        assert(!receipt);
-        receipt.emplace(std::move(result));
-      });
-      assert(receipt && receipt->ok && receipt->attached == attached && receipt->changed == changed && receipt->generation == revision);
-      auto view = owner.hub_view();
+    auto check_sink = [](b::LocalHumanSocket* owner, uv_loop_t* loop, auto const* published, auto pin, auto route, b::ToolPluginAction action, bool attached,
+                         bool changed, std::uint64_t revision) {
+      fixture::LoopReceipt<b::ToolPluginReceipt> done;
+      owner->change_provider("null_channel", action, done.callback());
+      assert(done.ready());
+      auto receipt = done.join(loop);
+      assert(receipt.ok && receipt.attached == attached && receipt.changed == changed && receipt.generation == revision);
+      auto view = owner->hub_view();
       assert(view.code == c::HubCode::ok && view.rows.size() == (attached ? 3u : 2u));
-      assert((std::ranges::find(view.rows, sink->pin, &c::HubDirectoryRow::pin) != view.rows.end()) == attached);
-      for(auto const& row : view.rows) {
-        auto prior = std::ranges::find(published.rows, row.pin, &c::HubDirectoryRow::pin);
-        assert(prior != published.rows.end());
-        assert(row.lifecycle.value.published && row.lifecycle.value.transport);
-        assert(row.lifecycle.value.state == c::HubState::Attached);
+      assert((std::ranges::find(view.rows, pin, &c::HubDirectoryRow::pin) != view.rows.end()) == attached);
+      for(auto row = view.rows.begin(); row != view.rows.end(); ++row) {
+        auto prior = std::ranges::find(published->rows, row->pin, &c::HubDirectoryRow::pin);
+        assert(prior != published->rows.end());
+        assert(row->lifecycle.value.published && row->lifecycle.value.transport);
+        assert(row->lifecycle.value.state == c::HubState::Attached);
       }
-      assert(owner.endpoint(one.envelope.route) == "first");
+      assert(owner->endpoint(route) == "first");
     };
-    check_sink(b::ToolPluginAction::detach, false, true, 2);
-    check_sink(b::ToolPluginAction::detach, false, false, 2);
-    check_sink(b::ToolPluginAction::attach, true, true, 3);
-    check_sink(b::ToolPluginAction::reload, true, true, 4);
+    check_sink(&owner, &loop.loop, &published, sink->pin, one.envelope.route, b::ToolPluginAction::detach, false, true, 2);
+    check_sink(&owner, &loop.loop, &published, sink->pin, one.envelope.route, b::ToolPluginAction::detach, false, false, 2);
+    check_sink(&owner, &loop.loop, &published, sink->pin, one.envelope.route, b::ToolPluginAction::attach, true, true, 3);
+    check_sink(&owner, &loop.loop, &published, sink->pin, one.envelope.route, b::ToolPluginAction::reload, true, true, 4);
     auto invalid = one.envelope.route;
     invalid.scope = std::numeric_limits<std::uint64_t>::max();
     assert(!owner.endpoint(invalid));
@@ -705,7 +744,7 @@ void multiple_hubs() {
       if(auto receipt = owner.take_delivery()) assert(receipt->route == one.envelope.route && receipt->code == b::LocalDeliveryCode::ok);
     }
     auto fd2 = send_human(second);
-    auto two = opening(&loop.loop, owner);
+    auto two = opening(&loop.loop, &owner);
     assert(owner.endpoint(two.envelope.route) == "second");
     assert(one.request_id == two.request_id && one.envelope.route.request == two.envelope.route.request);
     assert(one.envelope.route.scope != two.envelope.route.scope);
@@ -719,7 +758,7 @@ void multiple_hubs() {
     auto closed = owner.begin_close();
     for(unsigned trial = 0; trial < 1000 && !closed.ready; ++trial) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
-      closed = owner.poll_close();
+      lease::access::make_rw(closed).assign(owner.poll_close());
     }
     assert(closed.ready && !closed.failure && !std::filesystem::exists(root.socket()) && !std::filesystem::exists(second));
     assert(!::close(fd1) && !::close(fd2));
@@ -742,7 +781,7 @@ void partial_group_setup_unwinds() {
     auto closed = owner.begin_close();
     for(unsigned trial = 0; trial < 1000 && !closed.ready; ++trial) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);
-      closed = owner.poll_close();
+      lease::access::make_rw(closed).assign(owner.poll_close());
     }
     assert(closed.ready && !closed.failure);
     assert(!std::filesystem::exists(root.socket()) && std::filesystem::is_regular_file(second));
