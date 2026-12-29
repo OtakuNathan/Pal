@@ -1490,28 +1490,38 @@ struct ClassifiedTerminalIndex {
 template <class Member, class Consume>
   requires(std::is_same_v<Member, Text> || std::is_same_v<Member, Reasoning>)
 [[nodiscard]] auto read_terminal_text(ResponseRef response, std::size_t expected, Consume consume) -> Result<std::invoke_result_t<Consume, std::string_view>> {
+  using ResultValue = std::invoke_result_t<Consume, std::string_view>;
+  static_assert(!std::is_reference_v<ResultValue> && !std::is_same_v<std::remove_cv_t<ResultValue>, std::string_view> &&
+                    !(std::is_pointer_v<ResultValue> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<ResultValue>>, char>),
+                "terminal text must not escape the synchronous read");
   if(!response) return Error{ErrorKind::schema, "missing terminal response pin"};
-  std::string_view single = "";
+  std::optional<std::string_view> single;
   std::size_t extent = 0;
   for(auto part = response->message.parts.cbegin(); part != response->message.parts.cend(); ++part) {
     auto* member = std::get_if<Member>(&*part);
     if(!member || member->text.empty()) continue;
     if(member->text.size() > expected - extent) return Error{ErrorKind::schema, "terminal text extent changed"};
     extent += member->text.size();
-    single = member->text;
+    single.emplace(member->text);
   }
   if(extent != expected) return Error{ErrorKind::schema, "terminal text extent changed"};
-  if(single.size() == extent) return consume(single);
-  auto bytes = storage::try_array<char>(extent);
-  if(!bytes) return Error{ErrorKind::limit, "terminal text allocation failed"};
+  if(!extent) return consume(std::string_view(""));
+  if(single && single->size() == extent) return consume(*single);
+  struct JoinedText {
+    std::unique_ptr<char[]> bytes;
+    std::size_t extent;
+    std::string_view view() const noexcept { return {bytes.get(), extent}; }
+  };
+  JoinedText joined{storage::try_array<char>(extent), extent};
+  if(!joined.bytes) return Error{ErrorKind::limit, "terminal text allocation failed"};
   std::size_t position = 0;
   for(auto part = response->message.parts.cbegin(); part != response->message.parts.cend(); ++part) {
     if(auto* member = std::get_if<Member>(&*part)) {
-      std::memcpy(bytes.get() + position, member->text.data(), member->text.size());
+      std::memcpy(joined.bytes.get() + position, member->text.data(), member->text.size());
       position += member->text.size();
     }
   }
-  return consume(std::string_view(bytes.get(), extent));
+  return consume(joined.view());
 }
 [[nodiscard]] std::optional<std::string_view> finish_name(Finish) noexcept;
 
