@@ -170,7 +170,8 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 # Fixed open/openat and close-on-exec operations. Callers still select all flags,
                 # paths, modes and ownership under the full business rules.
                 set(abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/open")
-                if(target STREQUAL "pal_native_resident_owner" OR target STREQUAL "native_resident_noexcept_driver")
+                if(target STREQUAL "pal_native_resident_owner" OR target STREQUAL "native_resident_noexcept_driver"
+                   OR target STREQUAL "native_http_bridge_driver" OR target STREQUAL "native_ws_bridge_driver")
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
                 # Only the private libcurl ABI has access to erased native handles,
@@ -1309,6 +1310,7 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCL
     target_include_directories(native_http_resident_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
+    target_compile_options(native_http_resident_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_http_resident_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
 endif()
 
@@ -1319,12 +1321,14 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCL
     target_include_directories(native_http_bridge_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_compile_options(native_http_bridge_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_http_bridge_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
     add_executable(native_ws_bridge_driver
         ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/websocket_bridge_driver.cpp)
     target_include_directories(native_ws_bridge_driver PRIVATE
         ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/kernel ${CMAKE_CURRENT_SOURCE_DIR}/transport)
+    target_compile_options(native_ws_bridge_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_ws_bridge_driver PRIVATE pal_native_resident_owner pal_native_http pthread)
 endif()
 
