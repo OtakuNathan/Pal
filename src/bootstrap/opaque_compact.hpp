@@ -19,8 +19,8 @@ class OpaqueCompactProjection {
 public:
   using Prepared = std::variant<OpaqueCompactProjection, history::TableOutcome>;
   [[nodiscard]] static Prepared prepare(prompt::CompactProjection const* source, model::HostCatalogueBindingReceipt selected,
-                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run, ir::ToolBatch tools = {},
-                                        std::string tool_choice = "none") {
+                                        model::HostGenerationPolicyQuery policy, model::budget::Limits limits, std::string run, ir::ToolBatch tools,
+                                        std::string tool_choice) {
     namespace h = history;
     if(selected.code != model::HostCatalogCode::ok || !selected.binding || !selected.compact_route ||
        selected.compact_route->mode != model::HostCompactMode::opaque_window)

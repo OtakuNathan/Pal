@@ -1213,7 +1213,8 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   wrong_mode.compact_route->mode = m::HostCompactMode::opaque_window;
   check(std::holds_alternative<h::TableOutcome>(b::SemanticCompactProjection::prepare(&source, wrong_mode, policy, limits, run)));
   m::budget::PaidHotCompact hot{{{binding.binding->generation, "pal:resident", "binding", "epoch", binding.binding->endpoint}, 1, 1, "turn"}, 1e12};
-  auto hot_projection = take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, wrong_mode, policy, limits, run, {}, false, hot));
+  auto hot_projection =
+      take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, wrong_mode, policy, limits, run, {.hot = hot}, {}, {}));
   auto hot_request = hot_projection.preparation();
   check(hot_request.hot_compact == hot && hot_request.semantic_checkpoint && hot_request.budget.request.key.scope == "pal:resident" &&
         hot_request.budget.request.surface->logical_scope_id == "pal:resident");
@@ -1239,9 +1240,9 @@ b::SemanticCompactCandidate compact_model_candidate(std::string directory, std::
   check(refused.admission.code == m::HostCatalogCode::invalid && !refused.prepared);
   auto frozen_tools = take<ir::ToolBatch>(ir::NativeValues::seal_tools({{"lookup_note", "Read a note", {{"type", "object"}}}}));
   check(std::holds_alternative<h::TableOutcome>(
-      b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run, {}, false, {}, frozen_tools, "required")));
+      b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run, {}, {frozen_tools, "required"}, {})));
   auto with_tools =
-      take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run, {}, false, {}, frozen_tools, "auto"));
+      take<b::SemanticCompactProjection>(b::SemanticCompactProjection::prepare(&source, binding, policy, limits, run, {}, {frozen_tools, "auto"}, {}));
   auto bad_tools = with_tools.preparation();
   bad_tools.budget.request.surface->policy.tool_choice = "required";
   auto refused_tools = take<m::HostCataloguePrepared>(call(std::move(bad_tools)));
@@ -2853,10 +2854,11 @@ int main(int argc, char** argv) {
   if(mode == "resident-effects") {
     namespace n = pal::native_v1;
     struct Trace final {
-private:
-  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
-public:
-  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+    private:
+      ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
+
+    public:
+      [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
       std::atomic<unsigned> releases{0};
       std::vector<std::pair<std::string, n::TraceOp>> submitted;
       unsigned accepted = 0, rejected = 0, failed = 0;
@@ -2914,10 +2916,11 @@ public:
       void diagnose(b::DialogueTextDiagnostic value) noexcept override { results.diagnostics.push_back(std::move(value)); }
     };
     struct Service final {
-private:
-  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
-public:
-  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
+    private:
+      ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+
+    public:
+      [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
       b::DialogueTextEffects& port;
       Results& results;
       std::string root;

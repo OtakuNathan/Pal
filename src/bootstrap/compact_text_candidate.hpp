@@ -23,7 +23,7 @@ struct CompactCandidateFailure {
 };
 using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFailure>;
 
-[[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw, bool accepts_candidates = true, std::set<std::string> available = {}) {
+[[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw, bool accepts_candidates, std::set<std::string> available) {
   namespace checkpoint = history::checkpoint;
   if(raw.size() > 1024 * 1024) return CompactCandidateFailure{checkpoint::Code::validation, "compact checkpoint exceeds text bound"};
   auto rows = ir::Json::array();
@@ -62,4 +62,6 @@ using CompactTextResult = std::variant<CompactTextCandidate, CompactCandidateFai
                               diagnostic_count,
                               transfer::move(retained)};
 }
+[[nodiscard]] inline CompactTextResult prepare_compact_text(std::string raw) { return prepare_compact_text(transfer::move(raw), true, {}); }
+
 }

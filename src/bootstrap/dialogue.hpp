@@ -400,32 +400,46 @@ public:
   [[nodiscard]] DialogueStep transform(DialogueTicket, std::string call_id, ToolTransform);
   [[nodiscard]] std::optional<bool> prompt_log(std::optional<bool>);
   [[nodiscard]] DialogueStep checkpoint_opening(DialogueTicket);
-  [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization = false, bool manual_compact = false, std::uint64_t pending_input_tokens = 0);
+  [[nodiscard]] DialogueStep preflight(DialogueTicket, bool finalization, bool manual_compact, std::uint64_t pending_input_tokens);
+  [[nodiscard]] DialogueStep preflight(DialogueTicket ticket) { return preflight(transfer::move(ticket), false, false, 0); }
+
+  [[nodiscard]] DialogueStep preflight(DialogueTicket ticket, bool finalization) { return preflight(transfer::move(ticket), finalization, false, 0); }
+
   [[nodiscard]] DialogueStep submit(DialogueTicket);
-  [[nodiscard]] DialogueStep accept(DialogueTicket, bool finalization = false, std::string fallback_reply = {});
+  [[nodiscard]] DialogueStep accept(DialogueTicket, bool finalization, std::string fallback_reply);
+  [[nodiscard]] DialogueStep accept(DialogueTicket ticket) { return accept(transfer::move(ticket), false, {}); }
+
   // ``contexts`` is what the tool declared for the user's side of the conversation. It is published once,
   // after the batch's last result: the accepted response is its source, and no tool names a role.
   [[nodiscard]] DialogueStep record_tool_result(DialogueTicket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp,
-                                                std::function<bool()> commit_delivery = {}, std::optional<history::ToolSuccessHint> hint = {},
-                                                std::vector<history::ToolContextBody> contexts = {});
+                                                std::function<bool()> commit_delivery, std::optional<history::ToolSuccessHint> hint,
+                                                std::vector<history::ToolContextBody> contexts);
+  [[nodiscard]] DialogueStep record_tool_result(DialogueTicket ticket, std::string call_id, ir::AuthoredToolResult result, std::string timestamp) {
+    return record_tool_result(transfer::move(ticket), transfer::move(call_id), transfer::move(result), transfer::move(timestamp), {}, {}, {});
+  }
+
   // Keep the existing ToolBatch ticket reserved while a physical producer
   // commits. No memory lease crosses the asynchronous call.
   [[nodiscard]] std::optional<DialogueFault> publish_tool_result(DialogueTicket, std::string, ir::AuthoredToolResult, std::string, bool,
                                                                  std::optional<history::ToolSuccessHint>, std::vector<history::ToolContextBody>);
   [[nodiscard]] DialogueStep finish_tool_result(DialogueTicket, bool);
   [[nodiscard]] channel::ToolEcho tool_echo(DialogueToolRecorded, std::string_view call_id, std::string_view tag, std::uint64_t round,
-                                            std::uint64_t activity_id = 0, std::string_view alias = {}) const;
+                                            std::uint64_t activity_id, std::string_view alias) const;
   [[nodiscard]] DialogueStep abort_batch(DialogueTicket);
   [[nodiscard]] DialogueStep seal_round(DialogueTicket);
   [[nodiscard]] bool observe_reply_debug(DialogueTicket, model::PromptDebugCode) noexcept;
-  [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent> = {});
+  [[nodiscard]] DialogueStep close_turn(DialogueTicket, std::optional<DialogueCloseIntent>);
+  [[nodiscard]] DialogueStep close_turn(DialogueTicket ticket) { return close_turn(transfer::move(ticket), {}); }
+
   [[nodiscard]] std::variant<prompt::CompactProjection, DialogueFault> capture_compact();
   [[nodiscard]] DialogueStep compact(DialogueCompactInput);
   [[nodiscard]] DialogueHotCancel cancel_hot_compact(model::budget::PaidHotCompact);
   [[nodiscard]] DialogueStep compact_active(DialogueTicket, DialogueCompactInput);
   [[nodiscard]] DialogueStep refuse_active_compact(DialogueTicket, DialogueFault);
   [[nodiscard]] DialogueStep abandon_active_compact(DialogueTicket);
-  [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset(bool clear_personal = false);
+  [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset(bool clear_personal);
+  [[nodiscard]] std::variant<DialogueResetOffer, DialogueFault> offer_reset() { return offer_reset(false); }
+
   [[nodiscard]] std::optional<DialogueFault> cancel_reset_offer();
   [[nodiscard]] DialogueStep reset(DialogueResetInput);
   // This separate explicit user entry cannot be reached through model

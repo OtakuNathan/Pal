@@ -9,18 +9,18 @@
 namespace pal::native_v1::prompt {
 std::vector<EpochContribution> with_tool_authors(std::vector<EpochContribution> authors, ToolGuidance guidance) {
   namespace g = execution::guidance;
-  auto add = [authors = &authors](std::string section, std::string title, std::string text, std::int64_t priority, bool system = false) {
+  auto add = [authors = &authors](std::string section, std::string title, std::string text, std::int64_t priority, bool system) {
     authors->push_back({{transfer::move(section), system ? "system" : "developer", transfer::move(title), "", priority, 0, true, false, false},
                         {"execution.prompt", "", false, false},
                         transfer::move(text),
                         {},
                         ContributionLifetime::fixed_epoch});
   };
-  if(guidance.discovery) add("tool_guidance", "Tool Guidance", std::string(g::routing), 92);
+  if(guidance.discovery) add("tool_guidance", "Tool Guidance", std::string(g::routing), 92, false);
   if(read_range::any(guidance.guides.begin(), guidance.guides.end(), [](auto const* guide) { return guide->section == "skill_guide"; }))
     add("system_map", "System Map", "Skills provide reusable procedures and reference manuals.", 89, true);
   for(auto guide = guidance.guides.begin(); guide != guidance.guides.end(); ++guide) {
-    add(std::exchange(guide->section, {}), std::exchange(guide->title, {}), std::exchange(guide->text, {}), guide->priority);
+    add(std::exchange(guide->section, {}), std::exchange(guide->title, {}), std::exchange(guide->text, {}), guide->priority, false);
   }
   return authors;
 }

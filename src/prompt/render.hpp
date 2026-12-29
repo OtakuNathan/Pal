@@ -36,7 +36,7 @@ inline bool defaults(std::string_view id) noexcept {
 }
 // Input bodies/tags are trimmed by the Unicode authoring boundary. Grouping
 // and XML construction are pure native value transforms.
-inline RenderGroups group_blocks(RenderBlocks blocks, bool resident = false) {
+inline RenderGroups group_blocks(RenderBlocks blocks, bool resident) {
   RenderGroups result;
   result.values.reserve(blocks.values.size());
   for(auto block = blocks.values.begin(); block != blocks.values.end(); ++block) {
@@ -59,6 +59,8 @@ inline RenderGroups group_blocks(RenderBlocks blocks, bool resident = false) {
   }
   return result;
 }
+inline RenderGroups group_blocks(RenderBlocks blocks) { return group_blocks(transfer::move(blocks), false); }
+
 inline bool valid_tag(std::string_view tag) noexcept {
   auto alpha = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; };
   if(tag.empty() || !alpha(tag.front())) return false;

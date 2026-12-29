@@ -21,9 +21,9 @@ struct CompactProjection {
 };
 using CompactProjectionResult = std::variant<CompactProjection, history::TableOutcome, EpochFailure>;
 [[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const* table, history::CutAuthority const* cut,
-                                                                        std::optional<ir::MessageBatch> fixed_handoff = {}, bool handoff = false,
-                                                                        std::optional<std::vector<EpochContribution>> next_authors = {},
-                                                                        std::optional<history::TurnKey> active_tail = {}, bool hot = false) {
+                                                                        std::optional<ir::MessageBatch> fixed_handoff, bool handoff,
+                                                                        std::optional<std::vector<EpochContribution>> next_authors,
+                                                                        std::optional<history::TurnKey> active_tail, bool hot) {
   namespace h = history;
   auto current = cut->read();
   if(current.status != h::Status::ok || !current.stamp)
@@ -68,6 +68,23 @@ using CompactProjectionResult = std::variant<CompactProjection, history::TableOu
   return CompactProjection{transfer::move(stamp),         transfer::move(epoch),         transfer::move(captured).pin, transfer::move(source),
                            transfer::move(successor).pin, transfer::move(next_preamble), transfer::move(active_tail)};
 }
+[[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const* table, history::CutAuthority const* cut) {
+  return capture_compact_projection(table, cut, {}, false, {}, {}, false);
+}
+
+[[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const* table, history::CutAuthority const* cut,
+                                                                        std::optional<ir::MessageBatch> fixed_handoff, bool handoff,
+                                                                        std::optional<std::vector<EpochContribution>> next_authors) {
+  return capture_compact_projection(table, cut, transfer::move(fixed_handoff), handoff, transfer::move(next_authors), {}, false);
+}
+
+[[nodiscard]] inline CompactProjectionResult capture_compact_projection(history::TurnTable const* table, history::CutAuthority const* cut,
+                                                                        std::optional<ir::MessageBatch> fixed_handoff, bool handoff,
+                                                                        std::optional<std::vector<EpochContribution>> next_authors,
+                                                                        std::optional<history::TurnKey> active_tail) {
+  return capture_compact_projection(table, cut, transfer::move(fixed_handoff), handoff, transfer::move(next_authors), transfer::move(active_tail), false);
+}
+
 [[nodiscard]] inline std::optional<history::TableOutcome> validate_compact_source(history::TurnTable const* table, history::CutAuthority const* cut,
                                                                                   CompactProjection const* projection) {
   auto current = cut->read();
