@@ -203,7 +203,7 @@ m::MountInput make_mount(std::string const& dir, std::string url, std::string co
 }
 
 std::uint64_t configure_owner(b::DialogueOwner& owner, m::MountInput config) {
-  m::HostEndpointFacts endpoint{"endpoint", kDigest, "fixture-origin"};
+  m::HostEndpointFacts endpoint{"endpoint", kDigest, "fixture-origin", false, false, false, {}, {}};
   endpoint.replay_policy = m::replay::Policy{{config.shape, "endpoint", "offline"},
                                              endpoint.replay_origin,
                                              {},
@@ -250,6 +250,7 @@ struct RunOut {
 struct Trace final {
 private:
   ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
+
 public:
   [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
   std::atomic<unsigned> releases{0};
@@ -277,10 +278,11 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
   Trace trace;
   b::DialogueTextEffects effects;
   struct Service final {
-private:
-  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
-public:
-  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
     b::DialogueTextEffects& port;
     RunOut& out;
     std::string root, lib_dir, url, shape;
@@ -418,10 +420,49 @@ void test_pure_native_discovery_and_execution(std::string const& lib_dir) {
   std::filesystem::remove_all(dir, ec);
 }
 
-// A facet whose tool declares context beside its result: the host hands the bodies on, untouched.
-class ContextFacet final : public b::ToolFacet {
+// Each fixture describes the operation under test. Adapt synchronous
+// samples to the production reply protocol here, including all refusal paths.
+template <class Sample> class FixtureFacet final {
+  Sample sample_;
+
 public:
-  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+  template <class... Inputs> explicit FixtureFacet(Inputs... inputs) : sample_(n::transfer::move(inputs)...) {}
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept { return sample_.describe(); }
+  void start_bindings(b::ToolBindingWork work, b::FacetReplyOwner<b::ToolBindingOutcome> reply) noexcept {
+    if constexpr(requires { &Sample::bindings; }) reply->finish(sample_.bindings(n::transfer::move(work)));
+    else reply->finish(std::string("tool generation changes unavailable"));
+  }
+  void start_deadline(std::uint64_t generation, n::channel::TaskDestinations routes, b::DeadlineReplyOwner reply) noexcept {
+    if constexpr(requires { &Sample::service_deadline; }) reply->finish(sample_.service_deadline(generation, n::transfer::move(routes)));
+    else reply->finish(0);
+  }
+  void start_control(std::uint64_t generation, std::string wire, b::ControlReplyOwner reply) noexcept {
+    if constexpr(requires { &Sample::control; }) reply->finish(sample_.control(generation, n::transfer::move(wire)));
+    else reply->finish({});
+  }
+  void start(b::ToolFacetInvokeRequest input, b::ToolReplyOwner reply) noexcept {
+    if constexpr(requires { &Sample::start; }) sample_.start(n::transfer::move(input), n::transfer::move(reply));
+    else reply->finish(sample_.invoke(n::transfer::move(input)));
+  }
+  bool lifecycle(b::ToolFacetLifecycleKind kind, std::string turn, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations dest) noexcept {
+    return sample_.lifecycle(kind, n::transfer::move(turn), n::transfer::move(route), n::transfer::move(dest));
+  }
+  bool asynchronous_delivery() const noexcept {
+    if constexpr(requires { &Sample::asynchronous_delivery; }) return sample_.asynchronous_delivery();
+    else return false;
+  }
+  void start_delivery(std::string token, b::ToolFacetDeliveryAction action, b::FacetReplyOwner<int> reply) noexcept {
+    if constexpr(requires { &Sample::start_delivery; }) sample_.start_delivery(n::transfer::move(token), action, n::transfer::move(reply));
+    else reply->finish(-1);
+  }
+  bool settle_delivery(std::string token, b::ToolFacetDeliveryAction action) noexcept { return sample_.settle_delivery(n::transfer::move(token), action); }
+};
+template <class Sample, class... Args> auto facet_sample(Args... args) { return n::port::make<b::ToolFacet, FixtureFacet<Sample>>(n::transfer::move(args)...); }
+
+// A facet whose tool declares context beside its result: the host hands the bodies on, untouched.
+class ContextFacet final {
+public:
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept {
     b::ToolFacetManifest m;
     m.generation = 1;
     m.dispatch.generation = 1;
@@ -436,7 +477,7 @@ public:
         {"facet_manual", "facet_manual", "io", "", "", "python", {}, R"({"alias":"facet_manual"})", "sig-manual", R"({"alias":"facet_manual"})"});
     return m;
   }
-  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override {
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept {
     b::ToolFacetInvokeReply rep;
     rep.transport_ok = true;
     rep.ok = true;
@@ -447,13 +488,13 @@ public:
     rep.contexts.push_back({"a second body", "skill_manual", "{}", {}});
     return rep;
   }
-  bool lifecycle(b::ToolFacetLifecycleKind kind, std::string turn, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations) noexcept override {
+  bool lifecycle(b::ToolFacetLifecycleKind kind, std::string turn, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations) noexcept {
     if(kind == b::ToolFacetLifecycleKind::begin_turn && turn == "ctx") {
       return route && route->endpoint == "origin" && route->channel == "socket" && route->scope == "exact" && route->reply_target == R"({"request_id":"one"})";
     }
     return !route;
   }
-  bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
+  bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept { return true; }
 };
 
 void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
@@ -462,7 +503,7 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<ContextFacet>();
+    options.facet = facet_sample<ContextFacet>();
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     std::optional<b::ToolCallResult> held;
     check(!host->begin_turn("ctx"));
@@ -601,17 +642,17 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     std::atomic<bool> same_worker{true};
   } stats;
 
-  class MockFacet final : public b::ToolFacet {
+  class MockFacet final {
     std::thread::id loop_thread_;
-    Stats& stats_;
+    Stats* const stats_;
 
   public:
-    MockFacet(std::thread::id t, Stats& s) : loop_thread_(t), stats_(s) {}
-    ~MockFacet() override {
+    MockFacet(std::thread::id t, Stats* s) : loop_thread_(t), stats_(s) {}
+    ~MockFacet() {
       check(std::this_thread::get_id() == loop_thread_);
-      stats_.destroyed.fetch_add(1);
+      stats_->destroyed.fetch_add(1);
     }
-    std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+    std::variant<b::ToolFacetManifest, std::string> describe() noexcept {
       b::ToolFacetManifest m;
       m.generation = 1;
       m.dispatch.generation = 1;
@@ -640,10 +681,10 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       m.catalog.rows.push_back({"big_facet", "big_facet", "io", "", "", "python", {}, R"({"alias":"big_facet"})", "sig-big", R"({"alias":"big_facet"})"});
       return m;
     }
-    void start(b::ToolFacetInvokeRequest req, b::ToolReplyOwner reply) noexcept override {
+    void start(b::ToolFacetInvokeRequest req, b::ToolReplyOwner reply) noexcept {
       if(req.call_id == "delayed") {
-        check(!stats_.pending);
-        stats_.pending = std::move(reply);
+        check(!stats_->pending);
+        stats_->pending = std::move(reply);
         return;
       }
       if(req.call_id == "inline-twice") {
@@ -652,17 +693,17 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
         reply->finish({});
         return;
       }
-      b::ToolFacet::start(std::move(req), std::move(reply));
+      reply->finish(invoke(n::transfer::move(req)));
     }
-    b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
+    b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept {
       if(req.call_id == "cf1") check(req.arguments_json == R"({"msg":"中文"})");
-      if(std::this_thread::get_id() != loop_thread_) stats_.ran_off_loop.store(true, std::memory_order_release);
+      if(std::this_thread::get_id() != loop_thread_) stats_->ran_off_loop.store(true, std::memory_order_release);
       auto current = std::this_thread::get_id();
-      if(stats_.worker_thread == std::thread::id{}) stats_.worker_thread = current;
-      else if(stats_.worker_thread != current) stats_.same_worker.store(false);
-      stats_.invocations.fetch_add(1);
+      if(stats_->worker_thread == std::thread::id{}) stats_->worker_thread = current;
+      else if(stats_->worker_thread != current) stats_->same_worker.store(false);
+      stats_->invocations.fetch_add(1);
       b::ToolFacetInvokeReply rep;
-      rep.transport_ok = stats_.transport_ok;
+      rep.transport_ok = stats_->transport_ok;
       rep.ok = true;
       rep.status = "ok";
       rep.content = "HEAD-" + std::string(400, 'X') + "-TAIL";
@@ -679,26 +720,26 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       } else if(req.call_id != "no-delivery") rep.delivery_token = "tok-" + req.call_id;
       return rep;
     }
-    bool lifecycle(b::ToolFacetLifecycleKind kind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override {
-      if(kind == b::ToolFacetLifecycleKind::begin_turn) stats_.began.fetch_add(1);
-      else if(kind == b::ToolFacetLifecycleKind::seal_batch) stats_.sealed.fetch_add(1);
-      else if(kind == b::ToolFacetLifecycleKind::end_turn) stats_.ended.fetch_add(1);
+    bool lifecycle(b::ToolFacetLifecycleKind kind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept {
+      if(kind == b::ToolFacetLifecycleKind::begin_turn) stats_->began.fetch_add(1);
+      else if(kind == b::ToolFacetLifecycleKind::seal_batch) stats_->sealed.fetch_add(1);
+      else if(kind == b::ToolFacetLifecycleKind::end_turn) stats_->ended.fetch_add(1);
       return true;
     }
-    bool asynchronous_delivery() const noexcept override { return stats_.deferred; }
-    void start_delivery(std::string token, b::ToolFacetDeliveryAction action, b::FacetReplyOwner<int> done) noexcept override {
-      check(stats_.worker_thread == std::this_thread::get_id());
-      check(!stats_.destroyed.load());
+    bool asynchronous_delivery() const noexcept { return stats_->deferred; }
+    void start_delivery(std::string token, b::ToolFacetDeliveryAction action, b::FacetReplyOwner<int> done) noexcept {
+      check(stats_->worker_thread == std::this_thread::get_id());
+      check(!stats_->destroyed.load());
       done->finish(settle_delivery(std::move(token), action) ? 0 : 1);
     }
-    bool settle_delivery(std::string, b::ToolFacetDeliveryAction action) noexcept override {
+    bool settle_delivery(std::string, b::ToolFacetDeliveryAction action) noexcept {
       if(action == b::ToolFacetDeliveryAction::commit) {
-        stats_.committed.fetch_add(1);
-        return stats_.commit_ok;
-      } else if(action == b::ToolFacetDeliveryAction::acknowledge) stats_.acked.fetch_add(1);
+        stats_->committed.fetch_add(1);
+        return stats_->commit_ok;
+      } else if(action == b::ToolFacetDeliveryAction::acknowledge) stats_->acked.fetch_add(1);
       else if(action == b::ToolFacetDeliveryAction::abort) {
-        stats_.aborted.fetch_add(1);
-        return stats_.abort_ok;
+        stats_->aborted.fetch_add(1);
+        return stats_->abort_ok;
       }
       return true;
     }
@@ -748,7 +789,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
 
   auto out = run_with_host(lib_dir, dir, server.url(), [&](std::thread::id loop_tid) {
     b::NativeToolHostOptions opts;
-    opts.facet = std::make_unique<MockFacet>(loop_tid, stats);
+    opts.facet = facet_sample<MockFacet>(loop_tid, &stats);
     opts.max_inline_chars = 128;
     return opts;
   });
@@ -763,7 +804,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), reused);
+    options.facet = facet_sample<MockFacet>(std::this_thread::get_id(), &reused);
     options.snapshot_root = dir + "/not-a-directory";
     int occupied = ::open(options.snapshot_root.c_str(), O_CREAT | O_WRONLY | O_EXCL, 0600);
     check(occupied >= 0 && ::close(occupied) == 0);
@@ -816,7 +857,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), delayed);
+    options.facet = facet_sample<MockFacet>(std::this_thread::get_id(), &delayed);
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     unsigned calls = 0;
     bool barrier = false, joined = false;
@@ -872,7 +913,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       uv_loop_t loop;
       check(uv_loop_init(&loop) == 0);
       b::NativeToolHostOptions options;
-      options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retired);
+      options.facet = facet_sample<MockFacet>(std::this_thread::get_id(), &retired);
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
       unsigned callbacks = 0;
       std::function<void(b::ToolCallOutcome)> done;
@@ -911,7 +952,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), plain);
+    options.facet = facet_sample<MockFacet>(std::this_thread::get_id(), &plain);
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     std::optional<b::ToolCallResult> held;
     unsigned joined = 0;
@@ -940,7 +981,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       uv_loop_t loop;
       check(uv_loop_init(&loop) == 0);
       b::NativeToolHostOptions options;
-      options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), retained);
+      options.facet = facet_sample<MockFacet>(std::this_thread::get_id(), &retained);
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
       std::optional<b::ToolCallResult> held;
       check(host->submit_call({"retained", "retained-call", "big_facet", ir::Json::object(), 0, {0, 1, 0}, true},
@@ -1018,7 +1059,7 @@ void test_async_facet_worker_delivery_and_truncation(std::string const& lib_dir)
       uv_loop_t loop;
       check(uv_loop_init(&loop) == 0);
       b::NativeToolHostOptions options;
-      options.facet = std::make_unique<MockFacet>(std::this_thread::get_id(), dropped);
+      options.facet = facet_sample<MockFacet>(std::this_thread::get_id(), &dropped);
       options.max_inline_chars = 128;
       options.snapshot_root = dir + "/drop";
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
@@ -1272,7 +1313,7 @@ void test_all_four_shapes_active_tool_roundtrip(std::string const& lib_dir) {
 }
 
 // English-intent ranking through the legacy search rank manifest.
-class RankedFacet final : public b::ToolFacet {
+class RankedFacet final {
   // 0: no rank facts, 1: every tool ranked, 2: one tool left without a record.
   const int mode_;
 
@@ -1280,7 +1321,7 @@ public:
   std::vector<b::ToolFacetManifest::TransformRoute> transforms;
   std::uint64_t generation = 1, dispatch_generation = 1, catalog_generation = 1, rank_generation = 1;
   explicit RankedFacet(int mode) : mode_(mode) {}
-  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept {
     b::ToolFacetManifest m;
     m.generation = generation;
     m.dispatch.generation = dispatch_generation;
@@ -1344,17 +1385,17 @@ public:
     m.search_rank = std::move(rank);
     return m;
   }
-  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept override {
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest) noexcept {
     b::ToolFacetInvokeReply reply;
     reply.transport_ok = true;
     reply.transform = b::ToolTransform{"summarize", "forecast", {65535, 2.0}};
     return reply;
   }
-  bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override { return true; }
-  bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept override { return true; }
+  bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept { return true; }
+  bool settle_delivery(std::string, b::ToolFacetDeliveryAction) noexcept { return true; }
 };
 
-class ReloadFacet : public b::ToolFacet {
+class ReloadFacet final {
 public:
   static b::ToolFacetManifest manifest(std::uint64_t generation, bool weather) {
     auto m = take<b::ToolFacetManifest>(RankedFacet(0).describe());
@@ -1370,8 +1411,8 @@ public:
     }
     return m;
   }
-  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override { return manifest(1, true); }
-  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept override {
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept { return manifest(1, true); }
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept {
     b::ToolFacetInvokeReply reply;
     reply.transport_ok = true;
     if(req.call_id == "transform" && !req.transform) {
@@ -1383,23 +1424,33 @@ public:
     if(req.call_id == "hold") reply.delivery_token = "old-delivery";
     return reply;
   }
-  bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept override { return true; }
-  bool settle_delivery(std::string token, b::ToolFacetDeliveryAction) noexcept override { return token == "old-delivery"; }
+  bool lifecycle(b::ToolFacetLifecycleKind, std::string, std::optional<n::channel::UserRoute>, n::channel::TaskDestinations) noexcept { return true; }
+  bool settle_delivery(std::string token, b::ToolFacetDeliveryAction) noexcept { return token == "old-delivery"; }
 };
 
 enum class ManagementFault { none, withdraw, contract, cleanup, remount };
-class ManagedFacet final : public ReloadFacet {
+class ManagedFacet final {
+  ReloadFacet base_;
+
+public:
+  b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept { return base_.invoke(n::transfer::move(req)); }
+  bool lifecycle(b::ToolFacetLifecycleKind kind, std::string turn, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations dest) noexcept {
+    return base_.lifecycle(kind, n::transfer::move(turn), n::transfer::move(route), n::transfer::move(dest));
+  }
+  bool settle_delivery(std::string token, b::ToolFacetDeliveryAction action) noexcept { return base_.settle_delivery(n::transfer::move(token), action); }
+
+private:
   ManagementFault fault_;
 
 public:
   explicit ManagedFacet(ManagementFault fault) : fault_(fault) {}
   static b::ToolFacetManifest table(std::uint64_t gen, bool attached) {
-    auto m = manifest(gen, attached);
+    auto m = ReloadFacet::manifest(gen, attached);
     m.manageable = {"weather"};
     return m;
   }
-  std::variant<b::ToolFacetManifest, std::string> describe() noexcept override { return table(1, true); }
-  b::ToolBindingOutcome bindings(b::ToolBindingWork work) noexcept override {
+  std::variant<b::ToolFacetManifest, std::string> describe() noexcept { return table(1, true); }
+  b::ToolBindingOutcome bindings(b::ToolBindingWork work) noexcept {
     if(auto* release = std::get_if<b::ToolBindingRelease>(&work)) {
       if(fault_ == ManagementFault::cleanup && release->generation == 1) return std::string("cleanup failed");
       return b::ToolBindingReleased{release->generation};
@@ -1415,20 +1466,30 @@ public:
 };
 
 void test_control_capture() {
-  class Observation final : public ReloadFacet {
+  class Observation final {
+    ReloadFacet base_;
+
   public:
-    std::variant<b::ToolFacetManifest, std::string> describe() noexcept override {
-      auto value = manifest(1, true);
+    b::ToolFacetInvokeReply invoke(b::ToolFacetInvokeRequest req) noexcept { return base_.invoke(n::transfer::move(req)); }
+    bool lifecycle(b::ToolFacetLifecycleKind kind, std::string turn, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations dest) noexcept {
+      return base_.lifecycle(kind, n::transfer::move(turn), n::transfer::move(route), n::transfer::move(dest));
+    }
+    bool settle_delivery(std::string token, b::ToolFacetDeliveryAction action) noexcept { return base_.settle_delivery(n::transfer::move(token), action); }
+
+  private:
+  public:
+    std::variant<b::ToolFacetManifest, std::string> describe() noexcept {
+      auto value = ReloadFacet::manifest(1, true);
       value.manageable = {"weather"};
       value.service_deadline = true;
       value.controls.push_back({"weather", 0, 1, {}, {{"inspect", 1}}});
       return value;
     }
-    int service_deadline(std::uint64_t generation, n::channel::TaskDestinations) noexcept override {
+    int service_deadline(std::uint64_t generation, n::channel::TaskDestinations) noexcept {
       check(generation == 1);
       return 91;
     }
-    std::string control(std::uint64_t generation, std::string wire) noexcept override {
+    std::string control(std::uint64_t generation, std::string wire) noexcept {
       check(generation == 1);
       auto value = ir::Json::parse(wire, nullptr, false);
       if(value["operation"] == "parse" && value["text"] == "/run")
@@ -1444,7 +1505,7 @@ void test_control_capture() {
     uv_loop_t loop;
     check(!uv_loop_init(&loop));
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<Observation>();
+    options.facet = facet_sample<Observation>();
     options.installed_tool_plugins = {"weather"};
     options.publish_controls = [](b::PluginCommands, b::PluginPublishBarrier) { return b::PluginCommandReceipt{ex::GateCode::ok, 9}; };
     options.resolve_action = [](b::PluginActionQuery) -> b::PluginActionResolution { return b::PluginActionDeclaration{"inspect", 1}; };
@@ -1518,7 +1579,7 @@ void test_plugin_management() {
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<ManagedFacet>(fault);
+    options.facet = facet_sample<ManagedFacet>(fault);
     options.installed_tool_plugins = {"weather"};
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     check(host->begin_turn("live"));
@@ -1610,7 +1671,7 @@ void test_preference_observation() {
       options.preference_database = path;
       options.installed_tool_plugins = {"weather"};
       if(enabling) options.default_disabled_tool_plugins = {"weather"};
-      options.facet = std::make_unique<ManagedFacet>(ManagementFault::none);
+      options.facet = facet_sample<ManagedFacet>(ManagementFault::none);
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
       auto request = [&](Action action) {
         std::optional<b::ToolPluginReceipt> result;
@@ -1668,7 +1729,7 @@ void test_live_registry() {
   uv_loop_t loop;
   check(uv_loop_init(&loop) == 0);
   b::NativeToolHostOptions options;
-  options.facet = std::make_unique<ReloadFacet>();
+  options.facet = facet_sample<ReloadFacet>();
   auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
   auto frozen = host->frozen_tools();
   auto identity = ir::tool_definitions(&frozen).data();
@@ -1744,9 +1805,9 @@ void test_transform_scope() {
   using Route = b::ToolFacetManifest::TransformRoute;
   auto create = [&](std::vector<Route> routes) {
     b::NativeToolHostOptions options;
-    auto facet = std::make_unique<RankedFacet>(1);
-    facet->transforms = std::move(routes);
-    options.facet = std::move(facet);
+    RankedFacet facet(1);
+    facet.transforms = std::move(routes);
+    options.facet = facet_sample<RankedFacet>(n::transfer::move(facet));
     return b::NativeToolExecutionHost::create(&loop, std::move(options));
   };
   Route weather{"facet_weather", "plugin:weather.report", {512, 0.7}};
@@ -1779,12 +1840,12 @@ void test_facet_search_rank() {
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    auto facet = std::make_unique<RankedFacet>(1);
-    if(mismatch == 0) facet->generation = facet->dispatch_generation = facet->catalog_generation = facet->rank_generation = 0;
-    if(mismatch == 1) facet->dispatch_generation = 2;
-    if(mismatch == 2) facet->catalog_generation = 2;
-    if(mismatch == 3) facet->rank_generation = 2;
-    options.facet = std::move(facet);
+    RankedFacet facet(1);
+    if(mismatch == 0) facet.generation = facet.dispatch_generation = facet.catalog_generation = facet.rank_generation = 0;
+    if(mismatch == 1) facet.dispatch_generation = 2;
+    if(mismatch == 2) facet.catalog_generation = 2;
+    if(mismatch == 3) facet.rank_generation = 2;
+    options.facet = facet_sample<RankedFacet>(n::transfer::move(facet));
     auto error = take<b::ToolHostError>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     check(error.code == b::ToolHostCode::invalid_manifest && error.diagnostic == "inconsistent tool facet generation");
     check(uv_loop_close(&loop) == 0);
@@ -1793,7 +1854,7 @@ void test_facet_search_rank() {
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<RankedFacet>(1);
+    options.facet = facet_sample<RankedFacet>(1);
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     check(host->indirect_tool_count() == 1);
     auto invoke = [&](std::string name, ir::Json args, bool allowed = true) {
@@ -1901,7 +1962,7 @@ void test_facet_search_rank() {
     uv_loop_t loop;
     check(uv_loop_init(&loop) == 0);
     b::NativeToolHostOptions options;
-    options.facet = std::make_unique<RankedFacet>(2);
+    options.facet = facet_sample<RankedFacet>(2);
     auto created = b::NativeToolExecutionHost::create(&loop, std::move(options));
     auto* err = std::get_if<b::ToolHostError>(&created);
     check(err != nullptr && err->code == b::ToolHostCode::invalid_manifest && err->diagnostic.find("facet_weather") != std::string::npos);

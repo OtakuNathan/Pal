@@ -74,7 +74,7 @@ struct ControlReviewBinding {
 struct NativeToolHostOptions {
   [[nodiscard]] std::variant<ToolFacetManifest, std::string> describe() const noexcept;
   std::vector<NativeToolSpec> native_tools;
-  std::unique_ptr<ToolFacet> facet{};
+  port::Owner<ToolFacet> facet{};
   bool expose_discovery_builtins = false;
   std::size_t max_inline_chars = execution::default_inline_chars;
   std::string snapshot_root;

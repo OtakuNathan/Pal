@@ -122,7 +122,7 @@ struct Evaluation {
   m::ModelHostPort host{4};
   ReceiptSlot<bool> shutdown;
   ReceiptSlot<ToolCallOutcome> completion;
-  std::unique_ptr<ToolFacetRetirement> retirement;
+  port::Owner<ToolFacetRetirement> retirement;
   std::unique_ptr<NativeToolExecutionHost> tools;
   std::optional<m::replay::CatalogBinding> binding;
   bool stream = false;

@@ -616,9 +616,9 @@ struct FacetState {
   // quiescence, the outstanding FF drain owns the final release. The last
   // ticket takes the owner out before running callbacks or destroying ports.
   mutable std::unique_ptr<FacetState> drain;
-  mutable std::unique_ptr<ToolFacet> facet;
+  mutable port::Owner<ToolFacet> facet;
   mutable std::unique_ptr<FacetWorkerLane> worker;
-  explicit FacetState(std::unique_ptr<ToolFacet> endpoint) : facet(transfer::move(endpoint)), worker(facet ? storage::try_owner<FacetWorkerLane>() : nullptr) {}
+  explicit FacetState(port::Owner<ToolFacet> endpoint) : facet(transfer::move(endpoint)), worker(facet ? storage::try_owner<FacetWorkerLane>() : nullptr) {}
   detail::Notification retired;
   bool alive() const noexcept { return !retired.sent(); }
   mutable flux_foundry::detail::close_gate calls;
@@ -646,7 +646,7 @@ struct FacetState {
   mutable std::list<Reservation> reservations;
   mutable std::size_t deliveries{};
   void end_turn(std::string turn_id) const noexcept {
-    if(facet) (void)facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id);
+    if(facet) (void)facet->lifecycle(ToolFacetLifecycleKind::end_turn, turn_id, {}, {});
     discard_transforms(turn_id);
   }
   bool active_invocations() const noexcept {
@@ -938,15 +938,15 @@ struct NativeToolExecutionHost::Impl {
       return false;
     }
     Result take() noexcept { return std::exchange(receipt, std::nullopt).value(); }
-    struct Reply final : FacetReplyPort<Result> {
+    struct Reply final {
       std::optional<Signal> port;
       explicit Reply(Signal signal) noexcept : port(transfer::move(signal)) {}
-      void finish(Result result) noexcept override {
+      void finish(Result result) noexcept {
         if(!port) return;
         auto signal = std::exchange(port, std::nullopt).value();
         signal->replied(transfer::move(result));
       }
-      ~Reply() override {
+      ~Reply() {
         if(!port) return;
         if constexpr(std::is_same_v<Result, int>) finish(-1);
         else if constexpr(std::is_same_v<Result, ToolBindingOutcome>) finish(std::string("tool binding completion missing"));
@@ -979,7 +979,7 @@ struct NativeToolExecutionHost::Impl {
       auto* pending = job.release();
       auto signal = pending->signal;
       flux_foundry::task_wrapper_sbo task{[state, signal, token = custody.slot->token, action]() mutable noexcept {
-        auto port = storage::try_owner<Reply>(signal);
+        auto port = port::create<port::Completion<int>, Reply>(signal);
         if(!port) signal->replied(-1);
         else state->start_delivery(std::exchange(token, {}), action, transfer::move(port));
         signal->submitted();
@@ -1000,7 +1000,7 @@ struct NativeToolExecutionHost::Impl {
       void run(FacetAccess state, Signal signal) noexcept {
         if(mutation) return signal->replied(mutation->execute());
         if(!recall && !state->mounted()) return signal->replied({});
-        auto port = storage::try_owner<Reply>(signal);
+        auto port = port::create<port::Completion<ToolFacetInvokeReply>, Reply>(signal);
         if(!port) {
           ToolFacetInvokeReply failed;
           failed.diagnostic.assign("tool completion allocation failed");
@@ -2445,7 +2445,7 @@ template <class Work, class Result> Enqueue NativeToolExecutionHost::Impl::submi
       Work work;
       void run(FacetAccess state, typename Base::Signal signal) noexcept {
         if constexpr(std::is_same_v<Work, ToolBindingWork> || std::is_same_v<Work, DeadlineWork> || std::is_same_v<Work, Management::ControlWork>) {
-          auto port = storage::try_owner<typename Base::Reply>(signal);
+          auto port = port::create<port::Completion<Result>, typename Base::Reply>(signal);
           if(!port) {
             if constexpr(std::is_same_v<Work, DeadlineWork>) return signal->replied(-1);
             else if constexpr(std::is_same_v<Work, ToolBindingWork>) return signal->replied(std::string("tool binding reply unavailable"));
@@ -2657,11 +2657,11 @@ bool NativeToolExecutionHost::begin_turn(std::string turn_id, std::optional<chan
 }
 void NativeToolExecutionHost::seal_batch(std::string turn_id) noexcept {
   if(impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet)
-    (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch, transfer::move(turn_id));
+    (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::seal_batch, transfer::move(turn_id), {}, {});
 }
 void NativeToolExecutionHost::interrupt_turn(std::string turn_id) noexcept {
   if(impl_ && impl_->facet_owner_ && impl_->facet_owner_->facet)
-    (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn, transfer::move(turn_id));
+    (void)impl_->facet_owner_->facet->lifecycle(ToolFacetLifecycleKind::interrupt_turn, transfer::move(turn_id), {}, {});
 }
 void NativeToolExecutionHost::end_turn(std::string turn_id) noexcept {
   auto state = impl_->facet_owner_->access;

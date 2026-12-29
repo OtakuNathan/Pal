@@ -1474,7 +1474,7 @@ TaskEventBinding resolve_task_events(std::string root, std::uint64_t generation)
       },
       transfer::move(root));
 }
-class PythonToolFacet final : public ToolFacet {
+class PythonToolFacet final {
   const std::string root_;
   const std::string producer_;
   bool turn_destinations_ = false;
@@ -1484,7 +1484,7 @@ class PythonToolFacet final : public ToolFacet {
 
 public:
   PythonToolFacet(std::string root, std::string producer) : root_(transfer::move(root)), producer_(transfer::move(producer)) {}
-  std::variant<ToolFacetManifest, std::string> describe() noexcept override {
+  std::variant<ToolFacetManifest, std::string> describe() noexcept {
     auto raw = checked(std::string{}, [this] {
       const char* module = tool_facet_module;
       auto port = Backend::bind<portal::import_symbols::describe_tool_facet>(module);
@@ -1498,21 +1498,24 @@ public:
     rules_.insert_or_assign(declared.manifest.generation, std::exchange(declared.rules, {}));
     return transfer::move(declared).manifest;
   }
-  struct Probed final : FacetReplyPort<int> {
+  // Transfer response custody only after allocation succeeds. Refusal
+  // leaves the original receiver available for the allocation diagnostic.
+  struct Probed final {
     FacetReplyOwner<ToolBindingOutcome> reply;
     std::uint64_t generation;
-    explicit Probed(std::uint64_t id) : generation(id) {}
-    void finish(int code) noexcept override {
+    Probed(std::uint64_t id, FacetReplyOwner<ToolBindingOutcome>* pending) noexcept : reply(std::exchange(*pending, {})), generation(id) {}
+    void finish(int code) noexcept {
       if(code != 0 && code != 1) return reply->finish(std::string("provider idle proof unavailable"));
       reply->finish(ToolBindingIdle{generation, code == 0});
     }
   };
-  struct Released final : FacetReplyPort<int> {
+  struct Released final {
     FacetReplyOwner<ToolBindingOutcome> reply;
     std::uint64_t generation;
     std::string error;
-    Released(std::uint64_t id, std::string detail) : generation(id), error(transfer::move(detail)) {}
-    void finish(int code) noexcept override {
+    Released(std::uint64_t id, std::string detail, FacetReplyOwner<ToolBindingOutcome>* pending) noexcept
+        : reply(std::exchange(*pending, {})), generation(id), error(transfer::move(detail)) {}
+    void finish(int code) noexcept {
       if(code) {
         if(error.empty()) error.assign("tool generation cleanup failed");
         else error.append("; rollback failed");
@@ -1521,12 +1524,11 @@ public:
       else reply->finish(std::exchange(error, {}));
     }
   };
-  void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept override {
+  void start_bindings(ToolBindingWork work, FacetReplyOwner<ToolBindingOutcome> reply) noexcept {
     auto release = [this](std::uint64_t id, std::string diagnostic, FacetReplyOwner<ToolBindingOutcome> reply) {
       rules_.erase(id);
-      auto done = storage::try_owner<Released>(id, transfer::move(diagnostic));
+      auto done = port::create<port::Completion<int>, Released>(id, transfer::move(diagnostic), &reply);
       if(!done) return reply->finish(std::string("tool generation retirement allocation failed"));
-      done->reply.reset(reply.release());
       int code = checked(
           -1,
           [this, id](FacetReplyOwner<int> done) {
@@ -1537,9 +1539,8 @@ public:
       if(code != 0) std::fputs("Tool generation retirement submission refused\n", stderr);
     };
     if(auto* probe = std::get_if<ToolBindingProbe>(&work)) {
-      auto done = storage::try_owner<Probed>(probe->generation);
+      auto done = port::create<port::Completion<int>, Probed>(probe->generation, &reply);
       if(!done) return reply->finish(std::string("idle proof allocation failed"));
-      done->reply.reset(reply.release());
       int code = checked(
           -1,
           [this, generation = probe->generation](auto provider, FacetReplyOwner<int> done) {
@@ -1583,7 +1584,7 @@ public:
       return release(generation, transfer::move(diagnostic), transfer::move(reply));
     reply->finish(transfer::move(diagnostic));
   }
-  void start_deadline(std::uint64_t generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept override {
+  void start_deadline(std::uint64_t generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept {
     auto code = checked(
         -1,
         [this, generation](auto routes, auto reply) {
@@ -1593,7 +1594,7 @@ public:
         transfer::move(routes), transfer::move(reply));
     if(code != 0) std::fputs("Native service deadline submission refused\n", stderr);
   }
-  void start_control(std::uint64_t generation, std::string wire, ControlReplyOwner reply) noexcept override {
+  void start_control(std::uint64_t generation, std::string wire, ControlReplyOwner reply) noexcept {
     auto code = checked(
         -1,
         [this, generation](auto wire, auto reply) {
@@ -1603,7 +1604,7 @@ public:
         transfer::move(wire), transfer::move(reply));
     if(code != 0) std::fputs("Native control submission refused\n", stderr);
   }
-  void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept override {
+  void start(ToolFacetInvokeRequest request, ToolReplyOwner reply) noexcept {
     auto table = rules_.find(request.generation);
     if(table == rules_.end()) return reply->finish({});
     auto rule = table->second.find(request.alias);
@@ -1618,8 +1619,7 @@ public:
         transfer::move(request), transfer::move(reply));
     if(code != 0) std::fputs("Native tool submission refused\n", stderr);
   }
-  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin,
-                 channel::TaskDestinations destinations) noexcept override {
+  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn_id, std::optional<channel::UserRoute> origin, channel::TaskDestinations destinations) noexcept {
     return checked(
         false,
         [this, kind](auto turn_id, auto origin, auto destinations) {
@@ -1639,8 +1639,8 @@ public:
         },
         transfer::move(turn_id), transfer::move(origin), transfer::move(destinations));
   }
-  bool asynchronous_delivery() const noexcept override { return true; }
-  void start_delivery(std::string token, ToolFacetDeliveryAction action, FacetReplyOwner<int> reply) noexcept override {
+  bool asynchronous_delivery() const noexcept { return true; }
+  void start_delivery(std::string token, ToolFacetDeliveryAction action, FacetReplyOwner<int> reply) noexcept {
     auto submitted = checked(
         -1,
         [this, action](auto token, auto reply) {
@@ -1651,12 +1651,12 @@ public:
     if(submitted != 0) std::fputs("Native tool delivery submission refused\n", stderr);
   }
 };
-class PythonToolRetirement final : public ToolFacetRetirement {
+class PythonToolRetirement final {
   const std::string root_;
 
 public:
   explicit PythonToolRetirement(std::string root) : root_(transfer::move(root)) {}
-  bool close() noexcept override {
+  bool close() noexcept {
     return checked(false, [this] {
       const char* module = tool_facet_module;
       auto port = Backend::bind<portal::import_symbols::close_tool_facet>(module);
@@ -1780,8 +1780,8 @@ public:
   }
   ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
     if(!initialize()) return {};
-    auto facet = storage::try_owner<PythonToolFacet>(root, mount.owned_provider);
-    auto retirement = storage::try_owner<PythonToolRetirement>(root);
+    auto facet = port::create<ToolFacet, PythonToolFacet>(root, mount.owned_provider);
+    auto retirement = port::create<ToolFacetRetirement, PythonToolRetirement>(root);
     if(!facet || !retirement) return {};
     bool opened = checked(
         false,

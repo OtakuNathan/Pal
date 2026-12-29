@@ -279,14 +279,14 @@ int queue_receipts(std::string root) {
     unsigned completions{}, destructions{};
     std::string text;
   };
-  struct Control final : b::FacetReplyPort<std::string> {
+  struct Control final {
     lease::access::exclusive_access<Facts> facts;
     explicit Control(decltype(facts) slot) : facts(transfer::move(slot)) {}
-    void finish(std::string value) noexcept override {
+    void finish(std::string value) noexcept {
       ++facts->completions;
       facts->text.assign(transfer::move(value));
     }
-    ~Control() override { ++facts->destructions; }
+    ~Control() { ++facts->destructions; }
   };
   require(PyRun_SimpleString("from tests.isolated_demo.developer import python_queue_receipt_fixture as fixture\nfixture.install()") == 0);
   auto ports = b::make_python_language_ports({});
@@ -300,11 +300,12 @@ int queue_receipts(std::string root) {
   Facts first, malformed, later;
   auto scope = ports->create_tool_facet(root, transfer::move(mount));
   require(scope.facet && scope.retirement && !scope.events && !scope.observations);
-  scope.facet->start_control(7, "twice", std::make_unique<Control>(lease::access::make_rw(first)));
+  scope.facet->start_control(7, "twice", pal::native_v1::port::make<pal::native_v1::port::Completion<std::string>, Control>(lease::access::make_rw(first)));
   require(first.completions == 1 && first.destructions == 1 && first.text == "original");
-  scope.facet->start_control(7, "malformed", std::make_unique<Control>(lease::access::make_rw(malformed)));
+  scope.facet->start_control(7, "malformed",
+                             pal::native_v1::port::make<pal::native_v1::port::Completion<std::string>, Control>(lease::access::make_rw(malformed)));
   require(malformed.completions == 0 && malformed.destructions == 1);
-  scope.facet->start_control(7, "later", std::make_unique<Control>(lease::access::make_rw(later)));
+  scope.facet->start_control(7, "later", pal::native_v1::port::make<pal::native_v1::port::Completion<std::string>, Control>(lease::access::make_rw(later)));
   require(scope.facet->lifecycle(b::ToolFacetLifecycleKind::begin_turn, "turn", {}, {{{"endpoint", "channel", "reply", "scope", {}}}}));
   scope.facet.reset();
   require(scope.retirement->close());

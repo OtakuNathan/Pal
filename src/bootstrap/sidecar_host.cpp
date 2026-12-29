@@ -1135,14 +1135,14 @@ public:
     }
   }
 };
-class Tools final : public ToolFacet {
+class Tools final {
   Bus bus_;
   ToolFacetManifest initial_;
 
 public:
   Tools(Bus bus, ToolFacetManifest manifest) : bus_(transfer::move(bus)), initial_(transfer::move(manifest)) {}
-  std::variant<ToolFacetManifest, std::string> describe() noexcept override { return std::exchange(initial_, {}); }
-  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept override {
+  std::variant<ToolFacetManifest, std::string> describe() noexcept { return std::exchange(initial_, {}); }
+  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
     if(!bus_->post([bus = bus_, pending_request = ff_static::pending(transfer::move(input)),
                     pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
          auto request = pending_request.steal();
@@ -1151,7 +1151,7 @@ public:
        }))
       std::fputs("plugin call queue full\n", stderr);
   }
-  void start_bindings(ToolBindingWork work, BindReply reply) noexcept override {
+  void start_bindings(ToolBindingWork work, BindReply reply) noexcept {
     if(!bus_->post([bus = bus_, pending_work = ff_static::pending(transfer::move(work)),
                     pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
          auto work = pending_work.steal();
@@ -1160,7 +1160,7 @@ public:
        }))
       std::fputs("plugin binding queue full\n", stderr);
   }
-  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn, std::optional<channel::UserRoute> origin, channel::TaskDestinations routes) noexcept override {
+  bool lifecycle(ToolFacetLifecycleKind kind, std::string turn, std::optional<channel::UserRoute> origin, channel::TaskDestinations routes) noexcept {
     return bus_->post([bus = bus_, kind, pending_turn = ff_static::pending(transfer::move(turn)), pending_origin = ff_static::pending(transfer::move(origin)),
                        pending_routes = ff_static::pending(transfer::move(routes))]() mutable noexcept {
       auto turn = pending_turn.steal();
@@ -1169,7 +1169,7 @@ public:
       bus->lifecycle(kind, transfer::move(turn), transfer::move(origin), transfer::move(routes));
     });
   }
-  void start_deadline(Id generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept override {
+  void start_deadline(Id generation, channel::TaskDestinations routes, DeadlineReplyOwner reply) noexcept {
     if(!bus_->post([bus = bus_, generation, pending_routes = ff_static::pending(transfer::move(routes)),
                     pending_done = ff_static::pending(transfer::move(reply))]() mutable noexcept {
          auto routes = pending_routes.steal();
@@ -1178,7 +1178,7 @@ public:
        }))
       std::fputs("plugin deadline queue full\n", stderr);
   }
-  void start_control(Id generation, std::string wire, ControlReplyOwner reply) noexcept override {
+  void start_control(Id generation, std::string wire, ControlReplyOwner reply) noexcept {
     if(!bus_->post([bus = bus_, gen = generation, pending_data = ff_static::pending(transfer::move(wire)),
                     pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
          auto data = pending_data.steal();
@@ -1187,8 +1187,8 @@ public:
        }))
       std::fputs("plugin control queue full\n", stderr);
   }
-  bool asynchronous_delivery() const noexcept override { return true; }
-  void start_delivery(std::string key, ToolFacetDeliveryAction action, Settlement reply) noexcept override {
+  bool asynchronous_delivery() const noexcept { return true; }
+  void start_delivery(std::string key, ToolFacetDeliveryAction action, Settlement reply) noexcept {
     if(!bus_->post([bus = bus_, pending_key = ff_static::pending(transfer::move(key)), action,
                     pending_answer = ff_static::pending(transfer::move(reply))]() mutable noexcept {
          auto key = pending_key.steal();
@@ -1198,12 +1198,12 @@ public:
       std::fputs("plugin delivery queue full\n", stderr);
   }
 };
-class Retirement final : public ToolFacetRetirement {
+class Retirement final {
   std::optional<Bus> custody_;
 
 public:
   explicit Retirement(Bus bus) : custody_(transfer::move(bus)) {}
-  bool close() noexcept override {
+  bool close() noexcept {
     custody_.reset();
     return true;
   }
@@ -1275,8 +1275,8 @@ public:
       directory_.reset();
       return {};
     }
-    return {std::make_unique<Tools>(directory_->port(), std::get<ToolFacetManifest>(transfer::move(result))), std::make_unique<Retirement>(directory_->port()),
-            directory_->take_events(), directory_->take_observations()};
+    return {port::make<ToolFacet, Tools>(directory_->port(), std::get<ToolFacetManifest>(transfer::move(result))),
+            port::make<ToolFacetRetirement, Retirement>(directory_->port()), directory_->take_events(), directory_->take_observations()};
   }
   bool retire(bool all_joined) noexcept override {
     if(!all_joined) return false;
