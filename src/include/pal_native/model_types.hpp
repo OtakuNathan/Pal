@@ -1,5 +1,6 @@
 #pragma once
 #include "transfer.hpp"
+#include "pal_native/model_instance.hpp"
 #include "pal_native/prompt_ir.hpp"
 #include "pal_native/model_diagnostics.hpp"
 #include "pal_native/io_port.hpp"
@@ -271,11 +272,31 @@ struct HookBatch {
   std::vector<Observation> tail;
 };
 class ResponseHook {
+  template <class, class> friend class image::Instance;
+  friend struct image::Release<ResponseHook>;
+  struct Operations;
+  Operations const* const ops_;
+  explicit ResponseHook(Operations const* ops) noexcept : ops_(ops) {}
+  ~ResponseHook() = default;
+  ResponseHook(ResponseHook const&) = delete;
+  ResponseHook& operator=(ResponseHook const&) = delete;
+  struct Operations {
+    HookBatch (*observe)(ResponseHook*, Observation) noexcept;
+    void (*destroy)(ResponseHook*) noexcept;
+  };
+  template <class Box> static consteval Operations bind() {
+    return {[](ResponseHook* self, Observation value) noexcept {
+              static_assert(noexcept(Box::get(self)->observe(Observation{})));
+              return Box::get(self)->observe(transfer::move(value));
+            },
+            Box::destroy};
+  }
+
 public:
-  virtual HookBatch observe(Observation) noexcept = 0;
-  virtual ~ResponseHook() = default;
+  HookBatch observe(Observation value) noexcept { return ops_->observe(this, transfer::move(value)); }
 };
-using HookStart = std::variant<std::unique_ptr<ResponseHook>, Failure>;
+using ResponseHookOwner = image::Owner<ResponseHook>;
+using HookStart = std::variant<ResponseHookOwner, Failure>;
 // A model-owned proof fold over a request's replay inventory. Only
 // marked provider-private fragments carry copied semantic/raw parts.
 // Normal history does not transfer payloads into the model policy.
@@ -286,27 +307,69 @@ struct ReplayReviewInput {
   std::string message_id;
   std::vector<ir::Part> raw, accepted;
 };
+class ReplayReview;
+using ReviewOwner = image::Owner<ReplayReview>;
 class ReplayReview {
+  template <class, class> friend class image::Instance;
+  friend struct image::Release<ReplayReview>;
+  struct Operations;
+  Operations const* const ops_;
+  explicit ReplayReview(Operations const* ops) noexcept : ops_(ops) {}
+  ~ReplayReview() = default;
+  ReplayReview(ReplayReview const&) = delete;
+  ReplayReview& operator=(ReplayReview const&) = delete;
+  struct Operations {
+    ReviewOwner (*clone)(ReplayReview const*) noexcept;
+    ir::Status (*consume)(ReplayReview*, ReplayReviewInput) noexcept;
+    ir::Status (*finish)(ReplayReview const*) noexcept;
+    void (*destroy)(ReplayReview*) noexcept;
+  };
+  template <class Box> static consteval Operations bind() {
+    return {[](ReplayReview const* self) noexcept {
+              using Impl = std::remove_cv_t<std::remove_pointer_t<decltype(Box::get(self))>>;
+              static_assert(std::is_nothrow_copy_constructible_v<Impl>);
+              return image::create<ReplayReview, Impl>(*Box::get(self));
+            },
+            [](ReplayReview* self, ReplayReviewInput input) noexcept {
+              static_assert(noexcept(Box::get(self)->consume(ReplayReviewInput{})));
+              return Box::get(self)->consume(transfer::move(input));
+            },
+            [](ReplayReview const* self) noexcept {
+              static_assert(noexcept(Box::get(self)->finish()));
+              return Box::get(self)->finish();
+            },
+            Box::destroy};
+  }
+
 public:
-  virtual std::unique_ptr<ReplayReview> clone() const noexcept = 0;
-  virtual ir::Status consume(ReplayReviewInput) noexcept = 0;
-  virtual ir::Status finish() const noexcept = 0;
-  virtual ~ReplayReview() = default;
+  ReviewOwner clone() const noexcept { return ops_->clone(this); }
+  ir::Status consume(ReplayReviewInput input) noexcept { return ops_->consume(this, transfer::move(input)); }
+  ir::Status finish() const noexcept { return ops_->finish(this); }
 };
 // Projection copies fork the proof state, never share a mutable validator.
 class ReplayReviewSlot {
-  std::unique_ptr<ReplayReview> value_;
+  ReviewOwner value_;
+  // Missing optional reviewer and failure to fork a bound proof differ.
+  bool clone_failed_ = false;
+  static ir::Status unavailable() noexcept { return ir::Error{ir::ErrorKind::limit, "model replay review copy unavailable"}; }
 
 public:
   ReplayReviewSlot() = default;
-  ReplayReviewSlot(ReplayReviewSlot const& other) : value_(other.value_ ? other.value_->clone() : nullptr) {}
+  ReplayReviewSlot(ReplayReviewSlot const& other)
+      : value_(other.value_ ? other.value_->clone() : nullptr), clone_failed_(other.clone_failed_ || (other.value_ && !value_)) {}
   ReplayReviewSlot(ReplayReviewSlot&&) noexcept = default;
   ReplayReviewSlot& operator=(ReplayReviewSlot const&) = delete;
   ReplayReviewSlot& operator=(ReplayReviewSlot&&) = delete;
-  ir::Status consume(ReplayReviewInput input) noexcept { return value_ ? value_->consume(transfer::move(input)) : ir::Status{}; }
-  ir::Status finish() const noexcept { return value_ ? value_->finish() : ir::Status{}; }
-  bool bound() const noexcept { return bool(value_); }
-  void bind(std::unique_ptr<ReplayReview> value) noexcept { value_.reset(value.release()); }
+  ir::Status consume(ReplayReviewInput input) noexcept {
+    if(clone_failed_) return unavailable();
+    return value_ ? value_->consume(transfer::move(input)) : ir::Status{};
+  }
+  ir::Status finish() const noexcept {
+    if(clone_failed_) return unavailable();
+    return value_ ? value_->finish() : ir::Status{};
+  }
+  bool bound() const noexcept { return clone_failed_ || bool(value_); }
+  void bind(ReviewOwner value) noexcept { value_.reset(value.release()); }
 };
 // The shape decodes both effective and diagnostic source payloads into
 // typed parts. The model may prove a transformed replay, but neither the
@@ -323,14 +386,15 @@ struct AcceptedReplayInput {
   std::vector<ReplaySourceAttempt> source;
   bool merged_source = false;
 };
-class ModelResponseHooks {
-public:
-  virtual ir::Result<ir::Json> normalize_tool_input(std::string, ir::Json) const noexcept = 0;
-  virtual bool requires_reasoning_signature() const noexcept = 0;
-  virtual HookStart start(ir::RequestRef) const noexcept = 0;
-  virtual std::unique_ptr<ReplayReview> replay_review() const noexcept = 0;
-  virtual ir::Status verify_accepted_replay(AcceptedReplayInput) const noexcept = 0;
-  virtual ~ModelResponseHooks() = default;
+struct ModelResponseHooks final {
+  ir::Result<ir::Json> (*normalize_tool_input)(std::string, ir::Json) noexcept;
+  bool (*requires_reasoning_signature)() noexcept;
+  HookStart (*start)(ir::RequestRef) noexcept;
+  ReviewOwner (*replay_review)() noexcept;
+  ir::Status (*verify_accepted_replay)(AcceptedReplayInput) noexcept;
+  template <class Impl> static consteval ModelResponseHooks bind() noexcept {
+    return {&Impl::normalize_tool_input, &Impl::requires_reasoning_signature, &Impl::start, &Impl::replay_review, &Impl::verify_accepted_replay};
+  }
 };
 using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;
 // Optional model-owned wire adaptation. Shapes transfer only the new
@@ -339,14 +403,15 @@ using ModelHookAccess = lease::access::shared_access<ModelResponseHooks const>;
 struct SocketReusePolicy {
   std::uint64_t max_age_ms;
 };
-class ModelWirePolicy {
-public:
-  virtual ir::Result<ir::Json> input_item(ir::Json) const noexcept = 0;
-  virtual ir::Result<ir::Json> request_root(ir::Json) const noexcept = 0;
-  virtual ir::Status validate_response_item(lease::access::shared_access<ir::Json const>) const noexcept = 0;
-  virtual bool requires_completed_event() const noexcept = 0;
-  virtual std::optional<SocketReusePolicy> socket_reuse() const noexcept = 0;
-  virtual ~ModelWirePolicy() = default;
+struct ModelWirePolicy final {
+  ir::Result<ir::Json> (*input_item)(ir::Json) noexcept;
+  ir::Result<ir::Json> (*request_root)(ir::Json) noexcept;
+  ir::Status (*validate_response_item)(lease::access::shared_access<ir::Json const>) noexcept;
+  bool (*requires_completed_event)() noexcept;
+  std::optional<SocketReusePolicy> (*socket_reuse)() noexcept;
+  template <class Impl> static consteval ModelWirePolicy bind() noexcept {
+    return {&Impl::input_item, &Impl::request_root, &Impl::validate_response_item, &Impl::requires_completed_event, &Impl::socket_reuse};
+  }
 };
 using ModelWireAccess = lease::access::shared_access<ModelWirePolicy const>;
 struct CancelSignalled {};

@@ -103,7 +103,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     std::optional<std::string> body{std::in_place};
     std::optional<BoundedDiagnosticFrames> diagnostic_frames;
     std::optional<typename Converter::StreamDecoder> decoder;
-    std::unique_ptr<ResponseHook> response_hook;
+    ResponseHookOwner response_hook;
     std::optional<Observation> terminal_candidate;
     std::optional<std::vector<Observation>> pending;
     std::size_t pending_index = 0;
@@ -112,7 +112,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     bool streaming = false;
     std::optional<WireSendReceipt> wire_send;
     [[no_unique_address]] PolicyAttempt policy_attempt;
-    Stream(http::Request request, std::string message_id, bool streaming, std::optional<PolicyAttempt>* attempt, std::unique_ptr<ResponseHook> hook)
+    Stream(http::Request request, std::string message_id, bool streaming, std::optional<PolicyAttempt>* attempt, ResponseHookOwner hook)
         : prepared(transfer::move(request)), response_message_id(transfer::move(message_id)), response_hook(transfer::move(hook)),
           policy_attempt(*std::exchange(*attempt, std::nullopt)) {
       timeout_ms = prepared->timeout_ms;
@@ -414,7 +414,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
               transfer::move(done), failure(FailureKind::unsupported, Extent::not_submitted, "native wire projection differs from the compatibility proof"));
       }
       if(auto error = unpublished.prepare_evidence(cmd.request.get())) return complete<GenerateResult>(transfer::move(done), *transfer::move(error));
-      std::unique_ptr<ResponseHook> hook;
+      ResponseHookOwner hook;
       if(config.response_hooks) {
         auto started = (*config.response_hooks)->start(cmd.request);
         if(std::holds_alternative<Failure>(started)) return complete<GenerateResult>(transfer::move(done), std::get<Failure>(transfer::move(started)));

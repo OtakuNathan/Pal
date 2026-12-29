@@ -180,7 +180,7 @@ ir::Result<ir::Replay> bind_messages_replay(ir::Replay replay, AcceptedPartsAcce
   if(changed && !replay.source_payload) replay.source_payload.emplace(transfer::move(original));
   return replay;
 }
-class DeepSeekStream final : public ResponseHook {
+class DeepSeekStream final {
   BodyGate gate_;
   std::string recovery_, source_text_, source_reason_, deferred_;
   ProjectedParts projected_;
@@ -364,7 +364,7 @@ class DeepSeekStream final : public ResponseHook {
 
 public:
   DeepSeekStream(bool thinking, std::string prefix) : recovery_(transfer::move(prefix)), thinking_(thinking) {}
-  HookBatch observe(Observation value) noexcept override {
+  HookBatch observe(Observation value) noexcept {
     if(auto* received = std::get_if<TextDelta>(&value)) {
       streamed_ = true;
       return text(std::exchange(received->text, {}));
@@ -508,12 +508,11 @@ bool prove_accepted_replay(AcceptedReplayInput input, bool thinking) {
   }
   return ir::Json{{"content", transfer::move(contents)}} == input.replay.payload && same_parts(transfer::move(semantic), std::exchange(input.accepted, {}));
 }
-class DeepSeekReplayReview final : public ReplayReview {
+class DeepSeekReplayReview final {
   RecoveryMachine phase_;
 
 public:
-  std::unique_ptr<ReplayReview> clone() const noexcept override { return std::make_unique<DeepSeekReplayReview>(*this); }
-  ir::Status consume(ReplayReviewInput input) noexcept override {
+  ir::Status consume(ReplayReviewInput input) noexcept {
     using Event = RecoveryMachine::Event;
     using State = RecoveryMachine::State;
     if(!input.hidden_fragment) {
@@ -533,28 +532,30 @@ public:
     if(!phase_.dispatch<Event::RecoveryFragment>()) return grammar_error("DeepSeek private replay phase refused");
     return {};
   }
-  ir::Status finish() const noexcept override {
+  ir::Status finish() const noexcept {
     auto review = phase_;
     if(!review.dispatch<RecoveryMachine::Event::Seal>()) return grammar_error("DeepSeek private replay requires continuation instruction");
     return {};
   }
 };
-class DeepSeekHooks final : public ModelResponseHooks {
+class DeepSeekHooks final {
 public:
-  ir::Result<ir::Json> normalize_tool_input(std::string name, ir::Json value) const noexcept override {
+  static ir::Result<ir::Json> normalize_tool_input(std::string name, ir::Json value) noexcept {
     return normalize_input(transfer::move(name), transfer::move(value));
   }
-  bool requires_reasoning_signature() const noexcept override { return false; }
-  std::unique_ptr<ReplayReview> replay_review() const noexcept override { return std::make_unique<DeepSeekReplayReview>(); }
-  ir::Status verify_accepted_replay(AcceptedReplayInput input) const noexcept override {
+  static bool requires_reasoning_signature() noexcept { return false; }
+  static ReviewOwner replay_review() noexcept { return image::create<ReplayReview, DeepSeekReplayReview>(); }
+  static ir::Status verify_accepted_replay(AcceptedReplayInput input) noexcept {
     if(prove_accepted_replay(input, false) || prove_accepted_replay(transfer::move(input), true)) return {};
     return grammar_error("DeepSeek accepted replay differs from source or semantics");
   }
-  HookStart start(ir::RequestRef request) const noexcept override {
+  static HookStart start(ir::RequestRef request) noexcept {
     auto prefix = recovery_prefix(request);
     if(auto* error = std::get_if<ir::Error>(&prefix)) return hook_failure(std::string(error->diagnostic), Extent::not_submitted);
     bool thinking = request->policy.thinking_level && *request->policy.thinking_level != ir::Thinking::off;
-    return std::unique_ptr<ResponseHook>(std::make_unique<DeepSeekStream>(thinking, std::get<0>(transfer::move(prefix))));
+    auto stream = image::create<ResponseHook, DeepSeekStream>(thinking, std::get<0>(transfer::move(prefix)));
+    if(!stream) return Failure{FailureKind::unavailable, Extent::not_submitted, "model response hook allocation failed", {}};
+    return stream;
   }
 };
 struct DeepSeekAssembler final {
@@ -565,9 +566,8 @@ struct DeepSeekAssembler final {
     if(!shape || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::invalid_identity}};
     // This model image currently certifies the Messages raw tool grammar.
     if(config.shape.value != "anthropic_messages") return {{RegistryCode::bind_refused}};
-    static const DeepSeekHooks hooks;
-    ModelResponseHooks const* hooks_view = &hooks;
-    static const auto hooks_root = lease::access::make_ro(*hooks_view);
+    static constexpr auto hooks = ModelResponseHooks::bind<DeepSeekHooks>();
+    static const auto hooks_root = lease::access::make_ro(hooks);
     config.strategy.emplace(transfer::move(strategy));
     config.response_hooks.emplace(hooks_root);
     return api_key::bind(transfer::move(config), transfer::move(ports), transfer::move(shape));

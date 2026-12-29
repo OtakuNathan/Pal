@@ -9,15 +9,15 @@
 
 namespace pal::native_v1::model {
 namespace {
-class SubscriptionWire final : public ModelWirePolicy {
+class SubscriptionWire final {
 public:
-  ir::Result<ir::Json> input_item(ir::Json value) const noexcept override {
+  static ir::Result<ir::Json> input_item(ir::Json value) noexcept {
     if(!value.is_object()) return ir::Error{ir::ErrorKind::schema, "subscription input item is not an object"};
     if(value.contains("role") && value.at("role") == "system") wire_json::put(&value, "role", "developer");
     if(value.contains("type") && value.at("type") == "function_call") wire_json::put(&value, "namespace", "pal");
     return value;
   }
-  ir::Result<ir::Json> request_root(ir::Json value) const noexcept override {
+  static ir::Result<ir::Json> request_root(ir::Json value) noexcept {
     if(!value.is_object()) return ir::Error{ir::ErrorKind::schema, "subscription root is not an object"};
     for(auto field : {"background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation", "multi_agent", "prompt",
                       "prompt_cache_retention", "safety_identifier", "temperature", "top_logprobs", "top_p", "truncation", "user", "previous_response_id"})
@@ -31,14 +31,14 @@ public:
     }
     return value;
   }
-  ir::Status validate_response_item(lease::access::shared_access<ir::Json const> value) const noexcept override {
+  static ir::Status validate_response_item(lease::access::shared_access<ir::Json const> value) noexcept {
     if(!value->is_object()) return ir::Error{ir::ErrorKind::schema, "subscription response item is not an object"};
     auto field = value->find("namespace");
     if(field != value->end() && !field->is_null() && *field != "pal") return ir::Error{ir::ErrorKind::schema, "unexpected subscription tool namespace"};
     return {};
   }
-  bool requires_completed_event() const noexcept override { return true; }
-  std::optional<SocketReusePolicy> socket_reuse() const noexcept override { return SocketReusePolicy{55ull * 60 * 1000}; }
+  static bool requires_completed_event() noexcept { return true; }
+  static std::optional<SocketReusePolicy> socket_reuse() noexcept { return SocketReusePolicy{55ull * 60 * 1000}; }
 };
 bool stale(ParentRejection failure) noexcept {
   return failure.status == 0 && !failure.parent_id.empty() && failure.error_status == "previous_response_not_found";
@@ -96,9 +96,8 @@ struct SubscriptionAssembler final {
       access.emplace(flux_foundry::in_place, io.secrets, io.http, account->get<std::string>());
       config.model_options.erase(account);
     }
-    static const SubscriptionWire policy;
-    ModelWirePolicy const* policy_view = &policy;
-    static const auto policy_root = lease::access::make_ro(*policy_view);
+    static constexpr auto policy = ModelWirePolicy::bind<SubscriptionWire>();
+    static const auto policy_root = lease::access::make_ro(policy);
     config.strategy.emplace(transfer::move(strategy));
     config.wire_policy.emplace(policy_root);
     auto bound = transfer::move(shape).bind(transfer::move(config), transfer::move(io));
