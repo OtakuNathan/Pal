@@ -17,6 +17,13 @@
 #include <utility>
 
 namespace pal::native_v1::ir {
+template <class T> Ref<T>::Indirect::~Indirect() noexcept = default;
+template struct Ref<Response>::Indirect;
+template struct Ref<FrozenLeft>::Indirect;
+template struct Ref<AssistantPreviewNode>::Indirect;
+template struct Ref<WireUnitBatch>::Indirect;
+template struct Ref<WireDescription>::Indirect;
+
 namespace {
 // Explicit propagation: one success or one typed error. No hidden
 // defaults and no exception-based exit. Helpers are local to this TU.

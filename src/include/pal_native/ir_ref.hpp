@@ -29,24 +29,18 @@ template <class T> class Ref {
   // preview and history nodes. Only these values need an out-of-line body.
   static constexpr bool indirect = std::is_same_v<T, Response> || std::is_same_v<T, FrozenLeft> || std::is_same_v<T, AssistantPreviewNode> ||
                                    std::is_same_v<T, WireUnitBatch> || std::is_same_v<T, WireDescription>;
-  struct Body {
-    virtual ~Body() noexcept = default;
-  };
-  struct Box final : Body {
-    const T value;
-    template <class V> explicit Box(V input) noexcept : value(transfer::move(input)) {}
+  // The IR library knows all five recursive payloads. Keep the destructor
+  // there so the pin carries only the payload pointer, even in a consumer
+  // that never sees the definition.
+  struct Indirect {
+    std::unique_ptr<T const> value;
+    template <class V> explicit Indirect(V input) : value(std::make_unique<T const>(transfer::move(input))) {}
+    ~Indirect() noexcept;
   };
   struct Seal {
     Token retired{flux_foundry::in_place};
-    const std::conditional_t<indirect, std::unique_ptr<const Body>, T> data;
-    template <class V>
-    explicit Seal(V input) noexcept
-      requires(!indirect)
-        : data(transfer::move(input)) {}
-    template <class V>
-    explicit Seal(V input) noexcept
-      requires indirect
-        : data(std::make_unique<const Box>(transfer::move(input))) {}
+    const std::conditional_t<indirect, Indirect, T> data;
+    template <class V> explicit Seal(V input) noexcept : data(transfer::move(input)) {}
     ~Seal() noexcept { retired->notify(); }
   };
   flux_foundry::lite_ptr<Seal> seal_;
@@ -71,7 +65,7 @@ public:
   // A synchronous projection only. Retain the Ref itself across boundaries.
   [[nodiscard]] T const* get() const noexcept {
     if(!seal_) return nullptr;
-    if constexpr(indirect) return &static_cast<Box const*>(seal_->data.get())->value;
+    if constexpr(indirect) return seal_->data.value.get();
     else return &seal_->data;
   }
   T const* operator->() const noexcept { return get(); }
