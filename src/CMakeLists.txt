@@ -1649,8 +1649,9 @@ if(PAL_NATIVE_BUILD_IR)
             add_executable(native_checkpoint_msgpack_driver
                 ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/checkpoint_msgpack_driver.cpp)
             target_include_directories(native_checkpoint_msgpack_driver PRIVATE
-                ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-            target_link_libraries(native_checkpoint_msgpack_driver PRIVATE nlohmann_json::nlohmann_json)
+                ${CMAKE_CURRENT_SOURCE_DIR}/history ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+                ${CMAKE_CURRENT_SOURCE_DIR}/include ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(native_checkpoint_msgpack_driver PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto)
             target_compile_options(native_checkpoint_msgpack_driver PRIVATE -UNDEBUG -fno-exceptions)
             target_compile_definitions(native_checkpoint_msgpack_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1 JSON_NOEXCEPTION)
             add_test(NAME native_checkpoint_msgpack_test COMMAND native_checkpoint_msgpack_driver)

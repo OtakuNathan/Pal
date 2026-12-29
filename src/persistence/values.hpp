@@ -4,6 +4,7 @@
 #include "format.hpp"
 #include "../include/pal_native/utf8_validate.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <set>
 
 namespace pal::native_v1::persistence {
@@ -72,9 +73,15 @@ template <class Value = Json> class ValueReader {
     frame->key.reset();
     return true;
   }
-  bool start(Json v, std::size_t elements) {
+  template <class Members> bool start(Members members, std::size_t elements) {
     if(stack_.size() >= 128 || elements > max_nodes) return false;
-    stack_.push_back({transfer::move(v), {}});
+    // MessagePack announces the length before any members arrive. Reserve
+    // small frames once without trusting a large length in a truncated input.
+    if constexpr(requires { members.reserve(elements); }) {
+      constexpr std::size_t initial_members = 16;
+      members.reserve(std::min(elements, initial_members));
+    }
+    stack_.push_back({Json(transfer::move(members)), {}});
     return true;
   }
   bool end(bool object) {
@@ -92,14 +99,14 @@ public:
   bool number_float(typename Json::number_float_t v, std::string_view) { return std::isfinite(v) && add(v); }
   bool string(std::string_view v) { return valid_utf8(v) && add(v); }
   bool binary(std::span<std::uint8_t const>) { return false; }
-  bool start_object(std::size_t elements) { return start(Json::object(), elements); }
+  bool start_object(std::size_t elements) { return start(typename Json::object_t{}, elements); }
   bool key(std::string_view v) {
     if(stack_.empty() || !stack_.back().value.is_object() || stack_.back().key || !valid_utf8(v) || stack_.back().value.contains(v)) return false;
     stack_.back().key.emplace(v);
     return true;
   }
   bool end_object() { return end(true); }
-  bool start_array(std::size_t elements) { return start(Json::array(), elements); }
+  bool start_array(std::size_t elements) { return start(typename Json::array_t{}, elements); }
   bool end_array() { return end(false); }
   template <class Error> bool parse_error(std::size_t, std::string_view, Error) { return false; }
   Outcome<Json> finish() { return value_ && stack_.empty() ? Outcome<Json>{{}, std::exchange(*value_, {})} : Outcome<Json>{{Code::invalid}}; }
