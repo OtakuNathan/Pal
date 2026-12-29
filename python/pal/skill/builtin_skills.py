@@ -260,6 +260,7 @@ accepts `plugin`, `provider`, or `builtin`.
 | `pal setup --check`, `pal doctor` | Check local dependencies and report remediation. These are diagnostic entrypoints, not configuration reloads. |
 | `pal setup --upgrade [--keep OLD_ENDPOINT_ID]` | Offline runtime upgrade: LLM/browser schema migration, Bunshin cutover and generation-owned memory database separation. Legacy vectors without a recorded identity are rebuilt into a separate generation with the configured model. Requires a stopped host and a reachable embedding endpoint for the rebuild. Explicitly choose a survivor with --keep for any duplicate provider/model pair. Pass `--embedding-remote-only` to restrict the rebuild to configured remote Ollama endpoints. Re-run to resume; verified publication preserves source data and user configuration. Use explicit embedding migration for a model change. |
 | `pal llm list [--all] [--json]` | Inspect persisted endpoint configuration, optionally including disabled rows; not proof that the running endpoint cache has refreshed. |
+| `pal llm probe-compatibility --from SOURCE --to TARGET` | Free preview of directional replay evidence. Live checks cost money and require explicit authorization. |
 | `pal llm add --provider PROVIDER --model-id MODEL [--replace]` | Add or update the unique model route. Replace preserves omitted fields. Compatible edits refresh online; replay-incompatible replacements require offline handoff. |
 | `pal llm migrate-ids [--dry-run] [--keep OLD_ID]` | Preview or apply the offline canonical-ID cutover with backup, reference migration and preserved L1. Duplicate pairs require an explicit survivor. |
 | `pal llm delete ENDPOINT` | Delete an endpoint; shared credentials remain. Deleting the active endpoint selects the next enabled endpoint or clears active selection. Refresh afterwards. |
@@ -304,6 +305,40 @@ is presentation only. For example, `openrouter-openai/gpt-6.2-sol`,
 `bigmodel-glm-5.4`, `zai-glm-5.4`, and `chatgpt-gpt-6.2-sol`.
 `wire_shape` is configuration, not identity. Replace the existing pair instead
 of registering another protocol variant. Use `provider=chatgpt` for ChatGPT OAuth.
+
+### Check replay before recommending a model switch
+
+Use exact enabled endpoint IDs. Check the installed command's help first.
+Preview saved evidence without sending a request:
+
+```sh
+pal llm probe-compatibility --from openai-gpt-6-luna --to openai-gpt-6.2-sol --runtime-root /path/to/runtime
+```
+
+**Live probes cost money on both accounts.** Before adding `--accept-cost`,
+tell the user which direction and checks will run, that synthetic source
+output goes to the target, and the maximum number of requests. Obtain explicit
+approval covering that spend. A request to inspect compatibility alone only
+authorizes preview. Prefer `--capability history` (tool replay), `reasoning`
+(encrypted item acceptance), or `compaction` (recover a hidden ticket).
+Each takes up to three calls, all three up to nine. Generation is limited to
+512 output tokens per call. Native compact has separate billing. No fixed
+currency ceiling is enforced. Do not send real history or retry automatically.
+
+Read `updated`, `skipped` and each outcome. A `prior_cache_observation` is
+historical, specific to the tested direction and separate from replay checks.
+Budget for a cold first request when switching. Never infer cache inheritance
+from successful replay. A source control must pass before target
+replay. Unknown includes missing blocks, ambiguous replies and transport
+failures. A target rejection of encrypted content invalidates that check.
+For explicit user or documented provider statements, use one capability with
+`--declare supported|unsupported|unknown` and `--evidence user|provider`.
+Never label a guess as evidence. Check the recorded date and revalidate after
+credential rotation or routing changes. Do not infer reverse or transitive
+compatibility, cache sharing, or use of hidden reasoning from acceptance.
+This diagnostic covers public OpenAI and OpenRouter HTTP Responses API-key
+routes. It does not modify live admission. Respect `/model` and its compact
+requirement even when a sample succeeds.
 
 ### Compose and refresh a native endpoint
 

@@ -699,3 +699,5 @@ revision，消费端只接纳新的完整观测；缺失的 accounting 保持
 独立本地 socket 已支持主轮次和旁路双 peer 并发流式回执；主轮次
 完成后可先发布回复，再接续同一旁路 ticket 的物理 watch，不重发
 模型请求。普通消息及独占 control 在旁路收尾前继续排队。
+
+独立实验记录见 [Responses 回放与缓存对照](responses_replay_observations.md)。
