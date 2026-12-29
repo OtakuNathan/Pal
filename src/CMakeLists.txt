@@ -2571,17 +2571,30 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     target_include_directories(native_model_projection_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_projection_driver PRIVATE pal_native_model_registry pal_native_http pthread)
     if(TARGET pal_native_manifest)
-        add_executable(native_closed_wire_checkpoint_driver
+        add_library(native_closed_wire_test_common OBJECT
             persistence/memory_checkpoint_metadata.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/closed_wire_checkpoint_driver.cpp)
-        target_include_directories(native_closed_wire_checkpoint_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+        target_include_directories(native_closed_wire_test_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/persistence
+            ${CMAKE_CURRENT_SOURCE_DIR}/model ${PAL_NATIVE_PORTAL_INCLUDE_DIR}
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
-        target_link_libraries(native_closed_wire_checkpoint_driver PRIVATE pal_native_model_registry pal_native_http
+        target_link_libraries(native_closed_wire_test_common PUBLIC pal_native_archive_redaction pal_native_model_registry pal_native_http
             pal_native_manifest OpenSSL::Crypto pthread)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(native_closed_wire_checkpoint_driver PRIVATE -fno-exceptions)
-            target_compile_definitions(native_closed_wire_checkpoint_driver PRIVATE JSON_NOEXCEPTION)
+            target_compile_options(native_closed_wire_test_common PUBLIC -fno-exceptions)
+            target_compile_definitions(native_closed_wire_test_common PUBLIC JSON_NOEXCEPTION)
         endif()
+        add_custom_target(native_closed_wire_probes)
+        foreach(shape IN ITEMS openai_response openai_completion gemini_interactions anthropic_messages)
+            if(shape STREQUAL "openai_response")
+                set(probe native_closed_wire_checkpoint_driver)
+            else()
+                set(probe native_closed_wire_${shape}_driver)
+            endif()
+            add_executable(${probe} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/closed_wire_encoder.cpp)
+            target_link_libraries(${probe} PRIVATE native_closed_wire_test_common)
+            target_compile_definitions(${probe} PRIVATE PAL_PROBE_${shape}=1)
+            add_dependencies(native_closed_wire_probes ${probe})
+        endforeach()
     endif()
 endif()
 
