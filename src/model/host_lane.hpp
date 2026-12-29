@@ -2426,14 +2426,20 @@ public:
     Generate command{transfer::move(request), std::exchange(input.response_id, {}), input.stream, input.input.timeout_ms, transfer::move(expected),
                      transfer::move(scope),   std::exchange(input.context, {})};
     const bool ordinary_human = human && command.context.purpose == GenerationPurpose::conversation && command.request->logical_scope_id == "pal:resident";
-    if(claim) {
-      this->open_generation(transfer::move(service), transfer::move(endpoint), transfer::move(command), input.poll, true, transfer::move(done), claim,
-                            input.retry, input.recovery.capture, transfer::move(continuation), std::exchange(input.recovery_budget, {}),
-                            transfer::move(recovery_left), transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human),
-                            transfer::move(hot));
-      return;
-    }
-    if(capture || ordinary_human) {
+    HostStreams::Generation stream{.cache_turn = command.cache_scope ? command.cache_scope->turn
+                                                 : anchor_candidate  ? anchor_candidate->turn
+                                                                     : std::string{},
+                                   .capture_endpoint = capture ? endpoint : std::string{},
+                                   .recovery_endpoint = input.recovery.capture ? endpoint : std::string{},
+                                   .origin = input.recovery.capture ? std::optional<Generate>{command} : std::nullopt,
+                                   .continuation = transfer::move(continuation),
+                                   .recovery_seed = input.recovery.capture ? std::exchange(input.recovery_budget, {}) : std::nullopt,
+                                   .recovery_left = transfer::move(recovery_left),
+                                   .capture_left = capture ? std::exchange(capture_left, {}) : std::nullopt,
+                                   .candidate = transfer::move(anchor_candidate),
+                                   .human = transfer::move(human)};
+    GenerationRoute route{transfer::move(service), transfer::move(endpoint), input.poll, capture, input.retry};
+    if(!claim && (capture || ordinary_human)) {
       if(ordinary_human && keepalive_account({keepalive::Action::clear}).code != keepalive::Code::ok) {
         done(HostGenerateResult(host_failure(FailureKind::unavailable, Extent::not_submitted, "native ordinary cache retirement refused")));
         return;
@@ -2442,18 +2448,11 @@ public:
       if(previous) {
         auto operation = previous->service.drop_keepalive({std::exchange(previous->ticket, {})});
         auto resume = ff_static::bind_once(
-            [this, poll = input.poll, options = input.retry, retain_recovery = input.recovery.capture,
-             capture](auto service, auto endpoint, auto command, auto done, auto continuation, auto recovery_seed, auto recovery_left, auto capture_left,
-                      auto anchor_candidate, auto human, CloseResult result) noexcept {
+            [this](auto route, auto command, auto stream, auto done, CloseResult result) noexcept {
               if(std::holds_alternative<Failure>(result)) done(HostGenerateResult(std::get<Failure>(transfer::move(result))));
-              else
-                this->open_generation(transfer::move(service), transfer::move(endpoint), transfer::move(command), poll, capture, transfer::move(done), {},
-                                      options, retain_recovery, transfer::move(continuation), transfer::move(recovery_seed), transfer::move(recovery_left),
-                                      transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human), {});
+              else this->open_generation(transfer::move(route), transfer::move(command), transfer::move(stream), std::nullopt, transfer::move(done));
             },
-            service, transfer::move(endpoint), transfer::move(command), transfer::move(done), transfer::move(continuation),
-            std::exchange(input.recovery_budget, {}), transfer::move(recovery_left), transfer::move(capture_left), transfer::move(anchor_candidate),
-            transfer::move(human));
+            transfer::move(route), transfer::move(command), transfer::move(stream), transfer::move(done));
         // The large detached opening belongs to this one cold continuation,
         // not every inline invocation slot.
         invoke(transfer::move(operation), Extent::not_submitted,
@@ -2461,35 +2460,45 @@ public:
         return;
       }
     }
-    this->open_generation(transfer::move(service), transfer::move(endpoint), transfer::move(command), input.poll, capture, transfer::move(done), {},
-                          input.retry, input.recovery.capture, transfer::move(continuation), std::exchange(input.recovery_budget, {}),
-                          transfer::move(recovery_left), transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human), {});
+    std::optional<CompactCarrier> carrier;
+    if(claim) carrier.emplace(CompactCarrier{*claim, transfer::move(hot)});
+    this->open_generation(transfer::move(route), transfer::move(command), transfer::move(stream), transfer::move(carrier), transfer::move(done));
   }
+  struct GenerationRoute {
+    BoundService service;
+    std::string endpoint;
+    bool poll, capture;
+    RetryOptions retry;
+  };
+  struct CompactCarrier {
+    HostNumber token;
+    std::optional<budget::PaidHotCompact> hot;
+  };
   template <class Done>
-  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim,
-                       RetryOptions options, bool retain_recovery, std::optional<RecoveryPermit> continuation,
-                       std::optional<budget::RecoverySeed> recovery_seed, std::optional<LeftAccess> recovery_left, std::optional<LeftAccess> capture_left,
-                       std::optional<anchor::Candidate> anchor_candidate, std::optional<HumanUsageEvidence> human, std::optional<budget::PaidHotCompact> hot) {
+  void open_generation(GenerationRoute route, Generate command, HostStreams::Generation stream, std::optional<CompactCarrier> carrier, Done done) {
+    auto continuation = stream.continuation;
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
     }
-    if(capture && (!registry_.bind(endpoint).same_generation(service) || (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
+    if(route.capture &&
+       (!registry_.bind(route.endpoint).same_generation(route.service) || (command.cache_scope && cache_turn_closed(command.cache_scope->turn)))) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native generation binding retired")));
       return;
     }
-    auto claimed = claim ? keepalive_.borrow_ro()->claim(*claim, endpoint, service) : std::nullopt;
-    if(claim && (!claimed || !left_current(claimed->left))) {
+    auto claimed = carrier ? keepalive_.borrow_ro()->claim(carrier->token, route.endpoint, route.service) : std::nullopt;
+    if(carrier && (!claimed || !left_current(claimed->left))) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native compact token retired")));
       return;
     }
-    if(hot && (!claim || claim->value != hot->key.carrier || !paid_carrier_ || !paid_carrier_->source ||
-               check_hot_compact(*hot, paid_carrier_->source->catalog) != budget::PaidHotCompactCheck::ok)) {
+    if(carrier && carrier->hot &&
+       (carrier->token.value != carrier->hot->key.carrier || !paid_carrier_ || !paid_carrier_->source ||
+        check_hot_compact(*carrier->hot, paid_carrier_->source->catalog) != budget::PaidHotCompactCheck::ok)) {
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact carrier changed before opening")));
       return;
     }
-    if(claim && anchor_candidate) {
-      if(!paid_carrier_ || paid_carrier_->token != claim->value) {
+    if(carrier && stream.candidate) {
+      if(!paid_carrier_ || paid_carrier_->token != carrier->token.value) {
         done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native paid compact carrier not bound")));
         return;
       }
@@ -2500,46 +2509,32 @@ public:
         return;
       }
     }
-    const auto cache_ownership = human && !human->cache_turn.empty() && command.context.purpose == GenerationPurpose::conversation
+    const auto cache_ownership = stream.human && !stream.human->cache_turn.empty() && command.context.purpose == GenerationPurpose::conversation
                                      ? HostCacheOwnership::dialogue_turn
                                      : HostCacheOwnership::none;
-    auto turn_for_stream = command.cache_scope ? command.cache_scope->turn : anchor_candidate ? anchor_candidate->turn : std::string{};
-    auto endpoint_for_capture = capture ? endpoint : std::string{};
-    auto endpoint_for_recovery = retain_recovery ? transfer::move(endpoint) : std::string{};
-    auto origin_for_recovery = retain_recovery ? std::optional<Generate>(command) : std::nullopt;
-    auto number = streams_->prepare(service, poll,
-                                    HostStreams::Generation{.cache_turn = transfer::move(turn_for_stream),
-                                                            .capture_endpoint = transfer::move(endpoint_for_capture),
-                                                            .recovery_endpoint = transfer::move(endpoint_for_recovery),
-                                                            .origin = transfer::move(origin_for_recovery),
-                                                            .continuation = continuation,
-                                                            .recovery_seed = retain_recovery ? std::exchange(recovery_seed, {}) : std::nullopt,
-                                                            .recovery_left = retain_recovery ? std::exchange(recovery_left, {}) : std::nullopt,
-                                                            .capture_left = capture ? std::exchange(capture_left, {}) : std::nullopt,
-                                                            .candidate = transfer::move(anchor_candidate),
-                                                            .human = transfer::move(human)});
+    auto number = streams_->prepare(route.service, route.poll, transfer::move(stream));
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
     }
-    if(hot) {
-      auto const* key = &hot->key;
+    if(carrier && carrier->hot) {
+      auto const* key = &carrier->hot->key;
       auto admitted = keepalive_account_.apply({keepalive::Action::claim, key->account, key->anchor.epoch, key->anchor.binding, reminder::clock_now()});
       if(!admitted.accepted || admitted.id != key->account) {
         streams_->refuse(*number);
         done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native paid compact claim refused")));
         return;
       }
-      hot_claim_.emplace(HotCompactClaim{*transfer::move(hot), *number});
+      hot_claim_.emplace(HotCompactClaim{*std::exchange(carrier->hot, {}), *number});
     }
     if(continuation && !continuation->binding->begin(continuation->ticket, continuation->previous, command.request))
       host_invariant("native recovery opening lost its exact permit");
-    if(capture) keepalive_->capture(*number, bool(claim));
+    if(route.capture) keepalive_->capture(*number, bool(carrier));
     if(claimed) command.cache_scope->compact_claim.emplace(claimed->ticket);
-    if(options.limit > 1) {
-      if(!retries_.try_emplace(number->value, service, command, options).second) host_invariant("logical retry stream reused");
+    if(route.retry.limit > 1) {
+      if(!retries_.try_emplace(number->value, route.service, command, route.retry).second) host_invariant("logical retry stream reused");
     }
-    auto operation = continuation ? service.continue_generation(transfer::move(command)) : service.generate(transfer::move(command));
+    auto operation = continuation ? route.service.continue_generation(transfer::move(command)) : route.service.generate(transfer::move(command));
     invoke(transfer::move(operation), Extent::not_submitted,
            ff_static::bind_once(
                [this, number = *number, cache_ownership](auto claimed, auto done, GenerateResult result) noexcept {
