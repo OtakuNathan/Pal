@@ -21,7 +21,7 @@ public:
     return {};
   }
   sqlite3* get() const noexcept { return db_.get(); }
-  Fault reject(Stage stage, settings::Reply status) noexcept { return {stage, settings::rollback_transaction(&db_, transfer::move(status))}; }
+  Fault reject(Stage stage, settings::Reply status) noexcept { return {stage, settings::rollback_transaction(&db_, transfer::move(status), false)}; }
   settings::Reply commit() noexcept { return settings::commit_transaction(&db_); }
 };
 }

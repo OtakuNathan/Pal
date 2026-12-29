@@ -104,7 +104,7 @@ Result prepare(std::string path, std::string stamp) {
     auto ddl = schema();
     if((code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", nullptr, nullptr, nullptr)) != SQLITE_OK) return {"schema_begin", 0, code};
     if((code = sqlite3_exec(raw, ddl.c_str(), nullptr, nullptr, nullptr)) != SQLITE_OK) {
-      auto error = s::rollback_transaction(&db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)));
+      auto error = s::rollback_transaction(&db, s::detail::sqlite_failure(sqlite3_extended_errcode(raw)), false);
       return {"schema", 0, error.sqlite_code, error.cleanup_code};
     }
     auto commit = s::commit_transaction(&db);
@@ -173,7 +173,8 @@ Result initialize(std::string root, p::Descriptor directory) {
   p::Descriptor stage(::pal::native_v1::posix::open_at(directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   Staging pending{transfer::move(directory), transfer::move(stage), {}};
   if(!pending.stage.valid()) return pending.finish({"stage_open", errno});
-  pending.file.reset(p::Descriptor(::pal::native_v1::posix::open_at(pending.stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
+  pending.file.reset(
+      p::Descriptor(::pal::native_v1::posix::open_at(pending.stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
   if(!pending.file.valid()) return pending.finish({"database_create", errno});
   auto path = root + "/" + stage_name + "/" + database_name;
   auto result = prepare(transfer::move(path), *transfer::move(stamp));
