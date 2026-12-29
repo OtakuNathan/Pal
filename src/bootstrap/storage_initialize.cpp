@@ -194,7 +194,7 @@ Result initialize(std::string root, p::Descriptor directory) {
   if(::fsync(pending.directory.get())) return pending.finish({"publish_sync", errno, 0, 0, s::Extent::unknown});
   return pending.finish({{}, 0, 0, 0, s::Extent::committed});
 }
-int report(Result outcome, RuntimeLeaseCleanup cleanup = {}, int lease_code = 0, int directory_cleanup = 0) {
+int report(Result outcome, RuntimeLeaseCleanup cleanup, int lease_code, int directory_cleanup) {
   auto encoded = Json{{"stage", outcome.stage},
                       {"system", outcome.system},
                       {"sqlite", outcome.sqlite},
@@ -212,13 +212,14 @@ int report(Result outcome, RuntimeLeaseCleanup cleanup = {}, int lease_code = 0,
 int initialize_storage(std::string path) {
   std::error_code ec;
   auto root = std::filesystem::canonical(transfer::move(path), ec).string();
-  if(ec || !std::filesystem::is_directory(root, ec) || ec) return report({"root", ec.value()});
+  if(ec || !std::filesystem::is_directory(root, ec) || ec) return report({"root", ec.value()}, {}, 0, 0);
   // Avoid even creating the lease file in a non-private runtime root.
   {
     p::Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     struct stat info{};
-    if(!directory.valid() || ::fstat(directory.get(), &info) || info.st_uid != geteuid() || (info.st_mode & 0077)) return report({"private_root", EACCES});
-    if(auto code = directory.close()) return report({"root_close", code});
+    if(!directory.valid() || ::fstat(directory.get(), &info) || info.st_uid != geteuid() || (info.st_mode & 0077))
+      return report({"private_root", EACCES}, {}, 0, 0);
+    if(auto code = directory.close()) return report({"root_close", code}, {}, 0, 0);
   }
   auto acquired = RuntimeRootLease::acquire(root);
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
@@ -227,8 +228,8 @@ int initialize_storage(std::string path) {
   auto marker = lease.endpoint_migration_fence();
   auto outcome = marker ? Result{"endpoint_migration", marker->system} : initialize(transfer::move(root), lease.directory());
   auto cleanup = lease.close();
-  if(!cleanup.ok() && outcome.ok()) return report({"lease_close", outcome.system, outcome.sqlite, outcome.cleanup, outcome.extent}, cleanup);
-  if(!outcome.ok()) return report(outcome, cleanup);
+  if(!cleanup.ok() && outcome.ok()) return report({"lease_close", outcome.system, outcome.sqlite, outcome.cleanup, outcome.extent}, cleanup, 0, 0);
+  if(!outcome.ok()) return report(outcome, cleanup, 0, 0);
   constexpr std::string_view message = "Native storage initialized. No endpoint or credential was selected or provisioned.\n";
   if(std::fwrite(message.data(), 1, message.size(), stdout) != message.size() || std::fflush(stdout) == EOF) {
     std::fputs("pal-native init-storage: output failed after committed initialization\n", stderr);

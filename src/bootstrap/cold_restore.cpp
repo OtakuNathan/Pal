@@ -205,7 +205,7 @@ PrefixPromotion promote_closed_prefix(ColdMemory* memory) noexcept {
 namespace {
 using namespace history;
 using namespace persistence;
-auto fail_history(ColdRestoreResult partial, TableOutcome error, ColdRestoreCode code = ColdRestoreCode::history) -> ColdRestoreResult {
+auto fail_history(ColdRestoreResult partial, TableOutcome error, ColdRestoreCode code) -> ColdRestoreResult {
   return {code, partial.sequence, partial.journal_failure, partial.manifest_failure, transfer::move(partial).manifest, memory_metadata::Code::ok, {}, error};
 }
 // The detached table is owned throughout recovery. On refusal it and all
@@ -217,17 +217,17 @@ struct DetachedRecovery {
     bool had_root = !admitted.history_root.empty();
     auto history = prepare_detached_checkpoint_packed(records.get(), std::exchange(admitted.history, {}), std::exchange(input.repair_root, {}),
                                                       std::exchange(admitted.history_root, {}));
-    if(!history.records.outcome) return fail_history(transfer::move(result), history.records.outcome);
+    if(!history.records.outcome) return fail_history(transfer::move(result), history.records.outcome, ColdRestoreCode::history);
     if(history.records.tokens.size() != admitted.history_count || bool(history.stamp) != had_root ||
        bool(history.records.summary) != !history.records.summary_turn.empty())
-      return fail_history(transfer::move(result), {TableCode::invalid, "incomplete cold history receipt"});
+      return fail_history(transfer::move(result), {TableCode::invalid, "incomplete cold history receipt"}, ColdRestoreCode::history);
     // Publication into the detached table does not change the live graph.
     auto published = records->publish(history.records.ticket);
-    if(!published) return fail_history(transfer::move(result), published);
+    if(!published) return fail_history(transfer::move(result), published, ColdRestoreCode::history);
     std::optional<RetiredArtifactEvidence> retired;
     if(input.passive_artifacts) {
       auto artifacts = records->compact_references<ir::ArtifactRef>();
-      if(!artifacts.outcome) return fail_history(transfer::move(result), artifacts.outcome);
+      if(!artifacts.outcome) return fail_history(transfer::move(result), artifacts.outcome, ColdRestoreCode::history);
       retired.emplace(observe_retired_artifacts(*transfer::move(input).passive_artifacts, transfer::move(artifacts).ids));
     }
     std::optional<std::unique_ptr<CutAuthority>> authority;
@@ -243,7 +243,7 @@ struct DetachedRecovery {
       OwnerStamp initial{*transfer::move(incarnation), *transfer::move(cut_id)};
       authority.emplace(std::make_unique<CutAuthority>(initial));
       auto position = records->promotable({}, false);
-      if(!position.outcome) return fail_history(transfer::move(result), position.outcome);
+      if(!position.outcome) return fail_history(transfer::move(result), position.outcome, ColdRestoreCode::history);
       if(position.position != SubmissionPosition{}) {
         auto promoted_id = random_identity("cut-");
         if(!promoted_id) return result;

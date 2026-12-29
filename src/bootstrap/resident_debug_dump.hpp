@@ -16,10 +16,12 @@ struct Result {
   int code = 0;
   int cleanup = 0;
 };
-inline void report(Result result, std::size_t turns = 0) {
+inline void report(Result result, std::size_t turns) {
   std::fprintf(stderr, "pal-diag {\"event\":\"resident_debug_dump\",\"stage\":\"%s\",\"code\":%d,\"cleanup\":%d,\"turns\":%zu}\n", result.stage, result.code,
                result.cleanup, turns);
 }
+inline void report(Result result) { return report(transfer::move(result), 0); }
+
 inline Result publish(std::string root, std::string token) {
   using persistence::Descriptor;
   Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));

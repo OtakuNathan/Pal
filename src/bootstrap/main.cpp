@@ -70,8 +70,8 @@ namespace pal::native_v1::bootstrap {
 int run_tools_eval(std::string, std::string, std::vector<std::string>);
 int run_dialogue(std::string root, std::optional<std::string> deployment, bool socket);
 #ifdef PAL_NATIVE_COMMON_TEXT
-int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language = {},
-                        std::optional<std::string> installed_python = {}, std::vector<std::string> installed_paths = {}, bool enable_tools = false);
+int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language,
+                        std::optional<std::string> installed_python, std::vector<std::string> installed_paths, bool enable_tools);
 #endif
 }
 #endif

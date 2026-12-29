@@ -13,7 +13,7 @@ namespace pal::native_v1::bootstrap {
 namespace {
 namespace e = model::endpoints;
 using Json = nlohmann::ordered_json;
-int error(std::string_view stage, int code, int system = 0) {
+int error(std::string_view stage, int code, int system) {
   auto output = Json{{"status", "error"}, {"stage", stage}, {"code", code}, {"system", system}}.dump();
   std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
   return 2;
@@ -132,7 +132,7 @@ int inspect_endpoints(std::string root, bool all, bool json) {
     for(auto row = inventory.rows.begin(); row != inventory.rows.end(); ++row) {
       bool active = inventory.active == row->endpoint_id;
       auto value = row_json(std::exchange(*row, {}), active);
-      if(!value) return error("projection", 1);
+      if(!value) return error("projection", 1, 0);
       if(!first) output += ',';
       first = false;
       output += *value;

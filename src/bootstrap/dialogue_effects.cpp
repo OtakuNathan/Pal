@@ -133,7 +133,7 @@ Extent extent(model::Extent value) noexcept {
   }
   return Extent::uncertain;
 }
-Fault failure(DialogueCode code, Extent effect, std::string detail = {}) {
+Fault failure(DialogueCode code, Extent effect, std::string detail) {
   auto kind = FaultKind::unavailable;
   switch(code) {
   case DialogueCode::invalid:
@@ -160,7 +160,7 @@ Fault failure(DialogueCode code, Extent effect, std::string detail = {}) {
 }
 Fault failure(DialogueFault const* value, Extent effect) {
   if(auto* model = std::get_if<model::Failure>(&value->evidence)) return failure(value->code, effect, model->diagnostic);
-  return failure(value->code, effect);
+  return failure(value->code, effect, {});
 }
 DialogueTextDiagnostic diagnostic(DialogueFault const* value) {
   auto mapped = failure(value, Extent::uncertain);
@@ -182,7 +182,7 @@ DialogueTextDiagnostic diagnostic(DialogueFault const* value) {
 }
 DialogueTextDiagnostic invariant_diagnostic() {
   constexpr auto code = DialogueCode::invariant;
-  auto mapped = failure(code, Extent::uncertain);
+  auto mapped = failure(code, Extent::uncertain, {});
   return {code, mapped.kind, transfer::move(mapped).diagnostic};
 }
 TurnFaultFacts failure_facts(DialogueTextDiagnostic value) {
@@ -495,8 +495,7 @@ class DialogueTextEffects::Impl {
     if(std::holds_alternative<DialogueRoundQueued>(value)) return {Persistence::degraded};
     return {Persistence::saved};
   }
-  void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint, std::optional<CloseDiagnostic> diagnostic = {},
-                   std::optional<DialogueTurn> terminal = {}) {
+  void settle_sink(ExitKind kind, MemoryStatus memory, ClosePoint checkpoint, std::optional<CloseDiagnostic> diagnostic, std::optional<DialogueTurn> terminal) {
     if(active_ && failure_observer_ &&
        (kind == ExitKind::aborted || diagnostic || (terminal && ((!terminal->cancelled && terminal->failure) || terminal->cleanup || terminal->persistence)))) {
       TurnFailureEvidence evidence{memory, checkpoint, {}, {}, {}, {}, {}, false};
@@ -526,7 +525,7 @@ class DialogueTextEffects::Impl {
           using Op = std::decay_t<decltype(call.input)>;
           if constexpr(std::is_same_v<Op, CloseTurn>) {
             auto diagnostic = CloseDiagnostic{value.kind, value.diagnostic};
-            settle_sink(call.input.kind, MemoryStatus::unconfirmed, ClosePoint::unconfirmed, diagnostic);
+            settle_sink(call.input.kind, MemoryStatus::unconfirmed, ClosePoint::unconfirmed, diagnostic, {});
             call.finish(CloseReceipt{CloseUnconfirmed{value.diagnostic}, ClosePoint::unconfirmed, transfer::move(diagnostic)});
           } else call.finish(transfer::move(value));
         },
@@ -643,7 +642,7 @@ class DialogueTextEffects::Impl {
     }
     io_fault(status);
   }
-  void close_side_batch(std::optional<Fault> failure = {}) {
+  void close_side_batch(std::optional<Fault> failure) {
     auto turn = std::exchange(side_->batch, {});
     auto ticket = *turn->side_batch;
     if(!side_->tool_scope.empty()) tool_port_->seal_batch(side_->tool_scope);
@@ -653,10 +652,10 @@ class DialogueTextEffects::Impl {
     consume_side(transfer::move(step));
   }
   void submit_side_read() {
-    if(side_->cancelled) return close_side_batch();
+    if(side_->cancelled) return close_side_batch({});
     auto* turn = &*side_->batch;
     const auto index = side_->results.size();
-    if(index == turn->side_calls.size()) return close_side_batch();
+    if(index == turn->side_calls.size()) return close_side_batch({});
     const auto* call = &std::get<ir::ToolCall>(turn->response->message.parts[turn->side_calls[index].part_index]);
     ToolCallRequest request{side_->tool_scope, call->call_id, call->name, call->arguments, side_->round, {index, turn->side_calls.size(), side_->sequence++}};
     request.read_only = true;
@@ -796,7 +795,7 @@ class DialogueTextEffects::Impl {
             const auto code = value.code;
             if(std::holds_alternative<model::Failure>(value.evidence))
               return failure(code, effect, std::get<model::Failure>(transfer::move(value).evidence).diagnostic);
-            return failure(code, effect);
+            return failure(code, effect, {});
           } else return Fault{FaultKind::unavailable, Extent::uncertain, "unexpected native dialogue receipt"};
         },
         transfer::move(step));
@@ -836,7 +835,7 @@ class DialogueTextEffects::Impl {
     if(!active_) return fault_pending({FaultKind::stale, Extent::uncertain, "no matching native turn"});
     if(std::holds_alternative<NoRecord>(active_->boundary)) {
       auto turn_id = active_->lease.turn_id;
-      settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind, MemoryStatus::closed, ClosePoint::not_attempted);
+      settle_sink(std::get<Request<CloseTurn>>(*pending_).input.kind, MemoryStatus::closed, ClosePoint::not_attempted, {}, {});
       stagnation_.clear(turn_id);
       if(tool_port_) tool_port_->end_turn(turn_id);
       active_.reset();
@@ -1316,7 +1315,7 @@ class DialogueTextEffects::Impl {
     if(!ok) return abort_group({FaultKind::unavailable, Extent::uncertain, "tool group join failed"});
     consume_slot(ticket, part, pos);
   }
-  void submit_tool(Ticket ticket, std::size_t part_index, CallPosition position, std::optional<ToolTransformResult> resumed = {}) {
+  void submit_tool(Ticket ticket, std::size_t part_index, CallPosition position, std::optional<ToolTransformResult> resumed) {
     auto const* call = &std::get<ir::ToolCall>(active_->batch->response->message.parts[part_index]);
     active_->invoking_tool = true;
     const bool resumed_once = resumed.has_value();
@@ -2030,7 +2029,7 @@ public:
         if(locator->part_index >= active_->batch->response->message.parts.size() ||
            !std::holds_alternative<ir::ToolCall>(active_->batch->response->message.parts[locator->part_index]))
           fault_pending({FaultKind::schema, Extent::not_applied, "native tool call locator invalid"});
-        else { submit_tool(invoke->ticket, locator->part_index, *pos); }
+        else { submit_tool(invoke->ticket, locator->part_index, *pos, {}); }
       }
     } else if(auto* seal = std::get_if<Request<SealRound>>(&*pending_)) {
       if(std::holds_alternative<AnswerRound>(seal->input.round)) {

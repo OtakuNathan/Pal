@@ -24,7 +24,7 @@ namespace {
 namespace e = model::endpoints;
 namespace s = model::settings;
 using Json = nlohmann::ordered_json;
-int error(std::string_view stage, int code, int system, s::Extent extent, RuntimeLeaseCleanup cleanup = {}, int directory_cleanup = 0) {
+int error(std::string_view stage, int code, int system, s::Extent extent, RuntimeLeaseCleanup cleanup, int directory_cleanup) {
   auto output = Json{{"status", "error"},
                      {"stage", stage},
                      {"code", code},
@@ -37,6 +37,12 @@ int error(std::string_view stage, int code, int system, s::Extent extent, Runtim
   std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
   return 2;
 }
+int error(std::string_view stage, int code, int system, s::Extent extent) { return error(stage, code, system, transfer::move(extent), {}, 0); }
+
+int error(std::string_view stage, int code, int system, s::Extent extent, RuntimeLeaseCleanup cleanup) {
+  return error(stage, code, system, transfer::move(extent), transfer::move(cleanup), 0);
+}
+
 int erase_error(e::EraseFault fault, RuntimeLeaseCleanup cleanup) {
   static constexpr std::string_view stages[] = {"input",   "open",     "begin",  "schema",       "catalogue", "active",
                                                 "missing", "endpoint", "effort", "clear_active", "commit"};
@@ -347,7 +353,7 @@ struct EndpointInitialSelectionOwner {
     return e::InitialSelectionAdmission(transfer::move(endpoint));
   }
 };
-static int endpoint_declaration(std::string root, std::string declaration, EndpointDeclarationOp operation, bool initial_selection = false) {
+static int endpoint_declaration(std::string root, std::string declaration, EndpointDeclarationOp operation, bool initial_selection) {
   constexpr std::size_t limit = 1024 * 1024;
   if(declaration.empty() || declaration.find('\0') != declaration.npos) return error("input", 1, 0, s::Extent::not_applied);
   persistence::Descriptor file(::pal::native_v1::posix::open_file(declaration.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -444,8 +450,7 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
       return policy_error(std::get<model::ColdEndpointPolicyFault>(transfer::move(transition)));
     auto plan = std::get<model::ColdEndpointTransition>(transfer::move(transition));
     auto observed = read_native_bundle();
-    if(std::holds_alternative<BundleFailure>(observed))
-      return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)), lease.close());
+    if(std::holds_alternative<BundleFailure>(observed)) return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)), lease.close());
     if(!same_bundle_images(transfer::move(deployment), std::get<BundleInventory>(transfer::move(observed)).query))
       return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
 
@@ -458,8 +463,7 @@ static int endpoint_declaration(std::string root, std::string declaration, Endpo
   if(std::holds_alternative<model::ColdEndpointPolicyFault>(candidate))
     return policy_error(std::get<model::ColdEndpointPolicyFault>(transfer::move(candidate)));
   auto observed = read_native_bundle();
-  if(std::holds_alternative<BundleFailure>(observed))
-    return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)), lease.close());
+  if(std::holds_alternative<BundleFailure>(observed)) return bundle_error("bundle_changed", std::get<BundleFailure>(transfer::move(observed)), lease.close());
   auto fresh = std::get<BundleInventory>(transfer::move(observed));
   if(!same_bundle_images(transfer::move(deployment), transfer::move(fresh).query)) return error("bundle_changed", 1, 0, s::Extent::not_applied, lease.close());
   std::optional<e::InitialSelectionAdmission> selection;
@@ -541,10 +545,11 @@ int add_endpoint(std::string root, std::string declaration, bool initial_selecti
 }
 int check_endpoint_replacement(std::string root, std::string declaration, bool first_binding) {
   return endpoint_declaration(transfer::move(root), transfer::move(declaration),
-                              first_binding ? EndpointDeclarationOp::inspect_binding : EndpointDeclarationOp::inspect_replacement);
+                              first_binding ? EndpointDeclarationOp::inspect_binding : EndpointDeclarationOp::inspect_replacement, false);
 }
 int replace_endpoint(std::string root, std::string declaration, bool first_binding) {
-  return endpoint_declaration(transfer::move(root), transfer::move(declaration), first_binding ? EndpointDeclarationOp::bind : EndpointDeclarationOp::replace);
+  return endpoint_declaration(transfer::move(root), transfer::move(declaration), first_binding ? EndpointDeclarationOp::bind : EndpointDeclarationOp::replace,
+                              false);
 }
 
 #endif

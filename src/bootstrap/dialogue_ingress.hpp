@@ -159,7 +159,9 @@ class DialogueIngress final {
   }
 
 public:
-  explicit DialogueIngress(uv_loop_t* loop, InputFormat format = InputFormat::lines) noexcept : loop_(loop), format_(format) {}
+  explicit DialogueIngress(uv_loop_t* loop, InputFormat format) noexcept : loop_(loop), format_(format) {}
+  explicit DialogueIngress(uv_loop_t* loop) noexcept : DialogueIngress(loop, InputFormat::lines) {}
+
   DialogueIngress(DialogueIngress const&) = delete;
   DialogueIngress& operator=(DialogueIngress const&) = delete;
   ~DialogueIngress() {
@@ -306,7 +308,7 @@ public:
   }
   // Begin and join are owner-loop operations. The wake callback only
   // schedules observation; it must not destroy the ingress inline.
-  void begin_close(std::function<void()> wake = {}) noexcept {
+  void begin_close(std::function<void()> wake) noexcept {
     if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
     if(wake) close_wake_.emplace(transfer::move(wake));
     move_phase<E::Close>();
@@ -337,7 +339,7 @@ public:
   // Standalone cold adapters may drive their own loop. A Resident's
   // running loop must use the split begin/finish contract above.
   [[nodiscard]] bool close() noexcept {
-    begin_close();
+    begin_close({});
     for(;;) {
       if(auto joined = finish_close()) return *joined;
       if(!uv_run(loop_, UV_RUN_ONCE) && !close_ready()) {

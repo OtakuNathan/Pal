@@ -36,7 +36,7 @@ static_assert(contiguous_codes(model_extent_text) && nonempty_text(model_extent_
 namespace {
 // Diagnostic strings can carry model-authored field names. Keep the published
 // diagnostic bounded and valid UTF-8 before it enters a human event or a log.
-std::string bounded_diagnostic(std::string_view raw, std::size_t limit = 512) {
+std::string bounded_diagnostic(std::string_view raw, std::size_t limit) {
   std::string result;
   result.reserve(std::min(raw.size(), limit));
   for(std::size_t i = 0; i < raw.size() && result.size() < limit;) {
@@ -968,7 +968,7 @@ bool compact_result(EventSink const* output, DialogueCompactReport value) {
     if(value.accounting_failure) wire_json::put(&event, "accounting_code", static_cast<int>(*value.accounting_failure));
     if(value.candidate_failure) {
       wire_json::put(&event, "candidate_code", static_cast<int>(value.candidate_failure->code));
-      wire_json::put(&event, "candidate_diagnostic", bounded_diagnostic(value.candidate_failure->diagnostic));
+      wire_json::put(&event, "candidate_diagnostic", bounded_diagnostic(value.candidate_failure->diagnostic, 512));
     }
     if(value.stage && value.stage->storage) {
       wire_json::put(&event, "archive_code", static_cast<int>(value.stage->storage->code));
@@ -1003,7 +1003,7 @@ bool handoff_result(EventSink const* output, DialogueHandoffReport value) {
     wire_json::put(&result, "compact_cleanup", fault_json(&value.compact->cleanup));
     if(value.compact->candidate_failure) {
       wire_json::put(&result, "candidate_code", static_cast<int>(value.compact->candidate_failure->code));
-      wire_json::put(&result, "candidate_diagnostic", bounded_diagnostic(value.compact->candidate_failure->diagnostic));
+      wire_json::put(&result, "candidate_diagnostic", bounded_diagnostic(value.compact->candidate_failure->diagnostic, 512));
     }
   }
   if(value.reassessment && value.reassessment->assessment)

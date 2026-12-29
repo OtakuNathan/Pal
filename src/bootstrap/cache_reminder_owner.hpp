@@ -85,10 +85,12 @@ private:
     }
     return value;
   }
-  void warn(std::string text, bool unresolved = false) {
+  void warn(std::string text, bool unresolved) {
     if(unresolved) clean_ = false;
     if(report_) report_(transfer::move(text));
   }
+  void warn(std::string text) { return warn(transfer::move(text), false); }
+
   std::optional<std::uint64_t> offer(double at) {
     const auto delay = std::ceil(std::max(0., at - now()) * 1000.);
     if(!std::isfinite(delay) || delay >= std::ldexp(1., 64)) return {};
@@ -374,14 +376,16 @@ private:
   }
 
 public:
-  Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report, cache_paid::Owner::Run run = {},
-        cache_paid::Owner::Cancel cancel_paid = {}, cache_paid::Owner::HotRun hot_run = {}, cache_paid::Owner::HotCancel hot_cancel = {},
-        HotPresent hot_present = {})
+  Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report, cache_paid::Owner::Run run,
+        cache_paid::Owner::Cancel cancel_paid, cache_paid::Owner::HotRun hot_run, cache_paid::Owner::HotCancel hot_cancel, HotPresent hot_present)
       : schedule_(transfer::move(schedule)), cancel_(transfer::move(cancel)), observe_(transfer::move(observe)), present_(transfer::move(present)),
         report_(transfer::move(report)), hot_present_(transfer::move(hot_present)) {
     if(run && cancel_paid)
       paid_.emplace(schedule_, cancel_, transfer::move(run), transfer::move(cancel_paid), report_, transfer::move(hot_run), transfer::move(hot_cancel));
   }
+  Owner(TimerPort schedule, CancelPort cancel, Observe observe, Present present, Report report)
+      : Owner(transfer::move(schedule), transfer::move(cancel), transfer::move(observe), transfer::move(present), transfer::move(report), {}, {}, {}, {}, {}) {}
+
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;
   bool observing() const noexcept { return query_.has_value() || hot_publication_.has_value() || (paid_ && paid_->observing()); }
@@ -394,7 +398,7 @@ public:
   void activity() {
     if(on_owner() && !stopping_) invalidate(true);
   }
-  void settled(channel::UserRoute route, std::string turn = {}, bool hot_capable = false) {
+  void settled(channel::UserRoute route, std::string turn, bool hot_capable) {
     if(!on_owner() || stopping_) return;
     invalidate(true);
     latest_.emplace(transfer::move(route));
@@ -402,6 +406,8 @@ public:
     latest_hot_capable_ = hot_capable;
     requested_ = true;
   }
+  void settled(channel::UserRoute route) { return settled(transfer::move(route), {}, false); }
+
   void changed(model::cache_configuration::View previous, model::cache_configuration::View current) {
     // Lead/minimum-only changes are rechecked at the existing deadline.
     // Legacy re-arms on policy change or disable/enable, not every write.
@@ -412,7 +418,7 @@ public:
     stopping_ = true;
     invalidate(true);
   }
-  void pump(bool idle, bool demand = false) {
+  void pump(bool idle, bool demand) {
     if(!on_owner()) return;
     if(hot_receipt_) {
       if(!*hot_receipt_) warn("Paid hot Compact result physical publication unconfirmed.", true);
@@ -471,6 +477,8 @@ public:
       request({revision_, true, *latest_});
     }
   }
+  void pump(bool idle) { return pump(idle, false); }
+
   std::optional<Action> claim(channel::UserRoute route, std::string identity, std::string token) {
     if(!on_owner() || stopping_ || !entry_ || entry_->card.identity != identity || route.scope != entry_->route.scope ||
        route.endpoint != entry_->route.endpoint || route.channel != entry_->route.channel)

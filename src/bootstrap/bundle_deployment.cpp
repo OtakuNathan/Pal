@@ -63,9 +63,11 @@ ImageRead inspect_image(int directory, std::filesystem::path root, Image image) 
   struct ImageFile {
     p::Descriptor fd;
     std::string identity;
-    ImageRead fail(BundleCode code, int system = 0) noexcept { return BundleFailure{code, system, std::exchange(identity, {}), fd.close()}; }
+    ImageRead fail(BundleCode code, int system) noexcept { return BundleFailure{code, system, std::exchange(identity, {}), fd.close()}; }
+    ImageRead fail(BundleCode code) noexcept { return fail(transfer::move(code), 0); }
   };
-  ImageFile file{p::Descriptor(::pal::native_v1::posix::open_at(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)), std::string(image.identity)};
+  ImageFile file{p::Descriptor(::pal::native_v1::posix::open_at(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)),
+                 std::string(image.identity)};
   if(!file.fd.valid()) return file.fail(BundleCode::image_open, errno);
   struct stat before{};
   if(::fstat(file.fd.get(), &before)) return file.fail(BundleCode::image_type, errno);

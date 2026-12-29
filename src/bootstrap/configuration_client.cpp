@@ -140,7 +140,7 @@ Read read_exact(int fd, std::size_t size, Clock::time_point deadline) {
 // This one-shot external CLI never submits a second request or falls back
 // to a database after attempting a resident request. The request method is
 // a closed enum; cache parameters are built only from a typed patch.
-Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms, Json params = Json::object()) {
+Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms, Json params) {
   auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
   Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!base.valid() || !owned_directory(base.get(), 0077)) return Failure{"private_root", EACCES};
@@ -209,7 +209,7 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
   }
   return connection.finish(Response{transfer::move(decoded).value});
 }
-int render_exchange(Reply result, bool json, bool domain_exit = false) {
+int render_exchange(Reply result, bool json, bool domain_exit) {
   if(std::holds_alternative<Failure>(result)) return error(std::get<Failure>(transfer::move(result)), json);
   auto response = std::get<Response>(transfer::move(result));
   bool ok = response.body.at("ok") == true;
@@ -255,8 +255,7 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json, std
       return error(
           Json{{"status", "error"}, {"error", "Offline identity lease release failed"}, {"package_cleanup", cleanup.package}, {"root_cleanup", cleanup.root}},
           json);
-    if(std::holds_alternative<identity::StorageReply>(inspected))
-      return identity_error(std::get<identity::StorageReply>(transfer::move(inspected)), json);
+    if(std::holds_alternative<identity::StorageReply>(inspected)) return identity_error(std::get<identity::StorageReply>(transfer::move(inspected)), json);
     return emit(std::get<std::string>(transfer::move(inspected)), stdout, 0);
   }
   auto fault = std::get<RuntimeLeaseFailure>(transfer::move(acquired));
@@ -270,14 +269,14 @@ int configuration_cli(std::string root, ConfigurationQuery query, bool json, std
                       {"root_cleanup", fault.cleanup.root},
                       {"outcome", "not_submitted"}},
                  json);
-  return render_exchange(exchange(directory.string(), query, timeout_ms), json);
+  return render_exchange(exchange(directory.string(), query, timeout_ms, Json::object()), json, false);
 }
 int configuration_memory_live(std::string root, bool providers, std::optional<std::string> provider, bool json, std::uint32_t timeout_ms) {
   Json params = Json::object();
   if(provider) wire_json::put(&params, "name", *transfer::move(provider));
   return render_exchange(
       exchange(transfer::move(root), providers ? ConfigurationQuery::memory_providers : ConfigurationQuery::memory_inspect, timeout_ms, transfer::move(params)),
-      json);
+      json, false);
 }
 int configuration_memory_provider_lifecycle_live(std::string root, ProviderLifecycleRequest request, bool json, std::uint32_t timeout_ms) {
   std::error_code ec;
@@ -324,6 +323,6 @@ int configuration_cache_live(std::string root, model::cache_configuration::Patch
   };
   if(!append(std::exchange(patch.lead_seconds, {}), "lead_seconds") || !append(std::exchange(patch.min_prefix_tokens, {}), "min_prefix_tokens"))
     return error(Failure{"cache_presentation_range", EINVAL}, json);
-  return render_exchange(exchange(transfer::move(root), query, timeout_ms, transfer::move(params)), json);
+  return render_exchange(exchange(transfer::move(root), query, timeout_ms, transfer::move(params)), json, false);
 }
 }

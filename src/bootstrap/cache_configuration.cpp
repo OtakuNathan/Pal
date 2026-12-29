@@ -20,7 +20,7 @@ int emit(std::string value, FILE* stream, int code) {
   if(std::fwrite(value.data(), 1, value.size(), stream) != value.size() || std::fflush(stream) == EOF) return 2;
   return code;
 }
-int failure(std::string_view stage, s::Reply reply, bool json, RuntimeLeaseCleanup lease = {}, int system = 0) {
+int failure(std::string_view stage, s::Reply reply, bool json, RuntimeLeaseCleanup lease, int system) {
   return emit(Json{{"status", "error"},
                    {"stage", stage},
                    {"storage_code", static_cast<int>(reply.code)},
@@ -43,9 +43,9 @@ std::string timestamp() {
 }
 int configure_cache_reminder(std::string root, c::Patch patch, bool writing, bool json, std::uint32_t timeout_ms) {
   // Distinguish an empty configure request from an intentional show.
-  if(writing == patch.empty()) return failure("input", {s::Code::invalid}, json);
+  if(writing == patch.empty()) return failure("input", {s::Code::invalid}, json, {}, 0);
   auto request = c::command(patch, writing ? timestamp() : std::string{});
-  if(!request) return failure("input", {s::Code::invalid}, json);
+  if(!request) return failure("input", {s::Code::invalid}, json, {}, 0);
   std::error_code ec;
   auto directory = std::filesystem::canonical(transfer::move(root), ec);
   auto database = directory / "pal.sqlite3";
@@ -76,14 +76,14 @@ int configure_cache_reminder(std::string root, c::Patch patch, bool writing, boo
   {
     s::Store owner;
     auto opened = owner.configure({database.string()}, !writing);
-    if(!opened) return failure("open", transfer::move(opened), json, lease.close());
+    if(!opened) return failure("open", transfer::move(opened), json, lease.close(), 0);
     result.emplace(owner.snapshot(*transfer::move(request)));
   }
   auto cleanup = lease.close();
-  if(!result->storage) return failure("snapshot", transfer::move(result)->storage, json, cleanup);
-  if(!cleanup.ok()) return failure("lease_cleanup", transfer::move(result)->storage, json, cleanup);
+  if(!result->storage) return failure("snapshot", transfer::move(result)->storage, json, cleanup, 0);
+  if(!cleanup.ok()) return failure("lease_cleanup", transfer::move(result)->storage, json, cleanup, 0);
   auto projected = c::complete(*transfer::move(result), writing);
-  if(!projected.storage || !projected.current) return failure("projection", transfer::move(projected).storage, json);
+  if(!projected.storage || !projected.current) return failure("projection", transfer::move(projected).storage, json, {}, 0);
   auto view = transfer::move(projected).current;
   // Both numeric fields contain admitted canonical positive decimal digits.
   // Serialize them directly instead of narrowing arbitrary-width values.
