@@ -109,12 +109,10 @@ void test_rollover() {
   s::commit_wire_suffix(&lane, &fail, fail.size(), prepared(storage, lane, fail, cap));
   check(body(fail) == intact);
 }
+m::MarkerSelection fixture_paths(m::MarkerSelectionFacts facts) noexcept { return {facts.stable, std::exchange(facts.recent, {})}; }
 void test_marker_at_split() {
-  struct Strategy final : m::CommonStrategy {
-    m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override { return {facts.stable, facts.recent}; }
-  };
-  Strategy strategy;
-  s::MarkerProjection marks({s::MarkerMode::explicit_tail, false, 4}, lease::access::make_ro(static_cast<m::CommonStrategy const&>(strategy)));
+  constexpr auto strategy = m::CommonStrategy::bind<fixture_paths>();
+  s::MarkerProjection marks({s::MarkerMode::explicit_tail, false, 4}, lease::access::make_ro(strategy));
   check(!marks.begin(false, false));
   auto make = [](char const* id) {
     ir::Message m;

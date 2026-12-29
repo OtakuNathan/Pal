@@ -171,18 +171,16 @@ std::string body_bytes(http::Request const& request) {
   return text;
 }
 
+m::MarkerSelection fixture_paths(m::MarkerSelectionFacts facts) noexcept {
+  std::vector<m::MarkerPath> paths;
+  if(facts.stable) paths.push_back(*facts.stable);
+  if(!facts.recent.empty() && facts.recent.back() != facts.stable) paths.push_back(facts.recent.back());
+  std::sort(paths.begin(), paths.end());
+  return {facts.stable, pal::native_v1::transfer::move(paths)};
+}
 int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool rollover = false, bool capped = false, bool emit = false,
                             bool diagnostics = false) {
-  struct FixtureStrategy final : m::CommonStrategy {
-    m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
-      std::vector<m::MarkerPath> paths;
-      if(facts.stable) paths.push_back(*facts.stable);
-      if(!facts.recent.empty() && facts.recent.back() != facts.stable) paths.push_back(facts.recent.back());
-      std::sort(paths.begin(), paths.end());
-      return {facts.stable, std::move(paths)};
-    }
-  };
-  const FixtureStrategy strategy;
+  constexpr auto strategy = m::CommonStrategy::bind<fixture_paths>();
   auto io = flux_foundry::make_lite_ptr<FixtureHttp>();
   auto storage = flux_foundry::make_lite_ptr<FixtureWireStorage>();
   m::EndpointConfig config{"fixture",
@@ -193,7 +191,7 @@ int responses_prefix_corpus(m::ModuleV1 descriptor, bool arena_expected, bool ro
                            {{"cache_affinity", {{"kind", "key"}, {"profile", ""}}},
                             {"cache_marker_policy", {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}}},
                             {"response_keepalive", true}}};
-  config.strategy.emplace(lease::access::make_ro(static_cast<m::CommonStrategy const&>(strategy)));
+  config.strategy.emplace(lease::access::make_ro(strategy));
   auto service = std::unique_ptr<m::Service, decltype(descriptor.destroy)>(
       descriptor.create(config, {m::IoPort<m::HttpIo>(io), {}, m::IoPort<m::WireStorage>(storage)}), descriptor.destroy);
   check(bool(service));
@@ -487,23 +485,14 @@ int ordinary_prefix_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expe
 }
 
 int sealed_round_corpus(m::ModuleV1 descriptor, Fixture spec, bool arena_expected, bool rollover = false, bool capped = false, bool emit = false) {
-  struct Strategy final : m::CommonStrategy {
-    m::MarkerSelection select_markers(m::MarkerSelectionFacts facts) const noexcept override {
-      std::vector<m::MarkerPath> points;
-      if(facts.stable) points.push_back(*facts.stable);
-      if(!facts.recent.empty() && facts.recent.back() != facts.stable) points.push_back(facts.recent.back());
-      std::sort(points.begin(), points.end());
-      return {facts.stable, std::move(points)};
-    }
-  };
-  const Strategy strategy;
+  constexpr auto strategy = m::CommonStrategy::bind<fixture_paths>();
   const bool responses = spec.shape == "openai_response";
   m::EndpointConfig config{"fixture", "offline", "http://127.0.0.1:1/v1", {std::string(spec.shape)}, {}, ir::Json::object()};
   if(responses) {
     config.model_options = {{"cache_affinity", {{"kind", "key"}, {"profile", ""}}},
                             {"cache_marker_policy", {{"mode", "explicit"}, {"gateway", false}, {"lookup_limit", 4}}},
                             {"response_keepalive", true}};
-    config.strategy.emplace(lease::access::make_ro(static_cast<m::CommonStrategy const&>(strategy)));
+    config.strategy.emplace(lease::access::make_ro(strategy));
   }
   auto seed = ir_test::take(ir::decode_request(request_input()));
   auto make_message = [](ir::Role role, std::string id, ir::Region region) {

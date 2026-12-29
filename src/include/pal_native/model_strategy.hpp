@@ -31,10 +31,16 @@ struct MarkerSelection {
 };
 // Immutable owner-lane policy capability. Registry image pins outlive
 // every service, projection and invocation that borrows this capability.
-class CommonStrategy {
+class CommonStrategy final {
+  using Select = MarkerSelection (*)(MarkerSelectionFacts) noexcept;
+  explicit constexpr CommonStrategy(Select select) noexcept : select_markers(select) {}
+
 public:
-  virtual MarkerSelection select_markers(MarkerSelectionFacts) const noexcept = 0;
-  virtual ~CommonStrategy() = default;
+  Select const select_markers;
+  template <Select Fn> static consteval CommonStrategy bind() noexcept {
+    static_assert(Fn != nullptr);
+    return CommonStrategy(Fn);
+  }
 };
 using StrategyAccess = lease::access::shared_access<CommonStrategy const>;
 struct StrategyModuleV1 {
