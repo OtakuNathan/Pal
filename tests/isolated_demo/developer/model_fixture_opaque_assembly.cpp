@@ -1,3 +1,4 @@
+#include <pal_native/json_write.hpp>
 // Test-only selected assembly. It declares opaque compact for the private
 // loopback fixture, preserving the normal cold access and shape contracts.
 // No production route policy, URL or credential is changed.
@@ -18,13 +19,13 @@ struct Fixture final {
     auto levels = query.cold->levels;
     auto result = assembly::binding::compile(transfer::move(query));
     if(!result.valid || !result.cold) return result;
-    result.route.compact = shape == "openai_response" ? "openai_responses" : shape;
-    result.route.counter = shape;
+    result.route.compact.assign(shape == "openai_response" ? "openai_responses" : shape);
+    result.route.counter.assign(shape);
     result.route.compact_with_tools = true;
-    result.cold->mount_options["compact"] = true;
-    result.cold->mount_options["count_input"] = true;
-    result.cold->mount_options["native_origin"] = transfer::move(origin);
-    result.cold->mount_options["thinking_levels"] = transfer::move(levels);
+    wire_json::put(&result.cold->mount_options, "compact", true);
+    wire_json::put(&result.cold->mount_options, "count_input", true);
+    wire_json::put(&result.cold->mount_options, "native_origin", transfer::move(origin));
+    wire_json::put(&result.cold->mount_options, "thinking_levels", transfer::move(levels));
     return result;
   }
   static CacheLifetime describe_cache(CacheLifetimeQuery query) noexcept { return assembly::builtin_cache_lifetime(transfer::move(query)); }

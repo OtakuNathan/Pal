@@ -1,3 +1,4 @@
+#include <pal_native/json_write.hpp>
 // Private loopback-only fixture for the actual resident timer and paid
 // transaction. Production assembly capability and prices are untouched.
 #include "builtin_binding_policy.hpp"
@@ -13,7 +14,7 @@ struct Fixture final {
       return {};
     auto result = assembly::binding::compile(transfer::move(query));
     if(!result.valid || !result.cold || result.mode != "explicit") return {};
-    result.cold->mount_options["response_keepalive"] = true;
+    wire_json::put(&result.cold->mount_options, "response_keepalive", true);
     result.cold->paid_carrier_capture = true;
     result.cold->cache_turn_plan = true;
     return result;
@@ -21,7 +22,7 @@ struct Fixture final {
   static CacheLifetime describe_cache(CacheLifetimeQuery query) noexcept {
     if(!query.url.starts_with("http://127.0.0.1:") || query.model != "offline" || (query.reminder_ttl != 10 && query.reminder_ttl != 11)) return {};
     const bool hot = query.reminder_ttl == 11;
-    if(query.requested_ttls.empty() || !std::all_of(query.requested_ttls.begin(), query.requested_ttls.end(), [](auto const& ttl) { return ttl == "30m"; }))
+    if(query.requested_ttls.empty() || !std::all_of(query.requested_ttls.begin(), query.requested_ttls.end(), [](auto ttl) { return ttl == "30m"; }))
       return {10, CacheLifetimeSource::endpoint, {}};
     return {10, CacheLifetimeSource::model, keepalive::Terms{.125, hot ? .5 : 2., 3., 1.5, 10, 4}};
   }

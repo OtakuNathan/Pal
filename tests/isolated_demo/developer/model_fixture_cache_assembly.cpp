@@ -1,3 +1,4 @@
+#include <pal_native/json_write.hpp>
 #include "pal_native/model_assembly.hpp"
 #include <limits>
 namespace pal::native_v1::model {
@@ -12,42 +13,45 @@ struct Fixture final {
   static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept {
     BindingPolicy result;
     result.valid = true;
-    result.mode = "disabled";
-    result.dialect = "none";
-    result.affinity = "none";
-    result.wire_options = {{"send_temperature", false}, {"instructions", false}};
-    result.route = {"", "semantic_checkpoint", 777000, 700000, 1000};
+    result.mode.assign("disabled");
+    result.dialect.assign("none");
+    result.affinity.assign("none");
+    wire_json::put(&result.wire_options, "send_temperature", false);
+    wire_json::put(&result.wire_options, "instructions", false);
+    result.route.physical_window = 777000;
+    result.route.max_input = 700000;
+    result.route.standard_input = 1000;
     auto choice = query.capabilities.find("fixture_policy_case");
     if(choice != query.capabilities.end() && choice->is_string()) {
-      auto const& mode = choice->get_ref<std::string const&>();
-      if(mode == "allowed_duplicate") result.wire_options["effort_allowed_levels"] = ir::Json::array({"low", "low"});
-      if(mode == "allowed_empty") result.wire_options["effort_allowed_levels"] = ir::Json::array();
-      if(mode == "transition_missing") result.wire_options["effort_updates"] = true;
+      auto mode = choice->get<std::string_view>();
+      if(mode == "allowed_duplicate") wire_json::put(&result.wire_options, "effort_allowed_levels", ir::Json::array({"low", "low"}));
+      if(mode == "allowed_empty") wire_json::put(&result.wire_options, "effort_allowed_levels", ir::Json::array());
+      if(mode == "transition_missing") wire_json::put(&result.wire_options, "effort_updates", true);
       if(mode == "transition_outside") {
-        result.wire_options["effort_updates"] = true;
-        result.wire_options["effort_allowed_levels"] = ir::Json::array({"low", "high"});
-        result.wire_options["effort_append_from"] = {{"high", ir::Json::array({"max"})}};
+        wire_json::put(&result.wire_options, "effort_updates", true);
+        wire_json::put(&result.wire_options, "effort_allowed_levels", ir::Json::array({"low", "high"}));
+        wire_json::put(&result.wire_options, "effort_append_from", {{"high", ir::Json::array({"max"})}});
       }
-      if(mode == "route") result.route.counter = "anthropic_messages";
-      if(mode == "mode") result.mode = "mystery";
-      if(mode == "wire_nonfinite") result.wire_options["fixture"] = std::numeric_limits<double>::quiet_NaN();
-      if(mode == "wire_utf8") result.wire_options["fixture"] = std::string(1, static_cast<char>(0xff));
+      if(mode == "route") result.route.counter.assign("anthropic_messages");
+      if(mode == "mode") result.mode.assign("mystery");
+      if(mode == "wire_nonfinite") wire_json::put(&result.wire_options, "fixture", std::numeric_limits<double>::quiet_NaN());
+      if(mode == "wire_utf8") wire_json::put(&result.wire_options, "fixture", std::string(1, static_cast<char>(0xff)));
       if(mode == "valid") {
-        result.wire_options["effort_updates"] = true;
-        result.wire_options["effort_allowed_levels"] = ir::Json::array({"high", "low"});
-        result.wire_options["effort_append_from"] = {{"high", ir::Json::array({"low", "high"})}};
+        wire_json::put(&result.wire_options, "effort_updates", true);
+        wire_json::put(&result.wire_options, "effort_allowed_levels", ir::Json::array({"high", "low"}));
+        wire_json::put(&result.wire_options, "effort_append_from", {{"high", ir::Json::array({"low", "high"})}});
       }
     }
     if(query.cold) {
       // Deliberately image-owned descriptor, not guessed from the shape.
       BindingColdPolicy cold;
-      cold.base_url = query.url;
+      cold.base_url.assign(query.url);
       cold.history.vision = query.cold->vision;
       cold.history.reasoning_context = true;
       cold.recovery_enabled = true;
       cold.recovery_upper = 8192;
       cold.recovery_attempts = 2;
-      result.cold = transfer::move(cold);
+      result.cold.emplace(transfer::move(cold));
     }
     return result;
   }
