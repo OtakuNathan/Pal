@@ -71,15 +71,14 @@ inline NativeToolSpec declaration(Observe observe, std::string root) {
   ir::Json schema{{"type", "object"}, {"additionalProperties", false}, {"properties", Json::object()}};
   auto prepare = NativeToolPreparation{[observe = transfer::move(observe), root = transfer::move(root)](ToolCallRequest request) -> NativeToolWork {
     auto view = observe();
-    auto handler = observation_handler("memory", "inspect_memory_state",
-                                       [capture = ff_static::pending(transfer::move(view)), path = ff_static::pending(root)](std::string stamp) mutable {
-                                         return present(capture.steal(), path.steal(), transfer::move(stamp));
-                                       });
-    return [handler = transfer::move(handler), pending = ff_static::pending(transfer::move(request))]() mutable {
-      auto outcome = handler(pending.steal());
-      if(auto* reply = std::get_if<ToolCallResult>(&outcome); reply && reply->result.value.ok) reply->result.value.content.insert(0, "Memory hub:\n");
-      return outcome;
-    };
+    auto handler = observation_handler("memory", "inspect_memory_state", ff_static::bind_once(present, transfer::move(view), root));
+    return ff_static::bind_once(
+        [](auto inspect, ToolCallRequest input) {
+          auto outcome = inspect(transfer::move(input));
+          if(auto* reply = std::get_if<ToolCallResult>(&outcome); reply && reply->result.value.ok) reply->result.value.content.insert(0, "Memory hub:\n");
+          return outcome;
+        },
+        transfer::move(handler), transfer::move(request));
   }};
   NativeToolSpec tool{
       ToolSchedule::serial,   {alias, description, transfer::move(schema)}, "intro_module_memory_show", "memory", description, {}, execution::Mode::indirect,

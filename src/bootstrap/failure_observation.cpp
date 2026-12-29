@@ -88,10 +88,11 @@ class FailureInspection {
 
 public:
   ToolCallOutcome run(Window window, std::string root, ToolCallRequest request) {
-    auto result =
-        observation_handler("failure", "inspect_failure", [this, input = transfer::move(window), directory = transfer::move(root)](std::string stamp) mutable {
-          return project(std::exchange(input, {}), std::exchange(directory, {}), transfer::move(stamp));
-        })(transfer::move(request));
+    auto result = observation_handler(
+        "failure", "inspect_failure",
+        ff_static::bind_once([this](Window input, std::string directory,
+                                    std::string stamp) { return project(transfer::move(input), transfer::move(directory), transfer::move(stamp)); },
+                             transfer::move(window), transfer::move(root)))(transfer::move(request));
     if(!snapshot) return result;
     if(std::holds_alternative<ToolCallResult>(result))
       return with_snapshot(std::get<ToolCallResult>(transfer::move(result)), std::exchange(snapshot, {}).value());
@@ -161,9 +162,11 @@ NativeToolSpec declaration(std::function<Window()> observe, std::string root) {
       "Inspect failure tracking counts and the last 16 structured failure summaries, with a file containing full report details and evidence.";
   auto prepare = NativeToolPreparation{[observe = transfer::move(observe), root = transfer::move(root)](ToolCallRequest request) -> NativeToolWork {
     auto window = request.arguments.empty() ? observe() : Window{};
-    return [window = transfer::move(window), root, request = transfer::move(request)]() mutable {
-      return FailureInspection{}.run(std::exchange(window, {}), std::exchange(root, {}), std::exchange(request, {}));
-    };
+    return ff_static::bind_once(
+        [](Window input, std::string directory, ToolCallRequest call) {
+          return FailureInspection{}.run(transfer::move(input), transfer::move(directory), transfer::move(call));
+        },
+        transfer::move(window), root, transfer::move(request));
   }};
   NativeToolSpec tool{ToolSchedule::serial,
                       {name, summary, {{"type", "object"}, {"properties", Json::object()}, {"additionalProperties", false}}},
