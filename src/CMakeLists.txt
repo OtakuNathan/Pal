@@ -175,7 +175,8 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/loader")
                 if(target STREQUAL "pal_native_resident_owner" OR target STREQUAL "native_resident_noexcept_driver"
                    OR target STREQUAL "native_http_bridge_driver" OR target STREQUAL "native_ws_bridge_driver"
-                   OR target STREQUAL "native_model_registry_noexcept_driver")
+                   OR target STREQUAL "native_model_registry_noexcept_driver" OR target STREQUAL "pal_native_model_host"
+                   OR target STREQUAL "native_model_observation_noexcept_driver")
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
                 if(target STREQUAL "native_resident_noexcept_driver")

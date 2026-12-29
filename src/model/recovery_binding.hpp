@@ -51,14 +51,14 @@ class RecoveryBinding final {
   std::optional<budget::Limits> budget_limits_;
   std::optional<HostRecoveryRules> policy_rules_;
   bool catalogue_owned_;
-  mutable flux_foundry::inplace_t<Admission> admitted_;
-  mutable std::unique_ptr<recovery::BudgetAttempt> budget_attempt_;
-  mutable std::uint64_t latest_probe_ = 0;
+  flux_foundry::inplace_t<Admission> admitted_;
+  std::unique_ptr<recovery::BudgetAttempt> budget_attempt_;
+  std::uint64_t latest_probe_ = 0;
   // Only the originating FF lane marks or reads this payload guard. The
   // interpreter may compare the immutable root but never read join state.
-  mutable bool physically_joined_ = false, transforming_ = false;
-  mutable std::uint64_t active_ticket_ = 0, latest_ticket_ = 0;
-  mutable std::vector<ir::ResponseRef> recognized_;
+  bool physically_joined_ = false, transforming_ = false;
+  std::uint64_t active_ticket_ = 0, latest_ticket_ = 0;
+  std::vector<ir::ResponseRef> recognized_;
 
   bool recognizes(ir::ResponseRef value) const noexcept {
     return value && (value == root_ || std::find(recognized_.begin(), recognized_.end(), value) != recognized_.end());
@@ -74,14 +74,14 @@ public:
   bool belongs(RecoveryOwnerId owner, std::string_view endpoint) const noexcept {
     return owner_ == owner && endpoint_ == endpoint && bool(service_) && bool(root_) && physically_joined_;
   }
-  void joined() const noexcept { physically_joined_ = true; }
+  void joined() noexcept { physically_joined_ = true; }
   bool can_start(std::uint64_t ticket, ir::ResponseRef previous) const noexcept {
     return physically_joined_ && !active_ticket_ && !transforming_ &&
            (!budget_attempt_ || budget_attempt_->state() != recovery::BudgetAttempt::State::Counting) &&
            (!budget_attempt_ || budget_attempt_->state() != recovery::BudgetAttempt::State::Joined) && ticket > latest_ticket_ &&
            recognizes(transfer::move(previous));
   }
-  bool begin(std::uint64_t ticket, ir::ResponseRef previous, ir::RequestRef request) const noexcept {
+  bool begin(std::uint64_t ticket, ir::ResponseRef previous, ir::RequestRef request) noexcept {
     if(!request || !can_start(ticket, transfer::move(previous)) || !owns_candidate(ticket, request)) return false;
     auto facts = admitted_.get().facts && budget_attempt_ ? budget_attempt_->facts() : admitted_.get().facts;
     admitted_.emplace(Admission{transfer::move(request), transfer::move(facts)});
@@ -109,7 +109,7 @@ public:
     return !has_budget() || (budget_attempt_ && budget_attempt_->state() == recovery::BudgetAttempt::State::Consumed &&
                              budget_attempt_->ticket() + 1 == submit && budget_attempt_->request() == request);
   }
-  std::variant<std::monostate, Failure> prepare_budget(std::uint64_t ticket, std::uint64_t attempt, std::uint64_t upper, ir::ResponseRef previous) const {
+  std::variant<std::monostate, Failure> prepare_budget(std::uint64_t ticket, std::uint64_t attempt, std::uint64_t upper, ir::ResponseRef previous) {
     if(!has_budget() || !can_start(ticket, previous) || ticket <= latest_probe_ || (budget_attempt_ && !budget_attempt_->terminal()))
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery budget authority refused");
     auto built = recovery::compile_candidate(admitted_.get().request, previous, attempt != 0, upper, attempt);
@@ -133,14 +133,14 @@ public:
   ir::RequestRef budget_request(std::uint64_t ticket) const noexcept {
     return budget_attempt_ && budget_attempt_->ticket() == ticket ? budget_attempt_->request() : ir::RequestRef{};
   }
-  bool budget_report(std::uint64_t ticket, budget::Tokens count) const noexcept { return budget_attempt_ && budget_attempt_->report(ticket, count); }
-  bool budget_failed(std::uint64_t ticket, Failure error) const { return budget_attempt_ && budget_attempt_->failed(ticket, transfer::move(error)); }
-  bool budget_joined(std::uint64_t ticket) const noexcept { return budget_attempt_ && budget_attempt_->joined(ticket); }
-  recovery::BudgetResult settle_budget(std::uint64_t ticket, bool cancelled) const {
+  bool budget_report(std::uint64_t ticket, budget::Tokens count) noexcept { return budget_attempt_ && budget_attempt_->report(ticket, count); }
+  bool budget_failed(std::uint64_t ticket, Failure error) { return budget_attempt_ && budget_attempt_->failed(ticket, transfer::move(error)); }
+  bool budget_joined(std::uint64_t ticket) noexcept { return budget_attempt_ && budget_attempt_->joined(ticket); }
+  recovery::BudgetResult settle_budget(std::uint64_t ticket, bool cancelled) {
     if(!budget_attempt_) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing native recovery budget");
     return budget_attempt_->settle(ticket, cancelled);
   }
-  ir::Result<recovery::Candidate> candidate(std::uint64_t ticket, std::uint64_t attempt, std::uint64_t upper, ir::ResponseRef previous) const {
+  ir::Result<recovery::Candidate> candidate(std::uint64_t ticket, std::uint64_t attempt, std::uint64_t upper, ir::ResponseRef previous) {
     if(!can_start(ticket, previous)) return ir::Error{ir::ErrorKind::schema, "native recovery candidate authority refused"};
     if(has_budget()) {
       auto approved = budget_attempt_ ? budget_attempt_->consume(ticket, attempt, upper, previous) : std::nullopt;
@@ -149,18 +149,18 @@ public:
     }
     return recovery::compile_candidate(admitted_.get().request, transfer::move(previous), attempt != 0, upper, attempt);
   }
-  bool accept(std::uint64_t ticket, ir::ResponseRef value) const {
+  bool accept(std::uint64_t ticket, ir::ResponseRef value) {
     if(!value || !active_ticket_ || ticket != active_ticket_ || admitted_.get().settled) return false;
     admitted_.get().settled.emplace(value);
     if(!recognizes(value)) recognized_.push_back(transfer::move(value));
     return true;
   }
-  bool finish(std::uint64_t ticket) const noexcept {
+  bool finish(std::uint64_t ticket) noexcept {
     if(!active_ticket_ || ticket != active_ticket_) return false;
     active_ticket_ = 0;
     return true;
   }
-  bool begin_transform(lease::access::shared_access<RecoveryTransform const> access) const noexcept {
+  bool begin_transform(lease::access::shared_access<RecoveryTransform const> access) noexcept {
     if(!physically_joined_ || active_ticket_ || transforming_ || (budget_attempt_ && !budget_attempt_->terminal())) return false;
     auto accepted = [this](ir::ResponseRef response) { return recognizes(transfer::move(response)); };
     bool admitted = !access->retained.empty() && std::ranges::all_of(access->retained, accepted, &RecoveryFragment::response) &&
@@ -168,7 +168,7 @@ public:
     transforming_ = admitted;
     return admitted;
   }
-  bool finish_transform(ir::ResponseRef value) const {
+  bool finish_transform(ir::ResponseRef value) {
     if(!transforming_ || active_ticket_ || !physically_joined_) return false;
     transforming_ = false;
     if(value && !recognizes(value)) recognized_.push_back(transfer::move(value));

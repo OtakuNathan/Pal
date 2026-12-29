@@ -450,7 +450,9 @@ struct HostCatalogueRefreshReceipt {
   std::optional<settings::SelectionView> selection{};
 };
 class RecoveryBinding;
-using RecoveryBindingRef = HostPin<RecoveryBinding>;
+// Unlike immutable budget evidence, recovery transactions are lane-owned.
+// Passing a pin extends lifetime only. Only the host loop advances a binding.
+using RecoveryBindingRef = LanePin<RecoveryBinding>;
 struct RecoveryPermit {
   RecoveryBindingRef binding;
   std::uint64_t ticket, attempt, upper;
@@ -964,7 +966,8 @@ struct HostRecoveryProgramAdvance {
   std::optional<RecoveryFragment> submitted;
 };
 class RecoveryClaim;
-using RecoveryClaimRef = HostPin<RecoveryClaim>;
+// Acquiring a claim updates the publication relation under its shared Lease.
+using RecoveryClaimRef = LanePin<RecoveryClaim>;
 struct HostRecoveryProposed {
   struct Proposal {
     RecoveryClaimRef claim;
