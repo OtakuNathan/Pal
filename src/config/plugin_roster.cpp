@@ -149,7 +149,7 @@ ManifestRead read_manifest(fs::path path, Source source) {
       auto* array = data.as_array();
       if(!array || array->size() > 4096) return invalid_manifest(source, transfer::move(id));
       for(auto value = (*array).begin(); value != (*array).end(); ++value)
-        if(!value->is_string()) return invalid_manifest(source, transfer::move(id));
+        if(!value->as<std::string>()) return invalid_manifest(source, transfer::move(id));
     }
   }
   return result;

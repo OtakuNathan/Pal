@@ -24,7 +24,7 @@ struct RoundDraft {
   // The closed prefix's tool identities are indexed once at round start.
   std::set<std::string, std::less<>> calls;
   ir::Message message;
-  mutable std::optional<MessageSeries> snapshot;
+  std::optional<MessageSeries> snapshot;
   // Derived inventory for append-only native fragments of this exact draft.
   std::uint64_t delta_sequence = 0;
   std::set<std::string, std::less<>> delta_calls{};

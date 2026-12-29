@@ -137,7 +137,7 @@ public:
     auto admission = receipts_.preview();
     if(!admission.failure.ok()) return admission;
     auto ticket = admission.ticket;
-    Task task{[this, ticket, operation]() mutable noexcept { receipts_.complete(ticket, owner_->apply(operation)); }};
+    Task task{[this, ticket, operation]() noexcept { receipts_.complete(ticket, owner_->apply(operation)); }};
     if(executor_->try_dispatch_batch(&task, 1) != 1) return {{persistence::Code::busy}};
     if(!receipts_.admit(ticket)) std::terminate();
     return admission;

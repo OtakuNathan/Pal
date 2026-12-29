@@ -1,7 +1,7 @@
 #include "review_store_lane.hpp"
 #include <cassert>
 #include <cstdio>
-#include <thread>
+#include "fixture_worker.hpp"
 #include <unistd.h>
 
 #if defined(PAL_NATIVE_REQUIRE_NO_EXCEPTIONS) && (defined(__EXCEPTIONS) || defined(_CPPUNWIND))
@@ -45,10 +45,8 @@ int main() {
   assert(in_memory.apply(Leave{operation.ticket + 1}).status.code == Code::stale);
   assert(in_memory.apply(Leave{operation.ticket}).status.ok());
   assert(in_memory.apply(InspectOperation{"operation-one"}).ticket == 0);
-  bool foreign = false;
-  std::thread other([&] { foreign = in_memory.apply(Enter{"foreign"}).status.code == Code::foreign_owner; });
+  fixture::Worker other([target = &in_memory]() noexcept { assert(target->apply(Enter{"foreign"}).status.code == Code::foreign_owner); });
   other.join();
-  assert(foreign);
   assert(in_memory.apply(Close{}).status.ok());
   assert(in_memory.apply(Enter{"closed"}).status.code == Code::unavailable);
 
@@ -62,9 +60,8 @@ int main() {
     auto op = lane.apply(Enter{"lane-operation"});
     auto next = lane.apply(Begin{op.ticket, 1});
     assert(next.status.ok());
-    std::thread caller([&] { foreign = lane.apply(Enter{"foreign-operation"}).status.code == Code::busy; });
+    fixture::Worker caller([target = &lane]() noexcept { assert(target->apply(Enter{"foreign-operation"}).status.code == Code::busy); });
     caller.join();
-    assert(foreign);
     assert(lane.apply(Insert{next.ticket, {"durable", "hash", "{}", "1"}}).status.ok());
     assert(lane.apply(Finish{next.ticket, true}).status.extent == Extent::committed);
     auto abandoned = lane.apply(Begin{op.ticket, 2});

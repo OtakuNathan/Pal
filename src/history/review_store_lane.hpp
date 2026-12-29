@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/bind_once.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "review_store.hpp"
@@ -87,8 +88,8 @@ public:
     if(!init_->ok()) return {*init_};
     auto ticket = replies_.try_reserve();
     if(!ticket) return {{Code::busy}};
-    Task task{
-        [this, ticket = *ticket, value = transfer::move(value)]() mutable noexcept { replies_.complete(ticket, owner_->apply(std::exchange(value, {}))); }};
+    Task task{ff_static::bind_once([this, ticket = *ticket](auto value) noexcept { replies_.complete(ticket, owner_->apply(std::exchange(value, {}))); },
+                                   transfer::move(value))};
     if(executor_->try_dispatch_batch(&task, 1) != 1) {
       replies_.refuse(*ticket);
       return {{Code::busy}};

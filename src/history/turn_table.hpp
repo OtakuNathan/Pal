@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "pal_native/variant_access.hpp"
 #include "pal_native/read_range.hpp"
@@ -29,8 +30,7 @@
 #include <array>
 #include "../detail/serial_number.hpp"
 #include <limits>
-#include <ostream>
-#include <streambuf>
+#include "checkpoint_msgpack.hpp"
 #include <list>
 #include <ranges>
 #include <map>
@@ -44,15 +44,6 @@ namespace pal::native_v1::history {
 enum class TableChange : int { append = 1, replace = 2, replace_all = 3, compact_replace = 4 };
 struct TableNumber {
   std::uint64_t value = 0;
-};
-struct TurnKey {
-  std::string id;
-  std::uint64_t token;
-  friend bool operator==(TurnKey, TurnKey) = default;
-};
-struct CheckpointCursor {
-  std::uint64_t table = 0;
-  std::vector<TurnKey> keys;
 };
 struct TableCheckpoint {
   TableOutcome outcome;
@@ -830,38 +821,6 @@ inline ir::Json checkpoint_keys(std::vector<TurnKey> const* keys) {
   return result;
 }
 inline constexpr std::size_t max_checkpoint_capture_bytes = 256ull * 1024 * 1024;
-// Use the actual MessagePack writer against a bounded counting sink. It
-// never copies string bodies into a recovery buffer during preparation.
-class CheckpointCountingSink final : public std::streambuf {
-  std::size_t size_{};
-  std::size_t limit_;
-  bool exceeded_{};
-  void charge(std::size_t count) noexcept {
-    if(exceeded_ || count > limit_ - size_) exceeded_ = true;
-    else size_ += count;
-  }
-
-protected:
-  std::streamsize xsputn(char const*, std::streamsize count) override {
-    if(count < 0) return 0;
-    charge(static_cast<std::size_t>(count));
-    return count;
-  }
-  int_type overflow(int_type ch) override {
-    if(!traits_type::eq_int_type(ch, traits_type::eof())) charge(1);
-    return traits_type::not_eof(ch);
-  }
-
-public:
-  explicit CheckpointCountingSink(std::size_t limit) noexcept : limit_(limit) {}
-  std::optional<std::size_t> size() const noexcept { return exceeded_ ? std::nullopt : std::optional<std::size_t>(size_); }
-};
-inline std::optional<std::size_t> checkpoint_packed_size(ir::Json const* value, std::size_t limit) {
-  CheckpointCountingSink sink(limit);
-  std::ostream stream(&sink);
-  ir::Json::to_msgpack(*value, stream);
-  return stream.good() ? sink.size() : std::nullopt;
-}
 inline ir::Json checkpoint_payload(CheckpointCursor const* current, CheckpointCursor const* prior, ir::Json changed) {
   return {{"table", current->table},
           {"prior_table", prior->table == current->table ? current->table : 0},
@@ -869,110 +828,6 @@ inline ir::Json checkpoint_payload(CheckpointCursor const* current, CheckpointCu
           {"keys", checkpoint_keys(&current->keys)},
           {"changed", transfer::move(changed)}};
 }
-// The output sink owns its byte buffer and never allocates beyond the
-// transfer limit, even when a single encoded field would exceed it.
-class CheckpointBufferSink final : public std::streambuf {
-  std::vector<std::uint8_t> packed_;
-  std::size_t limit_;
-  bool exceeded_{};
-
-protected:
-  std::streamsize xsputn(char const* source, std::streamsize count) override {
-    if(count < 0) return 0;
-    auto size = static_cast<std::size_t>(count);
-    if(!size) return 0;
-    if(exceeded_ || size > limit_ - packed_.size()) {
-      exceeded_ = true;
-      return 0;
-    }
-    auto required = packed_.size() + size;
-    if(required > packed_.capacity()) {
-      auto capacity = packed_.capacity();
-      auto growth = capacity > limit_ / 2 ? limit_ : capacity * 2;
-      packed_.reserve(std::max(required, std::max(growth, std::min(limit_, std::size_t{4096}))));
-    }
-    auto chunk = std::string_view(source, size);
-    packed_.insert(packed_.end(), chunk.begin(), chunk.end());
-    return count;
-  }
-  int_type overflow(int_type ch) override {
-    if(traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
-    char byte = traits_type::to_char_type(ch);
-    return xsputn(&byte, 1) == 1 ? ch : traits_type::eof();
-  }
-
-  bool bytes(std::string_view value) {
-    if(exceeded_ || value.size() > limit_ - packed_.size()) {
-      exceeded_ = true;
-      return false;
-    }
-    return xsputn(value.data(), static_cast<std::streamsize>(value.size())) == static_cast<std::streamsize>(value.size());
-  }
-  bool number(std::uint8_t tag, std::uint64_t value, unsigned extent) {
-    std::array<char, 9> data{};
-    data[0] = static_cast<char>(tag);
-    for(unsigned i = 0; i < extent; ++i) data[i + 1] = static_cast<char>(value >> (8 * (extent - 1 - i)));
-    return bytes({data.data(), extent + 1});
-  }
-  bool integer(std::uint64_t value) {
-    if(value <= 0x7f) return number(static_cast<std::uint8_t>(value), 0, 0);
-    if(value <= 0xff) return number(0xcc, value, 1);
-    if(value <= 0xffff) return number(0xcd, value, 2);
-    if(value <= 0xffffffff) return number(0xce, value, 4);
-    return number(0xcf, value, 8);
-  }
-  bool array(std::size_t count) {
-    if(count <= 15) return number(static_cast<std::uint8_t>(0x90 | count), 0, 0);
-    if(count <= 65535) return number(0xdc, count, 2);
-    if(count <= std::numeric_limits<std::uint32_t>::max()) return number(0xdd, count, 4);
-    exceeded_ = true;
-    return false;
-  }
-  bool string(std::string_view value) {
-    auto size = value.size();
-    if(size <= 31) {
-      if(!number(static_cast<std::uint8_t>(0xa0 | size), 0, 0)) return false;
-    } else if(size <= 255) {
-      if(!number(0xd9, size, 1)) return false;
-    } else if(size <= 65535) {
-      if(!number(0xda, size, 2)) return false;
-    } else if(size <= std::numeric_limits<std::uint32_t>::max()) {
-      if(!number(0xdb, size, 4)) return false;
-    } else {
-      exceeded_ = true;
-      return false;
-    }
-    return bytes(value);
-  }
-  bool keys(std::vector<TurnKey> const* value) {
-    if(!array(value->size())) return false;
-    for(auto key = (*value).cbegin(); key != (*value).cend(); ++key)
-      if(!array(2) || !string(key->id) || !integer(key->token)) return false;
-    return true;
-  }
-
-public:
-  explicit CheckpointBufferSink(std::size_t limit, std::size_t initial) : limit_(limit) { packed_.reserve(std::min(limit, initial)); }
-  explicit CheckpointBufferSink(std::size_t limit) : CheckpointBufferSink(limit, 0) {}
-
-  bool append(ir::Json const* value) {
-    std::ostream stream(this);
-    ir::Json::to_msgpack(*value, stream);
-    return stream.good() && !exceeded_;
-  }
-  bool begin(CheckpointCursor const* current, CheckpointCursor const* prior, std::size_t count) {
-    if(!packed_.empty() || exceeded_) return false;
-    // Only this fixed ordered envelope is directly encoded; arbitrary
-    // record values still use the canonical library writer. The independent
-    // whole-DOM oracle checks bytes, including all MessagePack size classes.
-    bool same = current->table == prior->table;
-    return number(0x85, 0, 0) && string("table") && integer(current->table) && string("prior_table") && integer(same ? current->table : 0) && string("prior") &&
-           (same ? keys(&prior->keys) : array(0)) && string("keys") && keys(&current->keys) && string("changed") && array(count);
-  }
-  bool exceeded() const noexcept { return exceeded_; }
-  std::size_t size() const noexcept { return packed_.size(); }
-  std::vector<std::uint8_t> finish() { return std::exchange(packed_, {}); }
-};
 inline TableCheckpoint ResetRecoveryRead::encode() && {
   auto* proof = &checkpoint;
   if(!proof->outcome) return {proof->outcome};
@@ -1539,7 +1394,8 @@ class TurnTable final {
     }
   }
 
-  [[nodiscard]] static SeriesResult visible_series(Record const* record) {
+  // Publish the draft snapshot lazily, from the table owner only.
+  [[nodiscard]] static SeriesResult visible_series(Record* record) {
     if(!record->draft) return record->turn.messages;
     auto* round = &*record->draft;
     if(round->snapshot) return *round->snapshot;
@@ -2113,7 +1969,7 @@ public:
   // Native consumers pin the immutable message batch directly. No JSON or
   // Python object is required, and replacing the table record cannot revoke
   // an already acquired immutable batch.
-  [[nodiscard]] std::variant<MessageSeries, TableOutcome> read_messages(std::string_view id, TableNumber token) const {
+  [[nodiscard]] std::variant<MessageSeries, TableOutcome> read_messages(std::string_view id, TableNumber token) {
     auto key = lookup(id);
     if(!key.outcome) return key.outcome;
     if(key.token.value != token.value) return TableOutcome{TableCode::stale, "turn record changed"};
@@ -3496,11 +3352,11 @@ public:
     }
     return {{}, encode_turn_fields(&record->turn, record->draft ? record->draft->revision : record->turn.revision, transfer::move(messages)).dump()};
   }
-  [[nodiscard]] TableRead read(std::string_view id, TableNumber token) const {
+  [[nodiscard]] TableRead read(std::string_view id, TableNumber token) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome, {}};
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}, {}};
-    auto const* record = &*current_->index.find(id)->second;
+    auto* record = &*current_->index.find(id)->second;
     if(!record->draft) return record->turn.render();
     auto batch = visible_series(record);
     if(std::holds_alternative<TableOutcome>(batch)) return {std::get<TableOutcome>(transfer::move(batch)), {}};
@@ -4292,7 +4148,8 @@ private:
       if(std::holds_alternative<TableOutcome>(refs)) return {std::get<TableOutcome>(transfer::move(refs))};
       references.emplace(std::get<ToolReferencePin>(transfer::move(refs)));
     }
-    auto prepared = prepare_values(change, 1, [next = transfer::move(next)](std::size_t) mutable { return validate_turn(std::exchange(next, {})); });
+    auto prepared =
+        prepare_values(change, 1, ff_static::bind_once([](Turn item, std::size_t) { return validate_turn(transfer::move(item)); }, transfer::move(next)));
     if(!prepared.outcome) return {prepared.outcome};
     return {{}, prepared.ticket, {prepared.tokens.front()}, transfer::move(rollback), transfer::move(references).value_or(ToolReferencePin{})};
   }
@@ -4477,7 +4334,7 @@ private:
                                                             bool replay_interjection) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
-    auto const* record = &*current_->index.find(id)->second;
+    auto* record = &*current_->index.find(id)->second;
     if(record->turn.state != TurnState::active || record->phase.open() != record->draft.has_value())
       return {{TableCode::invalid, "context requires an active coherent turn"}};
     auto revision = record->draft ? record->draft->revision : record->turn.revision;
@@ -4624,11 +4481,13 @@ public:
     if(input.opening_turn && *input.opening_turn != id) return {{TableCode::stale, "interjection belongs to another turn"}};
     return prepare_context_values(
         id, ContextAppendKind::user, 1, {}, {}, input.timestamp, include_refs, []() -> ContextMetadataResult { return ir::Json(nullptr); },
-        [members = std::exchange(input.members, {}), track = input.track_sources](std::size_t) mutable -> ContextMessageResult {
-          auto merged = merge_interjection(std::exchange(members, {}), track);
-          if(std::holds_alternative<ir::Error>(merged)) return table_error(std::get<ir::Error>(transfer::move(merged)));
-          return std::get<ir::Message>(transfer::move(merged));
-        },
+        ff_static::bind_once(
+            [track = input.track_sources](auto members, std::size_t) -> ContextMessageResult {
+              auto merged = merge_interjection(transfer::move(members), track);
+              if(std::holds_alternative<ir::Error>(merged)) return table_error(std::get<ir::Error>(transfer::move(merged)));
+              return std::get<ir::Message>(transfer::move(merged));
+            },
+            std::exchange(input.members, {})),
         true);
   }
   [[nodiscard]] TableContextPrepared prepare_tool_contexts(std::string_view id, ToolContexts input, bool include_refs) {
@@ -4674,46 +4533,52 @@ public:
       if(group->size() > std::numeric_limits<std::size_t>::max() - count) return {{TableCode::exhausted, "tool context count exhausted"}};
       count += group->size();
     }
+    struct Authored {
+      decltype(source_parts) parts;
+      std::vector<std::size_t> calls;
+      ToolContexts input;
+      std::size_t group{};
+      std::size_t position{};
+      ContextMessageResult operator()(std::size_t) {
+        while(group < input.groups.size() && position == input.groups[group].size()) {
+          ++group;
+          position = 0;
+        }
+        if(group == input.groups.size()) return TableOutcome{TableCode::schema, "tool context count changed"};
+        auto const* source = &std::get<ir::ToolCall>((*parts)[calls[group]]);
+        auto* body = &input.groups[group][position];
+        if(!prompt_context::trim_extent(body->content).second || !prompt_context::trim_extent(body->semantic_kind).second)
+          return TableOutcome{TableCode::schema, "empty authored tool context"};
+        auto parsed = ir::parse_json(body->metadata_payload);
+        if(std::holds_alternative<ir::Error>(parsed)) return table_error(std::get<ir::Error>(transfer::move(parsed)));
+        auto metadata = std::get<ir::Json>(transfer::move(parsed));
+        if(!metadata.is_object()) return TableOutcome{TableCode::schema, "tool context metadata must be an object"};
+        // The actual accepted source supplies these identities; the
+        // body cannot override them with arbitrary satellites.
+        metadata.erase("source_tool_call_id");
+        metadata.erase("source_tool_name");
+        ir::Message message;
+        message.role = ir::Role::user;
+        message.message_id.assign("tool-context:" + source->call_id + ':' + std::to_string(position++));
+        message.semantic_kind.assign(std::exchange(body->semantic_kind, {}));
+        wire_json::replace(&message.metadata, transfer::move(metadata));
+        message.owner.context.fields.push_back({ir::ContextField::source_call, source->call_id});
+        message.owner.context.fields.push_back({ir::ContextField::source_name, source->name});
+        message.parts.reserve(1 + body->artifacts.size());
+        message.parts.emplace_back(ir::Text{std::exchange(body->content, {})});
+        for(auto it = body->artifacts.begin(); it != body->artifacts.end(); ++it)
+          if(!prompt_context::trim_extent(*it).second || std::find(body->artifacts.begin(), it, *it) != it)
+            return TableOutcome{TableCode::schema, "invalid authored tool context artifact"};
+        for(auto artifact = body->artifacts.begin(); artifact != body->artifacts.end(); ++artifact)
+          message.parts.emplace_back(ir::ArtifactRef{std::exchange(*artifact, {}), {}, {}, {}, {}, {}});
+        return message;
+      }
+    };
     // Feed one authored message at a time into the existing reserved
     // context mutation; avoid a second temporary message vector.
     return prepare_context_values(
         id, ContextAppendKind::user_batch, count, record->turn.revision, {}, {}, include_refs, []() -> ContextMetadataResult { return ir::Json(nullptr); },
-        [group = std::size_t{}, position = std::size_t{}, source_parts, calls = transfer::move(calls),
-         input = transfer::move(input)](std::size_t) mutable -> ContextMessageResult {
-          while(group < input.groups.size() && position == input.groups[group].size()) {
-            ++group;
-            position = 0;
-          }
-          if(group == input.groups.size()) return TableOutcome{TableCode::schema, "tool context count changed"};
-          auto const* source = &std::get<ir::ToolCall>((*source_parts)[calls[group]]);
-          auto* body = &input.groups[group][position];
-          if(!prompt_context::trim_extent(body->content).second || !prompt_context::trim_extent(body->semantic_kind).second)
-            return TableOutcome{TableCode::schema, "empty authored tool context"};
-          auto parsed = ir::parse_json(body->metadata_payload);
-          if(std::holds_alternative<ir::Error>(parsed)) return table_error(std::get<ir::Error>(transfer::move(parsed)));
-          auto metadata = std::get<ir::Json>(transfer::move(parsed));
-          if(!metadata.is_object()) return TableOutcome{TableCode::schema, "tool context metadata must be an object"};
-          // The actual accepted source supplies these identities; the
-          // body cannot override them with arbitrary satellites.
-          metadata.erase("source_tool_call_id");
-          metadata.erase("source_tool_name");
-          ir::Message message;
-          message.role = ir::Role::user;
-          message.message_id.assign("tool-context:" + source->call_id + ':' + std::to_string(position++));
-          message.semantic_kind.assign(std::exchange(body->semantic_kind, {}));
-          wire_json::replace(&message.metadata, transfer::move(metadata));
-          message.owner.context.fields.push_back({ir::ContextField::source_call, source->call_id});
-          message.owner.context.fields.push_back({ir::ContextField::source_name, source->name});
-          message.parts.reserve(1 + body->artifacts.size());
-          message.parts.emplace_back(ir::Text{std::exchange(body->content, {})});
-          for(auto it = body->artifacts.begin(); it != body->artifacts.end(); ++it)
-            if(!prompt_context::trim_extent(*it).second || std::find(body->artifacts.begin(), it, *it) != it)
-              return TableOutcome{TableCode::schema, "invalid authored tool context artifact"};
-          for(auto artifact = body->artifacts.begin(); artifact != body->artifacts.end(); ++artifact)
-            message.parts.emplace_back(ir::ArtifactRef{std::exchange(*artifact, {}), {}, {}, {}, {}, {}});
-          return message;
-        },
-        false);
+        Authored{source_parts, transfer::move(calls), transfer::move(input)}, false);
   }
   [[nodiscard]] TablePromptPlanPrepared prepare_prompt_plan(std::string_view id, PromptPlanInput input, bool include_refs) {
     auto key = lookup(id);
@@ -4810,13 +4675,16 @@ public:
     if(std::holds_alternative<prompt_context::Unchanged>(planned)) return {{}, {{}, {}, key.token, false, {}}, {}};
     auto plan = std::get<prompt_context::Plan>(transfer::move(planned));
     auto frozen = frozen_epoch ? std::string{} : plan.state["stable"].dump();
+    struct PlannedMetadata {
+      ir::Json state;
+      ContextMetadataResult operator()() { return std::exchange(state, {}); }
+    };
     auto revision = record->draft ? record->draft->revision : record->turn.revision;
     auto additions = std::exchange(plan.additions, {});
     const auto count = additions.size();
     auto mutation = prepare_context_values(
-        id, ContextAppendKind::prompt, count, revision, {}, {}, include_refs,
-        [state = std::exchange(plan.state, {})]() mutable -> ContextMetadataResult { return std::exchange(state, {}); },
-        [additions = transfer::move(additions)](std::size_t i) mutable -> ContextMessageResult { return std::exchange(additions[i], {}); }, false);
+        id, ContextAppendKind::prompt, count, revision, {}, {}, include_refs, PlannedMetadata{std::exchange(plan.state, {})},
+        [rows = std::span(additions)](std::size_t i) -> ContextMessageResult { return std::exchange(rows[i], {}); }, false);
     if(!mutation.outcome) return {mutation.outcome};
     return {{}, transfer::move(mutation), transfer::move(frozen)};
   }
@@ -4853,7 +4721,7 @@ private:
     message.owner.context.fields.push_back({ir::ContextField::authored, true});
     return message;
   }
-  [[nodiscard]] TableRecordPrepared prepare_discard(Record const* record, DiscardAction action, bool include_refs) {
+  [[nodiscard]] TableRecordPrepared prepare_discard(Record* record, DiscardAction action, bool include_refs) {
     auto id = prompt_context::strip(action.message_id);
     if(id.empty()) {
       if(action.if_present) return {{}, {}, {record->token}, false};
@@ -4897,7 +4765,7 @@ private:
     return prepare_record_value({record->turn.id, TurnState::active, revision + 1, record->turn.metadata, transfer::move(batch), record->turn.conversation}, {},
                                 include_refs);
   }
-  [[nodiscard]] TableRecordPrepared prepare_reply(Record const* record, ReplyAction action, bool include_refs) {
+  [[nodiscard]] TableRecordPrepared prepare_reply(Record* record, ReplyAction action, bool include_refs) {
     if(action.text.empty() || !record->turn.conversation.tracked()) return {{}, {}, {record->token}, false};
     std::string source;
     for(auto n = visible_extent(record); n > 0; --n) {
@@ -4935,7 +4803,7 @@ private:
         {record->turn.id, TurnState::active, revision + 1, record->turn.metadata, std::get<MessageSeries>(transfer::move(raw)), transfer::move(conversation)},
         {}, include_refs);
   }
-  [[nodiscard]] TableRecordPrepared prepare_close(Record const* record, CloseAction action, bool include_refs) {
+  [[nodiscard]] TableRecordPrepared prepare_close(Record* record, CloseAction action, bool include_refs) {
     if(action.kind != CloseKind::settle && action.kind != CloseKind::interrupt && action.kind != CloseKind::abort)
       return {{TableCode::invalid, "unknown turn closure kind"}};
     bool settled = action.kind == CloseKind::settle;
@@ -5129,7 +4997,7 @@ public:
       if(optional && key.outcome.code == TableCode::missing) return {};
       return {key.outcome};
     }
-    auto const* record = &*current_->index.find(id)->second;
+    auto* record = &*current_->index.find(id)->second;
     if(record->turn.state != TurnState::active) {
       if(optional) return {{}, {}, key.token, false};
       return {{TableCode::invalid, "late update rejected on closed turn"}};
@@ -5161,7 +5029,7 @@ private:
                                                      bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
-    auto const* record = &*current_->index.find(id)->second;
+    auto* record = &*current_->index.find(id)->second;
     if(auto admitted = fragment_admission(record); !admitted) return {admitted};
     auto revision = record->draft ? record->draft->revision : record->turn.revision;
     if(revision == std::numeric_limits<std::uint64_t>::max()) return {{TableCode::exhausted, "turn revision exhausted"}};
@@ -5389,10 +5257,10 @@ private:
     retired.reserve(static_cast<std::size_t>(cut.whole));
     TableNumber active_successor{};
     if(auto result = plan.add_new(this, include_refs, transfer::move(seed)); !result) return {result};
-    auto it = current_->records.cbegin();
+    auto it = current_->records.begin();
     for(std::size_t i = 0; i < cut.whole; ++i, ++it)
       if(it->turn.id != seed_id) retired.push_back(it->turn.id);
-    for(std::size_t i = static_cast<std::size_t>(cut.whole); it != current_->records.cend(); ++i, ++it) {
+    for(std::size_t i = static_cast<std::size_t>(cut.whole); it != current_->records.end(); ++i, ++it) {
       bool boundary = i == cut.whole && cut.intra;
       if(!boundary && !it->draft) {
         if(auto result = plan.add_retained(this, &*it); !result) return {result};
