@@ -71,7 +71,7 @@ class WriteOwner final {
     if((code = sqlite3_exec(raw, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr)) != SQLITE_OK) return WriteReceipt{Code::storage, code};
     return db;
   }
-  static WriteReceipt rollback(sqlite3* db, WriteReceipt result, bool committing = false) {
+  static WriteReceipt rollback(sqlite3* db, WriteReceipt result, bool committing) {
     if(sqlite3_get_autocommit(db)) {
       result.extent = committing ? Extent::unknown : Extent::rolled_back;
       return result;
@@ -277,7 +277,7 @@ public:
     auto code = sqlite3_exec(db->get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return {Code::storage, code};
     auto result = apply(db->get(), op, transfer::move(value), transfer::move(timestamp));
-    if(result.code != Code::ok) return rollback(db->get(), transfer::move(result));
+    if(result.code != Code::ok) return rollback(db->get(), transfer::move(result), false);
     if((code = sqlite3_exec(db->get(), "COMMIT", nullptr, nullptr, nullptr)) != SQLITE_OK) return rollback(db->get(), {Code::storage, code}, true);
     result.extent = Extent::committed;
     return result;

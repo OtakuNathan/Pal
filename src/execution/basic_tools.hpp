@@ -14,7 +14,7 @@ using Id = sidecar_host::Id;
 using Done = sidecar_host::Once<ToolFacetInvokeReply>;
 using execution::Retry;
 using ir::Effect;
-inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effect = Effect::none) {
+inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effect) {
   ToolFacetInvokeReply out;
   out.transport_ok = out.ok = true;
   out.provider_id.assign("execution");
@@ -24,8 +24,9 @@ inline ToolFacetInvokeReply receipt(std::string text, Json payload, Effect effec
   out.receipt.emplace(InvocationReceipt{InvocationKind::complete, effect});
   return out;
 }
-inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery, Effect effect = Effect::not_started,
-                                   Retry retry = Retry::correct_input, Json facts = Json::object()) {
+inline ToolFacetInvokeReply receipt(std::string text, Json payload) { return receipt(transfer::move(text), transfer::move(payload), Effect::none); }
+
+inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery, Effect effect, Retry retry, Json facts) {
   bool rejected = effect == Effect::not_started;
   wire_json::put(&facts, "error_code", code);
   wire_json::put(&facts, "error", {{"code", code}, {"message", reason}});
@@ -36,6 +37,14 @@ inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::st
   reply.model_metadata_json.assign(Json{{"code", transfer::move(code)}, {"recovery", transfer::move(recovery)}}.dump());
   return reply;
 }
+inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery) {
+  return reject(transfer::move(code), transfer::move(reason), transfer::move(recovery), Effect::not_started, Retry::correct_input, Json::object());
+}
+
+inline ToolFacetInvokeReply reject(std::string code, std::string reason, std::string recovery, Effect effect, Retry retry) {
+  return reject(transfer::move(code), transfer::move(reason), transfer::move(recovery), transfer::move(effect), transfer::move(retry), Json::object());
+}
+
 inline ToolFacetInvokeReply invalid(std::string detail) { return *invocation_failure("invalid_arguments", "execution", transfer::move(detail)); }
 inline std::string unexpected(Json const* value, std::initializer_list<std::string_view> keys) {
   for(auto [key, field] : value->items())

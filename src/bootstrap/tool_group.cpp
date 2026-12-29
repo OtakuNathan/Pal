@@ -12,7 +12,8 @@ template <> struct awaitable_creating_error<std::error_code> {
   static auto make() noexcept { return std::make_error_code(std::errc::not_enough_memory); }
 };
 template <> struct async_submission_failed_error<std::error_code> {
-  static auto make(int = 0) noexcept { return std::make_error_code(std::errc::resource_unavailable_try_again); }
+  static auto make() noexcept { return std::make_error_code(std::errc::resource_unavailable_try_again); }
+  static auto make(int) noexcept { return make(); }
 };
 template <> struct async_any_failed_error<std::error_code> {
   static auto make(size_t) noexcept { return std::make_error_code(std::errc::io_error); }

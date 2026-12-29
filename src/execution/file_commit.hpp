@@ -168,7 +168,9 @@ inline int binary_flags(int flags) noexcept {
 inline int close_fd(uv_file descriptor) noexcept { return fs(uv_fs_close, descriptor); }
 struct Descriptor {
   uv_file value = -1;
-  explicit Descriptor(uv_file fd = -1) noexcept : value(fd) {}
+  explicit Descriptor(uv_file fd) noexcept : value(fd) {}
+  Descriptor() noexcept : Descriptor(-1) {}
+
   Descriptor(Descriptor const&) = delete;
   ~Descriptor() {
     if(value >= 0) (void)close_fd(value);
@@ -293,11 +295,13 @@ inline Stage compare(std::string const* path, std::string_view expected) noexcep
   if(descriptor.close() < 0 || !utf8.valid || utf8.left) return Stage::unreadable;
   return equal && offset == expected.size() ? Stage::none : Stage::changed;
 }
-inline void error(State* state, Stage stage, int code, bool system = false) noexcept {
+inline void error(State* state, Stage stage, int code, bool system) noexcept {
   state->result.stage = stage;
   state->result.system_error = system ? code : 0;
   state->result.uv_error = system ? 0 : code;
 }
+inline void error(State* state, Stage stage, int code) noexcept { return error(state, transfer::move(stage), code, false); }
+
 inline void transaction(State* state, Temporary* temporary) {
   const auto* input = &state->request;
   if(input->create_parents)

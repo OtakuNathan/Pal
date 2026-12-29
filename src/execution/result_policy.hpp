@@ -67,13 +67,16 @@ class ResultPolicy final {
     if(policy_.idempotency == Idempotency::non_idempotent && effect == Effect::applied) return Retry::do_not_retry;
     return policy_.retry_policy == RetryPolicy::reconcile_first ? Retry::reconcile_first : Retry::safe;
   }
-  [[nodiscard]] constexpr ResultPlan plan(ResultRoute route, Effect effect, Effect failure, std::optional<Retry> authored = {}) const noexcept {
+  [[nodiscard]] constexpr ResultPlan plan(ResultRoute route, Effect effect, Effect failure, std::optional<Retry> authored) const noexcept {
     return {ResultRuleCode::ok,
             route,
             effect,
             failure,
             authored.value_or(retry(failure)),
             (route == ResultRoute::validate || route == ResultRoute::prevalidated) && effect == Effect::applied && policy_.kind == EffectKind::none};
+  }
+  [[nodiscard]] constexpr ResultPlan plan(ResultRoute route, Effect effect, Effect failure) const noexcept {
+    return plan(route, effect, failure, {});
   }
 
 public:

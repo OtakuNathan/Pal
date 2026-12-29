@@ -20,5 +20,7 @@ using Outcome = std::variant<ir::Json, Failure>;
 [[nodiscard]] Outcome project_record(ir::Json value);
 // Read committed records only. The package owner supplies live membership,
 // never a status inferred from timestamps or process identifiers.
-[[nodiscard]] Outcome inspect(std::string root, std::variant<Record, Jobs> query, std::optional<std::string> active = {});
+[[nodiscard]] Outcome inspect(std::string root, std::variant<Record, Jobs> query, std::optional<std::string> active);
+[[nodiscard]] inline Outcome inspect(std::string root, std::variant<Record, Jobs> query) { return inspect(transfer::move(root), transfer::move(query), {}); }
+
 }

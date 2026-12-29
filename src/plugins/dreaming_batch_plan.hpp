@@ -30,7 +30,7 @@ class Plan final : public BatchPlan {
   unsigned corrections_{};
   std::uint64_t ticket_{};
   static Receipt invalid() { return {Status::invalid, "invalid or stale Dreaming receipt"}; }
-  Receipt issue(Event event, const char* op, Range range, const char* decision = "", bool progress = false, std::string correction = {}) {
+  Receipt issue(Event event, const char* op, Range range, const char* decision, bool progress, std::string correction) {
     auto target = advance(phase_, event);
     if(!target) return {Status::unavailable, "Dreaming batch transition refused"};
     J step{{"ticket", ticket_ + 1}, {"op", op}, {"begin", range.first}, {"end", range.last}, {"decision", decision}, {"progress", progress}};
@@ -49,7 +49,7 @@ class Plan final : public BatchPlan {
     ++ticket_;
     return {Status::ok, step.dump()};
   }
-  Receipt commit(Event event, Range range, J record, std::string keep = {}) {
+  Receipt commit(Event event, Range range, J record, std::string keep) {
     if(advance(phase_, event) != State::Commit) return {Status::unavailable, "Dreaming disposition refused"};
     if(!groups_ || range.first >= range.last || range.last > groups_->size()) return invalid();
     if(keep.empty() && (!candidates_ || range.last != range.first + 1 || range.first - batch_.first >= candidates_->size())) return invalid();
@@ -71,13 +71,13 @@ class Plan final : public BatchPlan {
     if(!candidates_ || offset >= candidates_->size() || advance(phase_, event) != State::Inspect) return invalid();
     phase_ = State::Inspect;
     corrections_ = 0;
-    if((*candidates_)[offset].at("merges").empty()) return commit(Event::Unchanged, one(), {{"no_changes", true}});
-    return issue(Event::Candidate, "review_budget", one());
+    if((*candidates_)[offset].at("merges").empty()) return commit(Event::Unchanged, one(), {{"no_changes", true}}, {});
+    return issue(Event::Candidate, "review_budget", one(), "", false, {});
   }
   Receipt correct(std::string detail) {
     bool review = phase_ == State::Review;
     if(++corrections_ < 3) return issue(Event::Correct, review ? "review" : "merge", review ? one() : batch_, "correct", false, transfer::move(detail));
-    return issue(Event::Invalid, "failed", {}, review ? "review" : "output");
+    return issue(Event::Invalid, "failed", {}, review ? "review" : "output", false, {});
   }
   Receipt generated(J value) {
     if(!value["text"].is_string()) return invalid();
@@ -88,7 +88,7 @@ class Plan final : public BatchPlan {
     if(phase_ == State::Review) {
       auto result = approval(&response);
       if(!result) return correct("expected only approved (boolean) and issues (array of strings)");
-      if(*result) return commit(Event::Approved, one(), transfer::move(response));
+      if(*result) return commit(Event::Approved, one(), transfer::move(response), {});
       return commit(Event::Rejected, one(), transfer::move(response), "Independent review did not confirm a faithful duplicate merge");
     }
     auto clusters = std::exchange(value["clusters"], {});
@@ -114,8 +114,8 @@ class Plan final : public BatchPlan {
   Receipt pack(bool progress) {
     next_ = batch_.last;
     if(next_ < groups_->size() && batch_.last - batch_.first < limit_ && (*groups_)[next_].kind == (*groups_)[batch_.first].kind)
-      return issue(Event::Extend, "probe", {batch_.first, next_ + 1}, "", progress);
-    return issue(Event::Measure, "budget", batch_, "", progress);
+      return issue(Event::Extend, "probe", {batch_.first, next_ + 1}, "", progress, {});
+    return issue(Event::Measure, "budget", batch_, "", progress, {});
   }
   Receipt select(bool progress) {
     corrections_ = 0;
@@ -123,9 +123,9 @@ class Plan final : public BatchPlan {
       batch_.first = retry_.back().first;
       batch_.last = retry_.back().last;
       retry_.pop_back();
-      return issue(Event::Measure, "budget", batch_, "", progress);
+      return issue(Event::Measure, "budget", batch_, "", progress, {});
     }
-    if(next_ == groups_->size()) return issue(Event::Finish, "done", {}, "", progress);
+    if(next_ == groups_->size()) return issue(Event::Finish, "done", {}, "", progress, {});
     batch_.first = next_;
     batch_.last = next_ + 1;
     return pack(progress);
@@ -168,7 +168,7 @@ public:
       return select(false);
     }
     case State::Probe:
-      if(event == "full") return issue(Event::Measure, "budget", batch_);
+      if(event == "full") return issue(Event::Measure, "budget", batch_, "", false, {});
       if(event != "fits") return invalid();
       ++batch_.last;
       return pack(false);
@@ -180,10 +180,10 @@ public:
         item_ = batch_.last - 1;
         return commit(Event::Oversized, batch_, {{"oversized", true}}, "Complete group exceeds request budget");
       }
-      return issue(Event::Submit, "merge", batch_);
+      return issue(Event::Submit, "merge", batch_, "", false, {});
     case State::ReviewBudget:
       if(event == "full") return commit(Event::Oversized, one(), {{"oversized", true}}, "Complete transformation exceeds review budget");
-      if(event == "fits") return issue(Event::Submit, "review", one());
+      if(event == "fits") return issue(Event::Submit, "review", one(), "", false, {});
       return invalid();
     case State::Merge:
     case State::Review: {

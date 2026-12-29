@@ -110,7 +110,7 @@ template <class Operation>
 inline constexpr auto blueprint = flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() | flux_foundry::via(&inline_resume) |
                                   flux_foundry::await<Awaitable<Operation>>(&inline_resume) | flux_foundry::end();
 template <class Operation, class Receiver>
-void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver, file_cancellation::Control control = {}) noexcept {
+void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver, file_cancellation::Control control) noexcept {
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
   try {
 #endif
@@ -132,6 +132,10 @@ void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiv
   } catch(...) { receiver.emplace(flux_foundry::error_t<FlowFailure>{FlowFailure{}}); }
 #endif
 }
+template <class Operation, class Receiver> void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver) noexcept {
+  return start<Operation>(loop, transfer::move(request), transfer::move(receiver), {});
+}
+
 template <class Operation, class Sink> struct Receiver {
   using value_type = Completion<Operation>;
   Sink sink;

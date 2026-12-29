@@ -7,9 +7,9 @@ namespace pal::native_v1::memory::changes {
 namespace review = review_coordinator;
 using Code = review::FacetCode;
 using Review = review::FacetReply;
-inline Review unavailable(std::string diagnostic = "Memory review provider outcome unconfirmed; inspect or reopen the batch.") noexcept {
-  return {Code::unavailable, {}, {}, {}, {}, transfer::move(diagnostic)};
-}
+inline Review unavailable(std::string diagnostic) noexcept { return {Code::unavailable, {}, {}, {}, {}, transfer::move(diagnostic)}; }
+inline Review unavailable() noexcept { return unavailable("Memory review provider outcome unconfirmed; inspect or reopen the batch."); }
+
 inline Review receipt(sqlite3* data, std::string batch) noexcept {
   auto record = one(data, "SELECT json_array(request_hash,results_json) FROM memory_batch_receipts WHERE batch_id=?1", batch);
   if(!record) return unavailable();
@@ -17,7 +17,7 @@ inline Review receipt(sqlite3* data, std::string batch) noexcept {
   if(!record->is_array() || record->size() != 2 || !(*record)[0].is_string() || !(*record)[1].is_string()) return unavailable();
   return {Code::ok, (*record)[0].get<std::string>(), (*record)[1].get<std::string>(), {}, {}, {}};
 }
-inline Review batch_result(std::string status, Json metadata = Json::object(), Json results = Json::array(), Json refs = Json::array()) noexcept {
+inline Review batch_result(std::string status, Json metadata, Json results, Json refs) noexcept {
   std::string diagnostic;
   if(status != "ok") {
     auto reason = metadata.value("reason", std::string{});
@@ -46,10 +46,10 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
     if(!deleted->is_null()) return {Code::refused, {}, {}, {}, {}, "The proposal references forgotten content; review its source again."};
   }
   auto items = Json::parse(input.requests, nullptr, false);
-  if(!items.is_array() || items.empty()) return batch_result("invalid");
+  if(!items.is_array() || items.empty()) return batch_result("invalid", Json::object(), Json::array(), Json::array());
   for(auto raw = items.begin(); raw != items.end(); ++raw) {
     auto dto = request(std::exchange(*raw, {}), false);
-    if(!dto || !valid_item(&*dto)) return batch_result("invalid");
+    if(!dto || !valid_item(&*dto)) return batch_result("invalid", Json::object(), Json::array(), Json::array());
     wire_json::replace(&*raw, *transfer::move(dto));
   }
   auto fingerprint = digest(items);
@@ -57,7 +57,7 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
   auto prior = receipt(data, input.batch);
   Json results = Json::array(), refs = Json::array();
   if(prior.code == Code::ok) {
-    if(prior.digest != *fingerprint) return batch_result("conflict", {{"reason", "batch content changed"}});
+    if(prior.digest != *fingerprint) return batch_result("conflict", {{"reason", "batch content changed"}}, Json::array(), Json::array());
     wire_json::replace(&refs, Json::parse(prior.refs, nullptr, false));
     if(!refs.is_array() || refs.size() != items.size()) return unavailable();
     for(auto ref = refs.begin(); ref != refs.end(); ++ref) {
@@ -74,7 +74,7 @@ inline Review commit_batch(sqlite3* data, sqlite3* catalog, std::string generati
     if(!meta.is_object()) return unavailable();
     if(reply->status != "ok") {
       if(!execute(data, "ROLLBACK TO review_items") || !execute(data, "RELEASE review_items")) return unavailable();
-      return batch_result(std::exchange(reply->status, {}), transfer::move(meta));
+      return batch_result(std::exchange(reply->status, {}), transfer::move(meta), Json::array(), Json::array());
     }
     auto hit = Json::parse(reply->hit, nullptr, false);
     if(!hit.is_object()) return unavailable();

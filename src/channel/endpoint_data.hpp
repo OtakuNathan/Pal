@@ -66,7 +66,9 @@ struct Reply {
   std::vector<Row> rows{};
 };
 namespace json = persistence::legacy_display;
-inline bool text(std::string_view value, bool required = true) { return (!required || !value.empty()) && value.find('\0') == value.npos; }
+inline bool text(std::string_view value, bool required) { return (!required || !value.empty()) && value.find('\0') == value.npos; }
+inline bool text(std::string_view value) { return text(value, true); }
+
 inline std::optional<json::Node> object(std::string_view value) {
   auto result = json::parse(value);
   if(!result || result->kind != json::Kind::object || result->children.size() != result->keys.size()) return {};
@@ -146,7 +148,7 @@ class Owner final {
   std::string path_;
   static Param optional(std::optional<std::string> value) { return value ? Param(transfer::move(value).value()) : Param(nullptr); }
   static Param optional(std::optional<std::int64_t> value) { return value ? Param(*value) : Param(nullptr); }
-  static std::variant<sqlite::Statement, Status> prepare(sqlite3* db, std::string sql, Params values = {}) {
+  static std::variant<sqlite::Statement, Status> prepare(sqlite3* db, std::string sql, Params values) {
     sqlite3_stmt* raw = nullptr;
     auto code = sqlite3_prepare_v2(db, sql.c_str(), -1, &raw, nullptr);
     sqlite::Statement stmt(raw);
@@ -174,7 +176,7 @@ class Owner final {
     if((code = sqlite3_busy_timeout(raw, 30000)) != SQLITE_OK) return failure(code);
     return db;
   }
-  static Reply query(sqlite3* db, std::string where, Params params = {}) {
+  static Reply query(sqlite3* db, std::string where, Params params) {
     auto prepared =
         prepare(db, std::string("SELECT ") + columns + " FROM channel_endpoints " + where + " ORDER BY channel_kind COLLATE BINARY,endpoint_id COLLATE BINARY",
                 transfer::move(params));
@@ -201,7 +203,7 @@ class Owner final {
     if(got.rows.size() > 1) return {{Code::invalid}};
     return got;
   }
-  static Reply rollback(sqlite3* db, Reply result, bool commit = false) {
+  static Reply rollback(sqlite3* db, Reply result, bool commit) {
     if(sqlite3_get_autocommit(db)) {
       result.status.extent = commit ? Extent::unknown : Extent::rolled_back;
       return result;
@@ -218,7 +220,7 @@ class Owner final {
     auto code = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return {failure(code)};
     auto result = work();
-    if(!result.status.ok()) return rollback(db, transfer::move(result));
+    if(!result.status.ok()) return rollback(db, transfer::move(result), false);
     code = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return rollback(db, {failure(code)}, true);
     result.status.extent = Extent::committed;
@@ -284,7 +286,7 @@ public:
     auto candidate = open();
     if(auto* error = std::get_if<Status>(&candidate)) return *error;
     auto db = std::get<sqlite::Database>(transfer::move(candidate));
-    auto prepared = prepare(db.get(), std::string("SELECT ") + columns + " FROM channel_endpoints LIMIT 0");
+    auto prepared = prepare(db.get(), std::string("SELECT ") + columns + " FROM channel_endpoints LIMIT 0", {});
     if(auto* error = std::get_if<Status>(&prepared)) return *error;
     return {};
   }
@@ -410,7 +412,7 @@ private:
             if constexpr(std::is_same_v<T, List>) {
               if(value.kind && !value.kind->empty())
                 return query(raw, value.enabled_only ? "WHERE enabled=1 AND channel_kind=?1" : "WHERE channel_kind=?1", {std::exchange(*value.kind, {})});
-              return query(raw, value.enabled_only ? "WHERE enabled=1" : "");
+              return query(raw, value.enabled_only ? "WHERE enabled=1" : "", {});
             } else if constexpr(std::is_same_v<T, Find>) {
               if(!text(value.kind) || !text(value.binding, false)) return {{Code::invalid}};
               auto result = query(raw, "WHERE channel_kind=?1 AND binding_key=?2", {std::exchange(value.kind, {}), std::exchange(value.binding, {})});

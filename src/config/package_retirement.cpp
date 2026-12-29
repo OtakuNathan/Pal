@@ -21,7 +21,7 @@ using persistence::Descriptor;
 namespace pd = plugin_data;
 using Directory = std::variant<Descriptor, Failure>;
 constexpr int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY;
-Directory directory(int base, std::string path, bool create = false) {
+Directory directory(int base, std::string path, bool create) {
   if(!artifact::safe_path(path)) return Failure{"Invalid directory", EINVAL};
   Descriptor current;
   for(;;) {
@@ -34,6 +34,8 @@ Directory directory(int base, std::string path, bool create = false) {
     path.erase(0, split + 1);
   }
 }
+Directory directory(int base, std::string path) { return directory(base, transfer::move(path), false); }
+
 using Names = std::variant<std::vector<std::string>, Failure>;
 Names entries(int fd) {
   std::vector<std::string> names;

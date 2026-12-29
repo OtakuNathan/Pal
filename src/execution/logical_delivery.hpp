@@ -24,7 +24,7 @@ struct MergedFragments {
   Fragments fragments;
   std::vector<Line> completed;
 };
-inline Ranges merge_ranges(Ranges input, bool zero_based = false) {
+inline Ranges merge_ranges(Ranges input, bool zero_based) {
   Ranges normalized;
   normalized.reserve(input.size());
   for(auto [start, end] : input) {
@@ -147,7 +147,7 @@ inline std::optional<Grant> grant(Leases const* leases, std::string file, std::s
   bool has_fragments = !fragments.empty();
   auto merged = merge_fragments(transfer::move(fragments));
   for(auto line : merged.completed) ranges.emplace_back(line, line);
-  auto covered = merge_ranges(transfer::move(ranges));
+  auto covered = merge_ranges(transfer::move(ranges), false);
   if(covered.empty() && !empty && !has_fragments) return {};
   return Grant{transfer::move(file),
                transfer::move(selected),
@@ -189,14 +189,14 @@ inline DeliveryPlan prepare_delivery(Delivery const* d, Leases const* leases, Sn
   }
   std::sort(parents.begin(), parents.end());
   parents.erase(std::unique(parents.begin(), parents.end()), parents.end());
-  auto covered = merge_ranges(transfer::move(ranges));
+  auto covered = merge_ranges(transfer::move(ranges), false);
   bool delivered = d->empty_file || d->complete_file || complete(&covered, d->total_lines);
   Lease lease{d->result_id,
               d->file_key,
               d->digest,
               d->total_lines,
               transfer::move(covered),
-              merge_ranges(transfer::move(inherited)),
+              merge_ranges(transfer::move(inherited), false),
               transfer::move(parents),
               d->empty_file || (merge && previous->second.empty_file),
               d->complete_file || (merge && previous->second.complete_file),

@@ -45,18 +45,18 @@ inline Receipt retire(std::string runtime_root, Ref ref) {
   auto opened = open_directory(runtime_root);
   if(!opened.failure.ok()) return {opened.failure};
   auto root = transfer::move(opened).value;
-  auto sync = [](int fd, bool removed = false) -> Receipt {
+  auto sync = [](int fd, bool removed) -> Receipt {
     if(::fsync(fd) != 0) return {files::system_failure(FileStage::sync_directory), removed};
     return {{}, removed};
   };
   files::Descriptor data(::pal::native_v1::posix::open_at(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  if(data.get() < 0) return errno == ENOENT ? sync(root.get()) : Receipt{files::system_failure(FileStage::directory)};
+  if(data.get() < 0) return errno == ENOENT ? sync(root.get(), false) : Receipt{files::system_failure(FileStage::directory)};
   files::Descriptor directory(::pal::native_v1::posix::open_at(data.get(), "result-snapshots", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  if(directory.get() < 0) return errno == ENOENT ? sync(data.get()) : Receipt{files::system_failure(FileStage::directory)};
+  if(directory.get() < 0) return errno == ENOENT ? sync(data.get(), false) : Receipt{files::system_failure(FileStage::directory)};
   auto name = ref.id + ".txt";
   struct stat initial{};
   if(::fstatat(directory.get(), name.c_str(), &initial, AT_SYMLINK_NOFOLLOW) != 0)
-    return errno == ENOENT ? sync(directory.get()) : Receipt{files::system_failure(FileStage::identity)};
+    return errno == ENOENT ? sync(directory.get(), false) : Receipt{files::system_failure(FileStage::identity)};
   if(!S_ISREG(initial.st_mode) || initial.st_size < 0 || static_cast<std::uint64_t>(initial.st_size) != ref.size)
     return {{FileCode::invalid, FileStage::identity}};
   files::Descriptor file(::pal::native_v1::posix::open_at(directory.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));

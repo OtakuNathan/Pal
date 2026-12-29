@@ -49,7 +49,7 @@ struct Attempt {
     if(auto failure = storage::publish(records.get(), filename, record->dump(), false)) return (*transfer::move(failure)).failure;
     return {};
   }
-  Failure failed(Failure failure, bool retain = false) {
+  Failure failed(Failure failure, bool retain) {
     auto* record = &candidate.record;
     if(candidate.environment && !retain) {
       std::error_code ec;
@@ -110,9 +110,9 @@ struct Attempt {
                                           {"target_dir", candidate.target},
                                           {"python_executable", candidate.environment ? candidate.environment->python() : distribution.python}});
     for(auto name : {"check", "install", "prepare", "verify"})
-      if(auto error = stage(name)) return failed(*transfer::move(error));
-    if(stop.stop_requested()) return failed(cancelled());
-    if(auto error = save("publish")) return failed(*transfer::move(error));
+      if(auto error = stage(name)) return failed(*transfer::move(error), false);
+    if(stop.stop_requested()) return failed(cancelled(), false);
+    if(auto error = save("publish")) return failed(*transfer::move(error), false);
     return std::exchange(candidate, {});
   }
 };
@@ -174,7 +174,7 @@ CandidateResult prepare_candidate(Distribution host, std::string root, artifact:
 namespace pal::native_v1::config::packages::publication {
 namespace {
 std::string filename(Record identity) { return (identity.kind == Kind::plugin ? "plugin-" : "provider-") + identity.id + ".json"; }
-Failure reject(Candidate value, persistence::Descriptor records, Failure failure, bool retain = false) {
+Failure reject(Candidate value, persistence::Descriptor records, Failure failure, bool retain) {
   auto name = filename(value.identity);
   Attempt attempt{{}, transfer::move(value), transfer::move(records), transfer::move(name), {}, {}, {}};
   return attempt.failed(transfer::move(failure), retain);
@@ -183,7 +183,7 @@ Failure reject(Candidate value, persistence::Descriptor records, Failure failure
 namespace {
 Opened stage(Fence fence, std::string job, Candidate candidate, std::stop_token stop) {
   auto files = stage_files({transfer::move(job), candidate.root, candidate.identity, std::exchange(candidate.host, {}), candidate.record}, stop);
-  if(std::holds_alternative<Failure>(files)) return reject(transfer::move(candidate), fence.records.take(), std::get<Failure>(transfer::move(files)));
+  if(std::holds_alternative<Failure>(files)) return reject(transfer::move(candidate), fence.records.take(), std::get<Failure>(transfer::move(files)), false);
   return Transaction{transfer::move(fence), std::get<Files>(transfer::move(files)), transfer::move(candidate)};
 }
 Opened legacy_provider(Fence fence, std::string root, std::string path, std::string job, std::stop_token stop) {

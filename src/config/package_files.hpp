@@ -19,5 +19,7 @@ struct Input {
   ir::Json record;
 };
 using Staged = std::variant<Files, Failure>;
-[[nodiscard]] Staged stage_files(Input, std::stop_token = {});
+[[nodiscard]] Staged stage_files(Input, std::stop_token);
+[[nodiscard]] inline Staged stage_files(Input input) { return stage_files(transfer::move(input), {}); }
+
 }

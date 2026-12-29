@@ -32,7 +32,7 @@ class FileAuthority {
   std::unique_ptr<FacetReadWindow> window_;
   unsigned serial_ = 0;
   auto pending() const noexcept { return reads_.size() + effects_.size() + (window_ && window_->ticket); }
-  template <class Jobs, class Input> FileTicket submit(Jobs* jobs, Input input, std::optional<SourceReceipt> joined = {}) noexcept {
+  template <class Jobs, class Input> FileTicket submit(Jobs* jobs, Input input, std::optional<SourceReceipt> joined) noexcept {
     if(pending() >= 32) return {logical::Code::full};
     if(serial_ == std::numeric_limits<unsigned>::max()) return {logical::Code::overflow};
     using Job = typename Jobs::mapped_type::element_type;
@@ -111,7 +111,7 @@ public:
     auto result = window_->take();
     if(window_->done() || result.code != logical::Code::ok) window_.reset();
     if(result.code != logical::Code::ok) return {result.code};
-    if(result.value.deferred_to_invoke) return submit(&reads_, ::pal::native_v1::transfer::move(input));
+    if(result.value.deferred_to_invoke) return submit(&reads_, ::pal::native_v1::transfer::move(input), {});
     return submit(&reads_, ::pal::native_v1::transfer::move(input), ::pal::native_v1::transfer::move(result));
   }
   FileTicket start_read(ReadRequest input) noexcept {
@@ -119,7 +119,7 @@ public:
     window_.reset();
     if(port_.store_->retired()) return {logical::Code::closed};
     if(input.session != scope_ || input.store.value != 1 || input.path.value != input.file_key) return {logical::Code::invalid};
-    return submit(&reads_, ::pal::native_v1::transfer::move(input));
+    return submit(&reads_, ::pal::native_v1::transfer::move(input), {});
   }
   FileTicket start_change(Change input) noexcept {
     if(window_ && window_->ticket) return {logical::Code::full};
@@ -127,7 +127,7 @@ public:
     if(port_.store_->retired()) return {logical::Code::closed};
     if(input.scope != scope_ || input.bucket >= 256 || input.edit == input.edits.empty() || (input.edit && !input.content.value.empty()))
       return {logical::Code::invalid};
-    auto ticket = submit(&changes_, ::pal::native_v1::transfer::move(input));
+    auto ticket = submit(&changes_, ::pal::native_v1::transfer::move(input), {});
     if(ticket.id) effects_.try_emplace(ticket.id);
     return ticket;
   }

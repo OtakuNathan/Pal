@@ -11,7 +11,7 @@ namespace b = bootstrap;
 namespace o = memory::ollama;
 namespace oe = b::offline_embedding;
 inline Receipt failure(std::string message) noexcept { return {Status::unavailable, transfer::move(message)}; }
-inline std::unique_ptr<oe::Image> load(Json const* request, b::ReviewEmbeddingConfiguration settings = {}) noexcept {
+inline std::unique_ptr<oe::Image> load(Json const* request, b::ReviewEmbeddingConfiguration settings) noexcept {
   if(!request->contains("root") || !(*request)["root"].is_string() || !request->contains("generation") || !(*request)["generation"].is_string()) return {};
   auto root = (*request)["root"].get<std::string>();
   if(root.empty() || root.front() != '/' || root.find('\0') != std::string::npos) return {};
@@ -20,6 +20,8 @@ inline std::unique_ptr<oe::Image> load(Json const* request, b::ReviewEmbeddingCo
   auto path = std::filesystem::path(here.dli_fname).parent_path() / "sqlite_vec_l3.so";
   return oe::Image::load(path.string(), {transfer::move(root), "sqlite_vec_l3", (*request)["generation"].get<std::string>(), transfer::move(settings)});
 }
+inline std::unique_ptr<oe::Image> load(Json const* request) noexcept { return load(request, {}); }
+
 inline b::ArchiveTokenizer tokenizer(Json values) {
   using J = Json;
   return [terms = transfer::move(values)](std::string encoded) {
@@ -35,7 +37,7 @@ inline b::ArchiveTokenizer tokenizer(Json values) {
     return result.dump();
   };
 }
-inline Receipt audit(Action action, Json request, b::ReviewEmbeddingConfiguration settings = {}) noexcept {
+inline Receipt audit(Action action, Json request, b::ReviewEmbeddingConfiguration settings) noexcept {
   auto image = load(&request, transfer::move(settings));
   if(!image) return failure("Dreaming SQLite image unavailable");
   std::vector<std::string> expected;
@@ -57,7 +59,7 @@ inline Receipt audit(Action action, Json request, b::ReviewEmbeddingConfiguratio
   return {Status::ok, transfer::move(result).documents};
 }
 inline Receipt execute(Action action, Json request) noexcept {
-  if(action == Action::snapshot) return audit(action, transfer::move(request));
+  if(action == Action::snapshot) return audit(action, transfer::move(request), {});
   auto* cfg = &request["embedding"];
   if(!request["root"].is_string() || !request["generation"].is_string() || !cfg->is_array() || cfg->size() != 9 || !(*cfg)[0].is_string() ||
      !(*cfg)[1].is_string() || !(*cfg)[2].is_string() || !(*cfg)[3].is_string() || !(*cfg)[4].is_string() || !(*cfg)[5].is_array() || !(*cfg)[6].is_number() ||

@@ -168,7 +168,7 @@ std::variant<Files, Failure> decode_zip(std::string_view bytes, bool wheel, std:
 }
 // Libarchive converts ZIP filenames into LC_CTYPE. Never change the
 // process locale or leave the worker with a different locale after a join.
-std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::stop_token stop, bool provider = false) {
+std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::stop_token stop, bool provider) {
 #ifdef __APPLE__
   constexpr auto encoding = "UTF-8";
 #else
@@ -188,7 +188,7 @@ std::variant<Files, Failure> unpack(std::string_view bytes, bool wheel, std::sto
   return result;
 }
 Error validate_wheel(std::string_view data, std::string_view version, std::stop_token stop) {
-  auto decoded = unpack(data, true, stop);
+  auto decoded = unpack(data, true, stop, false);
   if(std::holds_alternative<Failure>(decoded)) return std::get<Failure>(transfer::move(decoded));
   auto files = std::get<Files>(transfer::move(decoded));
   if(files.size() != 1) return Failure{"Backend wheel must have one METADATA", EINVAL};
@@ -313,7 +313,7 @@ Result archive_file(std::string path, std::stop_token stop) {
   auto bytes = std::get<std::string>(transfer::move(result));
   auto sha = digest(bytes);
   if(std::holds_alternative<Failure>(sha)) return std::get<Failure>(transfer::move(sha));
-  auto decoded = unpack(bytes, false, stop);
+  auto decoded = unpack(bytes, false, stop, false);
   if(std::holds_alternative<Failure>(decoded)) return std::get<Failure>(transfer::move(decoded));
   return inspect(std::get<Files>(transfer::move(decoded)), std::get<std::string>(transfer::move(sha)), {}, stop);
 }

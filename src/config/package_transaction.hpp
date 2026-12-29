@@ -24,5 +24,5 @@ struct Transaction {
   [[nodiscard]] Outcome finish(Closed);
 };
 using Opened = std::variant<ir::Json, Failure, InstallBusy, Transaction>;
-[[nodiscard]] Opened open(std::string root, Distribution, job::Launch, std::stop_token = {});
+[[nodiscard]] Opened open(std::string root, Distribution, job::Launch, std::stop_token);
 }

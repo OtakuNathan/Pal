@@ -66,7 +66,7 @@ struct ChecklistView {
           {{"action", transfer::move(action)}, {"active", true}, {"done", state.done}, {"total", total}, {"first", first}, {"steps", transfer::move(steps)}}}});
   }
 };
-ToolFacetInvokeReply receipt(std::string body, Json payload, ir::Effect effect, std::string recovery = {}) {
+ToolFacetInvokeReply receipt(std::string body, Json payload, ir::Effect effect, std::string recovery) {
   bool ok = recovery.empty();
   ToolFacetInvokeReply out{.transport_ok = true,
                            .ok = ok,
@@ -82,6 +82,10 @@ ToolFacetInvokeReply receipt(std::string body, Json payload, ir::Effect effect, 
   }
   return out;
 }
+ToolFacetInvokeReply receipt(std::string body, Json payload, ir::Effect effect) {
+  return receipt(transfer::move(body), transfer::move(payload), transfer::move(effect), {});
+}
+
 ToolFacetInvokeReply bad(std::string reason) { return *invocation_failure("invalid_arguments", "checklist", transfer::move(reason)); }
 class ChecklistService final : public BuiltinService {
   Owner cursor_;

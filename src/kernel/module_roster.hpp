@@ -128,16 +128,16 @@ public:
     // work, and an old close cannot touch its replacement.
     if(found == work_.end()) return {};
     auto* owner = &found->second;
-    auto receipt = [owner](ModuleCode code = ModuleCode::ok, std::uint64_t token = 0) {
+    auto receipt = [owner](ModuleCode code, std::uint64_t token) {
       return ModuleWorkReceipt{code, token, owner->active.size(), owner->state == WorkState::Retired};
     };
     constexpr WorkEvent events[]{WorkEvent::Acquire, WorkEvent::Close, WorkEvent::Retire, WorkEvent::Resume, WorkEvent::Inspect};
     auto target = module_work_target(owner->state, events[static_cast<unsigned>(command.action)]);
-    if(!target) return command.action == ModuleWorkAction::acquire ? receipt() : receipt(ModuleCode::invalid);
-    if(command.action == ModuleWorkAction::retire && !owner->active.empty()) return receipt(ModuleCode::busy);
+    if(!target) return command.action == ModuleWorkAction::acquire ? receipt(ModuleCode::ok, 0) : receipt(ModuleCode::invalid, 0);
+    if(command.action == ModuleWorkAction::retire && !owner->active.empty()) return receipt(ModuleCode::busy, 0);
     std::uint64_t token = 0;
     if(command.action == ModuleWorkAction::acquire) {
-      if(next_work_ == std::numeric_limits<std::uint64_t>::max()) return receipt(ModuleCode::exhausted);
+      if(next_work_ == std::numeric_limits<std::uint64_t>::max()) return receipt(ModuleCode::exhausted, 0);
       token = next_work_++;
       owner->active.insert(token);
     } else if(command.action == ModuleWorkAction::close) owner->active.erase(command.token);

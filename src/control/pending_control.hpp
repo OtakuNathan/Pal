@@ -80,7 +80,7 @@ class PendingControls final {
       return PendingStage::absent;
     }
   }
-  static PendingReceipt facts(Draft const* value, std::uint64_t retired = 0) noexcept {
+  static PendingReceipt facts(Draft const* value, std::uint64_t retired) noexcept {
     return {PendingCode::ok, value->token, retired, stage(value->machine.state()), value->confirmed};
   }
 
@@ -109,7 +109,7 @@ public:
 
   [[nodiscard]] PendingReceipt lookup(PendingKey query) const {
     auto found = drafts_.find(Key{std::exchange(query.scope, {}), std::exchange(query.kind, {})});
-    return found == drafts_.end() ? PendingReceipt{} : facts(&found->second);
+    return found == drafts_.end() ? PendingReceipt{} : facts(&found->second, 0);
   }
 
   [[nodiscard]] PendingReceipt transition(PendingTransition input) {
@@ -149,10 +149,10 @@ public:
     case PendingEvent::renew:
       if(!input.time) return {PendingCode::invalid};
       draft->deadline = input.time;
-      return facts(draft);
+      return facts(draft, 0);
     }
     if(!ok) return {PendingCode::invalid};
-    auto result = facts(draft);
+    auto result = facts(draft, 0);
     if(draft->machine.state() == State::Retired) {
       result.retired = draft->token;
       drafts_.erase(found);

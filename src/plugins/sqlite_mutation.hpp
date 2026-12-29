@@ -3,9 +3,17 @@
 #include "../include/pal_native/transfer.hpp"
 #include "sqlite_revision.hpp"
 namespace pal::native_v1::memory::changes {
-inline Reply result(std::string status, std::string ref = {}, Json meta = Json::object(), Json hit = Json::object()) noexcept {
+inline Reply result(std::string status, std::string ref, Json meta, Json hit) noexcept {
   return {Evidence::returned, "sqlite_vec_l3", transfer::move(status), transfer::move(ref), hit.dump(), meta.dump()};
 }
+inline Reply result(std::string status, std::string ref) noexcept {
+  return result(transfer::move(status), transfer::move(ref), Json::object(), Json::object());
+}
+
+inline Reply result(std::string status, std::string ref, Json meta) noexcept {
+  return result(transfer::move(status), transfer::move(ref), transfer::move(meta), Json::object());
+}
+
 inline std::optional<Reply> success(sqlite3* data, std::string generation, std::string ref, Json meta) noexcept {
   auto hit = documents::document(data, ref, generation);
   if(!hit) return {};
@@ -17,7 +25,7 @@ inline std::optional<Reply> success(sqlite3* data, std::string generation, std::
 }
 inline std::optional<Reply> remember(sqlite3* data, std::string generation, vectors::Identity const* id, Json dto, Tokenizer tokenizer) noexcept {
   auto kind = dto["kind"].get<std::string>();
-  if((kind != "fact" && kind != "case") || (dto["scope"] != "system" && dto["scope"] != "task")) return result("invalid");
+  if((kind != "fact" && kind != "case") || (dto["scope"] != "system" && dto["scope"] != "task")) return result("invalid", {}, Json::object(), Json::object());
   if((dto["scope"] == "task") != (!dto["task_id"].is_null() && dto["task_id"] != "")) return result("invalid", {}, {{"reason", "task scope requires task_id"}});
   auto fingerprint = digest(canonical(dto));
   if(!fingerprint) return {};

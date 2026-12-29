@@ -103,7 +103,7 @@ class Owner final {
     if((code = sqlite3_exec(raw, "PRAGMA query_only=ON", nullptr, nullptr, nullptr)) != SQLITE_OK) return Receipt{Code::storage, code};
     return db;
   }
-  static Receipt read(sqlite3* db, Select value, bool inventory = false) {
+  static Receipt read(sqlite3* db, Select value, bool inventory) {
     sqlite3_stmt* raw = nullptr;
     if(inventory) value.sql += " LIMIT 0";
     auto code = sqlite3_prepare_v2(db, value.sql.c_str(), -1, &raw, nullptr);
@@ -133,6 +133,7 @@ class Owner final {
     if((code = sqlite3_finalize(statement.release())) != SQLITE_OK) return {Code::storage, code};
     return result;
   }
+  static Receipt read(sqlite3* db, Select value) { return read(db, transfer::move(value), false); }
 
   Receipt check(unsigned version) const {
     if(version != contract_version || path_.empty() || path_.find('\0') != path_.npos) return {Code::invalid};

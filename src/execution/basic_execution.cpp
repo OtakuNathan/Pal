@@ -295,9 +295,9 @@ class Basic final : public BuiltinService {
         return claim_read(id, turn, n);
       windows_.erase(it);
     }
-    if(input.source_hints.empty() || input.source_hints == "[]") return consume_read(id, transfer::move(first).request);
+    if(input.source_hints.empty() || input.source_hints == "[]") return consume_read(id, transfer::move(first).request, {});
     auto hints = Json::parse(input.source_hints, nullptr, false);
-    if(!hints.is_array() || hints.size() > 3) return consume_read(id, transfer::move(first).request);
+    if(!hints.is_array() || hints.size() > 3) return consume_read(id, transfer::move(first).request, {});
     std::vector<Lookahead::Slot> slots;
     slots.push_back(transfer::move(first));
     for(auto hint = hints.begin(); hint != hints.end(); ++hint) {
@@ -318,7 +318,7 @@ class Basic final : public BuiltinService {
       slots.push_back(std::get<Lookahead::Slot>(transfer::move(next)));
     }
     auto count = slots.size();
-    if(count == 1) return consume_read(id, std::exchange(slots.front().request, {}));
+    if(count == 1) return consume_read(id, std::exchange(slots.front().request, {}), {});
     auto* w = &windows_.try_emplace(turn, &input, transfer::move(slots), *rw::Window::admitted_group(count)).first->second;
     for(size_t n = 0; n < count; ++n) {
       auto source = w->slots[n].request;
@@ -344,7 +344,7 @@ class Basic final : public BuiltinService {
   auto authorize(mutate::Context* value) const { return mutate::authorize(&store_, value); }
   auto admit(mutate::Context* value) const noexcept { return mutate::admit(&store_, value); }
   auto publish(mutate::Context* value) const { return mutate::publish(&store_, value); }
-  void consume_read(Id id, read::Request request, std::optional<SourceReceipt> joined = {}) const noexcept {
+  void consume_read(Id id, read::Request request, std::optional<SourceReceipt> joined) const noexcept {
     loop_->submit(
         [self = port_, id](uv_loop_t* loop, read::Request request, std::optional<SourceReceipt> joined, cancel::Control control) noexcept {
           read::start(

@@ -205,7 +205,7 @@ class Ledger {
            ref->path == root_ + "/" + ref->id + ".txt";
   }
   static bool same_content(Ref const* a, Ref const* b) noexcept { return a->id == b->id && a->path == b->path && a->digest == b->digest && a->size == b->size; }
-  [[nodiscard]] Code stage(PreparedRefs* prepared, Ref ref, bool admit_new = false) const {
+  [[nodiscard]] Code stage(PreparedRefs* prepared, Ref ref, bool admit_new) const {
     if(!valid(&ref)) return Code::invalid;
     auto current = nodes_.find(ref.id);
     if(current != nodes_.end()) {
@@ -358,12 +358,12 @@ public:
       if(it->second.contains(id)) return {Code::ok, false};
     return {Code::ok, !conservative()};
   }
-  [[nodiscard]] Status own(OwnerUpdate update, bool recovered = false) {
+  [[nodiscard]] Status own(OwnerUpdate update, bool recovered) {
     Transfer batch;
     batch.successors.push_back(transfer::move(update));
     return transfer(transfer::move(batch), recovered);
   }
-  [[nodiscard]] Status transfer(Transfer update, bool recovered = false) {
+  [[nodiscard]] Status transfer(Transfer update, bool recovered) {
     PreparedRefs refs{{}, {}, next_order_};
     Owners successors;
     for(auto item : transfer::Drain{std::exchange(update.successors, {})}) {
@@ -390,7 +390,7 @@ public:
     Ids ids = existing == owners_.end() ? Ids{} : existing->second;
     for(auto ref : transfer::Drain{std::exchange(update.refs, {})}) {
       ids.insert(ref.id);
-      auto code = stage(&refs, transfer::move(ref));
+      auto code = stage(&refs, transfer::move(ref), false);
       if(code != Code::ok) return {code};
     }
     Owners replacement;
@@ -399,7 +399,7 @@ public:
     install_owners(transfer::move(replacement));
     return {Code::ok, true};
   }
-  [[nodiscard]] Status retain(PendingUpdate update, bool capture = false) {
+  [[nodiscard]] Status retain(PendingUpdate update, bool capture) {
     PreparedRefs refs{{}, {}, next_order_};
     if(capture && (update.refs.size() != 1 || nodes_.contains(update.refs.front().id))) return {Code::conflict};
     auto existing = pending_.find(update.key);
@@ -589,7 +589,7 @@ public:
 private:
   Response execute_write(Own q) {
     if(q.value.owner.kind != OwnerKind::named) return {Code::invalid};
-    return box(own(transfer::move(q).value));
+    return box(own(transfer::move(q).value, false));
   }
   Response execute_write(TransferOwners q) {
     bool valid = true;
@@ -597,14 +597,14 @@ private:
       if(it->owner.kind != OwnerKind::history) valid = false;
     for(auto it = q.value.retire.begin(); it != q.value.retire.end(); ++it)
       if(it->kind != OwnerKind::history) valid = false;
-    auto result = valid ? transfer(transfer::move(q).value) : Status{Code::invalid};
+    auto result = valid ? transfer(transfer::move(q).value, false) : Status{Code::invalid};
     if(result.code != Code::ok) {
       auto disabled = disable();
       if(disabled.code != Code::ok) return box(disabled);
     }
     return box(result);
   }
-  Response execute_write(Retain q) { return box(retain(transfer::move(q).value)); }
+  Response execute_write(Retain q) { return box(retain(transfer::move(q).value, false)); }
   Response execute_write(Release q) {
     if(q.owner.kind != OwnerKind::named && q.owner.kind != OwnerKind::loan) return {Code::invalid};
     return box(release(transfer::move(q).owner));

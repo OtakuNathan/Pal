@@ -75,8 +75,7 @@ class Owner final {
     S phase = S::Start;
     Step pending{};
     std::string diagnostic{};
-    Step advance(E event, Action action, Status status = Status::ok, Result result = Result::none, std::string detail = {},
-                 std::vector<std::string> errors = {}) {
+    Step advance(E event, Action action, Status status, Result result, std::string detail, std::vector<std::string> errors) {
       auto updated_phase = target(phase, event);
       if(!updated_phase) return {Code::invalid};
       if(pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
@@ -92,9 +91,13 @@ class Owner final {
       lease::access::make_rw(pending).assign(transfer::move(updated));
       return pending;
     }
-    Step finish(Status status, Result result = Result::operation, std::string detail = {}) {
-      return advance(E::Finish, Action::done, status, result, transfer::move(detail));
+    Step advance(E event, Action action) { return advance(transfer::move(event), transfer::move(action), Status::ok, Result::none, {}, {}); }
+
+    Step advance(E event, Action action, Status status, Result result, std::string detail) {
+      return advance(transfer::move(event), transfer::move(action), transfer::move(status), transfer::move(result), transfer::move(detail), {});
     }
+
+    Step finish(Status status, Result result, std::string detail) { return advance(E::Finish, Action::done, status, result, transfer::move(detail)); }
     Step propagate(std::string detail) { return finish(Status::error, Result::propagate, transfer::move(detail)); }
     Step settle(Settle value) {
       if(pending.sequence != value.sequence || pending.action != value.action || pending.target != value.target || phase == S::Done) return {Code::stale};
@@ -126,7 +129,7 @@ class Owner final {
         return ok ? advance(E::MarkDetached, Action::mark_detached) : propagate(transfer::move(receipt).detail);
       case Action::mark_detached:
         if(!ok) return propagate(transfer::move(receipt).detail);
-        return member == Member::vacant ? finish(Status::ok) : advance(E::Cleanup, Action::cleanup);
+        return member == Member::vacant ? finish(Status::ok, Result::operation, {}) : advance(E::Cleanup, Action::cleanup);
       case Action::cleanup:
         if(!ok) return propagate(transfer::move(receipt).detail);
         return {Code::invalid};
@@ -134,9 +137,9 @@ class Owner final {
         return ok ? advance(E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, diagnostic) : propagate(transfer::move(receipt).detail);
       case Action::publish_attached_error:
       case Action::publish_cleanup_failed:
-        return ok ? finish(Status::error) : propagate(transfer::move(receipt).detail);
+        return ok ? finish(Status::error, Result::operation, {}) : propagate(transfer::move(receipt).detail);
       case Action::finalize:
-        if(ok) return finish(Status::ok);
+        if(ok) return finish(Status::ok, Result::operation, {});
         if(fresh) return advance(E::CleanupFailed, Action::publish_cleanup_failed, Status::ok, Result::none, transfer::move(receipt).detail);
         return propagate(transfer::move(receipt).detail);
       case Action::done:
@@ -166,7 +169,8 @@ public:
     Attempt a{value.correlation, transfer::move(value).id, member, membership, fresh};
     a.pending.ticket = ticket;
     auto found = attempts_.emplace(ticket, transfer::move(a)).first;
-    if(member == Member::vacant) return record ? found->second.advance(E::MarkDetached, Action::mark_detached) : found->second.finish(Status::not_found);
+    if(member == Member::vacant)
+      return record ? found->second.advance(E::MarkDetached, Action::mark_detached) : found->second.finish(Status::not_found, Result::operation, {});
     if(found->second.fresh) return found->second.advance(E::Check, Action::preflight);
     return found->second.advance(E::Cleanup, Action::cleanup);
   }

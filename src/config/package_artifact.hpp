@@ -20,7 +20,11 @@ struct ProviderWheel {
 };
 [[nodiscard]] std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_token stop);
 [[nodiscard]] Result cached(CachedArtifact);
-[[nodiscard]] Result archive_file(std::string path, std::stop_token stop = {});
+[[nodiscard]] Result archive_file(std::string path, std::stop_token stop);
+[[nodiscard]] inline Result archive_file(std::string path) { return archive_file(transfer::move(path), {}); }
+
 // Caller holds the runtime installation lock through cache publication.
-[[nodiscard]] Result admit(std::string root, std::string path, std::stop_token stop = {});
+[[nodiscard]] Result admit(std::string root, std::string path, std::stop_token stop);
+[[nodiscard]] inline Result admit(std::string root, std::string path) { return admit(transfer::move(root), transfer::move(path), {}); }
+
 }

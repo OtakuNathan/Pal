@@ -87,7 +87,7 @@ class Owner final {
     Step pending{};
     bool probe_after_cleanup = false, simple_enable = false;
     Status attach_status = Status::ok;
-    Step advance(E event, Action action, Status status = Status::ok, Result result = Result::none, std::string diagnostic = {}) {
+    Step advance(E event, Action action, Status status, Result result, std::string diagnostic) {
       auto updated_phase = target(phase, event);
       if(!updated_phase) return {Code::invalid};
       if(pending.sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
@@ -103,9 +103,11 @@ class Owner final {
       lease::access::make_rw(pending).assign(transfer::move(updated));
       return pending;
     }
-    Step finish(Status status, Result result, std::string diagnostic = {}) {
-      return advance(E::Finish, Action::done, status, result, transfer::move(diagnostic));
-    }
+    Step advance(E event, Action action) { return advance(transfer::move(event), transfer::move(action), Status::ok, Result::none, {}); }
+
+    Step finish(Status status, Result result, std::string diagnostic) { return advance(E::Finish, Action::done, status, result, transfer::move(diagnostic)); }
+    Step finish(Status status, Result result) { return finish(transfer::move(status), transfer::move(result), {}); }
+
     Step decide() {
 
       if(mode != Mode::disable && facts.removal) return finish(Status::error, Result::removal_pending);

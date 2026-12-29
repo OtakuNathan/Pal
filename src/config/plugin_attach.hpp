@@ -95,7 +95,7 @@ class Owner final {
     std::vector<std::string> dependencies{}, restores{}, errors{};
     std::size_t dependency = 0, restore = 0;
     Step observation() const { return {Code::ok, ticket, sequence, action, current, status, update, diagnostic}; }
-    Step step(Event event, Action action, std::string current, Status status = Status::ok, Update update = Update::none, std::string diagnostic = {}) {
+    Step step(Event event, Action action, std::string current, Status status, Update update, std::string diagnostic) {
       if(sequence == std::numeric_limits<std::uint64_t>::max()) return {Code::exhausted};
       auto next = target(phase, event);
       if(!next) return {Code::invalid};
@@ -108,7 +108,11 @@ class Owner final {
       ++sequence;
       return observation();
     }
-    Step finish(Status status, Update update = Update::none, std::string diagnostic = {}) {
+    Step step(Event event, Action action, std::string current) {
+      return step(transfer::move(event), transfer::move(action), transfer::move(current), Status::ok, Update::none, {});
+    }
+
+    Step finish(Status status, Update update, std::string diagnostic) {
       return step(Event::Finish, Action::done, {}, status, update, transfer::move(diagnostic));
     }
     Step next_dependency() {
@@ -117,7 +121,7 @@ class Owner final {
     }
     Step next_restore() {
       if(restore < restores.size()) return step(Event::ProbeRestore, Action::probe_restore, restores[restore]);
-      if(errors.empty()) return finish(Status::ok);
+      if(errors.empty()) return finish(Status::ok, Update::none, {});
       return finish(Status::error, Update::attached, "Dependent restoration failed:\n" + join(errors, "\n"));
     }
     Step settle(Settle value) {
@@ -147,7 +151,7 @@ class Owner final {
         break;
       case Action::attach_self:
         if(auto* receipt = std::get_if<CallbackReceipt>(&value.payload)) {
-          if(receipt->status != Status::ok) return finish(receipt->status);
+          if(receipt->status != Status::ok) return finish(receipt->status, Update::none, {});
           return step(Event::ListRestore, Action::list_restore, id);
         }
         break;

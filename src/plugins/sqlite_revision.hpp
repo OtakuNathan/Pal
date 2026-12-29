@@ -64,7 +64,7 @@ inline std::optional<Json> original(sqlite3* data, std::string ref) noexcept {
   if(code != SQLITE_DONE) return {};
   return rows;
 }
-inline bool retire(sqlite3* data, std::string ref, Json document, std::string successor, std::string_view reason = "explicit_update") noexcept {
+inline bool retire(sqlite3* data, std::string ref, Json document, std::string successor, std::string_view reason) noexcept {
   auto index = original(data, ref);
   if(!index || !document["content_revision"].is_number_unsigned()) return false;
   wire_json::put(&document, "original_index", *transfer::move(index));
@@ -75,6 +75,10 @@ inline bool retire(sqlite3* data, std::string ref, Json document, std::string su
                  {ref, document["content_revision"].dump(), document.dump(), Json::array({successor}).dump(), reason}) &&
          withdraw(data, ref) && execute(data, "UPDATE memory_embeddings SET index_status='stale' WHERE document_id=?1", {ref});
 }
+inline bool retire(sqlite3* data, std::string ref, Json document, std::string successor) noexcept {
+  return retire(data, transfer::move(ref), transfer::move(document), transfer::move(successor), "explicit_update");
+}
+
 inline std::optional<Json> restore(Json document) noexcept {
   auto dto = defaults(false);
   for(auto key : {"scope", "task_id", "title", "summary", "search_text", "canonical_key", "topics", "payload"}) {

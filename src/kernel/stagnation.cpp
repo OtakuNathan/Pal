@@ -242,7 +242,7 @@ public:
       }
     }
   }
-  void json(ir::Json const* value, std::vector<std::size_t>* key_order, std::size_t depth = 0) noexcept {
+  void json(ir::Json const* value, std::vector<std::size_t>* key_order, std::size_t depth) noexcept {
     if(code_ != DigestCode::ok) return;
     if(depth >= 128) {
       code_ = DigestCode::invalid_canonical;
@@ -451,7 +451,7 @@ AuthoredVerdict Guard::observe_accepted(AcceptedObservation observation) noexcep
       std::exchange(observation.response, {}), observation.part_index, observation.call_id,
       [this, provider = std::string_view(observation.provider_id), result = &observation.result, stamp = &stamp](ir::ToolCall const* call) {
         return make_stamp(
-            digest_.get(), call->name, provider, [this, call](DigestWriter* writer) { writer->json(&call->arguments, &*key_order_); }, result, stamp);
+            digest_.get(), call->name, provider, [this, call](DigestWriter* writer) { writer->json(&call->arguments, &*key_order_, 0); }, result, stamp);
       });
   // Avoid turning one unusually wide argument tree into unbounded
   // resident high-water storage. Normal large objects reuse the scratch.

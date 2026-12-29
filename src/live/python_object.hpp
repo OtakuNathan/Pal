@@ -49,8 +49,10 @@ class Module final {
   PyModuleDef definition_;
 
 public:
-  constexpr Module(char const* name, PyMethodDef* methods, Py_ssize_t size = -1) noexcept
+  constexpr Module(char const* name, PyMethodDef* methods, Py_ssize_t size) noexcept
       : definition_{PyModuleDef_HEAD_INIT, name, nullptr, size, methods, nullptr, nullptr, nullptr, nullptr} {}
+  constexpr Module(char const* name, PyMethodDef* methods) noexcept : Module(name, methods, -1) {}
+
   Module(Module const&) = delete;
   Module& operator=(Module const&) = delete;
   Object create() noexcept { return Object(PyModule_Create(&definition_)); }

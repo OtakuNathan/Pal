@@ -38,14 +38,14 @@ inline Scores normalize(Scores scores) noexcept {
 inline std::optional<double> timestamp(std::string_view value) noexcept {
   using namespace std::chrono;
   if(value.size() < 19 || value[4] != '-' || value[7] != '-' || (value[10] != 'T' && value[10] != ' ') || value[13] != ':' || value[16] != ':') return {};
-  auto digits = [value](std::size_t pos, std::size_t size = 2) {
+  auto digits = [value](std::size_t pos, std::size_t size) {
     unsigned n = 0;
     auto first = value.data() + pos;
     auto result = std::from_chars(first, first + size, n);
     return result.ec == std::errc{} && result.ptr == first + size ? int(n) : -1;
   };
-  year_month_day date{year{digits(0, 4)}, month{unsigned(digits(5))}, day{unsigned(digits(8))}};
-  int h = digits(11), m = digits(14), s = digits(17);
+  year_month_day date{year{digits(0, 4)}, month{unsigned(digits(5, 2))}, day{unsigned(digits(8, 2))}};
+  int h = digits(11, 2), m = digits(14, 2), s = digits(17, 2);
   if(!date.ok() || int(date.year()) < 1 || h < 0 || m < 0 || s < 0 || h > 23 || m > 59 || s > 59) return {};
   auto time = sys_days{date} + hours{h} + minutes{m} + seconds{s};
   std::size_t pos = 19;
@@ -59,7 +59,7 @@ inline std::optional<double> timestamp(std::string_view value) noexcept {
   }
   if(pos != value.size() && value.substr(pos) != "Z") {
     if(value.size() - pos != 6 || (value[pos] != '+' && value[pos] != '-') || value[pos + 3] != ':') return {};
-    auto oh = digits(pos + 1), om = digits(pos + 4);
+    auto oh = digits(pos + 1, 2), om = digits(pos + 4, 2);
     if(oh < 0 || oh > 23 || om < 0 || om > 59) return {};
     time -= minutes{(value[pos] == '+' ? 1 : -1) * (oh * 60 + om)};
   }

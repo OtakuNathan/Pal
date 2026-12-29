@@ -124,8 +124,8 @@ struct RenderOperation {
 // FF owner. Their closures contain only the pinned host route; every Store
 // loan is scoped inside that call. Only owning Source/Result crosses work.
 template <class Preflight, class Authorize, class Publish, class Sink>
-void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink,
-           file_cancellation::Control supplied = {}, std::optional<logical::Receipt<Source>> joined = {}) noexcept {
+void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink, file_cancellation::Control supplied,
+           std::optional<logical::Receipt<Source>> joined) noexcept {
   using R = logical::Receipt<Result>;
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
   try {
@@ -203,6 +203,19 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
   } catch(...) { sink(R{logical::Code::allocation_failed}); }
 #endif
 }
+template <class Preflight, class Authorize, class Publish, class Sink>
+void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink) noexcept {
+  return start(loop, transfer::move(request), transfer::move(preflight), transfer::move(authorization), transfer::move(publication), transfer::move(sink), {},
+               {});
+}
+
+template <class Preflight, class Authorize, class Publish, class Sink>
+void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize authorization, Publish publication, Sink sink,
+           file_cancellation::Control supplied) noexcept {
+  return start(loop, transfer::move(request), transfer::move(preflight), transfer::move(authorization), transfer::move(publication), transfer::move(sink),
+               transfer::move(supplied), {});
+}
+
 inline logical::Code preflight(logical::Store const* store, Request const* request) noexcept {
   return store->file_session_live(request->session) ? logical::Code::ok : logical::Code::retired;
 }

@@ -96,7 +96,7 @@ public:
   auto control() const noexcept { return control_; }
   template <class Request>
   FileTicket start(unsigned id, Request input, lease::access::shared_access<FilePort> route,
-                   std::optional<logical::Receipt<read_view::Source>> joined = {}) noexcept {
+                   std::optional<logical::Receipt<read_view::Source>> joined) noexcept {
     if(!control_) return {logical::Code::allocation_failed};
     if(uv_loop_init(&loop_) != 0) return {logical::Code::unavailable};
     initialized_ = true;
