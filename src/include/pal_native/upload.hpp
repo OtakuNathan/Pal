@@ -40,7 +40,8 @@ class UploadChunk {
   Storage bytes_;
   std::size_t offset_ = 0, size_ = 0;
   bool utf8_proved_ = false;
-  explicit UploadChunk(std::string text, bool proved = false) noexcept
+  explicit UploadChunk(std::string text) noexcept : UploadChunk(transfer::move(text), false) {}
+  UploadChunk(std::string text, bool proved) noexcept
       : bytes_(flux_foundry::in_place, transfer::move(text)), size_(bytes_ ? bytes_->text.size() : 0), utf8_proved_(proved) {}
   UploadChunk(Storage bytes, std::size_t offset, std::size_t size, bool proved) noexcept
       : bytes_(transfer::move(bytes)), offset_(offset), size_(size), utf8_proved_(proved) {}
@@ -95,7 +96,8 @@ public:
   bool extends(UploadChunk prefix) const noexcept {
     return bytes_ && bytes_->arena && prefix.bytes_ == bytes_ && prefix.offset_ <= used_ && prefix.size_ == used_ - prefix.offset_;
   }
-  [[nodiscard]] UploadChunk append(std::span<UploadChunk const> parts, UploadChunk const* prefix = nullptr) noexcept {
+  [[nodiscard]] UploadChunk append(std::span<UploadChunk const> parts) noexcept { return append(parts, nullptr); }
+  [[nodiscard]] UploadChunk append(std::span<UploadChunk const> parts, UploadChunk const* prefix) noexcept {
     if(!bytes_ || !bytes_->arena || (prefix && !extends(*prefix))) return {};
     std::size_t length = 0;
     bool utf8 = !prefix || prefix->utf8_proved();

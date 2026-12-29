@@ -47,7 +47,7 @@ struct GeminiConverter {
                  std::size_t replay_index = 0;
                  auto const* records = &replay->at("steps");
                  for(auto step = records->cbegin(); step != records->cend(); ++step) {
-                   auto decoded = read_gemini_step(&semantic, &*step, steps->size(), false);
+                   auto decoded = read_gemini_step(&semantic, &*step, steps->size(), false, false);
                    if(auto* error = std::get_if<DecodeIssue>(&decoded)) {
                      auto refused = request_ir_failure(error->kind, std::string(error->diagnostic));
                      refused.diagnostic.assign("interaction replay.payload.steps[" + std::to_string(replay_index) +
@@ -111,15 +111,15 @@ struct GeminiConverter {
   static bool contiguous_main_prefix(ir::Request const* request) noexcept { return request->logical_scope_id == "pal:resident"; }
   static bool owns_contiguous_prefix(ProjectionState const* state) noexcept { return bool(state->body_arena || state->system_arena); }
 #endif
-  static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage, [[maybe_unused]] bool committed_left = false) {
+  static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage, [[maybe_unused]] bool committed_left) {
     if(state->lineage) {
       if(auto error = state->lineage->freeze(&state->steps, storage)) return error;
-    } else if(auto error = state->steps.freeze(storage)) return error;
+    } else if(auto error = state->steps.freeze(storage, false, false)) return error;
     if(auto error = state->system.freeze(storage)) return error;
 #if defined(PAL_NATIVE_GEMINI_CONTIGUOUS_PREFIX)
     if(committed_left && !state->lineage) {
-      if(auto error = pack_closed_wire_lane(storage, &state->body_arena, &state->steps.frozen)) return error;
-      return pack_closed_wire_lane(storage, &state->system_arena, &state->system.frozen);
+      if(auto error = pack_closed_wire_lane(storage, &state->body_arena, &state->steps.frozen, false)) return error;
+      return pack_closed_wire_lane(storage, &state->system_arena, &state->system.frozen, false);
     }
 #endif
     return {};
@@ -163,7 +163,7 @@ struct GeminiConverter {
     return body;
   }
   static ShapeResult<ir::Json> payload(EndpointConfig const* config, ir::Request const* request) {
-    return compose_projection<GeminiConverter>(config, request);
+    return compose_projection<GeminiConverter>(config, request, false);
   }
   static http::Request prepare_http(EndpointConfig const* config, ir::Json* body, bool streaming) {
     auto url = trim_slash(config->base_url);
@@ -222,53 +222,56 @@ struct GeminiConverter {
     if(*cache_scope) return invalid_shape_request("interaction continuation cannot use cache scope");
     if(!owner->parents) owner->parents.reset((*config->continuation)->create().release());
     if(!owner->parents) return invalid_shape_request("interaction model policy unavailable");
-    auto finish = [config, owner, attempt, scope = request->logical_scope_id.empty() ? std::exchange(context.legacy_scope, {}) : request->logical_scope_id,
-                   remember = context.purpose == GenerationPurpose::conversation, streaming,
-                   storage](ProjectionDraft<GeminiConverter> projected) mutable -> ShapeResult<http::Request> {
-      auto root = std::exchange(projected.root, {});
-      auto state = transfer::move(projected).state;
-      if(!state.lineage) return invalid_shape_request("interaction lineage projection unavailable");
-      auto* lineage = &*state.lineage;
-      if(lineage->items != state.steps.frozen_items + root.at("input").size()) return invalid_shape_request("interaction lineage input extent");
-      auto digest = lineage->root_digest(config->model_id, root.contains("tools") ? root.at("tools") : ir::Json{});
-      if(std::holds_alternative<Failure>(digest)) return std::get<Failure>(transfer::move(digest));
-      attempt->input.emplace(lineage->input);
-      attempt->items = lineage->items;
-      attempt->scope.assign(std::exchange(scope, {}));
-      attempt->remember = remember;
-      attempt->root.assign(std::get<0>(transfer::move(digest)));
-      ParentQuery query{attempt->scope, attempt->root, attempt->items, {}};
-      for(auto id : owner->parents->known(attempt->scope))
-        if(auto point = lineage->find(transfer::move(id))) query.candidates.push_back((*transfer::move(point)).coordinate);
-      auto parent = owner->parents->choose(transfer::move(query));
-      auto full = render(config, root, state.steps.frozen, state.system.frozen, streaming, storage);
-      if(!parent || !std::holds_alternative<http::Request>(full)) return full;
-      auto point = lineage->find(parent->coordinate.message_id);
-      if(!point || point->coordinate.items != parent->coordinate.items || point->coordinate.digest != parent->coordinate.digest || !point->coordinate.items ||
-         point->coordinate.items >= lineage->items)
-        return invalid_shape_request("interaction model returned unproved parent");
-      std::optional<std::vector<http::UploadChunk>> suffix;
-      if(point->coordinate.items < state.steps.frozen_items) {
-        if(!point->cut) return invalid_shape_request("interaction frozen parent coordinate missing");
-        auto sliced = wire_parent_suffix(std::exchange(state.steps.frozen, {}), *point->cut);
-        if(std::holds_alternative<Failure>(sliced)) return std::get<Failure>(transfer::move(sliced));
-        suffix.emplace(std::get<0>(transfer::move(sliced)));
-      } else {
-        auto skip = point->coordinate.items - state.steps.frozen_items;
-        auto* tail = &root.at("input");
-        if(skip > tail->size()) return invalid_shape_request("interaction active parent coordinate missing");
-        tail->erase(tail->begin(), tail->begin() + static_cast<std::ptrdiff_t>(skip));
-      }
-      wire_json::put(&root, "previous_interaction_id", parent->provider_id);
-      attempt->parent.emplace(*transfer::move(parent));
-      attempt->fallback.emplace(std::get<0>(transfer::move(full)));
-      return render(config, transfer::move(root), transfer::move(suffix).value_or(std::vector<http::UploadChunk>{}), state.system.frozen, streaming, storage);
-    };
+    auto finish =
+        ProjectionFinish{request->logical_scope_id.empty() ? std::exchange(context.legacy_scope, {}) : request->logical_scope_id,
+                         [config, owner, attempt, remember = context.purpose == GenerationPurpose::conversation, streaming,
+                          storage](std::string scope, ProjectionDraft<GeminiConverter> projected) -> ShapeResult<http::Request> {
+                           auto root = std::exchange(projected.root, {});
+                           auto state = transfer::move(projected).state;
+                           if(!state.lineage) return invalid_shape_request("interaction lineage projection unavailable");
+                           auto* lineage = &*state.lineage;
+                           if(lineage->items != state.steps.frozen_items + root.at("input").size())
+                             return invalid_shape_request("interaction lineage input extent");
+                           auto digest = lineage->root_digest(config->model_id, root.contains("tools") ? root.at("tools") : ir::Json{});
+                           if(std::holds_alternative<Failure>(digest)) return std::get<Failure>(transfer::move(digest));
+                           attempt->input.emplace(lineage->input);
+                           attempt->items = lineage->items;
+                           attempt->scope.assign(transfer::move(scope));
+                           attempt->remember = remember;
+                           attempt->root.assign(std::get<0>(transfer::move(digest)));
+                           ParentQuery query{attempt->scope, attempt->root, attempt->items, {}};
+                           for(auto id : owner->parents->known(attempt->scope))
+                             if(auto point = lineage->find(transfer::move(id))) query.candidates.push_back((*transfer::move(point)).coordinate);
+                           auto parent = owner->parents->choose(transfer::move(query));
+                           auto full = render(config, root, state.steps.frozen, state.system.frozen, streaming, storage);
+                           if(!parent || !std::holds_alternative<http::Request>(full)) return full;
+                           auto point = lineage->find(parent->coordinate.message_id);
+                           if(!point || point->coordinate.items != parent->coordinate.items || point->coordinate.digest != parent->coordinate.digest ||
+                              !point->coordinate.items || point->coordinate.items >= lineage->items)
+                             return invalid_shape_request("interaction model returned unproved parent");
+                           std::optional<std::vector<http::UploadChunk>> suffix;
+                           if(point->coordinate.items < state.steps.frozen_items) {
+                             if(!point->cut) return invalid_shape_request("interaction frozen parent coordinate missing");
+                             auto sliced = wire_parent_suffix(std::exchange(state.steps.frozen, {}), *point->cut);
+                             if(std::holds_alternative<Failure>(sliced)) return std::get<Failure>(transfer::move(sliced));
+                             suffix.emplace(std::get<0>(transfer::move(sliced)));
+                           } else {
+                             auto skip = point->coordinate.items - state.steps.frozen_items;
+                             auto* tail = &root.at("input");
+                             if(skip > tail->size()) return invalid_shape_request("interaction active parent coordinate missing");
+                             tail->erase(tail->begin(), tail->begin() + static_cast<std::ptrdiff_t>(skip));
+                           }
+                           wire_json::put(&root, "previous_interaction_id", parent->provider_id);
+                           attempt->parent.emplace(*transfer::move(parent));
+                           attempt->fallback.emplace(std::get<0>(transfer::move(full)));
+                           return render(config, transfer::move(root), transfer::move(suffix).value_or(std::vector<http::UploadChunk>{}), state.system.frozen,
+                                         streaming, storage);
+                         }};
     if(request->has_prefix()) {
       if(!storage) return invalid_shape_request("interaction frozen wire storage unavailable");
       return cache->project<http::Request>(
           config, request, &*storage.get(), [config](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
-          ProjectionUse::encode, transfer::move(finish));
+          ProjectionUse::encode, transfer::move(finish), ProjectionPurpose::ordinary, false);
     }
     ProjectionDraft<GeminiConverter> draft{};
     if(auto error = draft.populate(config, request)) return *transfer::move(error);
@@ -418,7 +421,7 @@ struct GeminiConverter {
   }
   static CountResult decode_count(ir::Json value) noexcept { return decode_count_value(transfer::move(value), "totalTokens"); }
   using StreamDecoder = GeminiDecoder;
-  static Observation decode(EndpointConfig const* config, ir::Json value, std::string id, std::optional<std::string> parent = {}) {
+  static Observation decode(EndpointConfig const* config, ir::Json value, std::string id, std::optional<std::string> parent) {
     return StreamDecoder::decode(config, transfer::move(value), transfer::move(id), transfer::move(parent));
   }
 };
@@ -436,7 +439,7 @@ extern "C" __attribute__((visibility("default"))) pal::native_v1::model::ReplayR
   static const ReplayRepairV1 descriptor{replay_repair_abi, sizeof(ReplayRepairV1), GeminiConverter::shape,
                                          [](pal::native_v1::ir::Replay source, std::vector<std::string> ids) noexcept -> ReplayRepairResult {
                                            if(source.shape.value != GeminiConverter::shape) return {};
-                                           return repair::sequence(pal::native_v1::transfer::move(source), ids, "steps", "function_call", "id");
+                                           return repair::sequence(pal::native_v1::transfer::move(source), ids, "steps", "function_call", "id", false);
                                          }};
   return &descriptor;
 }

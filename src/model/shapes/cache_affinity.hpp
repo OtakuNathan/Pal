@@ -39,7 +39,7 @@ inline void strip_cache_control(ir::Json* node) {
 }
 // Only protocol envelopes. Tool schemas, arguments and nested user data are
 // never traversed. The cleanup is applied as a node is emitted, before sealing L.
-inline void strip_cache_envelope(EndpointConfig const* config, ir::Json* node, bool compact_markers = false) {
+inline void strip_cache_envelope(EndpointConfig const* config, ir::Json* node, bool compact_markers) {
   if((!owns_cache_affinity(config) && !compact_markers) || !node->is_object()) return;
   strip_cache_control(node);
   for(auto field : {"content", "output"}) {

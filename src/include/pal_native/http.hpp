@@ -89,8 +89,10 @@ public:
   // over in place of its host: the host is then only a name, and an https URL
   // is refused at submission. It must be absolute and fit a socket address;
   // anything else refuses the pool (PoolInitCode::socket), never a fallback.
-  [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t capacity = 8, std::optional<std::string> ca_bundle = {},
-                                       ProxyPolicy proxy = ProxyPolicy::environment, std::optional<std::string> unix_socket = {}) noexcept;
+  [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t capacity, std::optional<std::string> ca_bundle, ProxyPolicy proxy,
+                                       std::optional<std::string> unix_socket) noexcept;
+  [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t, std::optional<std::string>, ProxyPolicy) noexcept;
+  [[nodiscard]] static PoolInit create(uv_loop_s*, std::size_t) noexcept;
   ~Pool();
   Pool(Pool const&) = delete;
   Pool& operator=(Pool const&) = delete;
@@ -135,4 +137,8 @@ struct PoolInit {
   explicit operator bool() const noexcept { return bool(status) && bool(pool); }
 };
 
+inline PoolInit Pool::create(uv_loop_s* loop, std::size_t capacity, std::optional<std::string> ca, ProxyPolicy proxy) noexcept {
+  return create(loop, capacity, transfer::move(ca), proxy, {});
+}
+inline PoolInit Pool::create(uv_loop_s* loop, std::size_t capacity) noexcept { return create(loop, capacity, {}, ProxyPolicy::environment); }
 } // namespace pal::native_v1::http

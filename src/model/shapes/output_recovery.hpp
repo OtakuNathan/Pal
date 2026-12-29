@@ -17,8 +17,8 @@ template <class Converter> ReplayRepairResult repair_revoked(ir::Replay replay) 
   constexpr std::string_view shape = Converter::shape;
   if constexpr(shape == "openai_completion") return repair::completion(transfer::move(replay), {});
   else if constexpr(shape == "openai_response") return repair::sequence(transfer::move(replay), {}, "output", "function_call", "call_id", true);
-  else if constexpr(shape == "anthropic_messages") return repair::sequence(transfer::move(replay), {}, "content", "tool_use", "id");
-  else if constexpr(shape == "gemini_interactions") return repair::sequence(transfer::move(replay), {}, "steps", "function_call", "id");
+  else if constexpr(shape == "anthropic_messages") return repair::sequence(transfer::move(replay), {}, "content", "tool_use", "id", false);
+  else if constexpr(shape == "gemini_interactions") return repair::sequence(transfer::move(replay), {}, "steps", "function_call", "id", false);
   else return {};
 }
 template <class Converter> std::optional<ir::Replay> joined_replay(std::vector<ir::Replay> values) {

@@ -70,12 +70,14 @@ template <class Backend> class ServiceAdapter final {
   using Pin = flux_foundry::lite_ptr<Context>;
   Pin context_;
 
+  template <class A> struct Submission {
+    std::optional<A> command;
+    auto operator()(Pin pin, auto done) noexcept { return pin->execute(*std::exchange(command, std::nullopt), transfer::move(done)); }
+  };
   template <class R, class A> lane::Invocation<R> prepare(A arg) {
     using Contract = portal::free_callable<R(A)>;
     auto command = portal::async_capture<A>::capture(transfer::move(arg));
-    auto call = lane::Invocation<R>::bind(context_, [value = std::optional<A>(transfer::move(command))](Pin pin, auto done) mutable noexcept {
-      return pin->execute(*std::exchange(value, std::nullopt), transfer::move(done));
-    });
+    auto call = lane::Invocation<R>::bind(context_, Submission<A>{transfer::move(command)});
     return portal::async_detail::checked_projection<false, Contract>(transfer::move(call));
   }
 

@@ -98,7 +98,7 @@ class ChatPrefixAudit {
     }
     return {};
   }
-  ShapeStatus capture_span(std::optional<SpanEnd>* slot, std::size_t item, CacheDigest digest, std::string_view suffix = {}) {
+  ShapeStatus capture_span(std::optional<SpanEnd>* slot, std::size_t item, CacheDigest digest, std::string_view suffix) {
     if(!digest.append(suffix)) return cache_digest_refused();
     auto characters = raw_characters(digest.characters);
     if(std::holds_alternative<Failure>(characters)) return std::get<Failure>(transfer::move(characters));
@@ -130,13 +130,13 @@ class ChatPrefixAudit {
     if(!row->array && row->item) {
       for(auto* span : {&context_, &draft_target_, &draft_row_})
         if(*span && (*span)->item == *row->item)
-          if(auto error = capture_span(&*span, *row->item, row->digest)) return error;
+          if(auto error = capture_span(&*span, *row->item, row->digest, {})) return error;
     }
     rolling_.restore(&row->digest);
     open_.reset();
     return {};
   }
-  ShapeStatus append_block(ir::Json const* block, ChatMarkerTargets targets, ir::Json const* raw = nullptr) {
+  ShapeStatus append_block(ir::Json const* block, ChatMarkerTargets targets, ir::Json const* raw) {
     auto* row = &*open_;
     if(!row->array || row->blocks == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("chat audit block extent");
     if(row->blocks)
@@ -164,8 +164,8 @@ class ChatPrefixAudit {
     row->digest.restore(&run.digest);
     return {};
   }
-  ShapeStatus begin_row(ir::Json const* row, std::optional<std::size_t> item, bool mergeable, ChatMarkerTargets targets, ir::Json const* raw = nullptr,
-                        ir::WireComponent region = ir::WireComponent::history) {
+  ShapeStatus begin_row(ir::Json const* row, std::optional<std::size_t> item, bool mergeable, ChatMarkerTargets targets, ir::Json const* raw,
+                        ir::WireComponent region) {
     if(auto error = close_row()) return error;
     if(!row->is_object() || actual_rows_ == std::numeric_limits<std::size_t>::max()) return invalid_shape_request("chat audit row extent");
     if(actual_rows_++)
@@ -221,10 +221,10 @@ class ChatPrefixAudit {
   // Generated rows carry no logical message or marker identity.
   struct Supplement {
     ir::Json value;
-    ShapeStatus row(ChatPrefixAudit* audit) const { return audit->begin_row(&value, {}, false, {}); }
+    ShapeStatus row(ChatPrefixAudit* audit) const { return audit->begin_row(&value, {}, false, {}, nullptr, ir::WireComponent::history); }
     ShapeStatus block(ChatPrefixAudit* audit) const {
       if(auto error = audit->diagnostics_.guidance_block(&value, audit->open_->region)) return error;
-      return audit->append_block(&value, {});
+      return audit->append_block(&value, {}, nullptr);
     }
   };
   ShapeStatus append_guidance() {
@@ -249,7 +249,8 @@ class ChatPrefixAudit {
   }
 
 public:
-  explicit ChatPrefixAudit(std::string guidance = {}) : guidance_(transfer::move(guidance)) {}
+  ChatPrefixAudit() = default;
+  explicit ChatPrefixAudit(std::string guidance) : guidance_(transfer::move(guidance)) {}
   bool leading() const noexcept { return leading_; }
   ShapeStatus begin(MarkerPolicy policy, StrategyAccess strategy) {
     if(index_) return {};
@@ -265,7 +266,7 @@ public:
     leading_ = false;
     return {};
   }
-  ShapeStatus row(ir::Json const* row, bool mergeable, ChatMarkerTargets* targets, ir::Region prompt_region, ir::Json const* raw = nullptr) {
+  ShapeStatus row(ir::Json const* row, bool mergeable, ChatMarkerTargets* targets, ir::Region prompt_region, ir::Json const* raw) {
     auto region = diagnostic_region(prompt_region);
     auto role = row->find("role");
     if(role == row->end() || !role->is_string()) return invalid_shape_request("chat audit row role");
@@ -284,7 +285,7 @@ public:
         }
         for(auto block = (*content).cbegin(); block != (*content).cend(); ++block) {
           if(auto error = diagnostics_.merged_block(&*block, open_->region, region)) return error;
-          if(auto error = append_block(&*block, merged)) return error;
+          if(auto error = append_block(&*block, merged, nullptr)) return error;
         }
         return span_end(*open_->item, merged, false);
       }
@@ -319,7 +320,7 @@ public:
     return span_end(item, row_targets, true);
   }
   void observe(ir::MessageView message, ChatMarkerTargets targets) {
-    index_->observe(message, targets.last, message.continuity_start() ? targets.first : std::nullopt);
+    index_->observe(message, targets.last, message.continuity_start() ? targets.first : std::nullopt, {});
     if(draft_target_) context_.emplace(*draft_target_);
     else if(draft_row_) context_.emplace(*draft_row_);
     draft_target_.reset();

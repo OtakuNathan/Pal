@@ -5,13 +5,13 @@ namespace pal::native_v1::model::shapes {
 // Bound model options are validated by the converter before mounting.
 // Keep sampling policy separate from the transport and from history encoding.
 enum class SamplingPolicy { standard, unsupported, requires_no_reasoning };
-inline bool generation_option(std::string_view key, ir::Json const* value, bool reasoning_temperature = false) {
+inline bool generation_option(std::string_view key, ir::Json const* value, bool reasoning_temperature) {
   if(key == "vision" || key == "instructions" || key == "send_temperature" || (reasoning_temperature && key == "temperature_with_reasoning"))
     return value->is_boolean();
   if(key == "sampling_policy") return *value == "standard" || *value == "unsupported" || *value == "requires_no_reasoning";
   return false;
 }
-inline bool model_boolean(EndpointConfig const* config, std::string_view name, bool fallback = false) {
+inline bool model_boolean(EndpointConfig const* config, std::string_view name, bool fallback) {
   auto option = config->model_options.find(name);
   return option == config->model_options.end() ? fallback : *option == true;
 }
@@ -24,13 +24,13 @@ inline SamplingPolicy sampling_policy(EndpointConfig const* config) {
   }
   return SamplingPolicy::standard;
 }
-inline bool allows_temperature(EndpointConfig const* config, ir::Policy const* policy, bool explicit_with_reasoning = false) {
+inline bool allows_temperature(EndpointConfig const* config, ir::Policy const* policy, bool explicit_with_reasoning) {
   if(!policy->temperature || !model_boolean(config, "send_temperature", true)) return false;
   auto const sampling = sampling_policy(config);
   if(sampling == SamplingPolicy::unsupported || (sampling == SamplingPolicy::requires_no_reasoning && policy->thinking_level != ir::Thinking::off))
     return false;
   bool const thinking = policy->thinking_level && policy->thinking_level != ir::Thinking::off;
-  return !explicit_with_reasoning || !thinking || model_boolean(config, "temperature_with_reasoning");
+  return !explicit_with_reasoning || !thinking || model_boolean(config, "temperature_with_reasoning", false);
 }
 inline ShapeResult<std::string_view> thinking_wire(ir::Thinking value) {
   switch(value) {

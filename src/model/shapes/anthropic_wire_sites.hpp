@@ -69,7 +69,7 @@ class WireSites {
       for(auto chunk : chunks) chunks_->push_back(transfer::move(chunk));
       return {};
     }
-    ShapeStatus block(ir::Json const* block, Path path, bool allow = true) {
+    ShapeStatus block(ir::Json const* block, Path path, bool allow) {
       if(!allow || !cacheable_block(block)) return json(block);
       if(auto error = validate_wire_json(block)) return request_ir_failure(error->kind, std::string(error->diagnostic));
       text("{");
@@ -202,7 +202,7 @@ public:
       for(std::size_t i = 0; i < count; ++i) {
         if(lane->frozen_items || i) writer.text(",");
         if(root == Root::system) {
-          if(auto error = writer.block(&lane->tail[i], Path{root, lane->frozen_items + i, {}})) return error;
+          if(auto error = writer.block(&lane->tail[i], Path{root, lane->frozen_items + i, {}}, true)) return error;
         } else if(auto error = writer.row(&lane->tail[i], lane->frozen_items + i, i == 0 && lane->seam ? &*lane->seam : nullptr)) return error;
       }
       if(auto error = writer.flush()) return error;

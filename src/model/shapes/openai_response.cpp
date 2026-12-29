@@ -77,7 +77,7 @@ struct ResponsesConverter {
     }
     return false;
   }
-  static bool enabled(EndpointConfig const* config, char const* key, bool fallback = false) {
+  static bool enabled(EndpointConfig const* config, char const* key, bool fallback) {
     auto it = config->model_options.find(key);
     return it == config->model_options.end() ? fallback : it->is_boolean() && it->get<bool>();
   }
@@ -194,7 +194,7 @@ struct ResponsesConverter {
       auto const* previous = &exchange->latest->chunks;
       bool shared = previous->size() <= state->input.frozen.size() &&
                     std::ranges::equal(*previous, state->input.frozen | std::views::take(previous->size()), [](auto a, auto b) { return a.shares_backing(b); });
-      std::fprintf(stderr, "closed-input adopted=%zu shared=%d\n", adopted, shared);
+      std::fputs(("closed-input adopted=" + std::to_string(adopted) + (shared ? " shared=1\n" : " shared=0\n")).c_str(), stderr);
     }
     if(!plain_input(config) || !state->transferable || state->suppressible || state->input.seam || !state->input.frozen_items || state->markers ||
        state->lineage || state->diagnostics) {
@@ -264,8 +264,8 @@ struct ResponsesConverter {
       return {};
     }
   };
-  static ShapeStatus push(EndpointConfig const* config, ProjectionState* state, ir::Json item, std::optional<ir::WireComponent> attribution = {},
-                          ir::Json const* raw = nullptr) {
+  static ShapeStatus push(EndpointConfig const* config, ProjectionState* state, ir::Json item, std::optional<ir::WireComponent> attribution,
+                          ir::Json const* raw) {
     if(config->wire_policy) {
       auto adapted = (*config->wire_policy)->input_item(transfer::move(item));
       if(auto* error = std::get_if<ir::Error>(&adapted)) return request_ir_failure(error->kind, std::string(error->diagnostic));
@@ -274,7 +274,7 @@ struct ResponsesConverter {
     return InputItem{transfer::move(item)}.append(config, state, attribution, raw);
   }
   static ShapeStatus update(EndpointConfig const* config, ProjectionState* state, ir::Json effort) {
-    return push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", transfer::move(effort)}}}});
+    return push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", transfer::move(effort)}}}}, {}, nullptr);
   }
   static ShapeResult<bool> append_native_window(EndpointConfig const* config, ProjectionState* state, ir::Json const* payload) {
     bool preserves_spans = true;
@@ -297,7 +297,7 @@ struct ResponsesConverter {
          !declared(config, &pin->at("effective")))
         return invalid_shape_request("responses native window effort pin");
       if(pin->at("effective") != pin->at("base")) {
-        if(!enabled(config, "effort_updates") || pin->at("effective") == "off") return unsupported_request("responses native window effort policy");
+        if(!enabled(config, "effort_updates", false) || pin->at("effective") == "off") return unsupported_request("responses native window effort policy");
         if(!state->thinking) emit_pin = true;
         else {
           auto level = thinking_wire(*state->thinking);
@@ -370,7 +370,7 @@ struct ResponsesConverter {
   }
   static ShapeStatus append_user_effort(EndpointConfig const* config, ProjectionState* state, ir::EffortUpdate const* marker, bool has_content) {
     ir::Json requested_effort = marker->effort;
-    if(!enabled(config, "effort_updates") || !declared(config, &requested_effort) || !effort_binding(config, marker))
+    if(!enabled(config, "effort_updates", false) || !declared(config, &requested_effort) || !effort_binding(config, marker))
       return unsupported_request("responses effort update policy");
     if(!marker->route_origin.empty()) {
       auto actual = config->model_options.find("native_origin");
@@ -388,7 +388,7 @@ struct ResponsesConverter {
     if(content == item->end() || !content->is_array() || content->empty() || !marker_block(&content->front())) return {};
     return MarkerPath{first, MarkerLane::content, 0};
   }
-  static void observe_marker(ProjectionState* state, ir::MessageView message, std::size_t first, std::optional<MarkerPath> last = {}) {
+  static void observe_marker(ProjectionState* state, ir::MessageView message, std::size_t first, std::optional<MarkerPath> last) {
     if(state->markers) state->markers->observe(message, last, continuity_path(state, message, first), state->marker_region);
   }
   static ShapeStatus append_projection(EndpointConfig const* config, ProjectionState* state, ir::MessageRange batch) {
@@ -409,7 +409,7 @@ struct ResponsesConverter {
         auto policy = parse_marker_policy(&*option);
         if(!policy) return invalid_shape_request("invalid responses marker policy");
         state->markers.emplace(*policy, *config->strategy);
-        if(auto error = state->markers->begin(enabled(config, "send_include", true))) return error;
+        if(auto error = state->markers->begin(enabled(config, "send_include", true), true)) return error;
         state->diagnostics.emplace();
         if(auto error = state->diagnostics->begin()) return error;
       }
@@ -460,7 +460,7 @@ struct ResponsesConverter {
                  semantic.emplace(emitted);
                  strip_cache_envelope(config, &*semantic, true);
                }
-               auto decoded = read_response_item(config, &replay, semantic ? &*semantic : &emitted, input->size(), false);
+               auto decoded = read_response_item(config, &replay, semantic ? &*semantic : &emitted, input->size(), false, false);
                if(auto* error = std::get_if<DecodeIssue>(&decoded)) return request_ir_failure(error->kind, std::string(error->diagnostic));
                if(auto error = push(config, state, transfer::move(emitted), {}, &*item)) return error;
              }
@@ -473,7 +473,7 @@ struct ResponsesConverter {
              return {};
            }))
           return error;
-        observe_marker(state, message, state->message_start);
+        observe_marker(state, message, state->message_start, {});
         continue;
       }
       if(message.role == ir::Role::assistant) {
@@ -481,7 +481,8 @@ struct ResponsesConverter {
         if(!text.empty())
           if(auto error =
                  push(config, state,
-                      {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", transfer::move(text)}}})}}))
+                      {{"type", "message"}, {"role", "assistant"}, {"content", ir::Json::array({{{"type", "output_text"}, {"text", transfer::move(text)}}})}},
+                      {}, nullptr))
             return error;
         for(auto part = message.parts.begin(); part != message.parts.end(); ++part)
           if(auto* call = std::get_if<ir::ToolCall>(&*part)) {
@@ -489,7 +490,8 @@ struct ResponsesConverter {
             if(std::holds_alternative<Failure>(arguments)) return std::get<Failure>(transfer::move(arguments));
             if(auto error =
                    push(config, state,
-                        {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::get<0>(transfer::move(arguments))}}))
+                        {{"type", "function_call"}, {"call_id", call->call_id}, {"name", call->name}, {"arguments", std::get<0>(transfer::move(arguments))}},
+                        {}, nullptr))
               return error;
           }
       } else if(message.role == ir::Role::tool) {
@@ -498,7 +500,8 @@ struct ResponsesConverter {
           if(auto error = push(config, state,
                                {{"type", "function_call_output"},
                                 {"call_id", result->call_id},
-                                {"output", ir::Json::array({{{"type", "input_text"}, {"text", result->content}}})}}))
+                                {"output", ir::Json::array({{{"type", "input_text"}, {"text", result->content}}})}},
+                               {}, nullptr))
             return error;
           // An explicit breakpoint on empty input_text can disable both reads and writes.
           // Keep the output and close the call, but never anchor inside an unfinished batch.
@@ -510,7 +513,8 @@ struct ResponsesConverter {
         if(!text.empty()) {
           if(auto error = push(config, state,
                                {{"role", message.role == ir::Role::system ? "system" : "developer"},
-                                {"content", ir::Json::array({{{"type", "input_text"}, {"text", transfer::move(text)}}})}}))
+                                {"content", ir::Json::array({{{"type", "input_text"}, {"text", transfer::move(text)}}})}},
+                               {}, nullptr))
             return error;
           last.emplace(MarkerPath{state->input.frozen_items + input->size() - 1, MarkerLane::content, 0});
         }
@@ -529,7 +533,7 @@ struct ResponsesConverter {
           return error;
         if(!content.empty()) {
           auto block = content.size() - 1;
-          if(auto error = push(config, state, {{"role", "user"}, {"content", transfer::move(content)}})) return error;
+          if(auto error = push(config, state, {{"role", "user"}, {"content", transfer::move(content)}}, {}, nullptr)) return error;
           last.emplace(MarkerPath{state->input.frozen_items + input->size() - 1, MarkerLane::content, block});
         }
       }
@@ -547,7 +551,7 @@ struct ResponsesConverter {
     if(state->frozen_preamble.size() > chunks->size()) return invalid_shape_request("responses frozen preamble extent");
     const auto count = chunks->size() - state->frozen_preamble.size();
     if(!count) return {};
-    auto result = pack_frozen_run(storage, &state->prefix_arena, std::span<http::UploadChunk const>(*chunks).first(count));
+    auto result = pack_frozen_run(storage, &state->prefix_arena, std::span<http::UploadChunk const>(*chunks).first(count), wire_prefix_block_limit);
     if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
     auto* packed = &std::get<std::optional<PackedWireSuffix>>(result);
     if(!*packed) return {};
@@ -557,7 +561,7 @@ struct ResponsesConverter {
     return {};
   }
 #endif
-  static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage, [[maybe_unused]] bool committed_left = false) {
+  static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage, [[maybe_unused]] bool committed_left) {
     if(state->lineage) {
       if(state->markers || state->omit_updates) return invalid_shape_request("socket lineage cannot freeze altered input");
       return state->lineage->freeze(&state->input, storage);
@@ -573,7 +577,7 @@ struct ResponsesConverter {
     auto keep = state->suppressible - frozen;
     auto count = wire->tail.size() - keep;
     if(state->markers) {
-      if(auto error = state->markers->freeze(&wire->frozen, &wire->frozen_items, &wire->tail, 0, count, storage)) return error;
+      if(auto error = state->markers->freeze(&wire->frozen, &wire->frozen_items, &wire->tail, 0, count, storage, false)) return error;
     } else if(auto error = freeze_array_values(&wire->frozen, &wire->frozen_items, &wire->tail, count, storage)) return error;
     for(std::size_t i = count; i < wire->tail.size(); ++i) {
       if(state->markers) {
@@ -611,13 +615,13 @@ struct ResponsesConverter {
     }
     ir::Json body = {{"model", config->model_id}, {"input", std::exchange(state->input.tail, {})}, {"max_output_tokens", request->policy.max_output_tokens}};
     if(!request->request_instructions.empty()) {
-      if(!enabled(config, "instructions")) return unsupported_request("responses request instructions policy");
+      if(!enabled(config, "instructions", false)) return unsupported_request("responses request instructions policy");
       wire_json::put(&body, "instructions", request->request_instructions);
     }
     if(enabled(config, "send_store", true)) wire_json::put(&body, "store", false);
     if(enabled(config, "send_include", true)) wire_json::put(&body, "include", ir::Json::array({"reasoning.encrypted_content"}));
     if(request->policy.thinking_budget_tokens) return unsupported_request("responses thinking budget");
-    if(allows_temperature(config, &request->policy)) wire_json::put(&body, "temperature", *request->policy.temperature);
+    if(allows_temperature(config, &request->policy, false)) wire_json::put(&body, "temperature", *request->policy.temperature);
     if(request->policy.thinking_level) {
       auto effort = thinking_wire(*request->policy.thinking_level);
       if(std::holds_alternative<Failure>(effort)) return std::get<Failure>(transfer::move(effort));
@@ -628,7 +632,7 @@ struct ResponsesConverter {
       else if(sampling_policy(config) == SamplingPolicy::requires_no_reasoning) wire_json::put(&body, "reasoning", {{"effort", "none"}});
     }
     if(request->policy.reasoning_context) {
-      if(!enabled(config, "reasoning_context")) return unsupported_request("responses reasoning context policy");
+      if(!enabled(config, "reasoning_context", false)) return unsupported_request("responses reasoning context policy");
       switch(*request->policy.reasoning_context) {
       case ir::ReasoningContext::automatic:
         wire_json::put(&body["reasoning"], "context", "auto");
@@ -661,7 +665,7 @@ struct ResponsesConverter {
     return body;
   }
   static ShapeResult<ir::Json> payload(EndpointConfig const* config, ir::Request const* request) {
-    return compose_projection<ResponsesConverter>(config, request);
+    return compose_projection<ResponsesConverter>(config, request, false);
   }
   static ShapeStatus finalize_projection_generation(EndpointConfig const* config, ir::Request const* request, ProjectionState* state, ir::Json* payload,
                                                     EvidenceDraft* evidence) {
@@ -675,11 +679,11 @@ struct ResponsesConverter {
     if(!policy.gateway || policy.mode == MarkerMode::explicit_tail)
       wire_json::put(payload, "prompt_cache_options", {{"mode", policy.mode == MarkerMode::explicit_tail ? "explicit" : "implicit"}, {"ttl", "30m"}});
     if(evidence) {
-      auto receipt = state->markers->describe(payload, state->input.frozen_items, enabled(config, "instructions_are_suffix"), state->placeholder);
+      auto receipt = state->markers->describe(payload, state->input.frozen_items, enabled(config, "instructions_are_suffix", false), state->placeholder);
       if(std::holds_alternative<Failure>(receipt)) return std::get<Failure>(transfer::move(receipt));
       evidence->markers.emplace(std::get<0>(transfer::move(receipt)));
       if(!state->diagnostics) return invalid_shape_request("missing native wire diagnostics");
-      auto description = state->diagnostics->finish(payload, state->input.frozen_items, enabled(config, "instructions_are_suffix"), state->placeholder);
+      auto description = state->diagnostics->finish(payload, state->input.frozen_items, enabled(config, "instructions_are_suffix", false), state->placeholder);
       if(std::holds_alternative<Failure>(description)) return std::get<Failure>(transfer::move(description));
       evidence->wire_description.emplace(std::get<0>(transfer::move(description)));
     }
@@ -718,7 +722,7 @@ struct ResponsesConverter {
   static void configure_generation(GenerationAttempt* attempt, bool native_owned) noexcept {
     attempt->diagnostics_enabled = native_owned && prompt_cache_diagnostics_enabled();
   }
-  static bool stateful_generation(EndpointConfig const* config) noexcept { return enabled(config, "response_keepalive"); }
+  static bool stateful_generation(EndpointConfig const* config) noexcept { return enabled(config, "response_keepalive", false); }
   static bool keepalive_current(GenerationState const* state, KeepaliveTicket const* ticket) noexcept {
     auto* marker = std::get_if<MarkerCarrierTicket>(ticket);
     return marker && state->carrier && state->carrier->ticket == *marker;
@@ -835,7 +839,7 @@ struct ResponsesConverter {
         if(auto it = facts->cache_diagnostics->find(key); it != facts->cache_diagnostics->end()) wire_json::put(&safe, key, *it);
       wire_json::put(&event, "prompt_cache_diagnostics", transfer::move(safe));
     }
-    std::fprintf(stderr, "pal-diag %s\n", event.dump().c_str());
+    std::fputs(("pal-diag " + event.dump() + "\n").c_str(), stderr);
   }
   static std::optional<KeepaliveTicket> accept_carrier(GenerationState* state, GenerationAttempt* attempt, bool authorized) noexcept {
     if(!authorized || !attempt->carrier || !attempt->capture || attempt->capture != state->sequence) return {};
@@ -912,11 +916,11 @@ struct ResponsesConverter {
       attempt->capture = ++owner->sequence;
       owner->carrier.reset();
     }
-    auto finish = [config, request, streaming, storage, owner, attempt, evidence,
-                   claim = transfer::move(claim)](ProjectionDraft<ResponsesConverter> projected) mutable {
-      return HttpProjection{transfer::move(projected)}.prepare(config, request, streaming, storage.get(), owner, attempt, evidence,
-                                                               std::exchange(claim, std::nullopt));
-    };
+    auto finish = ProjectionFinish{
+        transfer::move(claim), [config, request, streaming, storage, owner, attempt, evidence](auto carrier, ProjectionDraft<ResponsesConverter> projected) {
+          return HttpProjection{transfer::move(projected)}.prepare(config, request, streaming, storage.get(), owner, attempt, evidence,
+                                                                   transfer::move(carrier));
+        }};
     if(request->has_prefix()) {
       if(!storage) return invalid_shape_request("Responses frozen projection storage missing");
       return projection->project<http::Request>(
@@ -973,7 +977,7 @@ struct ResponsesConverter {
         if(!state->lineage || state->lineage->items != frozen_items + root->at("input").size())
           return invalid_shape_request("socket lineage projection extent");
         auto* lineage = &*state->lineage;
-        bool suffix_instructions = enabled(config, "instructions_are_suffix");
+        bool suffix_instructions = enabled(config, "instructions_are_suffix", false);
         auto digest = WireParentRoot{ir::Json::array({config->model_id, suffix_instructions, ir::Json{},
                                                       suffix_instructions || !root->contains("instructions") ? ir::Json{} : root->at("instructions"),
                                                       root->contains("tools") ? root->at("tools") : ir::Json{}})}
@@ -1003,18 +1007,17 @@ struct ResponsesConverter {
       if(std::holds_alternative<Failure>(full)) return std::get<Failure>(transfer::move(full));
       auto full_wire = std::get<0>(transfer::move(full));
       if(chosen) {
-        auto suffix = [point = &*point, frozen_items, root,
-                       prefix = std::exchange(splices[0].prefix, {})]() mutable -> ShapeResult<std::vector<http::UploadChunk>> {
+        auto suffix = [point = &*point, frozen_items, root](auto prefix) -> ShapeResult<std::vector<http::UploadChunk>> {
           if(point->coordinate.items < frozen_items) {
             if(!point->cut) return invalid_shape_request("socket frozen parent coordinate missing");
-            return wire_parent_suffix(std::exchange(prefix, {}), *point->cut);
+            return wire_parent_suffix(transfer::move(prefix), *point->cut);
           }
           auto skip = point->coordinate.items - frozen_items;
           auto* tail = &root->at("input");
           if(skip > tail->size()) return invalid_shape_request("socket active parent coordinate missing");
           tail->erase(tail->begin(), tail->begin() + static_cast<std::ptrdiff_t>(skip));
           return std::vector<http::UploadChunk>{};
-        }();
+        }(std::exchange(splices[0].prefix, {}));
         if(std::holds_alternative<Failure>(suffix)) return std::get<Failure>(transfer::move(suffix));
         wire_json::put(root, "previous_response_id", chosen->provider_id);
         std::array delta_splices{WireSplice{"input", SpliceKind::array, std::get<0>(transfer::move(suffix)), {}, {}}};
@@ -1045,15 +1048,21 @@ struct ResponsesConverter {
     if(host.empty() || host.find('@') != std::string::npos || url.find_first_of("?#") != std::string::npos)
       return invalid_shape_request("invalid WebSocket endpoint authority");
     if(!url.ends_with("/responses")) url += "/responses";
-    auto finish = [config, request, storage, timeout_ms, url = transfer::move(url), policy = transfer::move(policy),
-                   context = transfer::move(context)](ProjectionDraft<ResponsesConverter> projected) mutable {
-      return SocketProjection{transfer::move(projected), {}, timeout_ms}.prepare(config, request, storage, std::exchange(url, {}),
-                                                                                 std::exchange(policy, std::nullopt), std::exchange(context, {}));
+    struct SocketInputs {
+      std::string url;
+      std::optional<lease::access::shared_access<ContinuationPolicy const>> policy;
+      GenerationContext context;
     };
+    auto finish = ProjectionFinish{SocketInputs{transfer::move(url), transfer::move(policy), transfer::move(context)},
+                                   [config, request, storage, timeout_ms](SocketInputs inputs, ProjectionDraft<ResponsesConverter> projected) {
+                                     return SocketProjection{transfer::move(projected), {}, timeout_ms}.prepare(
+                                         config, request, storage, std::exchange(inputs.url, {}), std::exchange(inputs.policy, std::nullopt),
+                                         std::exchange(inputs.context, {}));
+                                   }};
     if(request->has_prefix())
       return cache->template project<PreparedSocketGeneration>(
           config, request, storage, [config](ir::MessageRange batch) { return validate_messages(config, ir::MessageRange(batch), features); }, false,
-          ProjectionUse::encode, transfer::move(finish));
+          ProjectionUse::encode, transfer::move(finish), ProjectionPurpose::ordinary, false);
     ProjectionDraft<ResponsesConverter> draft{projection_state(request, false, ProjectionPurpose::ordinary)};
     if(auto error = draft.populate(config, request)) return *transfer::move(error);
     return finish(transfer::move(draft));
@@ -1105,9 +1114,10 @@ struct ResponsesConverter {
     return {};
   }
   static ShapeResult<http::Request> encode(EndpointConfig const* config, ir::Request const* request, bool streaming, EvidenceDraft* evidence) {
-    auto body_result = compose_projection_with<ResponsesConverter>(config, request, false, [config, request, evidence](ProjectionState* state, ir::Json* body) {
-      return finalize_projection_generation(config, request, state, body, evidence);
-    });
+    auto body_result = compose_projection_with<ResponsesConverter>(
+        config, request, false,
+        [config, request, evidence](ProjectionState* state, ir::Json* body) { return finalize_projection_generation(config, request, state, body, evidence); },
+        ProjectionPurpose::ordinary);
     if(std::holds_alternative<Failure>(body_result)) return std::get<Failure>(transfer::move(body_result));
     return ProjectedBody{std::get<0>(transfer::move(body_result))}.post(
         [config, streaming](ir::Json* body) -> ShapeResult<http::Request> { return prepare_http(config, body, streaming); });
@@ -1258,8 +1268,12 @@ struct ResponsesConverter {
                   : error->diagnostic == "invalid compact usage"           ? "usage"
                   : error->ir_error                                        ? "json"
                                                                            : "protocol";
-    std::fprintf(stderr, "pal-diag {\"event\":\"compact_protocol_failed\",\"http_status\":%u,\"reason\":\"%s\",\"body_bytes\":%zu,\"ir_error\":%d}\n",
-                 status.value_or(0), reason, bytes, error->ir_error ? static_cast<int>(*error->ir_error) : -1);
+    ir::Json event{{"event", "compact_protocol_failed"},
+                   {"http_status", status.value_or(0)},
+                   {"reason", reason},
+                   {"body_bytes", bytes},
+                   {"ir_error", error->ir_error ? static_cast<int>(*error->ir_error) : -1}};
+    std::fputs(("pal-diag " + event.dump() + "\n").c_str(), stderr);
   }
   static CompactResult decode_compact(ir::Json value) noexcept {
     if(!value.is_object()) return invalid_shape_response("invalid compact response object");

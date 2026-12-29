@@ -18,7 +18,7 @@ struct CompletionConverter {
       auto policy = parse_marker_policy(value);
       return policy && policy->limit <= 4;
     }
-    return generation_option(key, value);
+    return generation_option(key, value, false);
   }
 
   static ShapeResult<ir::Json> call_wire(ir::ToolCall const* call) {
@@ -45,7 +45,7 @@ struct CompletionConverter {
         auto const* result = &std::get<ir::ToolResult>(*part);
         if(auto error = emit(
                ir::Json{{"role", "tool"}, {"tool_call_id", result->call_id}, {"content", ir::Json::array({{{"type", "text"}, {"text", result->content}}})}},
-               false))
+               false, nullptr))
           return error;
       }
       return {};
@@ -75,10 +75,9 @@ struct CompletionConverter {
           SemanticDraftCore draft;
           ShapeStatus send(EndpointConfig const* config, Emit emit, ir::Json const* raw) {
             auto emitted = *raw;
-            strip_cache_envelope(config, &emitted);
+            strip_cache_envelope(config, &emitted, false);
             if(auto error = read_completion_message(&draft, &emitted)) return request_ir_failure(error->kind, std::string(error->diagnostic));
-            if constexpr(requires { emit(transfer::move(emitted), false, raw); }) return emit(transfer::move(emitted), false, raw);
-            else return emit(transfer::move(emitted), false);
+            return emit(transfer::move(emitted), false, raw);
           }
         } replay{SemanticDraftCore{std::string(id)}};
         if(auto batch = payload->find("messages"); batch != payload->end() && batch->is_array() && !batch->empty()) {
@@ -114,7 +113,7 @@ struct CompletionConverter {
     }
     ir::Json message = {{"role", role}, {"content", transfer::move(content)}};
     if(!calls.empty()) wire_json::put(&message, "tool_calls", transfer::move(calls));
-    return emit(transfer::move(message), true);
+    return emit(transfer::move(message), true, nullptr);
   }
   static ShapeStatus append_wire_row(ProjectionState* state, ir::Json row, bool mergeable, MarkerTargets* targets) {
     auto const* role = &row.at("role");
@@ -162,8 +161,9 @@ struct CompletionConverter {
   struct MessageRows {
     MarkerTargets targets;
     ShapeStatus write(EndpointConfig const* config, ProjectionState* state, ir::MessageView message) {
-      return render_message(config, state->leading, message,
-                            [this, state](ir::Json row, bool mergeable) { return append_wire_row(state, transfer::move(row), mergeable, &targets); });
+      return render_message(config, state->leading, message, [this, state](ir::Json row, bool mergeable, ir::Json const*) {
+        return append_wire_row(state, transfer::move(row), mergeable, &targets);
+      });
     }
     ShapeStatus audit(EndpointConfig const* config, ChatPrefixAudit* sink, ir::MessageView message) {
       struct AuditedRow {
@@ -172,10 +172,9 @@ struct CompletionConverter {
           return sink->row(&row, mergeable, targets, region, raw);
         }
       };
-      return render_message(config, sink->leading(), message,
-                            [this, sink, region = message.prompt_region](ir::Json row, bool mergeable, ir::Json const* raw = nullptr) {
-                              return AuditedRow{transfer::move(row)}.emit(sink, mergeable, &targets, region, raw);
-                            });
+      return render_message(config, sink->leading(), message, [this, sink, region = message.prompt_region](ir::Json row, bool mergeable, ir::Json const* raw) {
+        return AuditedRow{transfer::move(row)}.emit(sink, mergeable, &targets, region, raw);
+      });
     }
   };
   static ShapeStatus append_projection(EndpointConfig const* config, ProjectionState* state, ir::MessageRange batch) {
@@ -191,7 +190,7 @@ struct CompletionConverter {
       if(m.role == ir::Role::tool) state->leading = false;
       MessageRows rows;
       if(auto error = rows.write(config, state, m)) return error;
-      if(state->markers) state->markers->observe(m, rows.targets.last, m.continuity_start() ? rows.targets.first : std::nullopt);
+      if(state->markers) state->markers->observe(m, rows.targets.last, m.continuity_start() ? rows.targets.first : std::nullopt, {});
     }
     return {};
   }
@@ -204,7 +203,7 @@ struct CompletionConverter {
   static bool contiguous_main_prefix(ir::Request const* request) noexcept { return request->logical_scope_id == "pal:resident"; }
   static bool owns_contiguous_prefix(ProjectionState const* state) noexcept { return bool(state->prefix_arena); }
 #endif
-  static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage, [[maybe_unused]] bool committed_left = false) {
+  static ShapeStatus freeze_projection(ProjectionState* state, WireStorage* storage, [[maybe_unused]] bool committed_left) {
     // Keep the last leading system item amendable; its existing content is
     // still held as a sealed seam, independent from the rest of the messages.
     auto const* tail = &state->messages.tail;
@@ -274,7 +273,7 @@ struct CompletionConverter {
   }
   static ShapeResult<ir::Json> generation_root(EndpointConfig const* config, ir::Request const* r, ir::Json messages) {
     ir::Json body = {{"model", config->model_id}, {"messages", transfer::move(messages)}, {"max_tokens", r->policy.max_output_tokens}};
-    if(allows_temperature(config, &r->policy)) wire_json::put(&body, "temperature", *r->policy.temperature);
+    if(allows_temperature(config, &r->policy, false)) wire_json::put(&body, "temperature", *r->policy.temperature);
     if(r->policy.thinking_level && *r->policy.thinking_level != ir::Thinking::off) {
       auto effort = thinking_wire(*r->policy.thinking_level);
       if(std::holds_alternative<Failure>(effort)) return std::get<Failure>(transfer::move(effort));
@@ -348,7 +347,7 @@ struct CompletionConverter {
       if(!storage) return invalid_shape_request("missing chat audit storage");
       transfer::install(&value, cache->project<GenerationEvidence>(
                                     config, request, storage.get(), [config](ir::MessageRange segment) { return validate_messages(config, segment, features); },
-                                    false, ProjectionUse::encode, finish));
+                                    false, ProjectionUse::encode, finish, ProjectionPurpose::ordinary, false));
     } else {
       ProjectionDraft<AuditConverter> draft{AuditConverter::projection_state(request, false)};
       if(auto error = draft.populate(config, request)) return error;

@@ -124,8 +124,8 @@ void test_marker_at_split() {
   };
   auto first = make("first"), second = make("second");
   m::MarkerPath p0{0, s::MarkerLane::content, 0}, p1{1, s::MarkerLane::content, 0};
-  marks.observe(ir::MessageView(lease::access::make_ro(std::as_const(first))), p0);
-  marks.observe(ir::MessageView(lease::access::make_ro(std::as_const(second))), p1);
+  marks.observe(ir::MessageView(lease::access::make_ro(std::as_const(first))), p0, {}, {});
+  marks.observe(ir::MessageView(lease::access::make_ro(std::as_const(second))), p1, {}, {});
   auto item = [](std::string str) { return ir::Json{{"role", "user"}, {"content", ir::Json::array({{{"type", "input_text"}, {"text", std::move(str)}}})}}; };
   auto items = ir::Json::array({item("marker exact block edge"), item("中文 suffix")});
   std::string probe;
@@ -137,8 +137,8 @@ void test_marker_at_split() {
   m::IoPort<m::WireStorage> port(storage);
   Chunks chunks;
   std::size_t frozen = 0;
-  check(!marks.freeze(&chunks, &frozen, &items, 0, 1, port.get()));
-  check(!marks.freeze(&chunks, &frozen, &items, 1, 1, port.get()));
+  check(!marks.freeze(&chunks, &frozen, &items, 0, 1, port.get(), false));
+  check(!marks.freeze(&chunks, &frozen, &items, 1, 1, port.get(), false));
   auto expected = chunks;
   auto empty = ir::Json::array();
   check(!marks.apply(&empty, &expected, frozen));

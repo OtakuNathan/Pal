@@ -249,7 +249,7 @@ inline std::optional<Failure> validate_messages(EndpointConfig const* config, ir
   }
   return {};
 }
-inline std::optional<Failure> validate_basic(EndpointConfig const* config, ir::RequestRef const request, SemanticFeatures features = {}) {
+inline std::optional<Failure> validate_basic(EndpointConfig const* config, ir::RequestRef const request, SemanticFeatures features) {
   if(!request) return invalid_shape_request("missing model request");
   auto const* r = &*request.get();
   auto const* p = &r->policy;

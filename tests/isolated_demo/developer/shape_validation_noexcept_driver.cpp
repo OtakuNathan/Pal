@@ -278,9 +278,9 @@ template <class Event, class Parse> void compare_shape_modes(std::string_view wi
 void three_scanner_contract() {
   std::mt19937 rng(9031);
   auto compare = [&](std::string_view wire) {
-    compare_shape_modes<aw::Event>(wire, aw::parse);
-    compare_shape_modes<gw::Event>(wire, gw::parse);
-    compare_shape_modes<cw::Event>(wire, cw::parse);
+    compare_shape_modes<aw::Event>(wire, [](std::string_view input, ir::JsonScanMode mode) { return aw::parse(input, mode); });
+    compare_shape_modes<gw::Event>(wire, [](std::string_view input, ir::JsonScanMode mode) { return gw::parse(input, mode); });
+    compare_shape_modes<cw::Event>(wire, [](std::string_view input, ir::JsonScanMode mode) { return cw::parse(input, mode); });
   };
   constexpr std::array samples{
       std::string_view(R"({"type":"content_block_delta","index":0,"delta":{"text":"hello \uD83C\uDF31","type":"text_delta"},"other":[1,{"x":null}]})"),
@@ -677,7 +677,8 @@ int three_shape_parser_benchmark() {
       {R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}})",
        R"({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"think more"}})",
        R"({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"hello\"}"}})"},
-      aw::parse, [](aw::Event const& event, std::size_t) { return event.name.size() + static_cast<size_t>(event.index) + event.text.size(); },
+      [](std::string_view input, ir::JsonScanMode mode) { return aw::parse(input, mode); },
+      [](aw::Event const& event, std::size_t) { return event.name.size() + static_cast<size_t>(event.index) + event.text.size(); },
       [](ir::Json const& root, std::size_t index) {
         constexpr std::array keys{"text", "thinking", "partial_json"};
         auto tag = root.at("type").get<std::string>();
@@ -689,7 +690,8 @@ int three_shape_parser_benchmark() {
       {R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hello"}})",
        R"({"event_type":"step.delta","index":1,"delta":{"type":"thought_signature","signature":"sig-more"}})",
        R"({"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"{\"query\":\"hello\"}"}})"},
-      gw::parse, [](gw::Event const& event, std::size_t) { return event.name.size() + static_cast<size_t>(event.index) + event.text.size(); },
+      [](std::string_view input, ir::JsonScanMode mode) { return gw::parse(input, mode); },
+      [](gw::Event const& event, std::size_t) { return event.name.size() + static_cast<size_t>(event.index) + event.text.size(); },
       [](ir::Json const& root, std::size_t index) {
         constexpr std::array keys{"text", "signature", "arguments"};
         auto tag = root.at("event_type").get<std::string>();
@@ -701,7 +703,7 @@ int three_shape_parser_benchmark() {
       {R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]})",
        R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"reasoning_content":"think more","content":null},"finish_reason":null}]})",
        R"({"id":"chatcmpl_0123456","model":"test","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"x\":1}"}}]},"finish_reason":null}]})"},
-      cw::parse,
+      [](std::string_view input, ir::JsonScanMode mode) { return cw::parse(input, mode); },
       [](cw::Event const& event, std::size_t index) {
         check(event.delta.has_value());
         auto const& delta = *event.delta;
@@ -1040,41 +1042,41 @@ int main(int argc, char** argv) {
     check(draft.mark_result(ir::Finish::stop).has_value());
     check(std::holds_alternative<ir::Error>(draft.append_result("after")));
     check(std::holds_alternative<ir::Error>(draft.call_result({"another", "test", ir::Json::object()})));
-    auto result = std::move(draft).seal_result(&config, ir::Json::object(), {});
+    auto result = std::move(draft).seal_result(&config, ir::Json::object(), {}, {}, {});
     auto* value = std::get_if<ir::ResponseRef>(&result);
     check(value && (*value)->finish_reason == ir::Finish::tool_calls && (*value)->message.parts.size() == 2);
     check((*value)->provider_generation_id == "generation" && (*value)->returned_model == "different" && (*value)->service_tier == "default" &&
           (*value)->actual_provider == "fixture");
     check(draft_identity(&draft, {{"id", "generation"}}).has_value());
     check(draft.mark_result(ir::Finish::tool_calls).has_value());
-    check(std::holds_alternative<ir::Error>(draft.commit_result("late", m::ItemKind::message)));
-    check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(&config, ir::Json::object(), {})));
+    check(std::holds_alternative<ir::Error>(draft.commit_result("late", m::ItemKind::message, {})));
+    check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(&config, ir::Json::object(), {}, {}, {})));
   }
   {
     s::SemanticDraftCore draft("empty");
     check(!draft.mark_result(ir::Finish::length));
-    auto result = std::move(draft).seal_empty_length_result(&config, nullptr, {});
+    auto result = std::move(draft).seal_empty_length_result(&config, nullptr, {}, {}, {});
     auto* value = std::get_if<ir::ResponseRef>(&result);
     check(value && (*value)->finish_reason == ir::Finish::length && (*value)->message.parts.empty() && !(*value)->message.replay);
   }
   {
     s::SemanticDraftCore draft("early");
     check(std::holds_alternative<m::Observation>(draft.append_result("partial")));
-    check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(&config, ir::Json::object(), {})));
+    check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(&config, ir::Json::object(), {}, {}, {})));
     check(draft.mark_result(ir::Finish::stop).has_value()); // Refused cannot reopen
   }
   {
     s::SemanticDraftCore draft("contradiction");
     check(std::holds_alternative<m::ToolDelta>(draft.call_result({"call", "test", ir::Json::object()})));
     check(!draft.mark_result(ir::Finish::stop));
-    check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(&config, ir::Json::object(), {})));
+    check(std::holds_alternative<ir::Error>(std::move(draft).seal_result(&config, ir::Json::object(), {}, {}, {})));
   }
   {
     s::SemanticDraftCore draft("length-tool");
     check(std::holds_alternative<m::ToolDelta>(draft.call_result({"call", "test", ir::Json::object()})));
     check(std::holds_alternative<m::ItemCommitted>(draft.commit_result("item", m::ItemKind::tool_call, "call")));
     check(!draft.mark_result(ir::Finish::length));
-    auto result = std::move(draft).seal_result(&config, ir::Json::object(), {});
+    auto result = std::move(draft).seal_result(&config, ir::Json::object(), {}, {}, {});
     auto* value = std::get_if<ir::ResponseRef>(&result);
     check(value && (*value)->finish_reason == ir::Finish::length && (*value)->message.parts.size() == 1);
   }
@@ -1370,7 +1372,7 @@ int main(int argc, char** argv) {
     auto stop = R"({"event_type":"step.stop","index":0})";
     auto complete =
         R"({"event_type":"interaction.completed","interaction":{"id":"g","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"hi"}]}]}})";
-    s::GeminiDecoder decoder("assistant");
+    s::GeminiDecoder decoder("assistant", {});
     for(auto wire : {created, start}) check(std::holds_alternative<m::Activity>(feed_frame(&decoder, &config2, frame(wire)).first));
     auto text = feed_frame(&decoder, &config2, frame(delta));
     check(std::get<m::TextDelta>(text.first).text == "hi");
@@ -1380,7 +1382,7 @@ int main(int argc, char** argv) {
     check(done && std::get<ir::Text>(done->response->message.parts[0]).text == "hi");
     for(auto raw : {R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f"}]})",
                     R"({"status":"requires_action","steps":[{"type":"function_call","id":"c","name":"f","arguments":null}]})"}) {
-      auto outcome = s::GeminiDecoder::decode(&config2, parse(raw), "assistant");
+      auto outcome = s::GeminiDecoder::decode(&config2, parse(raw), "assistant", {});
       auto* done = std::get_if<m::Completed>(&outcome);
       check(done && done->replay == m::ReplayProof::exact && done->response->message.replay);
       auto const& replay = *done->response->message.replay;
@@ -1389,31 +1391,31 @@ int main(int argc, char** argv) {
       auto facts = ir::encode_response_facts(done->response);
       check(std::get<ir::ResponseFacts>(facts).replay.has_source);
     }
-    auto length = s::GeminiDecoder::decode(&config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant");
+    auto length = s::GeminiDecoder::decode(&config2, parse(R"({"status":"incomplete","steps":[]})"), "assistant", {});
     check(std::get<m::Completed>(length).response->finish_reason == ir::Finish::length);
-    auto provider = s::GeminiDecoder::decode(&config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant");
+    auto provider = s::GeminiDecoder::decode(&config2, parse(R"({"status":"failed","error":{"message":"refused"}})"), "assistant", {});
     check(std::get<m::Failure>(provider).kind == m::FailureKind::provider);
     for(auto bad : {start, delta, stop, R"({"event_type":"interaction.created","interaction":null})", R"({"event_type":5})"}) {
-      s::GeminiDecoder invalid("assistant");
+      s::GeminiDecoder invalid("assistant", {});
       check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
     }
     for(auto bad : {R"({"event_type":"step.start","index":1,"step":{"type":"model_output","content":[]}})",
                     R"({"event_type":"step.start","index":0,"step":{"type":"function_call","id":7,"name":"f"}})",
                     R"({"event_type":"step.start","index":0,"step":{"type":"thought","summary":7}})",
                     R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":false}})"}) {
-      s::GeminiDecoder invalid("assistant");
+      s::GeminiDecoder invalid("assistant", {});
       feed_frame(&invalid, &config2, frame(created));
       check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
     }
     for(auto bad : {R"({"event_type":"step.delta","index":1,"delta":{"type":"text","text":"bad"}})",
                     R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":5}})",
                     R"({"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"bad"}})", complete}) {
-      s::GeminiDecoder invalid("assistant");
+      s::GeminiDecoder invalid("assistant", {});
       for(auto wire : {created, start}) feed_frame(&invalid, &config2, frame(wire));
       check(protocol(feed_frame(&invalid, &config2, frame(bad)).first));
     }
     {
-      s::GeminiDecoder invalid("assistant");
+      s::GeminiDecoder invalid("assistant", {});
       feed_frame(&invalid, &config2, frame(created));
       feed_frame(&invalid, &config2, frame(R"({"event_type":"step.start","index":0,"step":{"type":"thought","signature":"existing"}})"));
       check(protocol(
@@ -1422,7 +1424,7 @@ int main(int argc, char** argv) {
     for(auto bad : {R"({"status":"requires_action","steps":[]})", R"({"status":"completed","steps":[{"type":"model_output","content":false}]})",
                     R"({"status":"completed","steps":[{"type":"function_call","id":"c","name":"f","arguments":[]} ]})",
                     R"({"status":"completed","steps":[{"type":"thought","summary":[{"type":"text","text":null}]}]})"})
-      check(protocol(s::GeminiDecoder::decode(&config2, parse(bad), "assistant")));
+      check(protocol(s::GeminiDecoder::decode(&config2, parse(bad), "assistant", {})));
   }
   {
     for(auto invalid : {std::string("\xc0\x80", 2), std::string("\xed\xa0\x80", 3), std::string("\xf4\x90\x80\x80", 4), std::string("\xe2\x82", 2)}) {
@@ -1451,15 +1453,15 @@ int main(int argc, char** argv) {
     m::IoPort<m::WireStorage> port(storage);
     s::WireArray candidate;
     candidate.tail.push_back({{"role", "user"}, {"content", "ok"}});
-    auto failure = candidate.freeze(port.get());
+    auto failure = candidate.freeze(port.get(), false, false);
     check(failure && failure->kind == m::FailureKind::unavailable && candidate.frozen.empty() && candidate.frozen_items == 0);
     s::WireWriter writer(lease::access::make_rw(*port.get()));
     ir::Json sample = {{"field", "ok"}};
-    writer.root(&sample, {});
+    writer.root(&sample, {}, nullptr);
     auto refusal = std::move(writer).finish();
     check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable && storage->calls == 2);
   }
-  auto absent = s::validate_basic(&config, {});
+  auto absent = s::validate_basic(&config, {}, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);
   ir::Message msg;
   msg.role = ir::Role::user;
@@ -1471,10 +1473,10 @@ int main(int argc, char** argv) {
   request.messages = std::move(std::get<ir::MessageBatch>(messages));
   request.policy.max_output_tokens = 1;
   auto valid = ir::NativeValues::seal_request(request);
-  check(std::holds_alternative<ir::RequestRef>(valid) && !s::validate_basic(&config, std::get<ir::RequestRef>(valid)));
+  check(std::holds_alternative<ir::RequestRef>(valid) && !s::validate_basic(&config, std::get<ir::RequestRef>(valid), {}));
   request.request_instructions = "unsupported root instructions";
   auto invalid = ir::NativeValues::seal_request(std::move(request));
-  auto refused = s::validate_basic(&config, std::get<ir::RequestRef>(invalid));
+  auto refused = s::validate_basic(&config, std::get<ir::RequestRef>(invalid), {});
   check(refused && refused->kind == m::FailureKind::unsupported && refused->extent == m::Extent::not_submitted);
   for(auto value : {ir::Json::object(), ir::Json{{"input_tokens", -1}}, ir::Json{{"input_tokens", 1.5}}}) {
     auto result = decode(std::move(value));

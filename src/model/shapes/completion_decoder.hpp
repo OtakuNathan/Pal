@@ -33,7 +33,7 @@ inline DecodeStatus read_completion_message(SemanticDraftCore* draft, ir::Json c
   PAL_DECODE_REQUIRE(message->contains("role") && message->at("role") == "assistant", "non-assistant completion response");
   if(present(message, "reasoning_content")) {
     PAL_DECODE_TRY(reasoning, required_text(message, "reasoning_content"));
-    PAL_DECODE_DISCARD(draft->reason_result(transfer::move(reasoning)));
+    PAL_DECODE_DISCARD(draft->reason_result(transfer::move(reasoning), false));
   }
   if(present(message, "content")) {
     auto const* content = &message->at("content");
@@ -229,7 +229,7 @@ class CompletionDecoder final {
   }
   DecodeResult<ObservationBatchCore> feed_result(EndpointConfig const* config, http::SseEvent const* event) {
     if(event->data == "[DONE]") return ObservationBatchCore(finish(config));
-    PAL_DECODE_TRY(wire, completion_wire::parse(event->data));
+    PAL_DECODE_TRY(wire, completion_wire::parse(event->data, ir::JsonScanMode::automatic));
     if(wire.provider_error) {
       PAL_DECODE_TRY(value, ir::parse_json(event->data));
       return ObservationBatchCore(provider_failed(transfer::move(value)));
@@ -254,7 +254,7 @@ class CompletionDecoder final {
         auto* cumulative = &message[key];
         if(cumulative->is_null()) wire_json::replace(cumulative, "");
         PAL_DECODE_REQUIRE(cumulative->is_string(), "invalid accumulated completion text");
-        PAL_DECODE_TRY(observed, reasoning ? draft.reason_result(transfer::move(value).value) : draft.append_result(transfer::move(value).value));
+        PAL_DECODE_TRY(observed, reasoning ? draft.reason_result(transfer::move(value).value, false) : draft.append_result(transfer::move(value).value));
         if(auto* text = std::get_if<TextDelta>(&observed)) cumulative->get_ref<std::string&>() += text->text;
         if(auto* thought = std::get_if<ReasoningDelta>(&observed)) cumulative->get_ref<std::string&>() += thought->text;
         PAL_DECODE_STATUS(out->add_result(transfer::move(observed)));
@@ -302,7 +302,7 @@ class CompletionDecoder final {
     PAL_DECODE_TRY(matches, replay.matches_result(&draft));
     PAL_DECODE_REQUIRE(matches, "completion replay semantics changed");
     auto accounting = usage.snapshot();
-    return from_ir(draft.seal_result(config, {{"message", std::exchange(message, {})}}, transfer::move(accounting), transfer::move(source)));
+    return from_ir(draft.seal_result(config, {{"message", std::exchange(message, {})}}, transfer::move(accounting), transfer::move(source), {}));
   }
   DecodeResult<ir::ResponseRef> decode_result(EndpointConfig const* config, ir::Json value) {
     PAL_DECODE_REQUIRE(value.is_object() && value.contains("choices"), "missing completion choices");
@@ -324,7 +324,7 @@ class CompletionDecoder final {
     PAL_DECODE_STATUS(read_completion_message(&draft, &message));
     PAL_DECODE_STATUS(draft.mark_result(reason));
     auto accounting = usage.snapshot();
-    return from_ir(draft.seal_result(config, {{"message", transfer::move(message)}}, transfer::move(accounting), transfer::move(source)));
+    return from_ir(draft.seal_result(config, {{"message", transfer::move(message)}}, transfer::move(accounting), transfer::move(source), {}));
   }
 
 public:

@@ -65,7 +65,7 @@ public:
     offsets_.clear();
     return {};
   }
-  ShapeStatus existing(std::span<http::UploadChunk const> chunks, std::span<ChatMarkerSite const> sites = {}) {
+  ShapeStatus existing(std::span<http::UploadChunk const> chunks, std::span<ChatMarkerSite const> sites) {
     if(auto error = flush()) return error;
     auto base = chunks_.borrow_ro()->size();
     if(chunks.size() > std::numeric_limits<std::size_t>::max() - base) return invalid_shape_request("chat marker chunk extent");
@@ -83,8 +83,7 @@ public:
     }
     return {};
   }
-  ShapeStatus row(ir::Json* raw, std::size_t item, std::span<MarkerPath const> candidates, ItemSeam const* seam = nullptr,
-                  std::span<ChatMarkerSite const> seam_sites = {}) {
+  ShapeStatus row(ir::Json* raw, std::size_t item, std::span<MarkerPath const> candidates, ItemSeam const* seam, std::span<ChatMarkerSite const> seam_sites) {
     if(!seam) {
       normalize_chat_marker_row(raw);
       return append_marker_item(raw, candidates, &pending_, &offsets_);
@@ -116,13 +115,13 @@ public:
       } else {
         if(!it->is_string() || !seam_sites.empty()) return invalid_shape_request("chat marker string seam type");
         text("[{\"type\":\"text\",\"text\":\"");
-        if(auto error = existing(seam->frozen)) return error;
+        if(auto error = existing(seam->frozen, {})) return error;
         auto encoded = dump_wire(&*it);
         if(std::holds_alternative<Failure>(encoded)) return std::get<Failure>(transfer::move(encoded));
         auto const* value = &std::get<0>(encoded);
         text(std::string_view(*value).substr(1, value->size() - 2));
         if(seam->trailing)
-          if(auto error = existing(std::span(&*seam->trailing, 1))) return error;
+          if(auto error = existing(std::span(&*seam->trailing, 1), {})) return error;
         text("\"}");
         if(std::binary_search(candidates.begin(), candidates.end(), MarkerPath{item, MarkerLane::content, 0}))
           offsets_.push_back({{item, MarkerLane::content, 0}, pending_.size() - 1});
@@ -241,8 +240,7 @@ class ChatMarkerProjection {
 
 public:
   ChatMarkerProjection(MarkerPolicy policy, StrategyAccess strategy) noexcept : index_(policy, transfer::move(strategy)) {}
-  void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity = {},
-               std::optional<ir::Region> region_override = {}) {
+  void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity, std::optional<ir::Region> region_override) {
     index_.observe(message, last, continuity, region_override);
   }
   MarkerPolicy policy() const noexcept { return index_.policy(); }

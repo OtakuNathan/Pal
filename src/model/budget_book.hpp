@@ -517,7 +517,7 @@ class Book {
                      : input.surface ? assemble_surface(*std::exchange(input.surface, std::nullopt), std::exchange(input.frozen_tools, {}),
                                                         std::exchange(input.message_slots, {}))
                                      : replay::decode_request_envelope(input.right, std::exchange(input.message_slots, {}), {},
-                                                                       std::exchange(input.frozen_tools, {}), {}, input.resolved_policy);
+                                                                       std::exchange(input.frozen_tools, {}), {}, input.resolved_policy, {});
     if(std::holds_alternative<ir::Error>(assembled)) return std::get<ir::Error>(transfer::move(assembled));
     auto request = std::get<0>(transfer::move(assembled));
     auto identity = resolve_boundary(std::exchange(input.boundary, {}), partition(&request->policy));

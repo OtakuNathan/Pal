@@ -91,7 +91,7 @@ struct PackedWireSuffix {
 };
 
 inline ShapeResult<std::optional<PackedWireSuffix>> pack_frozen_run(WireStorage* storage, CappedWireLane const* lane, std::span<http::UploadChunk const> parts,
-                                                                    std::size_t ceiling = wire_prefix_block_limit) {
+                                                                    std::size_t ceiling) {
   if(ceiling < 4 || lane->packed > parts.size()) return invalid_shape_request("invalid capped wire prefix extent");
   if(lane->packed == parts.size()) return std::optional<PackedWireSuffix>{};
   constexpr std::size_t initial = 256 * 1024;
@@ -163,10 +163,10 @@ inline void commit_wire_suffix(CappedWireLane* lane, std::vector<http::UploadChu
   lane->tail.emplace(transfer::move(packed).tail);
 }
 
-inline ShapeStatus pack_closed_wire_lane(WireStorage* storage, CappedWireLane* lane, std::vector<http::UploadChunk>* chunks, bool pack_single = false) {
+inline ShapeStatus pack_closed_wire_lane(WireStorage* storage, CappedWireLane* lane, std::vector<http::UploadChunk>* chunks, bool pack_single) {
   // Preserve the shapes that deliberately preallocate even a one-piece lane.
   if(chunks->empty() || (!pack_single && !*lane && chunks->size() == 1 && chunks->front().bytes().size() <= wire_prefix_block_limit)) return {};
-  auto result = pack_frozen_run(storage, lane, *chunks);
+  auto result = pack_frozen_run(storage, lane, *chunks, wire_prefix_block_limit);
   if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
   if(auto packed = std::get<std::optional<PackedWireSuffix>>(transfer::move(result))) commit_wire_suffix(lane, chunks, chunks->size(), *transfer::move(packed));
   return {};
@@ -227,7 +227,7 @@ public:
     flush();
     if(!failed_) chunks_.push_back(*ref);
   }
-  void string_value(ir::Json const* tail, std::vector<http::UploadChunk> const* prefix, http::UploadChunk const* trailing = nullptr) {
+  void string_value(ir::Json const* tail, std::vector<http::UploadChunk> const* prefix, http::UploadChunk const* trailing) {
     if(failed_) return;
     if(!tail->is_string()) {
       reject(invalid_shape_request("wire string splice type"));
@@ -246,7 +246,7 @@ public:
     text("\"");
   }
   // A seam is a synchronous borrow of a request-owned pin inventory only.
-  void item(ir::Json const* value, ItemSeam const* seam = nullptr) {
+  void item(ir::Json const* value, ItemSeam const* seam) {
     if(failed_) return;
     if(!seam || (seam->frozen.empty() && !seam->trailing)) {
       json(value);
@@ -263,7 +263,7 @@ public:
       first = false;
       key(it.key());
       if(it.key() != "content") json(&*it);
-      else if(seam->kind == SpliceKind::array) array_value(&*it, &seam->frozen);
+      else if(seam->kind == SpliceKind::array) array_value(&*it, &seam->frozen, nullptr, nullptr, nullptr);
       else string_value(&*it, &seam->frozen, seam->trailing ? &*seam->trailing : nullptr);
     }
     text("}");
@@ -290,8 +290,7 @@ public:
     }
     return preceding;
   }
-  void array_value(ir::Json const* tail, std::vector<http::UploadChunk> const* prefix, ItemSeam const* seam = nullptr, WireHead const* head = nullptr,
-                   RootWireEdits* edit = nullptr) {
+  void array_value(ir::Json const* tail, std::vector<http::UploadChunk> const* prefix, ItemSeam const* seam, WireHead const* head, RootWireEdits* edit) {
     text("[");
     bool preceding = head && array_items(&head->tail, &head->prefix, head->first_item ? &*head->first_item : nullptr, false);
     preceding = array_items(tail, prefix, seam, preceding);
@@ -302,7 +301,7 @@ public:
     }
     text("]");
   }
-  void root(ir::Json const* value, std::span<WireSplice const> splices, RootWireEdits* edit = nullptr) {
+  void root(ir::Json const* value, std::span<WireSplice const> splices, RootWireEdits* edit) {
     if(!value->is_object()) {
       reject(invalid_shape_request("wire root must be object"));
       return;
@@ -359,8 +358,8 @@ public:
         }
       } else if(found == splices.end() || (found->prefix.empty() && !found->first_item && !found->head)) json(&*it);
       else if(found->kind == SpliceKind::array)
-        array_value(&*it, &found->prefix, found->first_item ? &*found->first_item : nullptr, found->head ? &*found->head : nullptr);
-      else string_value(&*it, &found->prefix);
+        array_value(&*it, &found->prefix, found->first_item ? &*found->first_item : nullptr, found->head ? &*found->head : nullptr, nullptr);
+      else string_value(&*it, &found->prefix, nullptr);
       if(omit) flush();
     }
     text("}");
@@ -442,7 +441,7 @@ struct WireArray {
   bool sealed() const noexcept { return frozen_items || seam.has_value(); }
 
   // Mutate only an uncommitted candidate; the caller discards it on failure.
-  ShapeStatus freeze(WireStorage* storage, bool keep_last = false, bool string_seam = false) {
+  ShapeStatus freeze(WireStorage* storage, bool keep_last, bool string_seam) {
     if(!tail.is_array()) return invalid_shape_request("wire array tail type");
     auto count = tail.size() - (keep_last && !tail.empty() ? 1 : 0);
     if(count) {
@@ -534,7 +533,7 @@ struct WireString {
 };
 inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const* root, std::span<WireSplice const> splices, WireStorage* storage) {
   WireWriter writer(lease::access::make_rw(*storage));
-  writer.root(root, splices);
+  writer.root(root, splices, nullptr);
   auto chunks = transfer::move(writer).finish();
   if(std::holds_alternative<Failure>(chunks)) return std::get<Failure>(transfer::move(chunks));
   return http::ChunkBody{std::get<0>(transfer::move(chunks))};
@@ -544,7 +543,7 @@ inline ShapeResult<http::ChunkBody> assemble_wire(ir::Json const* root, std::spa
 // may need a complete native value projection. Take immutable batch pins;
 // do not flatten or serialize a Python-owned L history.
 enum class ProjectionPurpose { ordinary, compact_markers, raw_marker_auxiliary, anthropic_economic };
-template <class Converter> auto projection_state(ir::Request const* request, bool omit_updates, ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+template <class Converter> auto projection_state(ir::Request const* request, bool omit_updates, ProjectionPurpose purpose) {
   if constexpr(requires { Converter::projection_state(request, omit_updates, purpose); }) return Converter::projection_state(request, omit_updates, purpose);
   else if constexpr(requires { Converter::projection_state(request, omit_updates); }) return Converter::projection_state(request, omit_updates);
   else return typename Converter::ProjectionState{};
@@ -560,6 +559,14 @@ template <class Converter, class State> ShapeStatus freeze_projection(State* sta
 // Own the candidate until the complete payload has been validated. A
 // failed projection never mutates a published cache entry. Only encoding
 // consumes the state to extract its sealed splices.
+// A projection completes synchronously and hands its owned inputs to the
+// finalizer exactly once. The callable itself remains immutable.
+template <class Inputs, class Finish> struct ProjectionFinish {
+  std::optional<Inputs> inputs;
+  Finish finish;
+  ProjectionFinish(Inputs initial, Finish operation) : inputs(transfer::move(initial)), finish(transfer::move(operation)) {}
+  auto operator()(auto draft) { return finish(*std::exchange(inputs, std::nullopt), transfer::move(draft)); }
+};
 template <class Converter> struct ProjectionDraft {
   using State = typename Converter::ProjectionState;
   State state;
@@ -577,7 +584,7 @@ template <class Converter> struct ProjectionDraft {
     if(auto error = finalize(&state, &root)) return *transfer::move(error);
     return std::exchange(root, {});
   }
-  template <class Render> auto render(Render fn) { return fn(&state, &root); }
+  template <class Render, class... Args> auto render(Render fn, Args... args) { return fn(&state, &root, transfer::move(args)...); }
   template <class Prepare> auto prepare_http(EndpointConfig const* config, Prepare prepare) {
     if constexpr(requires { prepare(config, &state, &root); }) return prepare(config, &state, &root);
     else return prepare(config, &root);
@@ -611,7 +618,7 @@ struct ProjectedBody {
 };
 template <class Converter, class Finalize>
 ShapeResult<ir::Json> compose_projection_with(EndpointConfig const* config, ir::Request const* request, bool omit_updates, Finalize finalize,
-                                              ProjectionPurpose purpose = ProjectionPurpose::ordinary) {
+                                              ProjectionPurpose purpose) {
   ProjectionDraft<Converter> draft{projection_state<Converter>(request, omit_updates, purpose)};
   for(auto batch : transfer::Drain{left_segments(request->left)}) {
     if(auto error = validate_messages(config, ir::MessageRange(batch), Converter::features)) return *transfer::move(error);
@@ -630,8 +637,8 @@ ShapeResult<ir::Json> compose_projection_with(EndpointConfig const* config, ir::
   if(auto error = draft.populate(config, request)) return *transfer::move(error);
   return draft.finish(transfer::move(finalize));
 }
-template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const* config, ir::Request const* request, bool omit_updates = false) {
-  return compose_projection_with<Converter>(config, request, omit_updates, [](auto*, auto*) -> ShapeStatus { return {}; });
+template <class Converter> ShapeResult<ir::Json> compose_projection(EndpointConfig const* config, ir::Request const* request, bool omit_updates) {
+  return compose_projection_with<Converter>(config, request, omit_updates, [](auto*, auto*) -> ShapeStatus { return {}; }, ProjectionPurpose::ordinary);
 }
 enum class ProjectionUse { inspect, encode };
 // Derive the wire-only L/R division from an owner-published round boundary.
@@ -736,8 +743,7 @@ public:
   }
   template <class Output, class Validate, class Finish>
   ShapeResult<Output> project(EndpointConfig const* config, ir::Request const* request, WireStorage* storage, Validate validate, bool omit_updates,
-                              ProjectionUse use, Finish finish, ProjectionPurpose purpose = ProjectionPurpose::ordinary,
-                              [[maybe_unused]] bool permit_contiguous = false) {
+                              ProjectionUse use, Finish finish, ProjectionPurpose purpose, [[maybe_unused]] bool permit_contiguous) {
     if(!request->has_prefix()) return invalid_shape_request("missing frozen projection source");
     std::optional<Entry> replacement;
     auto key = projection_key<Converter>(request);
@@ -838,8 +844,7 @@ public:
   }
   template <class Validate, class Prepare>
   ShapeResult<http::Request> encode_with(EndpointConfig const* config, ir::Request const* request, WireStorage* storage, Validate validate, Prepare prepare,
-                                         bool omit_updates = false, ProjectionPurpose purpose = ProjectionPurpose::ordinary,
-                                         ProjectionUse use = ProjectionUse::encode, bool permit_contiguous = false) {
+                                         bool omit_updates, ProjectionPurpose purpose, ProjectionUse use, bool permit_contiguous) {
     return project<http::Request>(
         config, request, storage, transfer::move(validate), omit_updates, use,
         [config, storage, prepare = transfer::move(prepare)](ProjectionDraft<Converter> current) -> ShapeResult<http::Request> {
@@ -857,7 +862,7 @@ public:
   }
   template <class Validate>
   ShapeResult<http::Request> encode(EndpointConfig const* config, ir::Request const* request, bool streaming, WireStorage* storage, Validate validate,
-                                    EvidenceDraft* evidence = nullptr, bool permit_contiguous = false) {
+                                    EvidenceDraft* evidence, bool permit_contiguous) {
     return encode_with(
         config, request, storage, transfer::move(validate),
         [streaming, request, evidence, storage](EndpointConfig const* c, State* current, ir::Json* root) -> ShapeResult<http::Request> {

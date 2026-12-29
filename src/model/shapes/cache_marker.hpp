@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/drain.hpp"
 
 #include "../../include/pal_native/drain.hpp"
 #include "../../include/pal_native/json_write.hpp"
@@ -116,8 +117,7 @@ public:
     recent_.clear();
     prune_owners();
   }
-  void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity = {},
-               std::optional<ir::Region> region_override = {}) {
+  void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity, std::optional<ir::Region> region_override) {
     auto region = region_override.value_or(message.prompt_region);
     auto position = position_++;
     if(stopped_) return;
@@ -296,8 +296,8 @@ template <class Row, class Keep> void retain_markers(std::vector<Row>* rows, Kee
   if(std::ranges::all_of(*rows, keep, &Row::path)) return;
   auto source = std::exchange(*rows, {});
   rows->reserve(source.size());
-  for(std::size_t i = 0; i < source.size(); ++i)
-    if(keep(source[i].path)) rows->push_back(std::ranges::iter_move(source.begin() + static_cast<std::ptrdiff_t>(i)));
+  for(auto row : transfer::Drain{transfer::move(source)})
+    if(keep(row.path)) rows->push_back(transfer::move(row));
 }
 struct FrozenMarkerSite {
   MarkerPath path;
@@ -333,8 +333,7 @@ class MarkerProjection {
 
 public:
   MarkerProjection(MarkerPolicy policy, StrategyAccess strategy) noexcept : index_(policy, transfer::move(strategy)) {}
-  void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity = {},
-               std::optional<ir::Region> region_override = {}) {
+  void observe(ir::MessageView message, std::optional<MarkerPath> last, std::optional<MarkerPath> continuity, std::optional<ir::Region> region_override) {
     index_.observe(message, last, continuity, region_override);
   }
   void invalidate_spans() { index_.invalidate_spans(); }
@@ -342,7 +341,7 @@ public:
   [[nodiscard]] MarkerPolicy policy() const noexcept { return index_.policy(); }
   [[nodiscard]] bool stopped() const noexcept { return index_.stopped(); }
   [[nodiscard]] std::size_t selected_count() const { return index_.select().paths.size(); }
-  ShapeStatus begin(bool include, bool track_digest = true) noexcept {
+  ShapeStatus begin(bool include, bool track_digest) noexcept {
     include_ = include;
     track_digest_ = track_digest;
     if(!track_digest_) {
@@ -405,7 +404,7 @@ public:
   // Record source coordinates while sealing the newly frozen items. Existing
   // chunks and their exact pins are never re-read or re-serialized.
   ShapeStatus freeze(std::vector<http::UploadChunk>* chunks, std::size_t* frozen, ir::Json const* values, std::size_t start, std::size_t count,
-                     WireStorage* storage, bool removable = false) {
+                     WireStorage* storage, bool removable) {
     auto possible = index_.possible_paths();
     prune(possible);
     if(!count) return {};

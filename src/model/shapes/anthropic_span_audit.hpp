@@ -78,8 +78,7 @@ class SpanAudit {
     return {};
   }
   std::uint64_t system_count() const noexcept { return system_pins_.size() + system_tail_.size(); }
-  ShapeStatus observe(ir::MessageView message, std::optional<Path> target, std::variant<std::monostate, std::uint64_t, CacheDigest> prefix,
-                      Parent parent = Parent::unknown) {
+  ShapeStatus observe(ir::MessageView message, std::optional<Path> target, std::variant<std::monostate, std::uint64_t, CacheDigest> prefix, Parent parent) {
     if(position_ == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("Anthropic span position extent");
     Draft fact{std::string(message.message_id),
                message.prompt_region,
@@ -114,7 +113,7 @@ public:
     system_tail_.push_back(std::get<0>(transfer::move(encoded)));
     return observe(message, Path{Root::system, index, {}}, index, Parent::text);
   }
-  ShapeStatus empty(ir::MessageView message) { return observe(message, {}, std::monostate{}); }
+  ShapeStatus empty(ir::MessageView message) { return observe(message, {}, std::monostate{}, Parent::unknown); }
   ShapeStatus start_row(ir::Json const* row) {
     if(auto error = close_row()) return error;
     if(!row->is_object() || rows_ == std::numeric_limits<std::uint64_t>::max()) return invalid_shape_request("Anthropic audit row extent");
@@ -162,7 +161,7 @@ public:
     if(created_row) {
       auto full = open_->digest;
       if(!full.append(open_->suffix)) return cache_digest_refused();
-      return observe(message, {}, full);
+      return observe(message, {}, full, Parent::unknown);
     }
     return empty(message);
   }

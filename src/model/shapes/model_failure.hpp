@@ -4,16 +4,17 @@
 #include "pal_native/model_types.hpp"
 
 namespace pal::native_v1::model::shapes {
-inline Failure failure(FailureKind kind, Extent extent = Extent::not_submitted, std::string diagnostic = {}) {
-  return {kind, extent, transfer::move(diagnostic), {}, nullptr};
-}
+inline Failure failure(FailureKind kind, Extent extent, std::string diagnostic) { return {kind, extent, transfer::move(diagnostic), {}, nullptr}; }
+inline Failure failure(FailureKind kind, Extent extent) { return failure(kind, extent, {}); }
+inline Failure failure(FailureKind kind) { return failure(kind, Extent::not_submitted); }
 // Parser errors retain their safe typed evidence. A malformed HTTP error
 // body is still a provider rejection, not a successful empty detail.
-inline Failure ir_protocol_failure(ir::Error const error, Extent extent = Extent::submitted) {
+inline Failure ir_protocol_failure(ir::Error const error, Extent extent) {
   auto result = failure(FailureKind::protocol, extent, std::string(error.diagnostic));
   result.ir_error.emplace(error.kind);
   return result;
 }
+inline Failure ir_protocol_failure(ir::Error error) { return ir_protocol_failure(error, Extent::submitted); }
 inline void attach_provider_detail(Failure* failure, ir::Result<ir::Json> detail) {
   if(auto* error = std::get_if<ir::Error>(&detail)) {
     failure->diagnostic.assign(error->diagnostic);
