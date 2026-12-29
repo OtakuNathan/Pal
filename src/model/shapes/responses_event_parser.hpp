@@ -421,6 +421,7 @@ public:
   }
   bool end_object() { return end(); }
   bool end_array() { return end(); }
+  ir::Status scan(std::string_view input, ir::JsonScanMode mode) { return ir::scan_json(input, lease::access::make_rw(*this), mode); }
   ir::Status error() const noexcept { return failure_; }
   ir::Result<Event> finish() && {
     if(!root_ || !closed_ || !nested_.empty()) return failure_.value_or(syntax("invalid canonical IR JSON"));
@@ -445,9 +446,10 @@ public:
     return Event{std::exchange(event_, {}), contract->kind, contract->name};
   }
 };
-inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+inline ir::Result<Event> parse(std::string_view input, ir::JsonScanMode mode) {
   Sink sink;
-  if(auto error = ir::scan_json(input, lease::access::make_rw(sink), mode)) return *error;
+  if(auto error = sink.scan(input, mode)) return *error;
   return transfer::move(sink).finish();
 }
+inline ir::Result<Event> parse(std::string_view input) { return parse(input, ir::JsonScanMode::automatic); }
 }

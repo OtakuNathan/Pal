@@ -167,7 +167,12 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                    OR target STREQUAL "native_identity_projection_driver")
                     continue()
                 endif()
+                set(abi_headers "")
+                if(target STREQUAL "native_responses_pipeline_benchmark")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi")
+                endif()
                 limited_cpp_enable("${target}" ROOTS ${pal_checked_roots}
+                    TRUSTED ${abi_headers}
                     ALLOCATE "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     CONSTRUCT "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/storage"
                     UNSAFE_REINTERPRET

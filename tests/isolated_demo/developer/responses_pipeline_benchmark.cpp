@@ -7,7 +7,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <pthread.h>
+#include "abi/pipeline_thread.hpp"
+#include <iostream>
+#include <iomanip>
+namespace transfer = pal::native_v1::transfer;
 #include <tuple>
 
 namespace ir = pal::native_v1::ir;
@@ -19,36 +22,32 @@ namespace {
 enum class Op { nil, boolean, integer, positive, real, string, key, array, object, end_array, end_object };
 struct Token {
   Op op;
-  union {
-    std::int64_t i;
-    std::uint64_t u;
-    double f;
-  };
+  std::variant<std::uint64_t, std::int64_t, double> number;
   std::string text;
-  bool deliver(rw::Sink& sink) {
+  bool deliver(rw::Sink* sink) {
     switch(op) {
     case Op::nil:
-      return sink.null();
+      return sink->null();
     case Op::boolean:
-      return sink.boolean(u);
+      return sink->boolean(std::get<std::uint64_t>(number));
     case Op::integer:
-      return sink.number_integer(i);
+      return sink->number_integer(std::get<std::int64_t>(number));
     case Op::positive:
-      return sink.number_unsigned(u);
+      return sink->number_unsigned(std::get<std::uint64_t>(number));
     case Op::real:
-      return sink.number_float(f, text);
+      return sink->number_float(std::get<double>(number), text);
     case Op::string:
-      return sink.string(text);
+      return sink->string(text);
     case Op::key:
-      return sink.key(text);
+      return sink->key(text);
     case Op::array:
-      return sink.start_array(u);
+      return sink->start_array(std::get<std::uint64_t>(number));
     case Op::object:
-      return sink.start_object(u);
+      return sink->start_object(std::get<std::uint64_t>(number));
     case Op::end_array:
-      return sink.end_array();
+      return sink->end_array();
     case Op::end_object:
-      return sink.end_object();
+      return sink->end_object();
     }
     std::abort();
   }
@@ -61,36 +60,24 @@ struct Batch {
 };
 using Pin = std::unique_ptr<Batch>;
 using Queue = flux_foundry::spsc_queue<Pin, 2>;
-Pin take(Queue& queue) {
+Pin take(Queue* queue) {
   flux_foundry::backoff_strategy<32, 8> pause;
   for(;; pause.yield()) {
-    auto item = queue.try_pop();
-    if(item.has_value()) return std::move(item.get());
+    auto item = queue->try_pop();
+    if(item.has_value()) return std::exchange(item.get(), {});
   }
 }
-struct Pipe final {
+struct Consumer final {
   Queue ready, returned;
-  std::array<Pin, 2> free;
-  size_t count = 2;
-  const size_t limit;
   pthread_t worker{};
-  explicit Pipe(size_t n) : limit(n) {
-    for(auto& pin : free) {
-      pin = std::make_unique<Batch>();
-      pin->tokens.reserve(n);
-    }
-    if(pthread_create(
-           &worker, nullptr,
-           [](void* ctx) -> void* {
-             static_cast<Pipe*>(ctx)->consume();
-             return nullptr;
-           },
-           this)) {
+  Consumer() {
+    if(pipeline_test::start(&worker, this)) {
       std::fputs("worker creation failed\n", stderr);
       std::exit(2);
     }
   }
-  ~Pipe() {
+  Consumer(Consumer const&) = delete;
+  ~Consumer() {
     ready.wait_and_emplace(Pin{});
     if(pthread_join(worker, nullptr)) std::abort();
   }
@@ -99,14 +86,14 @@ struct Pipe final {
       rw::Sink sink;
       ir::Status rejected;
       for(;;) {
-        auto pin = take(ready);
+        auto pin = take(&ready);
         if(!pin) return;
         // Drain queued work on a schema refusal. The earlier sink error
         // wins even when the scanner later encounters malformed syntax.
         if(!rejected)
-          for(auto& token : pin->tokens)
-            if(!token.deliver(sink)) {
-              rejected = sink.error().value_or(rw::syntax("invalid canonical IR JSON"));
+          for(auto token = pin->tokens.begin(); token != pin->tokens.end(); ++token)
+            if(!token->deliver(&sink)) {
+              rejected.emplace(sink.error().value_or(rw::syntax("invalid canonical IR JSON")));
               break;
             }
         pin->tokens.clear();
@@ -114,20 +101,33 @@ struct Pipe final {
         if(done) {
           if(rejected) pin->answer.emplace(*rejected);
           else if(pin->syntax) pin->answer.emplace(*pin->syntax);
-          else pin->answer.emplace(std::move(sink).finish());
+          else pin->answer.emplace(transfer::move(sink).finish());
+          returned.wait_and_emplace(transfer::move(pin));
+          break;
         }
-        returned.wait_and_emplace(std::move(pin));
-        if(done) break;
+        returned.wait_and_emplace(transfer::move(pin));
       }
     }
   }
-  Token& add(Op op) {
+};
+struct Pipe final {
+  Consumer* worker;
+  std::array<Pin, 2> free{std::make_unique<Batch>(), std::make_unique<Batch>()};
+  size_t count = 2;
+  const size_t limit;
+  explicit Pipe(Consumer* consumer, size_t n) : worker(consumer), limit(n) {
+    for(auto pin = free.begin(); pin != free.end(); ++pin) (*pin)->tokens.reserve(n);
+  }
+  void refill() {
+    if(std::exchange(free[count++], take(&worker->returned))) std::abort();
+  }
+  Token* add(Op op) {
     if(free[count - 1]->tokens.size() == limit) {
-      ready.wait_and_emplace(std::move(free[--count]));
-      if(!count) free[count++] = take(returned);
+      worker->ready.wait_and_emplace(std::exchange(free[--count], {}));
+      if(!count) refill();
     }
-    auto& item = free[count - 1]->tokens.emplace_back();
-    item.op = op;
+    auto* item = &free[count - 1]->tokens.emplace_back();
+    item->op = op;
     return item;
   }
   bool null() {
@@ -135,37 +135,37 @@ struct Pipe final {
     return true;
   }
   bool boolean(bool x) {
-    add(Op::boolean).u = x;
+    add(Op::boolean)->number.emplace<std::uint64_t>(x);
     return true;
   }
   bool number_integer(std::int64_t x) {
-    add(Op::integer).i = x;
+    add(Op::integer)->number.emplace<std::int64_t>(x);
     return true;
   }
   bool number_unsigned(std::uint64_t x) {
-    add(Op::positive).u = x;
+    add(Op::positive)->number.emplace<std::uint64_t>(x);
     return true;
   }
   bool number_float(double x, std::string_view value) {
-    auto& t = add(Op::real);
-    t.f = x;
-    t.text = value;
+    auto* t = add(Op::real);
+    t->number.emplace<double>(x);
+    t->text.assign(value);
     return true;
   }
   bool string(std::string x) {
-    add(Op::string).text = std::move(x);
+    add(Op::string)->text.assign(transfer::move(x));
     return true;
   }
   bool key(std::string x) {
-    add(Op::key).text = std::move(x);
+    add(Op::key)->text.assign(transfer::move(x));
     return true;
   }
   bool start_object(size_t n) {
-    add(Op::object).u = n;
+    add(Op::object)->number.emplace<std::uint64_t>(n);
     return true;
   }
   bool start_array(size_t n) {
-    add(Op::array).u = n;
+    add(Op::array)->number.emplace<std::uint64_t>(n);
     return true;
   }
   bool end_object() {
@@ -179,43 +179,43 @@ struct Pipe final {
   ir::Status error() const noexcept { return {}; }
   Result parse(std::string_view wire) {
     auto error = ir::scan_json(wire, lease::access::make_rw(*this), ir::JsonScanMode::automatic);
-    auto final = std::move(free[--count]);
+    auto final = std::exchange(free[--count], {});
     final->last = true;
-    final->syntax = error;
-    ready.wait_and_emplace(std::move(final));
-    while(count < 2) free[count++] = take(returned);
-    auto& last = *free.back();
-    last.last = false;
-    auto answer = std::move(*last.answer);
-    last.answer.reset();
-    return answer;
+    if(error) final->syntax.emplace(*error);
+    else final->syntax.reset();
+    worker->ready.wait_and_emplace(transfer::move(final));
+    while(count < 2) refill();
+    auto last = free.back().get();
+    last->last = false;
+    auto answer = std::exchange(last->answer, {});
+    return transfer::move(answer).value();
   }
 };
 
-auto fields(rw::Event const& e) {
-  return std::tie(e.kind, e.name, e.sequence, e.item_id, e.output, e.content, e.summary, e.annotation_index, e.delta, e.text, e.refusal, e.arguments,
-                  e.logprobs, e.payload, e.evidence);
+auto fields(rw::Event const* e) {
+  return std::tie(e->kind, e->name, e->sequence, e->item_id, e->output, e->content, e->summary, e->annotation_index, e->delta, e->text, e->refusal,
+                  e->arguments, e->logprobs, e->payload, e->evidence);
 }
-bool equal(Result const& a, Result const& b) {
-  if(a.index() != b.index()) return false;
-  if(auto* x = std::get_if<ir::Error>(&a)) {
-    auto& y = std::get<ir::Error>(b);
+bool equal(Result const* a, Result b) {
+  if(a->index() != b.index()) return false;
+  if(auto* x = std::get_if<ir::Error>(a)) {
+    auto y = std::get<ir::Error>(b);
     return x->kind == y.kind && x->diagnostic == y.diagnostic;
   }
-  return fields(std::get<rw::Event>(a)) == fields(std::get<rw::Event>(b));
+  return fields(std::get_if<rw::Event>(a)) == fields(std::get_if<rw::Event>(&b));
 }
 using Samples = std::vector<std::pair<std::string, std::string>>;
 Samples fixtures() {
   Samples cases;
-  auto delta = [&](std::string name, std::string text) {
-    cases.emplace_back(name, ir::Json{{"type", "response.output_text.delta"},
-                                      {"sequence_number", 13},
-                                      {"item_id", "msg_1234567890"},
-                                      {"output_index", 0},
-                                      {"content_index", 0},
-                                      {"delta", std::move(text)},
-                                      {"logprobs", ir::Json::array()}}
-                                 .dump());
+  auto delta = [out = &cases](std::string name, std::string text) {
+    out->emplace_back(name, ir::Json{{"type", "response.output_text.delta"},
+                                     {"sequence_number", 13},
+                                     {"item_id", "msg_1234567890"},
+                                     {"output_index", 0},
+                                     {"content_index", 0},
+                                     {"delta", transfer::move(text)},
+                                     {"logprobs", ir::Json::array()}}
+                                .dump());
   };
   delta("delta", "你好");
   for(bool chinese : {false, true}) {
@@ -232,23 +232,26 @@ Samples fixtures() {
                           {"role", "assistant"},
                           {"status", "completed"},
                           {"content", ir::Json::array({{{"type", "output_text"}, {"text", text.substr(0, width)}, {"annotations", ir::Json::array()}}})}});
-      cases.emplace_back(std::string(chinese ? "items_zh_" : "items_en_") + std::to_string(items),
-                         ir::Json{{"type", "response.completed"},
-                                  {"sequence_number", 88},
-                                  {"response", {{"id", "resp_1"}, {"output", std::move(output)}, {"usage", {{"input_tokens", 1000}, {"output_tokens", 50}}}}}}
-                             .dump());
+      cases.emplace_back(
+          std::string(chinese ? "items_zh_" : "items_en_") + std::to_string(items),
+          ir::Json{{"type", "response.completed"},
+                   {"sequence_number", 88},
+                   {"response", {{"id", "resp_1"}, {"output", transfer::move(output)}, {"usage", {{"input_tokens", 1000}, {"output_tokens", 50}}}}}}
+              .dump());
     }
   }
   return cases;
 }
-bool verify(Samples const& cases) {
-  for(size_t size : {1, 16, 64, 256}) {
-    Pipe pipe(size);
-    auto check = [&](std::string_view wire) {
+bool verify(std::span<Samples::value_type const> cases) {
+  for(size_t size : {1u, 16u, 64u, 256u}) {
+    Consumer worker;
+    Pipe pipe(&worker, size);
+    auto check = [consumer = &pipe](std::string_view wire) {
       auto expected = rw::parse(wire);
-      return equal(expected, pipe.parse(wire)) && equal(expected, rw::parse(wire, ir::JsonScanMode::scalar));
+      return equal(&expected, consumer->parse(wire)) && equal(&expected, rw::parse(wire, ir::JsonScanMode::scalar));
     };
-    for(auto& [name, wire] : cases) {
+    for(auto sample = cases.begin(); sample != cases.end(); ++sample) {
+      std::string_view wire = sample->second;
       if(rw::parse(wire).index() != 0 || !check(wire) || !check(std::string_view(wire).substr(0, wire.size() - 1))) return false;
     }
     for(auto wire : {"", "{", "[]", R"({"type":"no.such.event"})", R"({"type":"keepalive","type":"keepalive","bad":})",
@@ -259,10 +262,11 @@ bool verify(Samples const& cases) {
   }
   return true;
 }
-void measure(int run, std::string const& name, std::string const& wire, int batch) {
-  std::unique_ptr<Pipe> pipe;
-  if(batch > 0) pipe = std::make_unique<Pipe>(batch);
-  auto invoke = [&] {
+void measure(int run, std::string_view name, std::string_view wire, int batch) {
+  std::optional<Consumer> worker;
+  std::optional<Pipe> pipe;
+  if(batch > 0) pipe.emplace(&worker.emplace(), static_cast<size_t>(batch));
+  auto invoke = [wire, batch, pipe = pipe ? &*pipe : nullptr] {
     auto r = pipe ? pipe->parse(wire) : rw::parse(wire, batch < 0 ? ir::JsonScanMode::scalar : ir::JsonScanMode::automatic);
     if(r.index() != 0) std::abort();
   };
@@ -276,10 +280,10 @@ void measure(int run, std::string const& name, std::string const& wire, int batc
     invoke();
     times.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
   }
-  double cost = 1e6 * (std::clock() - cpu) / CLOCKS_PER_SEC / n;
+  double cost = 1e6 * static_cast<double>(std::clock() - cpu) / CLOCKS_PER_SEC / static_cast<double>(n);
   std::sort(times.begin(), times.end());
-  std::printf("%d,%s,%zu,%d,%zu,%.3f,%.3f,%.3f\n", run, name.c_str(), wire.size(), batch, n, times[n / 2], times[n * 95 / 100], cost);
-  std::fflush(stdout);
+  std::cout << run << ',' << name << ',' << wire.size() << ',' << batch << ',' << n << ',' << std::fixed << std::setprecision(3) << times[n / 2] << ','
+            << times[n * 95 / 100] << ',' << cost << '\n';
 }
 }
 int main(int argc, char** argv) {
@@ -295,9 +299,9 @@ int main(int argc, char** argv) {
   // -1 is direct scalar, 0 is direct automatic, positive values are tokens per buffer.
   std::array<int, 5> sizes{-1, 0, 16, 64, 256};
   for(int run = 1; run <= 5; ++run) {
-    for(auto& [name, wire] : cases)
+    for(auto sample = cases.begin(); sample != cases.end(); ++sample)
       for(auto batch : sizes)
-        if(!direct || batch <= 0) measure(run, name, wire, batch);
+        if(!direct || batch <= 0) measure(run, sample->first, sample->second, batch);
     std::rotate(sizes.begin(), sizes.begin() + 1, sizes.end());
   }
 }

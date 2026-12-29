@@ -177,7 +177,7 @@ template <class Traits> class Sink final {
     return true;
   }
   bool scalar_ok() { return root_ && !closed_ ? node() : refuse(schema("invalid event object")); }
-  template <class Value> bool scalar(Value value, Type type, bool nonempty, std::optional<std::int64_t> counter = {}) {
+  template <class Value> bool scalar(Value value, Type type, bool nonempty, std::optional<std::int64_t> counter) {
     if(!scalar_ok()) return false;
     if(!stack_.empty()) return captured(stack_.back().value ? Json(value) : Json{});
     Slot slot;
@@ -276,13 +276,13 @@ template <class Traits> class Sink final {
   }
 
 public:
-  bool null() { return scalar(nullptr, Type::null, false); }
-  bool boolean(bool value) { return scalar(value, Type::boolean, true); }
+  bool null() { return scalar(nullptr, Type::null, false, {}); }
+  bool boolean(bool value) { return scalar(value, Type::boolean, true, {}); }
   bool number_integer(std::int64_t value) { return integer(value); }
   bool number_unsigned(std::uint64_t value) { return integer(value); }
   bool number_float(double value, std::string_view lexical) {
     if(!std::isfinite(value) || lexical.find_first_of(".eE") == lexical.npos) return refuse(schema("JSON number outside native range"));
-    return scalar(value, Type::number, true);
+    return scalar(value, Type::number, true, {});
   }
   bool string(std::string value) {
     if(!scalar_ok()) return false;
@@ -315,15 +315,16 @@ public:
       if(scope_ == Scope::choice) { return key_field(&result_.choice, &choice_field_, Traits::ChoiceDfa::match(value), &choice_unknown_, &value); }
     return key_field(&result_.root, &root_field_, Traits::RootDfa::match(value), &root_unknown_, &value);
   }
+  ir::Status scan(std::string_view input, ir::JsonScanMode mode) { return ir::scan_json(input, lease::access::make_rw(*this), mode); }
   ir::Status error() const noexcept { return failure_; }
   ir::Result<Envelope<Traits>> finish() && {
     if(!root_ || !closed_ || scope_ != Scope::root || !stack_.empty()) return failure_.value_or(syntax("invalid canonical IR JSON"));
     return std::exchange(result_, {});
   }
 };
-template <class Traits> ir::Result<Envelope<Traits>> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
+template <class Traits> ir::Result<Envelope<Traits>> parse(std::string_view input, ir::JsonScanMode mode) {
   Sink<Traits> sink;
-  if(auto error = ir::scan_json(input, lease::access::make_rw(sink), mode)) return *error;
+  if(auto error = sink.scan(input, mode)) return *error;
   return transfer::move(sink).finish();
 }
 }
