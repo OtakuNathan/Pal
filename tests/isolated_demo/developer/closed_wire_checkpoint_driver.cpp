@@ -33,6 +33,45 @@ p::PackedValue pack(Json value) {
   return {transfer::move(bytes).value};
 }
 #include "closed_wire_satellite.hpp"
+// Never let a reader see only the prefix. For generation and semantic
+// summary, issue a receipt for exactly the deferred batch. The durable
+// journal remains unchanged even if this shape cannot project the tail.
+bool join_tail(wire::RestoredPrefix* prefix, Json const* payload, std::string_view executable) {
+  auto deferred = payload->find("deferred");
+  receipt_probe::Encoder encoder;
+  if(deferred == payload->end()) return true;
+  auto source = satellite::decode(deferred->at("segment"));
+  if(!encoder.open(executable)) {
+    std::cout << R"({"refusal":"image"})";
+    return false;
+  }
+  auto result = encoder.encode(source, prefix->input.frozen_items);
+  if(!encoder.close()) {
+    std::cout << R"({"refusal":"close"})";
+    return false;
+  }
+  auto* run = std::get_if<receipt_probe::Encoded>(&result);
+  if(!run) {
+    std::cout << R"({"refusal":"deferred_projection"})";
+    return false;
+  }
+  auto facts = satellite::derive(&*deferred, run);
+  if(facts.is_null()) {
+    std::cout << R"({"refusal":"unmatched"})";
+    return false;
+  }
+  auto ordinal = prefix->index.size();
+  prefix->index.push_back(Json{{"message_id", "cut-" + std::to_string(ordinal)},
+                               {"parent", payload->at("last_cut")},
+                               {"ordinal", ordinal},
+                               {"binding", prefix->index.back().at("binding")},
+                               {"ends", run->ends},
+                               {"satellite", transfer::move(facts)}});
+  prefix->input.frozen_items += run->ends.size();
+  auto encoded = std::get<receipt_probe::Encoded>(transfer::move(result));
+  prefix->input.frozen.push_back(transfer::move(encoded).pin);
+  return true;
+}
 int main(int argc, char** argv) {
   CHECK(argc == 3);
   std::string_view action(argv[1]);
@@ -46,6 +85,11 @@ int main(int argc, char** argv) {
   const auto contract = receipt_probe::contract();
   const wire::Binding binding{contract.shape, "closed-input-v1", "ordinary/no-markers/medium", "fixture"};
   CHECK(contract.layout == receipt_probe::Layout::responses || (action != "sat-write" && action != "checked-write" && action != "write"));
+  receipt_probe::Encoder encoder;
+  if(encode && !encoder.open(argv[0])) {
+    std::cout << R"({"refusal":"image"})";
+    return 0;
+  }
   p::Hash key{};
   key.fill(0x38); // isolated synthetic journal only
   auto start = satellite::Clock::now();
@@ -77,6 +121,17 @@ int main(int argc, char** argv) {
     auto writing = satellite::Clock::now();
     Json keys = Json::array(), sizes = Json::array();
     std::string parent;
+    // The last assistant reply may not have been a model input yet.
+    // Store its original IR in the same authenticated transaction as the
+    // selected prefix. No synthetic model request is made at save time.
+    auto deferred = input.find("deferred");
+    if(deferred != input.end() &&
+       (action != "receipt-write" || !deferred->is_object() || !deferred->contains("turn_id") || !deferred->at("turn_id").is_string() ||
+        !deferred->contains("fields") || !deferred->at("fields").is_object() || !deferred->contains("segment") || !deferred->at("segment").is_array() ||
+        deferred->at("segment").empty() || !std::holds_alternative<ir::MessageBatch>(ir::decode_messages(deferred->at("segment"))))) {
+      std::cout << R"({"refusal":"invalid_source"})";
+      return 0;
+    }
     auto* blocks = &input.at("blocks");
     for(auto item = blocks->cbegin(); item != blocks->cend(); ++item) {
       auto cut = "cut-" + std::to_string(keys.size());
@@ -97,7 +152,11 @@ int main(int argc, char** argv) {
           }
           auto source = std::get<ir::MessageBatch>(transfer::move(decoded_source));
           auto begin = satellite::Clock::now();
-          auto result = receipt_probe::encode(source, previous);
+          auto result = encoder.encode(source, previous);
+          if(item + 1 == blocks->end() && !encoder.close()) {
+            std::cout << R"({"refusal":"close"})";
+            return 0;
+          }
           if(auto* reason = std::get_if<receipt_probe::Refusal>(&result)) {
             using Why = receipt_probe::Refusal;
             std::cout << Json{{"refusal", *reason == Why::projection ? "projection" : *reason == Why::freeze ? "freeze" : "unsupported"}}.dump();
@@ -126,9 +185,10 @@ int main(int argc, char** argv) {
       auto count = turn.at("messages").size();
       auto prior = keys;
       keys.push_back(Json::array({cut, count}));
-      p::SnapshotShellQuery shell{
-          {"pal:resident", "pal:resident", "round", keys.size(), 1, "closed-wire-probe"},
-          {{"memory", "test-wire-v1", pack({{"representation", baseline ? "ir" : "wire"}, {"l1_turns", Json::array()}, {"last_cut", cut}})}}};
+      Json memory{{"representation", baseline ? "ir" : "wire"}, {"l1_turns", Json::array()}, {"last_cut", cut}};
+      if(deferred != input.end() && item + 1 == blocks->cend()) wire_json::put(&memory, "deferred", std::exchange(*deferred, {}));
+      p::SnapshotShellQuery shell{{"pal:resident", "pal:resident", "round", keys.size(), 1, "closed-wire-probe"},
+                                  {{"memory", "test-wire-v1", pack(transfer::move(memory))}}};
       auto receipt = journal.save_history(
           transfer::move(shell),
           pack({{"table", 1}, {"prior_table", prior.empty() ? 0 : 1}, {"prior", prior}, {"keys", keys}, {"changed", Json::array({transfer::move(turn)})}}),
@@ -185,14 +245,24 @@ int main(int argc, char** argv) {
     else satellite::measure(read_ns, decoding);
     return 0;
   }
+  auto deferred = payload->find("deferred");
   if(action == "sat-load" || action == "sat-stage" || action == "summary") {
     auto restored = wire::restore(&binding, cut, transfer::move(turns), port.get());
     CHECK(std::holds_alternative<wire::RestoredPrefix>(restored));
     auto prefix = std::get<wire::RestoredPrefix>(transfer::move(restored));
-    if(action == "summary") satellite::summary(transfer::move(input), &prefix.index);
-    else if(action == "sat-stage") {
+    if(action == "sat-load" && deferred != payload->end()) {
+      auto pending = satellite::decode(deferred->at("segment"));
+      std::cout << Json{{"deferred_messages", pending->size()}, {"frozen_blocks", prefix.index.size()}}.dump();
+      return 0;
+    }
+    if(action == "summary") {
+      if(!join_tail(&prefix, payload, argv[0])) return 0;
+      satellite::summary(transfer::move(input), &prefix.index);
+    } else if(action == "sat-stage") {
       history::ArchiveProjection projection;
       for(std::size_t n = 0; n < prefix.index.size(); ++n) CHECK(satellite::expand(&projection, &prefix.index.at(n), prefix.input.frozen[n].bytes()));
+      if(deferred != payload->end())
+        CHECK(satellite::project(&projection, deferred->at("turn_id").get<std::string>(), deferred->at("fields"), satellite::decode(deferred->at("segment"))));
       satellite::stage(argv[2], &projection, input.at("reset").get<bool>());
     } else satellite::measure(read_ns, decoding);
     return 0;
@@ -245,6 +315,7 @@ int main(int argc, char** argv) {
       return 0;
     }
   }
+  if(!join_tail(&prefix, payload, argv[0])) return 0;
   auto refs = prefix.input.frozen;
   std::array splices{std::exchange(prefix.input, {}).take_splice(contract.field)};
   auto body = shapes::assemble_wire(&input, splices, port.get());

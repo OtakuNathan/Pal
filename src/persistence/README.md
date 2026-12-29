@@ -619,15 +619,28 @@ launcher. Small RSS differences are inconclusive.
 
 #### Encoder-issued receipts across four shapes
 
-The follow-up measures the indexing cost above with both paths doing
-the same encoding work. The isolated fixture compiles each private
-converter into a separate executable. Its ordinary append operation runs
-once per source message against a common draft. Each append records the
-item cursor. The existing closed-run callback delivers the sealed pin
-and byte ends. The receipt keeps these with the immutable batch until
-capture finishes. The independently loaded production DSO renders the
-complete history for byte comparison. Production ABI and checkpoint
-formats are unchanged.
+The driver now loads the sibling shape image through the optional
+`pal_model_closed_receipt_v1` entry. It checks the descriptor size, ABI,
+shape and layout before encoding. The ordinary append operation runs
+once per message on a common draft. The host owns the bytes and item ends
+from `closed_run`. They remain provisional until the encoder returns
+matching message positions. The last capture deliberately releases the
+library before indexing and writing the journal. An independent request
+through the ordinary model service supplies the byte oracle.
+
+The closed-wire fixture also covers checkpointing before the newest
+assistant reply has appeared in a later request. The last transaction
+can include one deferred IR batch alongside the committed wire prefix.
+After restart only this batch needs encoding. The recovered prefix
+remains immutable. A rejected tail cannot produce a shorter request.
+Archive staging consumes the deferred IR directly and includes it once.
+A provider replay block in the tail refuses this experimental projection
+while preserving the cold record and archive. Never remove replay to
+obtain a receipt.
+
+These are isolated journal tests. The resident continues to persist IR.
+The measurements below predate the switch from compiling converters
+into the probes to loading the actual images.
 
 Only the checked and receipt modes form a matched timing pair. Both take
 only authored segments and conversation fields. Checked mode parses

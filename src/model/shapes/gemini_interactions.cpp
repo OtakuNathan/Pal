@@ -1,3 +1,4 @@
+#include "closed_receipt.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include "../../include/pal_native/transfer.hpp"
 #include <utility>
@@ -442,4 +443,9 @@ extern "C" __attribute__((visibility("default"))) pal::native_v1::model::ReplayR
                                            return repair::sequence(pal::native_v1::transfer::move(source), ids, "steps", "function_call", "id", false);
                                          }};
   return &descriptor;
+}
+
+extern "C" __attribute__((visibility("default"))) pal::native_v1::model::closed_receipt::Image const* pal_model_closed_receipt_v1() noexcept {
+  using namespace pal::native_v1::model;
+  return closed_receipt::descriptor<shapes::GeminiConverter, closed_receipt::Layout::interactions>();
 }

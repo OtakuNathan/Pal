@@ -1424,3 +1424,86 @@ def test_satellite_refuses_mispaired_tools_and_invalid_sources(build, tmp_path, 
     baseline.mkdir()
     assert len(satellite_probe(build, baseline, "ir-write", {"blocks": [block]})) == 1
     assert rows == satellite_probe(build, baseline, "ir-stage", {"reset": False})
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_requires_matching_image_and_refuses_replay(build, tmp_path, shape):
+    from shutil import copy2
+    from pal.llm.ir import ReplayEnvelope
+
+    driver = receipt_driver(build, shape)
+    copy2(build / driver, tmp_path / driver)
+    for library in build.glob("libpal_native_ir.*"):
+        (tmp_path / library.name).symlink_to(library.resolve())
+    image = tmp_path / f"pal_model_{shape.value}.so"
+    foreign = next(other for other in WireShape if other != shape)
+    root = tmp_path / "journal"
+    root.mkdir()
+
+    def write(block):
+        return satellite_probe(tmp_path, root, "receipt-write", {"blocks": [block]}, driver=driver)
+
+    block = receipt_turn(0, "closed")
+    assert write(block) == {"refusal": "image"}
+    image.symlink_to((build / f"pal_model_{foreign.value}.so").resolve())
+    assert write(block) == {"refusal": "image"}
+    image.unlink()
+    image.symlink_to((build / f"pal_model_{shape.value}.so").resolve())
+    original = block["segment"][1]
+    replay = ReplayEnvelope(shape, "endpoint", "offline", {"output": [{"type": "reasoning", "id": "r"}]})
+    block["segment"][1] = message_to_payload(replace(
+        text(MessageRole.ASSISTANT, "done", "answer0"), replay=replay))
+    assert write(block) == {"refusal": "unsupported"}
+    block["segment"][1] = original
+    assert len(write(block)) == 1
+    image.unlink()
+    assert satellite_probe(tmp_path, root, "sat-load", {}, driver=driver)["restore_ns"] > 0
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_restart_with_unprojected_tail(build, tmp_path, shape):
+    from pal.llm.serde import message_from_payload
+
+    driver = receipt_driver(build, shape)
+    blocks = [receipt_turn(i, f"line {i} 你好") for i in range(3)]
+    messages = tuple(message_from_payload(m) for block in blocks for m in block["segment"])
+    next_user = text(MessageRole.USER, "next", "right")
+    _, (shell, full) = exchange(build, shape, [
+        entry("full", replace(tool_request(), messages=(next_user,))),
+        entry("full", replace(tool_request(), messages=messages + (next_user,)))])
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    assert len(invoke("receipt-write", {"blocks": blocks[:-1], "deferred": blocks[-1]})) == 2
+    cold = {"frozen_blocks": 2, "deferred_messages": 2}
+    assert invoke("sat-load", {}) == cold
+    restored = invoke("read", json.loads(shell))
+    assert restored["request"].encode() == full
+    assert [row["satellite"]["turn"] for row in restored["index"]] == [b["turn_id"] for b in blocks]
+    assert invoke("sat-load", {}) == cold
+    rows = invoke("sat-stage", {"reset": False})
+    assert [row["message_id"] for row in rows] == [m.message_id for m in messages]
+    assert invoke("advance", {"reset": False})
+    assert invoke("publish", {})["complete"]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_never_drops_deferred_replay(build, tmp_path, shape):
+    from pal.llm.ir import ReplayEnvelope
+
+    driver = receipt_driver(build, shape)
+    first, tail = receipt_turn(0, "first"), receipt_turn(1, "last")
+    replay = ReplayEnvelope(shape, "endpoint", "offline", {"output": [{"type": "reasoning", "id": "private"}]})
+    tail["segment"][1]["replay"] = message_to_payload(replace(
+        text(MessageRole.ASSISTANT, "done", "answer1"), replay=replay))["replay"]
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    assert len(invoke("receipt-write", {"blocks": [first], "deferred": tail})) == 1
+    shell = {"messages": [{"role": "user", "content": "next"}]}
+    assert invoke("read", shell) == {"refusal": "deferred_projection"}
+    assert invoke("sat-load", {}) == {"frozen_blocks": 1, "deferred_messages": 2}
+    rows = invoke("sat-stage", {"reset": True})
+    assert [row["message_id"] for row in rows] == ["user0", "answer0", "user1", "answer1"]
