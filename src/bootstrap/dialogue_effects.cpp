@@ -262,7 +262,8 @@ class DialogueTextEffects::Impl {
   };
   // Returning false keeps the frames, reply handles and snapshot ownership
   // in their original mailbox. Only the estimate survives preflight.
-  struct RoundPreview final : HumanInterjection {
+  struct RoundPreview final {
+    void admitted(std::string) noexcept { invalid = true; } // A preview can never accept input.
     InputAllowance allowance;
     model::budget::Size size{};
     bool invalid = false;
@@ -271,14 +272,14 @@ class DialogueTextEffects::Impl {
       auto* value = std::get_if<model::budget::Size>(&measured);
       if(!value || model::budget::sum(&size, *value)) invalid = true;
     }
-    bool observe(std::string body, std::optional<ir::SnapshotRef>) noexcept override {
+    bool observe(std::string body, std::optional<ir::SnapshotRef>) noexcept {
       allowance.observation = body.size();
       ir::Message notice{};
       notice.parts.emplace_back(ir::Text{transfer::move(body)});
       measure(transfer::move(notice));
       return false;
     }
-    bool publish(std::vector<std::string> messages) noexcept override {
+    bool publish(std::vector<std::string> messages) noexcept {
       ir::Message merged{};
       allowance.messages = messages.size();
       for(auto text : transfer::Drain{transfer::move(messages)}) {
@@ -290,7 +291,7 @@ class DialogueTextEffects::Impl {
       return false;
     }
   };
-  struct RoundInput final : HumanInterjection {
+  struct RoundInput final {
     lease::access::exclusive_access<DialogueOwner> owner;
     DialogueTicket ticket;
     std::string prefix;
@@ -298,10 +299,10 @@ class DialogueTextEffects::Impl {
     std::optional<Fault> refusal;
     std::optional<DialogueFault> evidence;
     std::vector<std::string> admissions;
-    void admitted(std::string id) noexcept override { admissions.push_back(transfer::move(id)); }
+    void admitted(std::string id) noexcept { admissions.push_back(transfer::move(id)); }
     RoundInput(lease::access::exclusive_access<DialogueOwner> access, DialogueTicket point, std::string key, InputAllowance limit)
         : owner(transfer::move(access)), ticket(point), prefix(transfer::move(key)), allowance(limit) {}
-    bool observe(std::string body, std::optional<ir::SnapshotRef> capture) noexcept override {
+    bool observe(std::string body, std::optional<ir::SnapshotRef> capture) noexcept {
       auto now = dialogue_timestamp();
       if(!now || body.empty() || body.size() > allowance.observation) return false;
       auto outcome = owner->clarify(ticket, {{prefix + "observation", transfer::move(body), *now, true, transfer::move(capture)}}, *now);
@@ -311,7 +312,7 @@ class DialogueTextEffects::Impl {
       }
       return std::get<DialogueClarified>(outcome).changed;
     }
-    bool publish(std::vector<std::string> messages) noexcept override {
+    bool publish(std::vector<std::string> messages) noexcept {
       auto now = dialogue_timestamp();
       if(!now || messages.empty() || messages.size() > 64) {
         refusal.emplace(Fault{FaultKind::schema, Extent::not_applied, "invalid native interjection batch"});
@@ -892,7 +893,8 @@ class DialogueTextEffects::Impl {
     std::uint64_t reserve = 0;
     if(!manual && active_->round_index && active_->lease.kind == TurnKind::chat && !active_->stop_latched && !finalizing) {
       RoundPreview probe;
-      output_.sink->interject(active_->binding, active_->message, lease::access::make_rw(*static_cast<HumanInterjection*>(&probe)));
+      ResidentSlot<HumanInterjection, RoundPreview> receiver(&probe);
+      output_.sink->interject(active_->binding, active_->message, receiver.bind_input());
       auto estimate = model::budget::token_count(probe.size, probe.size.chars != 0);
       if(probe.invalid || std::holds_alternative<ir::Error>(estimate))
         return fault_pending({FaultKind::schema, Extent::not_applied, "invalid pending input budget"});
@@ -903,7 +905,8 @@ class DialogueTextEffects::Impl {
   }
   std::optional<Fault> admit_fence_input(DialogueTicket ticket, InputAllowance allowance) {
     RoundInput input(lease::access::make_rw(*owner_), ticket, active_->message + "-interject-" + std::to_string(active_->round_index) + "-", allowance);
-    output_.sink->interject(active_->binding, active_->message, lease::access::make_rw(*static_cast<HumanInterjection*>(&input)));
+    ResidentSlot<HumanInterjection, RoundInput> receiver(&input);
+    output_.sink->interject(active_->binding, active_->message, receiver.bind_input());
     for(auto id : transfer::Drain{std::exchange(input.admissions, {})}) input_admitted(transfer::move(id));
     if(input.evidence) diagnose(&*input.evidence);
     return transfer::move(input).refusal;

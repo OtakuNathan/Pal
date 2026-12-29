@@ -297,10 +297,15 @@ public:
 // remains bound to the same catalogue receipt and immutable authors.
 using HumanSideStart = std::variant<DialogueStep, HumanRefused, HumanFailed>;
 [[nodiscard]] HumanReply human_text_result(std::optional<DialogueStep>);
-class HumanSideIngress {
+class HumanSideIngress final {
+  DialogueTextRecipe recipe_;
+  std::uint64_t scope_;
+
 public:
-  virtual ~HumanSideIngress() = default;
-  [[nodiscard]] virtual HumanSideStart begin(DialogueOwner*, HumanLine) = 0;
+  [[nodiscard]] std::optional<DialogueStep> finish(DialogueOwner*, DialogueJoiner*, DialogueStep);
+  explicit HumanSideIngress(DialogueTextRecipe recipe, std::uint64_t scope) : recipe_(transfer::move(recipe)), scope_(scope) {}
+  [[nodiscard]] HumanSideStart open(DialogueOwner*, prompt::EpochObservation, std::string, std::string, bool);
+  [[nodiscard]] HumanSideStart begin(DialogueOwner*, HumanLine);
 };
 // The owner loop holds this writer for one synchronous join. A joiner may
 // use the configuration port only inside finish_*; no uv callback retains it.

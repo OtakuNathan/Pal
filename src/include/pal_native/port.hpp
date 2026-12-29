@@ -1,5 +1,6 @@
 #pragma once
 #include "storage/owner.hpp"
+#include "port_methods.hpp"
 #include <exception>
 
 namespace pal::native_v1::port {
@@ -11,25 +12,6 @@ template <class Api> struct Release {
 };
 template <class Api> using Owner = std::unique_ptr<Api, Release<Api>>;
 
-template <class Api, class Impl, class Box> class Methods {
-  friend Box;
-  // A pointer to the concrete member determines the exact argument,
-  // result, const and noexcept contract. Only the receiver is erased.
-
-  template <auto Member, class R, bool Safe, class... Args> static consteval auto adapt(R (Impl::*)(Args...) noexcept(Safe)) {
-    return +[](Api* self, Args... args) noexcept(Safe) -> R {
-      if constexpr((std::is_trivially_copyable_v<Args> && ...)) return (Box::get(self)->*Member)(args...);
-      else return (Box::get(self)->*Member)(transfer::move(args)...);
-    };
-  }
-  template <auto Member, class R, bool Safe, class... Args> static consteval auto adapt(R (Impl::*)(Args...) const noexcept(Safe)) {
-    return +[](Api const* self, Args... args) noexcept(Safe) -> R {
-      if constexpr((std::is_trivially_copyable_v<Args> && ...)) return (Box::get(self)->*Member)(args...);
-      else return (Box::get(self)->*Member)(transfer::move(args)...);
-    };
-  }
-  template <auto Member> static consteval auto method() { return adapt<Member>(Member); }
-};
 // Embed this slot when a stable owner already exists before publication.
 // Admission transfers the unique owner to the slot without moving the
 // object or creating another allocation. Only the matching table can retire it.

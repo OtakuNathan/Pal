@@ -218,43 +218,31 @@ std::optional<std::string> side_question(std::string text) {
   if(command.name != "btw") return {};
   return side_question_body(transfer::move(command).raw);
 }
-class BoundText final : public HumanSideIngress {
-  m::HostGenerationPolicyQuery policy_;
-  m::budget::Surface surface_;
-  m::budget::Limits limits_;
-  std::vector<prompt::EpochContribution> cold_, warm_;
-  std::uint32_t timeout_;
-  bool streaming_;
-  std::uint64_t scope_;
-
-public:
-  BoundText(DialogueTextRecipe recipe, std::uint64_t scope)
-      : policy_(std::exchange(recipe.policy, {})), surface_(std::exchange(recipe.surface, {})), limits_(recipe.limits), cold_(std::exchange(recipe.cold, {})),
-        warm_(std::exchange(recipe.warm, {})), timeout_(recipe.timeout_ms), streaming_(recipe.stream), scope_(scope) {}
-  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueJoiner* joiner, DialogueStep step) {
-    return joiner->finish_text(owner, transfer::move(step), this);
-  }
-  HumanSideStart open(DialogueOwner* owner, prompt::EpochObservation epoch, std::string text, std::string now, bool transient) {
-    auto id = identifier();
-    if(!id) return HumanFailed{HumanError::turn_prepare};
-    auto policy = policy_;
-    policy.timestamp.assign(now);
-    auto contributions = epoch.cold() ? cold_ : warm_;
-    return owner->begin({*id, *id + "-user", transfer::move(text), transfer::move(now), *id + "-assistant", "pal:resident:ordinary", transfer::move(epoch),
-                         transfer::move(contributions), prompt::RuntimePlacement::history, transfer::move(policy), surface_, limits_, timeout_, streaming_,
-                         transient});
-  }
-  HumanSideStart begin(DialogueOwner* owner, HumanLine input) override {
-    if(!input.scope || input.scope == scope_) return HumanFailed{HumanError::invalid_input};
-    auto text = side_question(transfer::move(input).text);
-    if(!text) return HumanRefused{HumanRefusal::unknown_command};
-    auto now = dialogue_timestamp();
-    if(!now) return HumanFailed{HumanError::timestamp};
-    auto observed = owner->side_epoch();
-    if(std::holds_alternative<DialogueFault>(observed)) return HumanFailed{HumanError::turn_prepare, {}, std::get<DialogueFault>(transfer::move(observed))};
-    return open(owner, std::get<prompt::EpochObservation>(transfer::move(observed)), *transfer::move(text), *transfer::move(now), true);
-  }
-};
+}
+HumanSideStart HumanSideIngress::open(DialogueOwner* owner, prompt::EpochObservation epoch, std::string text, std::string now, bool transient) {
+  auto id = identifier();
+  if(!id) return HumanFailed{HumanError::turn_prepare};
+  auto policy = recipe_.policy;
+  policy.timestamp.assign(now);
+  auto contributions = epoch.cold() ? recipe_.cold : recipe_.warm;
+  return owner->begin({*id, *id + "-user", transfer::move(text), transfer::move(now), *id + "-assistant", "pal:resident:ordinary", transfer::move(epoch),
+                       transfer::move(contributions), prompt::RuntimePlacement::history, transfer::move(policy), recipe_.surface, recipe_.limits,
+                       recipe_.timeout_ms, recipe_.stream, transient});
+}
+std::optional<DialogueStep> HumanSideIngress::finish(DialogueOwner* owner, DialogueJoiner* joiner, DialogueStep step) {
+  return joiner->finish_text(owner, transfer::move(step), this);
+}
+HumanSideStart HumanSideIngress::begin(DialogueOwner* owner, HumanLine input) {
+  if(!input.scope || input.scope == scope_) return HumanFailed{HumanError::invalid_input};
+  auto text = side_question(transfer::move(input).text);
+  if(!text) return HumanRefused{HumanRefusal::unknown_command};
+  auto now = dialogue_timestamp();
+  if(!now) return HumanFailed{HumanError::timestamp};
+  auto observed = owner->side_epoch();
+  if(std::holds_alternative<DialogueFault>(observed)) return HumanFailed{HumanError::turn_prepare, {}, std::get<DialogueFault>(transfer::move(observed))};
+  return open(owner, std::get<prompt::EpochObservation>(transfer::move(observed)), *transfer::move(text), *transfer::move(now), true);
+}
+namespace {
 enum class Command : std::uint64_t {
   confirm = 1,
   quit,
@@ -1455,7 +1443,7 @@ public:
     if(std::holds_alternative<HumanRefused>(value)) return std::get<HumanRefused>(transfer::move(value));
     auto prepared = std::get<PreparedText>(transfer::move(value));
     auto epoch = std::exchange(prepared.epoch, {});
-    BoundText recipe(transfer::move(prepared).recipe, scope_);
+    HumanSideIngress recipe(transfer::move(prepared).recipe, scope_);
     auto opening = recipe.open(owner, transfer::move(epoch), transfer::move(text), transfer::move(now), transient);
     if(std::holds_alternative<HumanFailed>(opening)) return std::get<HumanFailed>(transfer::move(opening));
     if(std::holds_alternative<HumanRefused>(opening)) return std::get<HumanRefused>(transfer::move(opening));
