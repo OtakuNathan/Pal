@@ -22,7 +22,7 @@ bool stale(ParentRejection failure) noexcept {
           message.find("previous_interaction_id") != std::string::npos);
 }
 struct GeminiAssembler final {
-  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept { return assembly::binding::compile(transfer::move(query), false, true); }
+  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept { return assembly::binding::compile(transfer::move(query), false, true, false); }
   static CacheLifetime describe_cache(CacheLifetimeQuery query) noexcept { return assembly::builtin_cache_lifetime(transfer::move(query)); }
 
   static ServiceBinding bind(EndpointConfig config, IoPorts ports, ShapeFactory shape, StrategyAccess strategy) noexcept {

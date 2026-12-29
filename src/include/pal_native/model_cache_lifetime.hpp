@@ -19,7 +19,7 @@ struct CacheLifetime {
   CacheLifetimeSource source = CacheLifetimeSource::fallback;
   std::optional<keepalive::Terms> paid;
 };
-inline CacheLifetime reminder_lifetime(CacheLifetimeQuery query, std::optional<std::uint64_t> provider = {}, std::optional<std::uint64_t> model = {}) noexcept {
+inline CacheLifetime reminder_lifetime(CacheLifetimeQuery query, std::optional<std::uint64_t> provider, std::optional<std::uint64_t> model) noexcept {
   std::optional<std::uint64_t> requested;
   for(std::string_view ttl : query.requested_ttls) {
     auto seconds = ttl == "5m" ? 300u : ttl == "30m" ? 1800u : ttl == "1h" ? 3600u : 0u;

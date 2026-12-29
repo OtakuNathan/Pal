@@ -44,7 +44,7 @@ bool stale(ParentRejection failure) noexcept {
   return failure.status == 0 && !failure.parent_id.empty() && failure.error_status == "previous_response_not_found";
 }
 struct SubscriptionAssembler final {
-  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept { return assembly::binding::compile(transfer::move(query), true, false); }
+  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept { return assembly::binding::compile(transfer::move(query), true, false, false); }
   static CacheLifetime describe_cache(CacheLifetimeQuery query) noexcept { return assembly::builtin_cache_lifetime(transfer::move(query)); }
 
   static PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts io) noexcept {

@@ -498,9 +498,9 @@ struct Message {
   std::vector<Part> parts;
   std::string message_id;
   State state = State::complete;
-  std::string semantic_kind;
+  std::string semantic_kind{};
   Region prompt_region = Region::unspecified;
-  std::optional<Replay> replay;
+  std::optional<Replay> replay{};
   Json metadata = Json::object();
   Scope instruction_scope = Scope::persistent;
   MessageOwnerRecord owner{};
@@ -1365,9 +1365,9 @@ struct Response {
   Finish finish_reason = Finish::error;
   Usage usage;
   std::uint64_t provider_response_count = 1;
-  std::string provider_generation_id, returned_model, actual_provider, service_tier;
-  std::vector<std::string> attempt_ids;
-  std::string reasoning_context;
+  std::string provider_generation_id{}, returned_model{}, actual_provider{}, service_tier{};
+  std::vector<std::string> attempt_ids{};
+  std::string reasoning_context{};
 
 private:
   friend class NativeValues;

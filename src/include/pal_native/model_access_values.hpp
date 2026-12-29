@@ -9,8 +9,8 @@ struct AccessAuthorization {
 };
 enum class AccessPauseReceipt : std::uint8_t { not_required, persisted, failed };
 struct AccessFailureEvidence {
-  std::string profile, code, parameter, request_id;
-  std::optional<unsigned> status;
+  std::string profile, code, parameter{}, request_id{};
+  std::optional<unsigned> status{};
   bool retryable = false;
   AccessPauseReceipt pause = AccessPauseReceipt::not_required;
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include "pending_command.hpp"
 #include "../../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../../include/pal_native/transfer.hpp"
@@ -26,9 +27,8 @@ struct BindingMachine final : jacquard::ApiKeyBindingPhase::Machine<BindingMachi
 static_assert(ReadMachine::validate_rulebook());
 static_assert(BindingMachine::validate_rulebook());
 
-inline Failure refused(std::string diagnostic, FailureKind kind = FailureKind::unavailable) {
-  return shapes::failure(kind, Extent::not_submitted, transfer::move(diagnostic));
-}
+inline Failure refused(std::string diagnostic, FailureKind kind) { return shapes::failure(kind, Extent::not_submitted, transfer::move(diagnostic)); }
+inline Failure refused(std::string diagnostic) { return refused(transfer::move(diagnostic), FailureKind::unavailable); }
 inline Failure missing_key() {
   auto value = refused("native API key unavailable or invalid");
   value.access.emplace(AccessFailureEvidence{"api_key_ref", "credential_unavailable"});
@@ -227,38 +227,40 @@ class AccessService final {
   LanePin<Context> context_;
   template <class R, class A> lane::Invocation<R> route(A command, lane::Invocation<R> (Service::*method)(A)) {
     return lane::Invocation<R>::bind(
-        context_, [command = flux_foundry::inplace_t<A>(transfer::move(command)), method](LanePin<Context> ctx, auto done) mutable noexcept {
-          // A never-authorized service has no transport/cache carrier to retire.
-          if constexpr(std::is_same_v<A, DeactivateTransport> || std::is_same_v<A, RetireCacheTurn>) {
-            if(ctx->phase.state() != BindingMachine::State::Bound) {
-              if constexpr(std::is_same_v<A, DeactivateTransport>) done.finish(portal::async_result<R>(R(Joined{})));
-              else done.finish(portal::async_result<R>(R(CacheTurnRetired{})));
-              return portal::async_submission::accept();
-            }
-          }
-          if constexpr(std::is_same_v<A, Next> || std::is_same_v<A, Close> || std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
-                       std::is_same_v<A, PrepareKeepalive>) {
-            if(ctx->phase.state() != BindingMachine::State::Bound) {
-              done.finish(portal::async_result<R>(R(refused("native API key service has no admitted operation", FailureKind::invalid_request))));
-              return portal::async_submission::accept();
-            }
-          }
-          ctx->ready(ctx, [owner = ctx, command = flux_foundry::inplace_t<A>(command.steal()), method,
-                           done = transfer::move(done)](std::optional<Failure> error) mutable {
-            if(error) {
-              done.finish(portal::async_result<R>(R(*transfer::move(error))));
-              return;
-            }
-            ++owner->forwarding;
-            invoke(((*owner->inner).*method)(command.steal()), [owner, done](auto value) mutable noexcept {
-              --owner->forwarding;
-              if(value.has_value()) done.finish(portal::async_result<R>(transfer::move(value).value()));
-              else
-                done.finish(portal::async_result<R>(R(shapes::failure(FailureKind::unavailable, Extent::unknown, "native API key shape invocation refused"))));
-            });
-          });
-          return portal::async_submission::accept();
-        });
+        context_, assembly::PendingCommand{
+                      transfer::move(command), [method](A command, LanePin<Context> ctx, auto done) noexcept {
+                        // A never-authorized service has no transport/cache carrier to retire.
+                        if constexpr(std::is_same_v<A, DeactivateTransport> || std::is_same_v<A, RetireCacheTurn>) {
+                          if(ctx->phase.state() != BindingMachine::State::Bound) {
+                            if constexpr(std::is_same_v<A, DeactivateTransport>) done.finish(portal::async_result<R>(R(Joined{})));
+                            else done.finish(portal::async_result<R>(R(CacheTurnRetired{})));
+                            return portal::async_submission::accept();
+                          }
+                        }
+                        if constexpr(std::is_same_v<A, Next> || std::is_same_v<A, Close> || std::is_same_v<A, Cancel> || std::is_same_v<A, DropKeepalive> ||
+                                     std::is_same_v<A, PrepareKeepalive>) {
+                          if(ctx->phase.state() != BindingMachine::State::Bound) {
+                            done.finish(portal::async_result<R>(R(refused("native API key service has no admitted operation", FailureKind::invalid_request))));
+                            return portal::async_submission::accept();
+                          }
+                        }
+                        auto authorized = [owner = ctx, method, done = transfer::move(done)](A command, std::optional<Failure> error) noexcept {
+                          if(error) {
+                            done.finish(portal::async_result<R>(R(*transfer::move(error))));
+                            return;
+                          }
+                          ++owner->forwarding;
+                          invoke(((*owner->inner).*method)(transfer::move(command)), [owner, done](auto value) noexcept {
+                            --owner->forwarding;
+                            if(value.has_value()) done.finish(portal::async_result<R>(transfer::move(value).value()));
+                            else
+                              done.finish(portal::async_result<R>(
+                                  R(shapes::failure(FailureKind::unavailable, Extent::unknown, "native API key shape invocation refused"))));
+                          });
+                        };
+                        ctx->ready(ctx, assembly::PendingCommand{transfer::move(command), transfer::move(authorized)});
+                        return portal::async_submission::accept();
+                      }});
   }
 
 public:

@@ -15,7 +15,7 @@
 namespace pal::native_v1::model {
 namespace {
 using namespace deepseek;
-Failure hook_failure(std::string diagnostic, Extent extent = Extent::submitted) {
+Failure hook_failure(std::string diagnostic, Extent extent) {
   return {FailureKind::protocol, extent, transfer::move(diagnostic), {}, nullptr, ir::ErrorKind::schema};
 }
 class ProjectedParts {
@@ -192,7 +192,7 @@ class DeepSeekStream final {
     if(std::holds_alternative<Activity>(batch->first)) transfer::install(&batch->first, transfer::move(value));
     else batch->tail.push_back(transfer::move(value));
   }
-  void safe_text(HookBatch* batch, std::string text, bool final = false) {
+  void safe_text(HookBatch* batch, std::string text, bool final) {
     auto safe = gate_.feed(transfer::move(text), final);
     if(!safe.empty()) {
       part(ir::Text{safe});
@@ -217,7 +217,7 @@ class DeepSeekStream final {
         push(&result, ReasoningDelta{transfer::move(reason)});
       }
     }
-    safe_text(&result, transfer::move(value));
+    safe_text(&result, transfer::move(value), false);
     return result;
   }
   HookBatch reasoning(ReasoningDelta value) {
@@ -230,7 +230,7 @@ class DeepSeekStream final {
     }
     if(!deferred_.empty()) {
       auto text = std::exchange(deferred_, {});
-      safe_text(&result, transfer::move(text));
+      safe_text(&result, transfer::move(text), false);
     }
     return result;
   }
@@ -433,7 +433,7 @@ struct NormalizedReplay {
   std::vector<ir::Part> parts;
   bool hidden, adapted;
 };
-ir::Result<NormalizedReplay> normalize_replay_parts(std::string id, std::vector<ir::Part> parts, ir::Finish finish, bool thinking, std::string prefix = {}) {
+ir::Result<NormalizedReplay> normalize_replay_parts(std::string id, std::vector<ir::Part> parts, ir::Finish finish, bool thinking, std::string prefix) {
   ir::Response raw{{ir::Role::assistant, transfer::move(parts), transfer::move(id)}, finish, {}};
   auto sealed = ir::NativeValues::seal_response(transfer::move(raw));
   if(std::holds_alternative<ir::Error>(sealed)) return std::get<ir::Error>(sealed);
@@ -476,7 +476,7 @@ ir::Status align_merged_calls(std::vector<ir::Part>* parts, std::vector<ir::Part
 bool prove_accepted_replay(AcceptedReplayInput input, bool thinking) {
   if(!input.exact_endpoint) return false;
   if(input.source.empty()) {
-    auto result = normalize_replay_parts(input.message_id, std::exchange(input.effective, {}), ir::Finish::stop, thinking);
+    auto result = normalize_replay_parts(input.message_id, std::exchange(input.effective, {}), ir::Finish::stop, thinking, {});
     if(auto* normalized = std::get_if<NormalizedReplay>(&result)) return same_parts(std::exchange(normalized->parts, {}), std::exchange(input.accepted, {}));
     return false;
   }

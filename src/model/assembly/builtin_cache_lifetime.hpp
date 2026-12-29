@@ -19,7 +19,7 @@ inline CacheLifetime builtin_cache_lifetime(CacheLifetimeQuery query) noexcept {
   if(provider == "openai" || provider == "chatgpt" || provider == "openrouter") fallback.emplace(1800);
   else if(provider == "anthropic") fallback.emplace(300);
   else if(provider == "deepseek") fallback.emplace(3600);
-  auto result = reminder_lifetime(query, fallback);
+  auto result = reminder_lifetime(query, fallback, {});
   if(query.auth != "api_key_ref" || query.transport != "http" || query.requested_ttls.empty()) return result;
   while(!query.url.empty() && query.url.back() == '/') query.url.pop_back();
   bool responses = query.shape == "openai_response" && (query.url == "https://api.openai.com/v1" || query.url == "https://openrouter.ai/api/v1");

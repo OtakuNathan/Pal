@@ -38,7 +38,7 @@ inline std::string json_field(ir::Json const* object, std::string_view key) {
   auto found = object->find(key);
   return found != object->end() && found->is_string() ? safe_field(found->get<std::string>()) : std::string{};
 }
-inline AccessFailureEvidence classify_provider(ir::Json const* raw, std::optional<unsigned> status = {}, std::string request = {}) {
+inline AccessFailureEvidence classify_provider(ir::Json const* raw, std::optional<unsigned> status, std::string request) {
   AccessFailureEvidence evidence{std::string(profile), "request_failed", {}, safe_field(transfer::move(request)), status};
   auto const* body = raw;
   if(raw->is_object()) {
@@ -68,13 +68,15 @@ inline bool retryable(AccessFailureEvidence evidence) {
   return evidence.code == "network_error" || evidence.code == "subscription_sharing_usage_unavailable" ||
          evidence.code == "subscription_sharing_user_unavailable" || (evidence.status && *evidence.status >= 500);
 }
-inline Failure access_failure(std::string code, FailureKind kind = FailureKind::provider, std::string diagnostic = {}) {
+inline Failure access_failure(std::string code, FailureKind kind, std::string diagnostic) {
   auto value = shapes::failure(kind, Extent::not_submitted, transfer::move(diagnostic));
   value.access.emplace(AccessFailureEvidence{std::string(profile), transfer::move(code)});
   value.access->retryable = retryable(*value.access);
   return value;
 }
-inline Failure secret_failure(security::StoreFailure value, bool acquire = false) {
+inline Failure access_failure(std::string code, FailureKind kind) { return access_failure(transfer::move(code), kind, {}); }
+inline Failure access_failure(std::string code) { return access_failure(transfer::move(code), FailureKind::provider); }
+inline Failure secret_failure(security::StoreFailure value, bool acquire) {
   if(acquire && value.code == security::StoreCode::missing) return access_failure("reauthorization_required");
   auto code = value.code == security::StoreCode::corrupt     ? "secret_store_corrupt"
               : value.code == security::StoreCode::uncertain ? "secret_store_outcome_unknown"
@@ -103,7 +105,7 @@ inline RefreshRejection refresh_failure(Failure original, shapes::ExchangeHead r
 inline Failure classify_generation_failure(Failure value) {
   if(value.access) return value;
   auto provider = value.http_status.has_value() || value.kind == FailureKind::provider;
-  auto evidence = provider ? classify_provider(&value.provider_detail, value.http_status) : AccessFailureEvidence{std::string(profile), "request_failed"};
+  auto evidence = provider ? classify_provider(&value.provider_detail, value.http_status, {}) : AccessFailureEvidence{std::string(profile), "request_failed"};
   if(!provider && value.diagnostic == "unexpected subscription tool namespace") evidence.code.assign("unexpected_tool_namespace");
   else if(!provider && (value.kind == FailureKind::transport || value.kind == FailureKind::unavailable || value.kind == FailureKind::closed ||
                         value.kind == FailureKind::protocol))
@@ -320,7 +322,7 @@ class AccessRun final {
       commit(self, AccessChanged{true}, change_pause(std::exchange(record_, {}), intent_ == AccessIntent::pause));
       return;
     }
-    auto decision = assess(lease::access::make_ro(std::as_const(record_)), account_, access_now());
+    auto decision = assess(lease::access::make_ro(std::as_const(record_)), account_, access_now(), false, true);
     if(std::holds_alternative<RefreshNeeded>(decision)) refresh(self);
     else release(self, decision_result(transfer::move(decision)));
   }
@@ -354,7 +356,7 @@ class AccessRun final {
       outcome.emplace<Failure>(access_failure(abandoned ? "secret_store_release_unresolved" : "secret_store_unavailable", FailureKind::unavailable));
     } else {
       auto value = transfer::move(result).value();
-      if(auto* failed = std::get_if<security::StoreFailure>(&value)) outcome.emplace<Failure>(secret_failure(*failed));
+      if(auto* failed = std::get_if<security::StoreFailure>(&value)) outcome.emplace<Failure>(secret_failure(*failed, false));
       else if(phase == State::Committing) {
         auto* committed = std::get_if<security::SecretCommitted>(&value);
         if(!committed || committed->id.value != id_.value) outcome.emplace<Failure>(access_failure("invalid_secret_commit_receipt", FailureKind::protocol));
@@ -387,9 +389,9 @@ public:
   SubscriptionAccess(IoPort<SecretIo> store, IoPort<HttpIo> http, std::string account)
       : profile_(flux_foundry::in_place, Profile{transfer::move(store), transfer::move(http), transfer::move(account)}) {}
   lane::Invocation<AccessSelectionResult> user_selected() {
-    return lane::Invocation<AccessSelectionResult>::bind(profile_, [](Pin owner, auto token) mutable noexcept {
+    return lane::Invocation<AccessSelectionResult>::bind(profile_, [](Pin owner, auto token) noexcept {
       auto run = LanePin<AccessRun>::make(
-          owner->store_, owner->http_, owner->account_, AccessIntent::resume, [token = transfer::move(token)](AccessReply result) mutable noexcept {
+          owner->store_, owner->http_, owner->account_, AccessIntent::resume, [token = transfer::move(token)](AccessReply result) noexcept {
             AccessSelectionResult selection = access_failure("invalid_access_receipt", FailureKind::protocol);
             if(std::holds_alternative<Failure>(result)) selection.emplace<Failure>(std::get<Failure>(transfer::move(result)));
             else if(auto* changed = std::get_if<AccessChanged>(&result))
@@ -401,11 +403,10 @@ public:
     });
   }
   lane::Invocation<AccessReply> exchange(AccessIntent intent) {
-    return lane::Invocation<AccessReply>::bind(profile_, [intent](Pin owner, auto token) mutable noexcept {
-      auto run =
-          LanePin<AccessRun>::make(owner->store_, owner->http_, owner->account_, intent, [token = transfer::move(token)](AccessReply result) mutable noexcept {
-            token.finish(portal::async_result<AccessReply>(transfer::move(result)));
-          });
+    return lane::Invocation<AccessReply>::bind(profile_, [intent](Pin owner, auto token) noexcept {
+      auto run = LanePin<AccessRun>::make(owner->store_, owner->http_, owner->account_, intent, [token = transfer::move(token)](AccessReply result) noexcept {
+        token.finish(portal::async_result<AccessReply>(transfer::move(result)));
+      });
       run->start(run);
       return portal::async_submission::accept();
     });

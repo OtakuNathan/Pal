@@ -1,4 +1,5 @@
 #pragma once
+#include "../pending_command.hpp"
 #include "../../../include/pal_native/transfer.hpp"
 #include "access_runtime.hpp"
 #include "pal_native/model_assembly.hpp"
@@ -100,52 +101,53 @@ class AccessService final {
   }
   lane::Invocation<GenerateResult> authorize(Generate command) {
     return lane::Invocation<GenerateResult>::bind(
-        context_, [pending = flux_foundry::inplace_t<Generate>(transfer::move(command))](LanePin<Context> ctx, auto done) mutable noexcept {
-          auto command = pending.steal();
-          if(command.authorization) {
-            done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("unbound_authorization", FailureKind::invalid_request))));
-            return portal::async_submission::accept();
-          }
-          auto staged = ctx->stage(transfer::move(command));
-          if(!std::holds_alternative<Context::Ticket>(staged)) {
-            done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("access_continuation_exhausted", FailureKind::unavailable))));
-            return portal::async_submission::accept();
-          }
-          invoke(ctx->access->exchange(AccessIntent::authorize), [owner = ctx, ticket = std::get<Context::Ticket>(staged), done = transfer::move(done)](
-                                                                     flux_foundry::result_t<AccessReply, portal::async_error> value) mutable noexcept {
-            auto command = owner->template take<Generate>(ticket);
-            if(!value.has_value()) {
-              done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("secret_store_unavailable", FailureKind::unavailable))));
-              return;
-            }
-            auto result = transfer::move(value).value();
-            if(std::holds_alternative<Failure>(result)) {
-              done.finish(portal::async_result<GenerateResult>(GenerateResult(std::get<Failure>(transfer::move(result)))));
-              return;
-            }
-            auto* granted = std::get_if<AccessAuthorization>(&result);
-            if(!granted) {
-              done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("invalid_access_receipt", FailureKind::protocol))));
-              return;
-            }
-            command.authorization.emplace(std::get<AccessAuthorization>(transfer::move(result)));
-            invoke(owner->inner->generate(transfer::move(command)),
-                   [owner, done](flux_foundry::result_t<GenerateResult, portal::async_error> result) mutable noexcept {
-                     forward(transfer::move(result), done, Extent::not_submitted);
-                   });
-          });
-          return portal::async_submission::accept();
-        });
+        context_,
+        assembly::PendingCommand{
+            transfer::move(command), [](Generate command, LanePin<Context> ctx, auto done) noexcept {
+              if(command.authorization) {
+                done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("unbound_authorization", FailureKind::invalid_request))));
+                return portal::async_submission::accept();
+              }
+              auto staged = ctx->stage(transfer::move(command));
+              if(!std::holds_alternative<Context::Ticket>(staged)) {
+                done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("access_continuation_exhausted", FailureKind::unavailable))));
+                return portal::async_submission::accept();
+              }
+              invoke(ctx->access->exchange(AccessIntent::authorize), [owner = ctx, ticket = std::get<Context::Ticket>(staged), done = transfer::move(done)](
+                                                                         flux_foundry::result_t<AccessReply, portal::async_error> value) noexcept {
+                auto command = owner->template take<Generate>(ticket);
+                if(!value.has_value()) {
+                  done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("secret_store_unavailable", FailureKind::unavailable))));
+                  return;
+                }
+                auto result = transfer::move(value).value();
+                if(std::holds_alternative<Failure>(result)) {
+                  done.finish(portal::async_result<GenerateResult>(GenerateResult(std::get<Failure>(transfer::move(result)))));
+                  return;
+                }
+                auto* granted = std::get_if<AccessAuthorization>(&result);
+                if(!granted) {
+                  done.finish(portal::async_result<GenerateResult>(GenerateResult(access_failure("invalid_access_receipt", FailureKind::protocol))));
+                  return;
+                }
+                command.authorization.emplace(std::get<AccessAuthorization>(transfer::move(result)));
+                invoke(owner->inner->generate(transfer::move(command)),
+                       [owner, done](flux_foundry::result_t<GenerateResult, portal::async_error> result) noexcept {
+                         forward(transfer::move(result), done, Extent::not_submitted);
+                       });
+              });
+              return portal::async_submission::accept();
+            }});
   }
   lane::Invocation<Observation> observe(Next command) {
-    return lane::Invocation<Observation>::bind(context_, [command](LanePin<Context> ctx, auto done) mutable noexcept {
+    return lane::Invocation<Observation>::bind(context_, [command](LanePin<Context> ctx, auto done) noexcept {
       if(ctx->pending(command.id.value)) {
         done.finish(
             portal::async_result<Observation>(Observation(shapes::failure(FailureKind::unavailable, Extent::unknown, "access failure settlement pending"))));
         return portal::async_submission::accept();
       }
       invoke(ctx->inner->next(command), [owner = ctx, id = command.id.value,
-                                         done = transfer::move(done)](flux_foundry::result_t<Observation, portal::async_error> value) mutable noexcept {
+                                         done = transfer::move(done)](flux_foundry::result_t<Observation, portal::async_error> value) noexcept {
         if(!value.has_value()) {
           auto failure = classify_generation_failure(shapes::failure(FailureKind::unavailable, Extent::unknown, "native model pull refused"));
           done.finish(portal::async_result<Observation>(Observation(transfer::move(failure))));
@@ -175,7 +177,7 @@ class AccessService final {
           return;
         }
         invoke(owner->access->exchange(AccessIntent::pause),
-               [owner, id, ticket = std::get<Context::Ticket>(staged), done](flux_foundry::result_t<AccessReply, portal::async_error> paused) mutable noexcept {
+               [owner, id, ticket = std::get<Context::Ticket>(staged), done](flux_foundry::result_t<AccessReply, portal::async_error> paused) noexcept {
                  auto failure = owner->template take<Failure>(ticket);
                  bool persisted = false;
                  if(paused.has_value()) {
@@ -197,16 +199,15 @@ class AccessService final {
     else if constexpr(std::is_same_v<A, Close> || std::is_same_v<A, Cancel>) {
       // Check at invocation start, not at preparation: a lower terminal
       // may have joined and started its durable quota effect in between.
-      return lane::Invocation<R>::bind(context_, [command = transfer::move(command), method](LanePin<Context> ctx, auto done) mutable noexcept {
+      return lane::Invocation<R>::bind(context_, [command = transfer::move(command), method](LanePin<Context> ctx, auto done) noexcept {
         if(ctx->pending(command.id.value)) {
           if constexpr(std::is_same_v<A, Cancel>) done.finish(portal::async_result<R>(R(CancelSignalled{})));
           else done.finish(portal::async_result<R>(R(shapes::failure(FailureKind::unavailable, Extent::unknown, "access failure settlement pending"))));
           return portal::async_submission::accept();
         }
-        invoke(((*ctx->inner).*method)(command),
-               [owner = ctx, done = transfer::move(done)](flux_foundry::result_t<R, portal::async_error> result) mutable noexcept {
-                 forward(transfer::move(result), done, Extent::unknown);
-               });
+        invoke(((*ctx->inner).*method)(command), [owner = ctx, done = transfer::move(done)](flux_foundry::result_t<R, portal::async_error> result) noexcept {
+          forward(transfer::move(result), done, Extent::unknown);
+        });
         return portal::async_submission::accept();
       });
     } else return ((*context_->inner).*method)(transfer::move(command));

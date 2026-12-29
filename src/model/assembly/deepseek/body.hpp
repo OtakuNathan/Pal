@@ -83,7 +83,7 @@ class BodyGate {
 
 public:
   bool hidden() const noexcept { return hidden_; }
-  std::string feed(std::string value, bool final = false) {
+  std::string feed(std::string value, bool final) {
     if(hidden_) return {};
     pending_ += value;
     std::string released;

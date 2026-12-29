@@ -12,10 +12,11 @@
 namespace pal::native_v1::model::assembly {
 namespace binding {
 using J = ir::Json;
-inline std::string string_field(J const* value, std::string_view key, std::string fallback = {}) {
+inline std::string string_field(J const* value, std::string_view key, std::string fallback) {
   auto found = value->find(std::string(key));
   return found != value->end() && found->is_string() ? found->get<std::string>() : transfer::move(fallback);
 }
+inline std::string string_field(J const* value, std::string_view key) { return string_field(value, key, {}); }
 inline bool truth(J const* value) {
   if(value->is_null()) return false;
   if(value->is_boolean()) return value->get<bool>();
