@@ -25,10 +25,12 @@ template <class T, class... Decorators> class LoopInbox final {
   lease::access::shared_access<Sender const, Decorators...> route_{lease::access::make_ro<Decorators...>(sender_)};
 
 public:
+  using Route = lease::access::shared_access<Sender const, Decorators...>;
   LoopInbox() = default;
   LoopInbox(LoopInbox const&) = delete;
   [[nodiscard]] auto route() const noexcept { return route_; }
   [[nodiscard]] auto read() const noexcept { return writer_.borrow_ro(); }
+  [[nodiscard]] bool ready() const noexcept { return read()->result.has_value(); }
   [[nodiscard]] std::optional<T> take() noexcept { return std::exchange(writer_->result, std::nullopt); }
 };
 }

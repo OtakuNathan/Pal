@@ -216,10 +216,10 @@ class Owner final {
     }
     return result;
   }
-  template <class Work> static Reply transaction(sqlite3* db, Work work) {
+  template <class Work, class... Args> static Reply transaction(sqlite3* db, Work work, Args... args) {
     auto code = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return {failure(code)};
-    auto result = work();
+    auto result = work(transfer::move(args)...);
     if(!result.status.ok()) return rollback(db, transfer::move(result), false);
     code = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return rollback(db, {failure(code)}, true);
@@ -303,51 +303,52 @@ public:
     auto db = std::get<sqlite::Database>(transfer::move(opened));
     bool changed = false;
     std::optional<AuthUndo> undo_record;
-    auto status =
-        transaction(db.get(),
-                    [db = db.get(), id = transfer::move(id), kind = transfer::move(kind), stamp = transfer::move(stamp), change = transfer::move(change),
-                     changed = &changed, undo_record = &undo_record]() mutable -> Reply {
-                      auto existing = lookup(db, id);
-                      if(!existing.status.ok()) return existing;
-                      bool created = existing.rows.empty() && id == "null" && kind == "null" && std::holds_alternative<AuthPatch>(change);
-                      auto old = created ? discard_endpoint(db, stamp) : transfer::move(existing);
-                      if(!old.status.ok()) return old;
-                      if(old.rows.size() != 1) return {{Code::invalid}};
-                      auto const* row = &old.rows.front();
-                      if(row->kind != kind || row->detached || !row->enabled) return {{Code::invalid}};
-                      std::string next;
-                      if(auto* patch = std::get_if<AuthPatch>(&change)) {
-                        auto merged = merge(row->metadata, std::exchange(patch->metadata, {}));
-                        if(!merged) return {{Code::invalid}};
-                        next.assign(transfer::move(merged).value());
-                        if(next == row->metadata && !created) return {};
-                        if(kind != "socket" && kind != "null") undo_record->emplace(AuthUndo{row->binding, row->metadata, next, stamp});
-                      } else {
-                        auto* undo = std::get_if<AuthUndo>(&change);
-                        if(!undo) return {{Code::invalid}};
-                        if(row->metadata != undo->installed || row->updated != undo->stamp || row->binding != undo->binding || !object(undo->previous))
-                          return {{Code::busy}};
-                        next.assign(std::exchange(undo->previous, {}));
-                      }
-                      auto prepared = prepare(db, "UPDATE channel_endpoints SET binding_metadata=?1,updated_at=?2 WHERE endpoint_id=?3 AND channel_kind=?4",
-                                              {next, stamp, id, kind});
-                      if(auto* error = std::get_if<Status>(&prepared)) return {*error};
-                      auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
-                      auto rc = sqlite3_step(stmt.get());
-                      if(rc != SQLITE_DONE) return {failure(rc)};
-                      if(sqlite3_changes(db) != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
-                      stmt.reset();
-                      auto read = lookup(db, id);
-                      if(!read.status.ok()) return read;
-                      if(read.rows.size() != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
-                      auto const* after = &read.rows.front();
-                      if(after->kind != kind || after->binding != row->binding || after->metadata != next || after->updated != stamp || !after->enabled ||
-                         after->detached)
-                        return {{Code::storage, SQLITE_CONSTRAINT}};
-                      *changed = true;
-                      return {};
-                    })
-            .status;
+    auto status = transaction(
+                      db.get(),
+                      [db = db.get(), id = transfer::move(id), kind = transfer::move(kind), stamp = transfer::move(stamp), changed = &changed,
+                       undo_record = &undo_record](AuthChange change) -> Reply {
+                        auto existing = lookup(db, id);
+                        if(!existing.status.ok()) return existing;
+                        bool created = existing.rows.empty() && id == "null" && kind == "null" && std::holds_alternative<AuthPatch>(change);
+                        auto old = created ? discard_endpoint(db, stamp) : transfer::move(existing);
+                        if(!old.status.ok()) return old;
+                        if(old.rows.size() != 1) return {{Code::invalid}};
+                        auto const* row = &old.rows.front();
+                        if(row->kind != kind || row->detached || !row->enabled) return {{Code::invalid}};
+                        std::string next;
+                        if(auto* patch = std::get_if<AuthPatch>(&change)) {
+                          auto merged = merge(row->metadata, std::exchange(patch->metadata, {}));
+                          if(!merged) return {{Code::invalid}};
+                          next.assign(transfer::move(merged).value());
+                          if(next == row->metadata && !created) return {};
+                          if(kind != "socket" && kind != "null") undo_record->emplace(AuthUndo{row->binding, row->metadata, next, stamp});
+                        } else {
+                          auto* undo = std::get_if<AuthUndo>(&change);
+                          if(!undo) return {{Code::invalid}};
+                          if(row->metadata != undo->installed || row->updated != undo->stamp || row->binding != undo->binding || !object(undo->previous))
+                            return {{Code::busy}};
+                          next.assign(std::exchange(undo->previous, {}));
+                        }
+                        auto prepared = prepare(db, "UPDATE channel_endpoints SET binding_metadata=?1,updated_at=?2 WHERE endpoint_id=?3 AND channel_kind=?4",
+                                                {next, stamp, id, kind});
+                        if(auto* error = std::get_if<Status>(&prepared)) return {*error};
+                        auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
+                        auto rc = sqlite3_step(stmt.get());
+                        if(rc != SQLITE_DONE) return {failure(rc)};
+                        if(sqlite3_changes(db) != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
+                        stmt.reset();
+                        auto read = lookup(db, id);
+                        if(!read.status.ok()) return read;
+                        if(read.rows.size() != 1) return {{Code::storage, SQLITE_CONSTRAINT}};
+                        auto const* after = &read.rows.front();
+                        if(after->kind != kind || after->binding != row->binding || after->metadata != next || after->updated != stamp || !after->enabled ||
+                           after->detached)
+                          return {{Code::storage, SQLITE_CONSTRAINT}};
+                        *changed = true;
+                        return {};
+                      },
+                      transfer::move(change))
+                      .status;
     if(!status.ok()) return {status};
     return {status, changed, transfer::move(undo_record)};
   }
@@ -423,31 +424,34 @@ private:
               if constexpr(std::is_same_v<T, Get>) return lookup(raw, std::exchange(value.id, {}));
               else {
                 if(!text(value.timestamp)) return {{Code::invalid}};
-                return transaction(raw, [raw, value = transfer::move(value)]() mutable -> Reply {
-                  auto got = lookup(raw, value.id);
-                  if(!got.status.ok()) return got;
-                  if(got.rows.empty() && !std::is_same_v<T, Patch>) return {};
-                  Row row = got.rows.empty() ? Row{} : std::exchange(got.rows.front(), {});
-                  if(got.rows.empty()) {
-                    row.id.assign(value.id);
-                    row.created.assign(value.timestamp);
-                  }
-                  row.updated.assign(value.timestamp);
-                  if constexpr(std::is_same_v<T, Patch>) {
-                    if(got.rows.empty() && (!value.kind || !value.binding)) return {{Code::invalid}};
-                    patch(&row, std::exchange(value, {}));
-                  } else if constexpr(std::is_same_v<T, Enabled>) row.enabled = value.value;
-                  else if constexpr(std::is_same_v<T, Attached>) {
-                    if(value.detached) row.detached.emplace(std::exchange(*value.detached, {}));
-                    else row.detached.reset();
-                  } else {
-                    auto combined = merge(row.metadata, std::exchange(value.metadata, {}));
-                    if(!combined) return {{Code::invalid}};
-                    row.metadata.assign(transfer::move(combined).value());
-                  }
-                  if(!text(row.kind) || !text(row.binding, false) || !object(row.metadata) || !object(row.policy)) return {{Code::invalid}};
-                  return save(raw, transfer::move(row));
-                });
+                return transaction(
+                    raw,
+                    [raw](auto value) -> Reply {
+                      auto got = lookup(raw, value.id);
+                      if(!got.status.ok()) return got;
+                      if(got.rows.empty() && !std::is_same_v<T, Patch>) return {};
+                      Row row = got.rows.empty() ? Row{} : std::exchange(got.rows.front(), {});
+                      if(got.rows.empty()) {
+                        row.id.assign(value.id);
+                        row.created.assign(value.timestamp);
+                      }
+                      row.updated.assign(value.timestamp);
+                      if constexpr(std::is_same_v<T, Patch>) {
+                        if(got.rows.empty() && (!value.kind || !value.binding)) return {{Code::invalid}};
+                        patch(&row, std::exchange(value, {}));
+                      } else if constexpr(std::is_same_v<T, Enabled>) row.enabled = value.value;
+                      else if constexpr(std::is_same_v<T, Attached>) {
+                        if(value.detached) row.detached.emplace(std::exchange(*value.detached, {}));
+                        else row.detached.reset();
+                      } else {
+                        auto combined = merge(row.metadata, std::exchange(value.metadata, {}));
+                        if(!combined) return {{Code::invalid}};
+                        row.metadata.assign(transfer::move(combined).value());
+                      }
+                      if(!text(row.kind) || !text(row.binding, false) || !object(row.metadata) || !object(row.policy)) return {{Code::invalid}};
+                      return save(raw, transfer::move(row));
+                    },
+                    transfer::move(value));
               }
             }
           },

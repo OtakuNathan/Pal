@@ -1,3 +1,6 @@
+#include "pal_native/loop_inbox.hpp"
+#include "pal_native/loop_commands.hpp"
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/storage/owner.hpp"
@@ -231,40 +234,42 @@ using UserRouteWriteAwaitable = ChannelWork<UserRouteWriteJob, RouteWriteResult>
 using EventAwaitable = ChannelWork<EventJob, EventReply>;
 using AttachmentAwaitable = ChannelWork<AttachmentJob, PreparedAttachment>;
 using PreferenceAwaitable = ChannelWork<PreferenceJob, data::Owner::Preference>;
-struct PreferenceReceiver {
-  using value_type = PreferenceAwaitable::async_result_type;
-  struct Mailbox {
-    mutable std::optional<PreferenceDone> done;
-    void finish(data::Owner::Preference result) const {
-      auto status = result.status;
-      auto complete = std::exchange(done, {}).value();
-      complete({status.ok(), result.changed, status.extent == data::Extent::unknown, status.system, std::exchange(result.undo, {})});
+// A fresh request may be started synchronously by a completion. Receivers
+// copy only the command route and take their slot before invoking a client.
+struct PreferenceMailbox {
+  std::optional<PreferenceDone> done;
+  void finish(data::Owner::Preference result) {
+    auto status = result.status;
+    auto complete = std::exchange(done, {}).value();
+    complete({status.ok(), result.changed, status.extent == data::Extent::unknown, status.system, std::exchange(result.undo, {})});
+  }
+  struct Receiver {
+    using value_type = PreferenceAwaitable::async_result_type;
+    LoopCommands<PreferenceMailbox>::Route mailbox;
+    void emplace(value_type reply) noexcept {
+      if(reply.has_value()) mailbox->call<&PreferenceMailbox::finish>(transfer::move(reply).value());
+      else mailbox->call<&PreferenceMailbox::finish>(data::Owner::Preference{{data::Code::unavailable, reply.error().system, 0, data::Extent::unknown}});
     }
   };
-  lease::access::shared_access<Mailbox const> mailbox;
-  void emplace(value_type reply) noexcept {
-    if(reply.has_value()) mailbox->finish(transfer::move(reply).value());
-    else mailbox->finish({{data::Code::unavailable, reply.error().system, 0, data::Extent::unknown}});
-  }
 };
-struct AttachmentReceiver {
-  using value_type = AttachmentAwaitable::async_result_type;
-  struct Mailbox {
-    mutable std::map<std::uint64_t, AttachmentReady> pending;
-    std::uint64_t next = 1;
-    AttachmentReady take(std::uint64_t ticket) const {
-      auto slot = pending.extract(ticket);
-      if(slot.empty()) std::terminate();
-      return std::exchange(slot.mapped(), {});
+struct AttachmentMailbox {
+  std::map<std::uint64_t, AttachmentReady> pending;
+  std::uint64_t next = 1;
+  AttachmentReady take(std::uint64_t ticket) {
+    auto slot = pending.extract(ticket);
+    if(slot.empty()) std::terminate();
+    return std::exchange(slot.mapped(), {});
+  }
+  struct Receiver {
+    using value_type = AttachmentAwaitable::async_result_type;
+    LoopCommands<AttachmentMailbox>::Route mailbox;
+    std::uint64_t ticket;
+    void emplace(value_type reply) noexcept {
+      auto done = mailbox->call<&AttachmentMailbox::take>(ticket);
+      if(reply.has_value()) done(transfer::move(reply).value());
+      else done(AttachmentFailure::worker);
     }
   };
-  lease::access::shared_access<Mailbox const> mailbox;
-  std::uint64_t ticket;
-  void emplace(value_type reply) noexcept {
-    auto done = mailbox->take(ticket);
-    if(reply.has_value()) done(transfer::move(reply).value());
-    else done(AttachmentFailure::worker);
-  }
 };
 using Json = ir::Json;
 std::optional<std::string> session_id() noexcept {
@@ -537,29 +542,22 @@ class LocalResidentTextChannel::Impl {
   }
   struct EventReceiver {
     using value_type = EventAwaitable::async_result_type;
-    struct Mailbox {
-      mutable std::optional<value_type> reply;
-      void post(value_type value) const noexcept { reply.emplace(transfer::move(value)); }
-    };
-    lease::access::shared_access<Mailbox const> sink;
-    void emplace(value_type reply) noexcept { sink->post(transfer::move(reply)); }
+    LoopInbox<value_type>::Route sink;
+    void emplace(value_type reply) noexcept { sink->send(transfer::move(reply)); }
   };
-  // FF copies receivers. The sole join runs on this loop before the
-  // channel check callback, and can only post into its reserved slot.
-  EventReceiver::Mailbox event_mailbox_;
-  lease::access::shared_access<EventReceiver::Mailbox const> event_mailbox_port_ = lease::access::make_ro(std::as_const(event_mailbox_));
-  AttachmentReceiver::Mailbox attachments_;
-  lease::access::shared_access<AttachmentReceiver::Mailbox const> attachments_port_ = lease::access::make_ro(std::as_const(attachments_));
-  PreferenceReceiver::Mailbox preference_;
-  lease::access::shared_access<PreferenceReceiver::Mailbox const> preference_port_ = lease::access::make_ro(std::as_const(preference_));
+  // FF copies receivers. Each mailbox has one lineage for its lifetime.
+  LoopInbox<EventReceiver::value_type> event_mailbox_;
+  AttachmentMailbox attachments_;
+  LoopCommands<AttachmentMailbox> attachment_commands_{lease::access::make_rw(attachments_)};
+  PreferenceMailbox preference_;
+  LoopCommands<PreferenceMailbox> preference_commands_{lease::access::make_rw(preference_)};
   // The observation port is independent of task cards and their delivery credits.
   // One outstanding loan bounds work until a round or background opening accepts it.
   TaskEventWatch observation_watch_;
   port::Owner<TaskEventSource> tool_source_;
   std::optional<TaskNotice> tool_notice_;
   std::optional<ir::SnapshotRef> tool_capture_;
-  EventReceiver::Mailbox tool_mailbox_;
-  lease::access::shared_access<EventReceiver::Mailbox const> tool_mailbox_port_ = lease::access::make_ro(std::as_const(tool_mailbox_));
+  LoopInbox<EventReceiver::value_type> tool_mailbox_;
   bool tool_job_ = false;
   static void readable_observation(uv_poll_t* poll, int status, int) noexcept {
     auto* owner = static_cast<Impl*>(poll->data);
@@ -572,7 +570,7 @@ class LocalResidentTextChannel::Impl {
     tool_job_ = true;
     static const auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
-    auto runner = flux_foundry::make_runner_view(blueprint, EventReceiver{tool_mailbox_port_});
+    auto runner = flux_foundry::make_runner_view(blueprint, EventReceiver{tool_mailbox_.route()});
     if(!runner(EventJob{loop_,
                         std::exchange(tool_source_, {}),
                         transfer::move(claim),
@@ -583,7 +581,7 @@ class LocalResidentTextChannel::Impl {
       tool_job_ = false;
       return event_error(UV_ENOMEM);
     }
-    if(tool_mailbox_.reply) wake();
+    if(tool_mailbox_.ready()) wake();
   }
   void tool_join(EventAwaitable::async_result_type result) noexcept {
     tool_job_ = false;
@@ -617,13 +615,13 @@ class LocalResidentTextChannel::Impl {
     event_job_ = true;
     static const auto blueprint =
         flux_foundry::make_blueprint<EventJob, UserRouteWriteError>() | ff_static::await_inline<EventAwaitable>() | flux_foundry::end();
-    EventReceiver receiver{event_mailbox_port_};
+    EventReceiver receiver{event_mailbox_.route()};
     auto runner = flux_foundry::make_runner_view(blueprint, transfer::move(receiver));
     auto selection = claim.empty() ? std::exchange(task_selection_, {}) : std::nullopt;
     EventJob job{loop_, std::exchange(events_, {}), transfer::move(claim), disposition, transfer::move(selection)};
     job.background = background;
     if(!runner(transfer::move(job))) event_join(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
-    else if(event_mailbox_.reply) wake(); // Synchronous queue refusal needs another loop check.
+    else if(event_mailbox_.ready()) wake(); // Synchronous queue refusal needs another loop check.
   }
   void event_work() noexcept { return event_work({}, TaskDisposition::refused, false); }
 
@@ -1289,9 +1287,9 @@ class LocalResidentTextChannel::Impl {
   // One reserved decision and one terminal receipt, both delivered on this
   // owner before service shutdown. Never call back into Resident here.
   struct ObservationInbox {
-    mutable std::optional<BackgroundAdmitted> admitted;
-    mutable std::optional<BackgroundReceipt> terminal;
-    ReceiptDelivery post(BackgroundReceipt value) const noexcept {
+    std::optional<BackgroundAdmitted> admitted;
+    std::optional<BackgroundReceipt> terminal;
+    ReceiptDelivery post(BackgroundReceipt value) noexcept {
       if(terminal) return ReceiptDelivery::refused;
       if(std::holds_alternative<BackgroundAdmitted>(value)) {
         if(admitted) return ReceiptDelivery::refused;
@@ -1299,8 +1297,12 @@ class LocalResidentTextChannel::Impl {
       } else terminal.emplace(transfer::move(value));
       return ReceiptDelivery::delivered;
     }
+    // Only the callback may submit. The owner still settles the two receipts.
+    LoopCommands<ObservationInbox> commands{lease::access::make_rw(*this)};
+    auto receiver() const {
+      return [box = commands.port()](BackgroundReceipt value) noexcept { return box->call<&ObservationInbox::post>(transfer::move(value)); };
+    }
   } inbox_;
-  lease::access::shared_access<ObservationInbox const> inbox_port_ = lease::access::make_ro(std::as_const(inbox_));
   void join_observation() noexcept {
     if(!inbox_.terminal) return;
     if(auto* end = std::get_if<BackgroundEnded>(&*inbox_.terminal)) {
@@ -1334,7 +1336,7 @@ class LocalResidentTextChannel::Impl {
       std::optional<channel::UserRoute> route;
       if(!task->route.scope.empty()) route.emplace(std::exchange(task->route, {}));
       ObservationOpening opening{"task-observation:" + task->id, std::get<TaskObservation>(std::exchange(task->content, {})).text, transfer::move(route)};
-      return [pending = ff_static::pending(transfer::move(opening))]() mutable { return pending.steal(); };
+      return ff_static::bind_once([](auto pending) { return transfer::move(pending); }, transfer::move(opening));
     }
     auto claim = source_();
     if(claim || !tool_notice_) return claim;
@@ -1363,8 +1365,7 @@ class LocalResidentTextChannel::Impl {
     }
     BackgroundInput input{"observation-" + session_ + "-" + std::to_string(sequence_), sequence_};
     observation_.emplace(Observation{input, transfer::move(claim), {}, {}, task ? std::exchange(task->claim, {}) : std::string{}});
-    auto result = offer_({transfer::move(input), ::pal::native_v1::ReceiptSink<BackgroundReceipt>{
-                                                     [box = inbox_port_](BackgroundReceipt value) noexcept { return box->post(transfer::move(value)); }}});
+    auto result = offer_({transfer::move(input), ::pal::native_v1::ReceiptSink<BackgroundReceipt>{inbox_.receiver()}});
     if(result != Enqueue::queued) {
       observation_.reset();
       if(result != Enqueue::full) {
@@ -1378,9 +1379,9 @@ class LocalResidentTextChannel::Impl {
     if(phase_.state() == S::Closing) return poll_close();
     join_observation();
     if(!socket_->poll_provider_change()) return;
-    if(auto reply = std::exchange(tool_mailbox_.reply, {})) tool_join(*transfer::move(reply));
+    if(auto reply = tool_mailbox_.take()) tool_join(*transfer::move(reply));
     if(tool_notice_ && !offer_ && !observation_) settle_tool(TaskDisposition::refused);
-    if(auto reply = std::exchange(event_mailbox_.reply, {})) event_join(*transfer::move(reply));
+    if(auto reply = event_mailbox_.take()) event_join(*transfer::move(reply));
     constexpr unsigned budget = 16;
     collect_deliveries();
     collect_configuration();
@@ -1504,7 +1505,7 @@ public:
     if(!attachments_.next) return done(AttachmentFailure::worker);
     auto ticket = attachments_.next++;
     attachments_.pending.emplace(ticket, transfer::move(done));
-    auto runner = flux_foundry::make_runner_view(blueprint, AttachmentReceiver{attachments_port_, ticket});
+    auto runner = flux_foundry::make_runner_view(blueprint, AttachmentMailbox::Receiver{attachment_commands_.port(), ticket});
     if(!runner(AttachmentJob{loop_, transfer::move(file)})) attachments_.take(ticket)(AttachmentFailure::worker);
   }
   LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment file) {
@@ -1567,7 +1568,7 @@ public:
     preference_.done.emplace(transfer::move(done));
     static const auto blueprint =
         flux_foundry::make_blueprint<PreferenceJob, UserRouteWriteError>() | ff_static::await_inline<PreferenceAwaitable>() | flux_foundry::end();
-    auto runner = flux_foundry::make_runner_view(blueprint, PreferenceReceiver{preference_port_});
+    auto runner = flux_foundry::make_runner_view(blueprint, PreferenceMailbox::Receiver{preference_commands_.port()});
     if(!runner(PreferenceJob{loop_, root_ + "/pal.sqlite3", transfer::move(name), transfer::move(kind), transfer::move(action)}))
       preference_.finish({{data::Code::unavailable, UV_ENOMEM}});
   }
@@ -1804,11 +1805,13 @@ public:
     }
     ReviewRequest work{proposal.batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), proposal};
     auto admitted = controls_.review(transfer::move(work), *transfer::move(authority),
-                                     [this, route, staged_draft = ff_static::pending(proposal), done = transfer::move(done)](ReviewResponse staged) mutable {
-                                       auto proposal = staged_draft.steal();
-                                       if(pending_ && pending_->route == route) record_stage(transfer::move(proposal), transfer::move(staged));
-                                       done();
-                                     });
+                                     ff_static::bind_once(
+                                         [this, route](auto staged_draft, auto done, ReviewResponse staged) {
+                                           auto proposal = transfer::move(staged_draft);
+                                           if(pending_ && pending_->route == route) record_stage(transfer::move(proposal), transfer::move(staged));
+                                           done();
+                                         },
+                                         proposal, transfer::move(done)));
     if(admitted != Enqueue::queued) record_stage(transfer::move(proposal), proposal_warning("native staging admission refused"));
     return admitted;
   }
@@ -1823,14 +1826,16 @@ public:
       if(authority) {
         ReviewRequest work{failed.draft.batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), std::exchange(failed.draft, {})};
         auto admitted = controls_.review(transfer::move(work), *transfer::move(authority),
-                                         [this, route, continuation = ff_static::pending(done)](ReviewResponse staged) mutable {
-                                           auto done = continuation.steal();
-                                           if(pending_ && pending_->route == route) {
-                                             if(!staged.ok) ++report_.proposal_stage_failed;
-                                             pending_->proposals.push_back(transfer::move(staged));
-                                           }
-                                           retry_next_proposal(route, transfer::move(done));
-                                         });
+                                         ff_static::bind_once(
+                                             [this, route](auto continuation, ReviewResponse staged) {
+                                               auto done = transfer::move(continuation);
+                                               if(pending_ && pending_->route == route) {
+                                                 if(!staged.ok) ++report_.proposal_stage_failed;
+                                                 pending_->proposals.push_back(transfer::move(staged));
+                                               }
+                                               retry_next_proposal(route, transfer::move(done));
+                                             },
+                                             done));
         if(admitted == Enqueue::queued) return;
       }
       ++report_.proposal_stage_failed;
@@ -1948,12 +1953,13 @@ public:
     }
     const bool stage_failed = publication.result.proposal_unconfirmed;
     auto code = socket_->cache_notice(std::exchange(publication.route, {}), std::exchange(publication.result, {}),
-                                      [this, scope = publication.scope, binding = transfer::move(binding), stage_failed,
-                                       done = std::exchange(publication.done, {})](LocalDeliveryCode result) mutable {
-                                        if(binding) publish_binding(scope, std::exchange(*binding, {}), result == LocalDeliveryCode::ok);
-                                        done(result == LocalDeliveryCode::ok && !stage_failed);
-                                        wake();
-                                      });
+                                      ff_static::bind_once(
+                                          [this, scope = publication.scope, stage_failed](auto binding, auto done, LocalDeliveryCode result) {
+                                            if(binding) publish_binding(scope, std::exchange(*binding, {}), result == LocalDeliveryCode::ok);
+                                            done(result == LocalDeliveryCode::ok && !stage_failed);
+                                            wake();
+                                          },
+                                          transfer::move(binding), std::exchange(publication.done, {})));
     if(code == LocalDeliveryCode::ok) return CacheNoticeSubmission::accepted;
     if(code == LocalDeliveryCode::io || code == LocalDeliveryCode::timeout || code == LocalDeliveryCode::cleanup) return CacheNoticeSubmission::unconfirmed;
     return CacheNoticeSubmission::absent;

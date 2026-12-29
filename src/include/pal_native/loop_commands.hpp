@@ -31,6 +31,7 @@ template <class Owner> class LoopCommands final {
   lease::access::shared_access<Endpoint const> route_ = lease::access::make_ro(endpoint_);
 
 public:
+  using Route = lease::access::shared_access<Endpoint const>;
   explicit LoopCommands(Writer writer) noexcept : writer_(transfer::move(writer)) {}
   LoopCommands(LoopCommands const&) = delete;
   [[nodiscard]] auto port() const noexcept { return route_; }

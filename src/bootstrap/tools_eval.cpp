@@ -1,3 +1,4 @@
+#include "pal_native/loop_inbox.hpp"
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -94,27 +95,14 @@ std::optional<Scenario> read_scenario() {
 // A copyable callback may only post a receipt. The unique write lease
 // stays on this cold owner loop until the tool host has quiesced.
 template <class T> class ReceiptSlot {
-  struct Store {
-    std::optional<T> result;
-    std::optional<T> take() noexcept { return std::exchange(result, {}); }
-  };
-  struct Delivery {
-    mutable lease::access::exclusive_access<Store> writer;
-    void post(T result) const noexcept { writer->result.emplace(transfer::move(result)); }
-  };
-  Store store_;
-  Delivery delivery_{lease::access::make_rw(store_)};
-  lease::access::shared_access<Delivery const> port_ = lease::access::make_ro(std::as_const(delivery_));
+  LoopInbox<T> inbox_;
 
 public:
-  ReceiptSlot() = default;
-  ReceiptSlot(ReceiptSlot const&) = delete;
-  auto port() const { return port_; }
+  auto port() const { return inbox_.route(); }
   std::optional<T> wait(uv_loop_t* loop) {
-    while(!delivery_.writer->result) {
-      if(!uv_run(loop, UV_RUN_ONCE) && !delivery_.writer->result) return {};
-    }
-    return delivery_.writer->take();
+    while(!inbox_.ready())
+      if(!uv_run(loop, UV_RUN_ONCE) && !inbox_.ready()) return {};
+    return inbox_.take();
   }
 };
 struct Evaluation {
@@ -199,7 +187,7 @@ struct Evaluation {
   bool close() {
     bool clean = true;
     if(tools) {
-      tools->quiesce([sink = shutdown.port()] { sink->post(true); });
+      tools->quiesce([sink = shutdown.port()] { sink->send(true); });
       if(!shutdown.wait(&loop)) return false;
       tools.reset();
     }
@@ -327,7 +315,7 @@ struct Evaluation {
   bool invoke(std::string turn, ir::ToolCall call, unsigned round, std::size_t index, std::size_t count) {
     stage = "tool_submission";
     auto admitted = tools->submit_call({transfer::move(turn), call.call_id, call.name, call.arguments, round, {index, count, sequence++}, true},
-                                       [sink = completion.port()](ToolCallOutcome reply) { sink->post(transfer::move(reply)); });
+                                       [sink = completion.port()](ToolCallOutcome reply) { sink->send(transfer::move(reply)); });
     if(admitted != Enqueue::queued) return false;
     stage = "tool_completion";
     auto outcome = completion.wait(&loop);
@@ -344,7 +332,7 @@ struct Evaluation {
     }
     auto settle = [this, result](ToolFacetDeliveryAction action) {
       ReceiptSlot<bool> delivery;
-      result->settle(action, [sink = delivery.port()](bool ok) { sink->post(ok); });
+      result->settle(action, [sink = delivery.port()](bool ok) { sink->send(ok); });
       return delivery.wait(&loop).value_or(false);
     };
     auto abort = [this, settle] {
