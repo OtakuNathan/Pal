@@ -20,9 +20,9 @@ def check_policies(build: Path, compiler: str, lcpp: str, sdk: str) -> None:
     )
 
 
-def bundle_commands(build: Path) -> list[list[str]]:
+def bundle_commands(build: Path, *extra_targets: str) -> list[list[str]]:
     commands = subprocess.check_output(
-        ["ninja", "-t", "commands", "pal-native-bundle"], cwd=build, text=True
+        ["ninja", "-t", "commands", "pal-native-bundle", *extra_targets], cwd=build, text=True
     )
     return [args for args in map(shlex.split, commands.splitlines()) if "-c" in args and "-o" in args]
 

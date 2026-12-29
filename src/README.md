@@ -49,6 +49,18 @@ python3 scripts/native/check_limited_cpp.py build/strict -j 4
 cmake --build build/strict --target pal-native-bundle -j 4
 ```
 
+Pal declarations and definitions, including lambdas, take at most ten
+formal parameters. Group related values around their owner and lifetime.
+Keep access rights visible at the call site. Run this independent Clang 19
+AST check on a built Ninja tree. It includes the production bundle by
+default. Pass additional fixture targets after `--targets`. Parameter pack
+instantiations count by the written declaration.
+
+```sh
+python3 scripts/native/check_parameter_limit.py build/strict -j 4
+python3 scripts/native/check_parameter_limit.py build/ordinary --targets all
+```
+
 For migration comparisons, add `--reference-build build/ordinary` to the
 audit command. Point it at a normal Ninja bundle configured with the same
 options, even in another checkout. The audit compares translation units,
