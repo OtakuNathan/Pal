@@ -1,3 +1,4 @@
+#include "pal_native/loop_commands.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -151,15 +152,15 @@ bool bounds(Json const* value, read::Bounds* out) {
   };
   return set("offset", 1, &out->offset) && set("limit", 2000, &out->limit);
 }
-class Basic final : public BuiltinService {
+class Basic final {
   Loop loop_;
   fs::path snapshots_;
-  mutable logical::Store store_;
-  mutable std::map<Id, Job> jobs_;
-  mutable std::map<std::string, Reservation> pending_;
-  mutable std::set<std::string> turns_;
-  lease::access::shared_access<Basic const> port_ = lease::access::make_ro(std::as_const(*this));
-  void finish(Id id, ToolFacetInvokeReply result) const noexcept {
+  logical::Store store_;
+  std::map<Id, Job> jobs_;
+  std::map<std::string, Reservation> pending_;
+  std::set<std::string> turns_;
+  LoopCommands<Basic> callbacks_{lease::access::make_rw(*this)};
+  void finish(Id id, ToolFacetInvokeReply result) noexcept {
     auto work = jobs_.extract(id);
     if(work.empty()) {
       std::fputs("duplicate basic execution completion\n", stderr);
@@ -167,7 +168,7 @@ class Basic final : public BuiltinService {
     }
     work.mapped().reply->finish(transfer::move(result));
   }
-  void reserve(Id id, logical::Delivery delivery, ToolFacetInvokeReply out, bool changed) const noexcept {
+  void reserve(Id id, logical::Delivery delivery, ToolFacetInvokeReply out, bool changed) noexcept {
     auto key = std::to_string(id);
     delivery.result_id.assign("builtin/" + key);
     if(!pending_.emplace(key, Reservation{transfer::move(delivery), changed}).second)
@@ -176,7 +177,7 @@ class Basic final : public BuiltinService {
     out.delivery_token.emplace("local:execution:" + key);
     finish(id, transfer::move(out));
   }
-  void read_done(Id id, logical::Receipt<read::Result> result) const noexcept {
+  void read_done(Id id, logical::Receipt<read::Result> result) noexcept {
     if(result.code != Code::ok)
       return finish(id, reject("FILE_CONTEXT_CHANGED", "The file context changed while reading.", "Repeat the read in the current context.",
                                Effect::not_applied, Retry::safe));
@@ -195,7 +196,7 @@ class Basic final : public BuiltinService {
     add_spans(&grant, value, text);
     reserve(id, transfer::move(grant), receipt(transfer::move(text), transfer::move(facts)), false);
   }
-  void mutate_done(Id id, logical::Receipt<mutate::Result> result) const noexcept {
+  void mutate_done(Id id, logical::Receipt<mutate::Result> result) noexcept {
     if(!result.value.context)
       return finish(id, reject("FILE_UNAVAILABLE", "The file mutation did not return a plan.", "Verify the file before retrying.", Effect::unknown,
                                Retry::reconcile_first));
@@ -248,7 +249,7 @@ class Basic final : public BuiltinService {
     Lookahead(ToolFacetInvokeRequest const* input, std::vector<Slot> items, rw::Window::Plan plan)
         : generation(input->generation), round(input->round_index), first(input->call_index), slots(transfer::move(items)), order(plan) {}
   };
-  mutable std::map<std::string, Lookahead> windows_;
+  std::map<std::string, Lookahead> windows_;
   static std::variant<Lookahead::Slot, std::string> parse_read(std::string key, Json arguments, cancel::Control control) {
     auto const* args = &arguments;
     auto extra = unexpected(args, {"file_path", "target", "offset", "limit", "ranges"});
@@ -270,7 +271,7 @@ class Basic final : public BuiltinService {
     } else request.blocks.push_back(first);
     return Lookahead::Slot{transfer::move(request), transfer::move(arguments), transfer::move(control), {}};
   }
-  void claim_read(Id id, std::string turn, size_t n) const noexcept {
+  void claim_read(Id id, std::string turn, size_t n) noexcept {
     auto* w = &windows_.at(turn);
     auto claim = w->order.claim();
     if(!claim || claim->index != n) return finish(id, invalid("file window claim mismatch"));
@@ -282,7 +283,14 @@ class Basic final : public BuiltinService {
     if(joined->value.deferred_to_invoke) joined.reset();
     consume_read(id, transfer::move(request), transfer::move(joined));
   }
-  void launch_read(Id id, std::string key, Json args, ToolFacetInvokeRequest input) const noexcept {
+  void prefetched(Id id, std::size_t n, SourceReceipt out) {
+    auto const* turn = &jobs_.at(id).turn;
+    auto* window = &windows_.at(*turn);
+    bool good = out.code == Code::ok && out.value.failure == read::Failure::none && !out.value.deferred_to_invoke;
+    window->slots[n].receipt.emplace(transfer::move(out));
+    if(window->order.receive(n, good ? rw::Outcome::success : rw::Outcome::failed) == rw::Receipt::joined) claim_read(id, *turn, 0);
+  }
+  void launch_read(Id id, std::string key, Json args, ToolFacetInvokeRequest input) noexcept {
     auto parsed = parse_read(key, transfer::move(args), jobs_.at(id).cancellation);
     if(auto error = std::get_if<std::string>(&parsed)) return finish(id, invalid(*error));
     auto first = std::get<Lookahead::Slot>(transfer::move(parsed));
@@ -323,13 +331,7 @@ class Basic final : public BuiltinService {
     for(size_t n = 0; n < count; ++n) {
       auto source = w->slots[n].request;
       source.speculative = n != 0;
-      auto sink = [self = port_, id, n](SourceReceipt out) {
-        auto const* turn = &self->jobs_.at(id).turn;
-        auto* window = &self->windows_.at(*turn);
-        bool good = out.code == Code::ok && out.value.failure == read::Failure::none && !out.value.deferred_to_invoke;
-        window->slots[n].receipt.emplace(transfer::move(out));
-        if(window->order.receive(n, good ? rw::Outcome::success : rw::Outcome::failed) == rw::Receipt::joined) self->claim_read(id, *turn, 0);
-      };
+      auto sink = [self = callbacks_.port(), id, n](SourceReceipt out) { self->call<&Basic::prefetched>(id, n, transfer::move(out)); };
       using Op = read::SourceOperation;
       loop_->submit(
           [](uv_loop_t* loop, read::Request source, auto sink, cancel::Control control) noexcept {
@@ -339,23 +341,24 @@ class Basic final : public BuiltinService {
           transfer::move(source), transfer::move(sink), w->slots[n].control);
     }
   }
-  auto authorize(read::Source const* source) const { return read::authorize(&store_, source); }
-  auto publish(read::Result const* result) const { return read::publish(&store_, result); }
-  auto authorize(mutate::Context* value) const { return mutate::authorize(&store_, value); }
-  auto admit(mutate::Context* value) const noexcept { return mutate::admit(&store_, value); }
-  auto publish(mutate::Context* value) const { return mutate::publish(&store_, value); }
-  void consume_read(Id id, read::Request request, std::optional<SourceReceipt> joined) const noexcept {
+  auto authorize_read(read::Source const* source) { return read::authorize(&store_, source); }
+  auto publish_read(read::Result const* result) { return read::publish(&store_, result); }
+  auto authorize(mutate::Context* value) { return mutate::authorize(&store_, value); }
+  auto admit(mutate::Context* value) noexcept { return mutate::admit(&store_, value); }
+  auto publish(mutate::Context* value) { return mutate::publish(&store_, value); }
+  void consume_read(Id id, read::Request request, std::optional<SourceReceipt> joined) noexcept {
     loop_->submit(
-        [self = port_, id](uv_loop_t* loop, read::Request request, std::optional<SourceReceipt> joined, cancel::Control control) noexcept {
+        [self = callbacks_.port(), id](uv_loop_t* loop, read::Request request, std::optional<SourceReceipt> joined, cancel::Control control) noexcept {
           read::start(
               loop, transfer::move(request), [](read::Request const*) { return Code::ok; },
-              [self](read::Source const* source) { return self->authorize(source); }, [self](read::Result const* result) { return self->publish(result); },
-              [self, id](logical::Receipt<read::Result> result) noexcept { self->read_done(id, transfer::move(result)); }, transfer::move(control),
-              transfer::move(joined));
+              [self](read::Source const* source) { return self->call<&Basic::authorize_read>(source); },
+              [self](read::Result const* result) { return self->call<&Basic::publish_read>(result); },
+              [self, id](logical::Receipt<read::Result> result) noexcept { self->call<&Basic::read_done>(id, transfer::move(result)); },
+              transfer::move(control), transfer::move(joined));
         },
         transfer::move(request), transfer::move(joined), jobs_.find(id)->second.cancellation);
   }
-  void launch_mutation(Id id, std::string path, Json args, bool edit) const noexcept {
+  void launch_mutation(Id id, std::string path, Json args, bool edit) noexcept {
     auto extra = unexpected(&args, {"file_path", "target", edit ? "edits" : "content"});
     if(!extra.empty()) return finish(id, invalid(transfer::move(extra)));
     plan::Request text;
@@ -397,22 +400,24 @@ class Basic final : public BuiltinService {
     mutate::Request request{
         {1}, {{scope, path, std::string(64, '0')}, {}}, {{path}, 0}, transfer::move(text), {{path}, {locks.string()}, digest[7], {}, {}, false}};
     loop_->submit(
-        [self = port_, id](uv_loop_t* loop, mutate::Request request, cancel::Control control) noexcept {
+        [self = callbacks_.port(), id](uv_loop_t* loop, mutate::Request request, cancel::Control control) noexcept {
           mutate::start(
-              loop, transfer::move(request), [self](mutate::Context* value) { return self->authorize(value); },
-              [self](mutate::Context* value) { return self->admit(value); }, [self](mutate::Context* value) { return self->publish(value); },
-              [self, id](logical::Receipt<mutate::Result> result) noexcept { self->mutate_done(id, transfer::move(result)); }, transfer::move(control));
+              loop, transfer::move(request), [self](mutate::Context* value) { return self->call<&Basic::authorize>(value); },
+              [self](mutate::Context* value) { return self->call<&Basic::admit>(value); },
+              [self](mutate::Context* value) { return self->call<&Basic::publish>(value); },
+              [self, id](logical::Receipt<mutate::Result> result) noexcept { self->call<&Basic::mutate_done>(id, transfer::move(result)); },
+              transfer::move(control));
         },
         transfer::move(request), jobs_.find(id)->second.cancellation);
   }
 
 public:
   Basic(Loop loop, std::string root) : loop_(transfer::move(loop)), snapshots_(fs::path(root) / "data/result-snapshots") {}
-  ~Basic() override {
+  ~Basic() {
     if(store_.close() != Code::ok) std::fputs("logical file scope retirement failed\n", stderr);
   }
-  bool idle() const noexcept override { return jobs_.empty() && pending_.empty(); }
-  void lifecycle(ToolFacetLifecycleKind kind, std::string turn) noexcept override {
+  bool idle() const noexcept { return jobs_.empty() && pending_.empty(); }
+  void lifecycle(ToolFacetLifecycleKind kind, std::string turn) noexcept {
     if(kind == ToolFacetLifecycleKind::begin_turn) {
       if(turns_.insert(turn).second && store_.begin({scope, turn, 5}).code != Code::ok) turns_.erase(turn);
     }
@@ -428,7 +433,7 @@ public:
           if(job->second.cancellation) job->second.cancellation->cancel();
         }
   }
-  void settle(std::string key, ToolFacetDeliveryAction action, FacetReplyOwner<int> reply) noexcept override {
+  void settle(std::string key, ToolFacetDeliveryAction action, FacetReplyOwner<int> reply) noexcept {
     auto it = pending_.find(key);
     if(it == pending_.end()) return reply->finish(-1);
     auto* grant = &it->second;
@@ -441,7 +446,7 @@ public:
     pending_.erase(it);
     reply->finish(ok ? 0 : -1);
   }
-  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept override {
+  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
     if(!turns_.contains(input.turn_id))
       return reply->finish(reject("missing_execution_lifetime", "File and shell tools require an active turn.", "Issue the request in an active conversation.",
                                   Effect::not_started, Retry::do_not_retry));
@@ -454,7 +459,8 @@ public:
           reject("execution_unavailable", "Execution resource unavailable.", "Retry when capacity is available.", Effect::not_started, Retry::safe));
     jobs_.emplace(id, Job{input.turn_id, input.call_id, transfer::move(reply), control});
     if(input.alias == "run_shell") {
-      auto port = run_shell(loop_, transfer::move(args), Done{[self = port_, id](ToolFacetInvokeReply result) { self->finish(id, transfer::move(result)); }});
+      auto port = run_shell(loop_, transfer::move(args),
+                            Done{[self = callbacks_.port(), id](ToolFacetInvokeReply result) { self->call<&Basic::finish>(id, transfer::move(result)); }});
       if(auto at = jobs_.find(id); at != jobs_.end() && port) at->second.process.emplace(*transfer::move(port));
       return;
     }
@@ -486,7 +492,7 @@ public:
 }
 }
 namespace pal::native_v1::bootstrap {
-std::unique_ptr<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept {
-  return std::make_unique<basic_tools::Basic>(transfer::move(loop), transfer::move(root));
+port::Owner<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept {
+  return port::make<BuiltinService, basic_tools::Basic>(transfer::move(loop), transfer::move(root));
 }
 }

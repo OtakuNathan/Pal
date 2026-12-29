@@ -10,7 +10,7 @@ struct Provider {
   std::string entry;
   std::vector<std::string> dependencies;
   bool builtin{}, enabled{};
-  std::function<std::unique_ptr<BuiltinService>(Loop)> create{};
+  std::function<port::Owner<BuiltinService>(Loop)> create{};
 };
 struct Installation {
   std::string root, site;

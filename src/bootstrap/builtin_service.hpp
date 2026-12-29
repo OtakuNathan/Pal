@@ -6,13 +6,38 @@ namespace pal::native_v1::bootstrap {
 // Generation-local native plugin. Only its immutable declaration participates
 // in publication. Effect and delivery ownership stay with the implementation.
 class BuiltinService {
+  using Self = BuiltinService;
+  struct Operations {
+    void (*start)(Self*, ToolFacetInvokeRequest, ToolReplyOwner) noexcept;
+    bool (*idle)(Self const*) noexcept;
+    void (*settle)(Self*, std::string, ToolFacetDeliveryAction, FacetReplyOwner<int>) noexcept;
+    void (*lifecycle)(Self*, ToolFacetLifecycleKind, std::string) noexcept;
+    void (*destroy)(Self*) noexcept;
+  };
+  Operations const* const ops_;
+  template <class, class> friend class port::Instance;
+  friend struct port::Release<Self>;
+  explicit BuiltinService(Operations const* ops) noexcept : ops_(ops) {}
+  ~BuiltinService() = default;
+  template <class Box> static consteval Operations bind() {
+    using Impl = typename Box::Target;
+    return {.start = Box::template method<&Impl::start>(),
+            .idle = Box::template method<&Impl::idle>(),
+            .settle = Box::template method<&Impl::settle>(),
+            .lifecycle = Box::template method<&Impl::lifecycle>(),
+            .destroy = Box::destroy};
+  }
+
 public:
-  virtual void start(ToolFacetInvokeRequest, ToolReplyOwner) noexcept = 0;
-  virtual bool idle() const noexcept = 0;
-  virtual void settle(std::string, ToolFacetDeliveryAction, FacetReplyOwner<int> reply) noexcept { reply->finish(-1); }
-  virtual void lifecycle(ToolFacetLifecycleKind, std::string) noexcept {}
-  virtual ~BuiltinService() = default;
+  BuiltinService(BuiltinService const&) = delete;
+  BuiltinService& operator=(BuiltinService const&) = delete;
+  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept { return ops_->start(this, transfer::move(input), transfer::move(reply)); }
+  bool idle() const noexcept { return ops_->idle(this); }
+  void settle(std::string key, ToolFacetDeliveryAction action, FacetReplyOwner<int> reply) noexcept {
+    return ops_->settle(this, transfer::move(key), transfer::move(action), transfer::move(reply));
+  }
+  void lifecycle(ToolFacetLifecycleKind kind, std::string turn) noexcept { return ops_->lifecycle(this, transfer::move(kind), transfer::move(turn)); }
 };
-std::unique_ptr<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept;
-std::unique_ptr<BuiltinService> make_checklist_service() noexcept;
+port::Owner<BuiltinService> make_execution_service(sidecar_host::Loop loop, std::string root) noexcept;
+port::Owner<BuiltinService> make_checklist_service() noexcept;
 }

@@ -55,10 +55,15 @@ inline bool number(Json const* object, std::string_view key, Id low, Id high) {
   auto entry = object->find(key);
   return entry == object->end() || (entry->is_number_unsigned() && entry->get<Id>() >= low && entry->get<Id>() <= high);
 }
-class ProcessHandle {
+class Child;
+class ProcessHandle final {
+  Child* const child_;
+  friend class Child;
+  explicit ProcessHandle(Child* child) noexcept : child_(child) {}
+
 public:
-  virtual void cancel() const noexcept = 0;
-  virtual ~ProcessHandle() = default;
+  ProcessHandle(ProcessHandle const&) = delete;
+  void cancel() const noexcept;
 };
 using CancelPort = lease::access::shared_access<ProcessHandle const>;
 std::optional<CancelPort> run_shell(Loop, Json, Done) noexcept;

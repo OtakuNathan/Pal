@@ -74,7 +74,8 @@ ToolFacetInvokeReply finish(Json request, local::Result result) {
 }
 // The libuv timer owns this operation until its close callback. LocalProcess
 // supplies the generated lifecycle and runs launch/collection on FF.
-class Child final : public ProcessHandle {
+}
+class Child final {
   struct Close {
     static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<uv_poll_t> retired(static_cast<uv_poll_t*>(handle->data)); }
     void operator()(uv_poll_t* watcher) const noexcept {
@@ -83,13 +84,14 @@ class Child final : public ProcessHandle {
       uv_close(interop::uv_handle(watcher), dispose);
     }
   };
-  mutable uv_timer_t timer_{};
+  uv_timer_t timer_{};
   std::unique_ptr<uv_poll_t, Close> watcher_;
-  mutable bool cancelled_{};
+  bool cancelled_{};
   Json args_;
   Done done_;
   local::LocalProcess process_;
-  CancelPort handle_ = lease::access::make_ro(*static_cast<ProcessHandle const*>(this));
+  ProcessHandle const cancellation_{this};
+  CancelPort handle_ = lease::access::make_ro(cancellation_);
   static void dispose(uv_handle_t* timer) noexcept { std::unique_ptr<Child> retired(static_cast<Child*>(timer->data)); }
   static void expired(uv_timer_t* timer) noexcept { static_cast<Child*>(timer->data)->resume(); }
   static void poll(uv_poll_t* ready, int error, int) noexcept {
@@ -127,7 +129,7 @@ class Child final : public ProcessHandle {
 
 public:
   Child(Json args, Done done, std::string temp) : args_(transfer::move(args)), done_(transfer::move(done)), process_(transfer::move(temp)) {}
-  void cancel() const noexcept override {
+  void cancel() noexcept {
     cancelled_ = true;
     auto* timer = &timer_;
     if(!uv_is_closing(interop::uv_handle(timer)) && uv_timer_start(timer, expired, 0, 0)) std::fputs("Local shell cancellation timer refused\n", stderr);
@@ -152,7 +154,7 @@ public:
     return port;
   }
 };
-}
+void ProcessHandle::cancel() const noexcept { child_->cancel(); }
 std::optional<CancelPort> run_shell(Loop loop, Json args, Done done) noexcept {
   auto refuse = [](Done complete, std::string text) -> std::optional<CancelPort> {
     complete(invalid(transfer::move(text)));

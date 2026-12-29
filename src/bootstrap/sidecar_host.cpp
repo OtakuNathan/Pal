@@ -28,7 +28,7 @@ class Directory;
 using Bus = lease::access::shared_access<Directory const, lease::access::shared>;
 class Directory final {
   std::unique_ptr<OwnerLoop> clock_ = std::make_unique<OwnerLoop>();
-  Loop loop_ = lease::access::make_ro(std::as_const(*clock_));
+  Loop loop_ = clock_->port();
   mutable Installation installation_;
   mutable std::vector<std::string> mounted_;
   mutable std::set<std::string> ordered_;
@@ -143,7 +143,7 @@ class Directory final {
     };
     return port::make<TaskEventSource, EventSource>(transport::Socket(fd), transfer::move(request));
   }
-  mutable std::map<std::string, std::unique_ptr<BuiltinService>> builtin_;
+  mutable std::map<std::string, port::Owner<BuiltinService>> builtin_;
   struct Invocation {
     Endpoint endpoint;
     Id attachment, serial;
@@ -451,7 +451,7 @@ class Directory final {
   void snapshot_work(snapshot_io::Operation operation, Once<snapshot_io::Completion> done) const noexcept {
     using namespace snapshot_io;
     static const auto blueprint = flux_foundry::make_blueprint<Job, FlowFailure>() | ff_static::await_inline<FileAwaitable>() | flux_foundry::end();
-    auto ticket = clock_->issue();
+    auto ticket = loop_->issue();
     if(!ticket) return done({WorkExtent::not_submitted, UV_EOVERFLOW});
     disk_.emplace(ticket, transfer::move(done));
     auto receiver = DiskReceiver{access_, ticket};

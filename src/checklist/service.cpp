@@ -87,7 +87,7 @@ ToolFacetInvokeReply receipt(std::string body, Json payload, ir::Effect effect) 
 }
 
 ToolFacetInvokeReply bad(std::string reason) { return *invocation_failure("invalid_arguments", "checklist", transfer::move(reason)); }
-class ChecklistService final : public BuiltinService {
+class ChecklistService final {
   Owner cursor_;
   ToolFacetInvokeReply run(std::string alias, Json args) noexcept {
     if(!args.is_object()) return bad("Expected a JSON object.");
@@ -177,11 +177,14 @@ class ChecklistService final : public BuiltinService {
   }
 
 public:
-  bool idle() const noexcept override { return true; }
-  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept override {
+  // Changes commit at invocation. A checklist issues no delivery ticket.
+  void settle(std::string, ToolFacetDeliveryAction, FacetReplyOwner<int> reply) noexcept { reply->finish(-1); }
+  void lifecycle(ToolFacetLifecycleKind, std::string) noexcept {}
+  bool idle() const noexcept { return true; }
+  void start(ToolFacetInvokeRequest input, ToolReplyOwner reply) noexcept {
     reply->finish(run(std::exchange(input.alias, {}), Json::parse(input.arguments_json, nullptr, false)));
   }
 };
 }
-std::unique_ptr<BuiltinService> make_checklist_service() noexcept { return std::make_unique<ChecklistService>(); }
+port::Owner<BuiltinService> make_checklist_service() noexcept { return port::make<BuiltinService, ChecklistService>(); }
 }

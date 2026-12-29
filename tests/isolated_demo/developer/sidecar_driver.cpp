@@ -155,7 +155,7 @@ struct Fixture {
     host::OwnerLoop owner;
     assert(!uv_loop_init(&owner.loop));
     {
-      auto port = lease::access::make_ro(std::as_const(owner));
+      auto port = owner.port();
       host::Declaration plugin{"fixture", host::Json::parse(contract), {python, {"-B", script}, {"PYTHONPATH=" + path}}, policy, {}};
       plugin.policy.idle_timeout_seconds = 1;
       host::Session session(port, plugin);
@@ -195,8 +195,8 @@ struct Fixture {
       assert(session.reserve("pending"));
       session.probe(host::Notify{[](int rc) { assert(rc == UV_EBUSY); }});
       session.settle("pending");
-      auto end = owner.now() + 1050;
-      while(owner.now() < end) {
+      auto end = port->now() + 1050;
+      while(port->now() < end) {
         uv_sleep(10);
         uv_update_time(&owner.loop);
       }
