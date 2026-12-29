@@ -2570,6 +2570,9 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     add_executable(native_model_projection_driver ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/model_projection_driver.cpp)
     target_include_directories(native_model_projection_driver PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR})
     target_link_libraries(native_model_projection_driver PRIVATE pal_native_model_registry pal_native_http pthread)
+    # The driver loads the selected shape, assembly and strategy at runtime.
+    add_dependencies(native_model_projection_driver pal_native_shapes pal_model_default_assembly
+        pal_model_deepseek_assembly pal_model_common_strategies)
     if(TARGET pal_native_manifest)
         add_library(native_closed_wire_test_common OBJECT
             persistence/memory_checkpoint_metadata.cpp
