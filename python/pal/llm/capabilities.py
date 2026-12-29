@@ -94,7 +94,11 @@ class LLMThinkLevelSnapshot:
 
 
 class LLMInspectionInput(StrictToolModel):
-    endpoint_id: str = Field(default=None, min_length=1)
+    endpoint_id: str = Field(
+        default=None,
+        min_length=1,
+        description="Use an exact endpoint_id returned by inspect_llm(all_endpoints=true). Omit it for the active endpoint.",
+    )
     all_endpoints: bool = False
 
 
