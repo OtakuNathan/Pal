@@ -308,7 +308,17 @@ def test_default_standalone_compact_marker_schema(native_module, monkeypatch, ca
             assert ("input", 3, "content", 0) in compact_paths
             assert not any(path[1] == 62 for path in compact_paths)  # replay control is cleaned, not re-selected
         else:
-            assert "prompt_cache_key" not in compact_wire and "prompt_cache_options" not in compact_wire
+            from pal.llm.prompt_cache import _cache_key
+            from pal.llm.shapes.base import ShapeContext
+
+            # The Python Compact transport predates native cache affinity.
+            # Derive both keys from the independent generation policy, retaining
+            # the original scope across replay. Leave count requests untouched.
+            context = ShapeContext(WireShape.OPENAI_RESPONSE, ep.endpoint_id, ep.model_id)
+            for request, operations in ((plain, expected_wire), (second, second_wire)):
+                body, = [body for path, body in operations if path.endswith("/compact")]
+                assert "prompt_cache_key" not in body and "prompt_cache_options" not in body
+                body["prompt_cache_key"] = _cache_key(request, context)
         def forbidden(*args, **kwargs):
             pytest.fail("standalone native compact used Python encoding, worker, or frozen L materialization")
         native = plain
