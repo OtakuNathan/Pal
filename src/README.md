@@ -29,9 +29,9 @@ For a full check, configure another native bootstrap build with both
 the plugin and the SDK warning policy with `-Werror` across Pal targets. CCTZ is built
 as an external dependency. Full checks grant allocation and construction
 only to the fallible unique-owner factories in `include/pal_native/storage`.
-The remaining reinterpretation sites are confined to the SQLite, byte
-and POSIX interoperability directories. The separately packaged Telegram
-provider has its own build.
+Reinterpretation is scoped to the SQLite, byte, libuv and POSIX adapters,
+plus the archive redactor's PCRE2 view. The independently packaged
+Telegram provider has its own build.
 
 Run `python3 scripts/native/spec/check_lane_protocols.py --jacquard <source>
 --jar <tla2tools.jar> --output <results>` to regenerate the checked atomic
@@ -74,6 +74,23 @@ that tree. Do not build in that directory concurrently. Objects and
 diagnostics go under `limited-audit/`. A failed check exits nonzero. The
 second command is the actual bundle build. A successful audit alone does
 not cover linking, behavior, or runtime activation.
+
+With `PAL_NATIVE_BUILD_TESTS=ON`, the strict build also exposes the two
+independent resident corpora and the Ollama codec probe as CMake targets.
+This gives each fixture its own checked compile command. Keep running the
+standalone scripts too, since they exercise additional sanitizer and
+exception configurations.
+
+```sh
+cmake --build build/strict --target pal-native-standalone-fixtures -j 3
+ctest --test-dir build/strict -R '^native_kernel_.*_fixture$' --output-on-failure
+PAL_NATIVE_OLLAMA_CODEC_DRIVER="$PWD/build/strict/native_ollama_codec_fixture" \
+  python -m pytest -q tests/isolated_demo/developer/test_native_ollama_codec.py::test_ollama_codec
+```
+
+Set `PAL_NATIVE_CATALOGUE_LEGACY_ROOT` to an independent legacy checkout to
+include its embedding client in the comparison. The codec test compiles a
+local driver when no checked executable is selected.
 
 ## Differential testing
 

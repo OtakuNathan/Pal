@@ -183,7 +183,8 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 list(APPEND thread_users native_http_pool_noexcept_driver native_ws_port_driver
                     native_model_service_driver native_model_socket_owner_driver native_cache_notice_lifetime_driver
                     native_dialogue_driver native_text_portal_driver native_local_hub_driver
-                    native_tool_execution_driver native_dialogue_tool_loop_driver native_sidecar_driver)
+                    native_tool_execution_driver native_dialogue_tool_loop_driver native_sidecar_driver
+                    native_kernel_developer_fixture native_kernel_verifier_fixture)
                 if(target IN_LIST thread_users)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
@@ -1349,6 +1350,29 @@ if(PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_FF_INCLUDE_DIR AND PAL_NATIVE_JACQUARD_
     target_compile_options(native_resident_noexcept_driver PRIVATE -fno-exceptions)
     target_link_libraries(native_resident_noexcept_driver PRIVATE pal_native_resident_owner)
     add_test(NAME native_resident_noexcept_test COMMAND native_resident_noexcept_driver)
+
+    # The independent test scripts compile these three sources outside CMake.
+    # Give each its own checked command, with no inherited test-driver grants.
+    if(PAL_NATIVE_LIMITED_CPP_ALL)
+        set(standalone_sources "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
+        foreach(role IN ITEMS developer verifier)
+            set(driver native_kernel_${role}_fixture)
+            add_executable(${driver}
+                "${standalone_sources}/resident_kernel/${role}/resident_${role}_test.cpp")
+            target_include_directories(${driver} PRIVATE ${PAL_NATIVE_FF_INCLUDE_DIR}
+                ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
+            target_link_libraries(${driver} PRIVATE pal_native_resident_owner)
+            target_compile_options(${driver} PRIVATE -fno-exceptions)
+            add_test(NAME ${driver} COMMAND ${driver})
+        endforeach()
+        add_executable(native_ollama_codec_fixture
+            "${standalone_sources}/isolated_demo/developer/ollama_codec_driver.cpp")
+        target_include_directories(native_ollama_codec_fixture PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        target_compile_options(native_ollama_codec_fixture PRIVATE -fno-exceptions)
+        add_custom_target(pal-native-standalone-fixtures DEPENDS
+            native_kernel_developer_fixture native_kernel_verifier_fixture native_ollama_codec_fixture)
+    endif()
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS AND PAL_NATIVE_JACQUARD_INCLUDE_DIR)

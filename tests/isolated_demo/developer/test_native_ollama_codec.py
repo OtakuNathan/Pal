@@ -11,11 +11,14 @@ import pytest
 def test_ollama_codec(tmp_path):
     checkout = Path(__file__).resolve().parents[3]
     core = checkout / "src"
-    binary = tmp_path / "codec"
-    subprocess.run([
-        os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core, "-I", core / "include",
-        Path(__file__).with_name("ollama_codec_driver.cpp"), "-o", binary,
-    ], check=True)
+    if driver := os.environ.get("PAL_NATIVE_OLLAMA_CODEC_DRIVER"):
+        binary = Path(driver).resolve(strict=True)
+    else:
+        binary = tmp_path / "codec"
+        subprocess.run([
+            os.environ.get("CXX", "c++"), "-std=c++20", "-fno-exceptions", "-I", core, "-I", core / "include",
+            Path(__file__).with_name("ollama_codec_driver.cpp"), "-o", binary,
+        ], check=True)
     reply = {"embeddings": [[1, -2], [.125, 3e-4], [0, 0]]}
     output = subprocess.run([binary], input=json.dumps(reply) + "\n", capture_output=True,
                             text=True, check=True, timeout=10).stdout.splitlines()
