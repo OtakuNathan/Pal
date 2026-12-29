@@ -466,21 +466,28 @@ void human_parallel_side(std::string directory, m::MountInput config) {
     auto selected = control<m::HostCatalogueSettingsReceipt>(consumer, owner, m::HostCatalogueSettingsQuery{generation, false, std::string(when)});
     check(selected.code == m::HostCatalogCode::ok && selected.setting.view && selected.setting.view->active == "endpoint-a");
     b::HumanDialogueSession session({64, 16, 3000, 3000});
-    class Joiner final : public b::DialogueJoiner {
+    class Joiner final {
+    public:
+      pal::native_v1::ResidentSlot<b::DialogueJoiner, Joiner> port{this};
+
+    private:
       Consumer& consumer_;
       b::HumanDialogueSession& session_;
 
     public:
       unsigned count = 0;
       Joiner(Consumer& consumer, b::HumanDialogueSession& session) : consumer_(consumer), session_(session) {}
-      int wait_identity(int fd) override { return wait_identity_fixture(fd); }
-      std::optional<b::DialogueStep> finish(b::DialogueOwner* owner, b::DialogueStep step) override { return consumer_.finish(owner, std::move(step)); }
-      std::optional<b::DialogueStep> finish_text_with_configuration(b::DialogueOwner* owner, b::DialogueStep main, b::HumanSideIngress* ingress,
-                                                                    b::ConfigurationAccess*) override {
+      int wait_identity(int fd) { return wait_identity_fixture(fd); }
+
+      std::optional<b::DialogueStep> join(b::DialogueOwner* owner, b::DialogueStep main, b::JoinScope scope) {
+        auto* text = std::get_if<b::HumanSideIngress*>(&scope.source);
+        if(!text) return consumer_.finish(owner, pal::native_v1::transfer::move(main));
+        auto* ingress = *text;
+        check(ingress && scope.configuration);
         ++count;
-        if(count == 1) return finish(owner, std::move(main));
+        if(count == 1) return consumer_.finish(owner, pal::native_v1::transfer::move(main));
         main = consume_boundaries(*owner, std::move(main));
-        check(take<b::HumanFailed>(session_.consume(owner, this, {"/quit", 1})).stage == b::HumanError::not_ready);
+        check(take<b::HumanFailed>(session_.consume(owner, &port, {"/quit", 1})).stage == b::HumanError::not_ready);
         check(take<b::HumanFailed>(ingress->begin(owner, {"/btw forbidden same-peer", 1})).stage == b::HumanError::invalid_input);
         check(take<b::HumanFailed>(ingress->begin(owner, {"/btw missing scope", 0})).stage == b::HumanError::invalid_input);
         check(take<b::HumanRefused>(ingress->begin(owner, {"/think high", 2})).reason == b::HumanRefusal::unknown_command);
@@ -509,10 +516,10 @@ void human_parallel_side(std::string directory, m::MountInput config) {
         return main;
       }
     } joiner(consumer, session);
-    check(session.configure_identity("", "native fixed prompt") && session.initialize_identity(true, &joiner) && session.activate(generation));
-    successful(take<b::DialogueTurn>(session.consume(&owner, &joiner, {"baseline question", 1})), 1, "baseline answer");
-    successful(take<b::DialogueTurn>(session.consume(&owner, &joiner, {"parallel main question", 1})), 2, "parallel main answer");
-    successful(take<b::DialogueTurn>(session.consume(&owner, &joiner, {"late main question", 1})), 3, "late main answer");
+    check(session.configure_identity("", "native fixed prompt") && session.initialize_identity(true, joiner.port.receipts()) && session.activate(generation));
+    successful(take<b::DialogueTurn>(session.consume(&owner, &joiner.port, {"baseline question", 1})), 1, "baseline answer");
+    successful(take<b::DialogueTurn>(session.consume(&owner, &joiner.port, {"parallel main question", 1})), 2, "parallel main answer");
+    successful(take<b::DialogueTurn>(session.consume(&owner, &joiner.port, {"late main question", 1})), 3, "late main answer");
     auto status = take<b::DialogueStatus>(owner.status());
     check(status.active_turns == 0 && status.usage && status.usage->total.request_count == 5 && status.usage->revision == 6);
     check(joiner.count == 3 && session.close() && owner.close().closed);
@@ -628,29 +635,33 @@ void human_session(std::string directory, m::MountInput config) {
   // A non-CLI adapter consumes the same typed native session. Attempted
   // recursive entry while waiting for the actual physical receipt is
   // refused before any mutation or route withdrawal.
-  class Joiner final : public b::DialogueJoiner {
+  class Joiner final {
+  public:
+    pal::native_v1::ResidentSlot<b::DialogueJoiner, Joiner> port{this};
+
+  private:
     Consumer* consumer_;
     b::HumanDialogueSession* session_;
 
   public:
     unsigned joined = 0;
     Joiner(Consumer* consumer, b::HumanDialogueSession* session) : consumer_(consumer), session_(session) {}
-    int wait_identity(int fd) override { return wait_identity_fixture(fd); }
-    std::optional<b::DialogueStep> finish(b::DialogueOwner* owner, b::DialogueStep step) override {
+    int wait_identity(int fd) { return wait_identity_fixture(fd); }
+    std::optional<b::DialogueStep> join(b::DialogueOwner* owner, b::DialogueStep step, b::JoinScope) {
       ++joined;
-      auto nested = session_->consume(owner, this, b::HumanLine{"/quit", 1});
+      auto nested = session_->consume(owner, &port, b::HumanLine{"/quit", 1});
       check(take<b::HumanFailed>(std::move(nested)).stage == b::HumanError::not_ready);
       check(!session_->close());
       return consumer_->finish(owner, std::move(step));
     }
   } joiner(&consumer, &session);
-  auto call = [&](std::string line) { return session.consume(&owner, &joiner, {std::move(line), 1}); };
+  auto call = [&](std::string line) { return session.consume(&owner, &joiner.port, {std::move(line), 1}); };
   check(session.classify_control("/status").route == b::HumanControlRoute::unavailable);
   check(!session.activate(generation));
   check(take<b::HumanFailed>(call("/model")).stage == b::HumanError::not_ready && !joiner.joined);
   check(session.configure_identity("", "native fixed prompt") && !session.configure_identity("", "replace"));
   check(!session.activate(generation));
-  check(session.initialize_identity(true, &joiner) && !session.initialize_identity(true, &joiner));
+  check(session.initialize_identity(true, joiner.port.receipts()) && !session.initialize_identity(true, joiner.port.receipts()));
   check(session.activate(generation) && !session.activate(generation));
   using R = b::HumanControlRoute;
   check(session.classify_control(" /StAtUs@Pal ").route == R::status);
@@ -798,7 +809,7 @@ void human_session(std::string directory, m::MountInput config) {
   check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
   proposal = take<b::HumanAdvice>(call("/MODEL@Pal endpoint-b low"));
   check(proposal.direct && !proposal.compact);
-  auto different = session.consume(&owner, &joiner, {"/confirm", 2});
+  auto different = session.consume(&owner, &joiner.port, {"/confirm", 2});
   check(take<b::HumanRefused>(std::move(different)).reason == b::HumanRefusal::no_confirmation);
   check(take<b::HumanRefused>(call("/confirm")).reason == b::HumanRefusal::no_confirmation);
   check(setting(db, "active_llm_endpoint_id") == "endpoint-a");
@@ -1808,12 +1819,15 @@ void paid_compact_dialogue(std::string directory, std::string db, std::string im
     // Actual HumanSession profile read joins before acknowledging a
     // cancellation. A foreign deadline cannot cancel this continuation.
     {
-      class ProfileJoiner final : public b::IdentityReceiptJoiner {
+      class ProfileJoiner final {
       public:
-        int wait_identity(int fd) override { return wait_identity_fixture(fd); }
+        pal::native_v1::ResidentSlot<b::IdentityReceiptJoiner, ProfileJoiner> port{this};
+
+      public:
+        int wait_identity(int fd) { return wait_identity_fixture(fd); }
       } joiner;
       b::HumanDialogueSession session({64, 16, 3000, 3000});
-      check(session.configure_identity(db, {}) && session.initialize_identity(false, &joiner) && session.activate(1));
+      check(session.configure_identity(db, {}) && session.initialize_identity(false, &joiner.port) && session.activate(1));
       auto foreign = hot;
       ++foreign.key.anchor.catalogue;
       check(take<b::HumanFailed>(take<b::HumanResidentReply>(session.begin_resident_hot_compact(foreign)).reply).stage == b::HumanError::not_ready);
@@ -2101,34 +2115,38 @@ void owner_compact_recovery(std::string directory, std::string db, std::string i
   check(rows == 2);
 }
 void composed_human_host(std::string root, std::string manifest) {
-  class Joiner final : public b::DialogueJoiner {
+  class Joiner final {
+  public:
+    pal::native_v1::ResidentSlot<b::DialogueJoiner, Joiner> port{this};
+
+  private:
     Consumer consumer_;
 
   public:
     b::HumanDialogueHost* host = nullptr;
     bool tested = false, probe_configuration = false, configuration_tested = false;
-    int wait_identity(int fd) override { return wait_identity_fixture(fd); }
-    std::optional<b::DialogueStep> finish(b::DialogueOwner* owner, b::DialogueStep step) override {
+    int wait_identity(int fd) { return wait_identity_fixture(fd); }
+    std::optional<b::DialogueStep> join(b::DialogueOwner* owner, b::DialogueStep step, b::JoinScope) {
       if(host && probe_configuration && !configuration_tested && std::holds_alternative<b::DialogueWait>(step)) {
         configuration_tested = true;
         auto refused = host->close();
         check(!refused.controls_closed && !refused.dialogue.closed && refused.configuration_directory &&
               refused.configuration_directory->stage == b::configuration::Stage::retirement);
         // A refused close has not withdrawn any of the other domains.
-        auto observed = take<pal::native_v1::control::RegistryStatus>(host->configuration(b::ConfigurationQuery::control_inspect, this));
+        auto observed = take<pal::native_v1::control::RegistryStatus>(host->configuration(b::ConfigurationQuery::control_inspect, port.receipts()));
         check(observed.code == pal::native_v1::execution::GateCode::ok);
       } else if(host && !probe_configuration && std::holds_alternative<b::DialogueWait>(step) && !tested) {
         tested = true;
         auto rejected = host->close();
         check(!rejected.controls_closed && !rejected.dialogue.closed);
-        auto recursive = host->consume(this, {{2, 99}, "not a second input"});
+        auto recursive = host->consume(&port, {{2, 99}, "not a second input"});
         check(recursive.route == b::HumanReplyRoute{2, 99});
         check(take<b::HumanFailed>(std::move(recursive.reply)).stage == b::HumanError::not_ready);
       }
       return consumer_.finish(owner, std::move(step));
     }
   } joiner;
-  auto malformed = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest + ".missing", &joiner));
+  auto malformed = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest + ".missing", &joiner.port));
   check(malformed.stage == b::HumanStartupStage::deployment && malformed.cleanup.controls_closed && malformed.cleanup.dialogue.closed);
   // A late failure after physical restore and settings configuration must
   // also withdraw the prepared graph and release the same root lock.
@@ -2144,18 +2162,18 @@ void composed_human_host(std::string root, std::string manifest) {
     output << spec->dump();
     check(output.good());
   }
-  auto late_failure = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, bad_manifest, &joiner));
+  auto late_failure = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, bad_manifest, &joiner.port));
   check(late_failure.stage == b::HumanStartupStage::catalogue && late_failure.cleanup.controls_closed && late_failure.cleanup.dialogue.closed &&
         std::holds_alternative<m::HostPersistedCatalogueReceipt>(late_failure.evidence));
-  auto first = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, &joiner));
+  auto first = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, &joiner.port));
   check(!first.restored.restored && first.restored.sequence == 0 && first.selection.setting.view && first.selection.setting.view->active == "fixture-offline");
-  auto status = take<pal::native_v1::control::RegistryStatus>(first.host->configuration(b::ConfigurationQuery::control_inspect, &joiner));
+  auto status = take<pal::native_v1::control::RegistryStatus>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner.port.receipts()));
   check(status.code == pal::native_v1::execution::GateCode::ok && status.generation == 1 && status.alias_count == 2 &&
         status.commands == std::vector<std::string>({"btw", "cache_policy", "compact", "confirm", "control", "interrupt", "log", "model", "quit",
                                                      "refresh_llm_endpoint", "reset", "status", "think"}));
   joiner.host = first.host.get();
   joiner.probe_configuration = true;
-  auto observation = take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, &joiner));
+  auto observation = take<m::HostCacheConfigurationObservation>(first.host->cache_configuration({}, &joiner.port));
   auto cache = std::move(observation.configuration);
   check(observation.reminder && observation.reminder->code == m::HostCatalogCode::ok && !observation.reminder->observation.present);
   check(observation.deadline && std::get<m::reminder::DeadlineRefusal>(*observation.deadline) == m::reminder::DeadlineRefusal::absent);
@@ -2164,22 +2182,22 @@ void composed_human_host(std::string root, std::string manifest) {
   check(cache.storage && cache.storage.extent == m::settings::Extent::not_applied && cache.current && cache.current->enabled &&
         cache.current->lead_seconds == "300");
   joiner.host = nullptr;
-  auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, &joiner));
+  auto locked = take<b::HumanStartupFailure>(b::HumanDialogueHost::open(root, manifest, &joiner.port));
   check(locked.stage == b::HumanStartupStage::root_lock && locked.cleanup.controls_closed && locked.cleanup.dialogue.closed);
   std::thread foreign([&] {
-    check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->configuration(b::ConfigurationQuery::control_inspect, &joiner)));
-    check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->cache_configuration({}, &joiner)));
+    check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner.port.receipts())));
+    check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->cache_configuration({}, &joiner.port)));
     auto rejected = first.host->close();
     check(!rejected.controls_closed && !rejected.dialogue.closed && rejected.dialogue.failure &&
           rejected.dialogue.failure->code == b::DialogueCode::wrong_owner);
-    auto delivery = first.host->consume(&joiner, {{4, 1}, "foreign input"});
+    auto delivery = first.host->consume(&joiner.port, {{4, 1}, "foreign input"});
     check(delivery.route == b::HumanReplyRoute{4, 1});
     check(take<b::HumanFailed>(std::move(delivery.reply)).stage == b::HumanError::not_ready);
   });
   foreign.join();
   joiner.host = first.host.get();
   auto submit = [&](b::HumanReplyRoute route, std::string text) {
-    auto delivery = first.host->consume(&joiner, {route, std::move(text)});
+    auto delivery = first.host->consume(&joiner.port, {route, std::move(text)});
     check(delivery.route == route);
     return std::move(delivery.reply);
   };
@@ -2195,12 +2213,12 @@ void composed_human_host(std::string root, std::string manifest) {
   check(fresh.request_id != offer.request_id);
   auto closed = first.host->close();
   check(closed.controls_closed && closed.dialogue.closed && first.host->close().dialogue.closed);
-  check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->configuration(b::ConfigurationQuery::control_inspect, &joiner)));
+  check(std::holds_alternative<b::ConfigurationUnavailable>(first.host->configuration(b::ConfigurationQuery::control_inspect, joiner.port.receipts())));
   check(take<b::HumanFailed>(submit({1, 5}, "no further input")).stage == b::HumanError::not_ready);
   joiner.host = nullptr;
-  auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, &joiner));
+  auto second = take<b::HumanHostReady>(b::HumanDialogueHost::open(root, manifest, &joiner.port));
   check(second.restored.restored && second.restored.sequence == 1);
-  auto delivery = second.host->consume(&joiner, {{3, 1}, "second question"});
+  auto delivery = second.host->consume(&joiner.port, {{3, 1}, "second question"});
   check(delivery.route == b::HumanReplyRoute{3, 1});
   successful(take<b::DialogueTurn>(std::move(delivery.reply)), 2, "private second answer");
   auto done = second.host->close();

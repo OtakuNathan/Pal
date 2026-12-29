@@ -230,7 +230,7 @@ HumanSideStart HumanSideIngress::open(DialogueOwner* owner, prompt::EpochObserva
                        recipe_.timeout_ms, recipe_.stream, transient});
 }
 std::optional<DialogueStep> HumanSideIngress::finish(DialogueOwner* owner, DialogueJoiner* joiner, DialogueStep step) {
-  return joiner->finish_text(owner, transfer::move(step), this);
+  return joiner->join(owner, transfer::move(step), JoinScope{nullptr, this});
 }
 HumanSideStart HumanSideIngress::begin(DialogueOwner* owner, HumanLine input) {
   if(!input.scope || input.scope == scope_) return HumanFailed{HumanError::invalid_input};
@@ -551,7 +551,7 @@ HumanReply human_text_result(std::optional<DialogueStep> step) {
   if(std::holds_alternative<DialogueTurn>(*step)) return std::get<DialogueTurn>(transfer::move(step).value());
   return HumanFailed{HumanError::turn};
 }
-class HumanDialogueSession::Impl final : public ConfigurationPort {
+class HumanDialogueSession::Impl final {
   struct Phase final : jacquard::HumanSessionPhase::Machine<Phase> {
 
     using Hooks = jacquard::overload<jacquard::no_hook, jacquard::allow_all>;
@@ -1105,7 +1105,7 @@ private:
     if(std::holds_alternative<HumanRefused>(approved)) return std::get<HumanRefused>(transfer::move(approved));
     // Validate the next cold prompt before accepting a destructive context
     // change. A warm epoch may still use its existing committed profile.
-    auto profile = identity_->read(joiner);
+    auto profile = identity_->read(joiner->receipts());
     if(!profile) {
       if(auto cleanup = clear_reset(owner)) return HumanFailed{HumanError::reset_prepare, {}, transfer::move(cleanup)};
       return HumanRefused{HumanRefusal::identity_profile};
@@ -1133,7 +1133,7 @@ private:
       if(!id) return HumanFailed{HumanError::handoff_prepare};
       std::optional<std::vector<prompt::EpochContribution>> successor;
       if(identity_->persisted()) {
-        auto profile = identity_->read(joiner);
+        auto profile = identity_->read(joiner->receipts());
         if(!profile) {
           if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return pending_failure(code);
           return HumanRefused{HumanRefusal::identity_profile};
@@ -1165,7 +1165,7 @@ private:
   HumanReply compact(DialogueOwner* owner, DialogueJoiner* joiner, std::string now, std::string timezone) {
     auto id = identifier();
     if(!id) return HumanFailed{HumanError::compact_prepare};
-    auto profile = identity_->read(joiner);
+    auto profile = identity_->read(joiner->receipts());
     if(!profile) return HumanRefused{HumanRefusal::identity_profile};
     std::optional<std::vector<prompt::EpochContribution>> successor;
     if(identity_->persisted()) successor.emplace(persisted_authors(transfer::move(profile).value()));
@@ -1340,7 +1340,9 @@ public:
     refresh_source_.reset();
     return resident_phase_.dispatch<RE::Close>() && phase_.dispatch<E::Close>();
   }
-  ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner) override {
+  ResidentSlot<ConfigurationPort, Impl> configuration_slot{this};
+  ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner*) { return ConfigurationUnavailable{}; }
+  ConfigurationReply configuration(ConfigurationQuery query, IdentityReceiptJoiner* joiner) {
     if(!on_owner()) return ConfigurationUnavailable{};
     auto phase = phase_.state();
     if((phase != S::Ready && phase != S::Consuming) || !generation_ || !controls_mounted() || !identity_) return ConfigurationUnavailable{};
@@ -1380,7 +1382,7 @@ public:
     if(!on_owner() || !identity_) return ConfigurationReply{ConfigurationUnavailable{}};
     return identity_->resume_configuration(wake);
   }
-  ConfigurationReply cache_configuration(m::cache_configuration::Patch, DialogueJoiner*) override {
+  ConfigurationReply cache_configuration(m::cache_configuration::Patch, DialogueJoiner*) {
     // The session's scoped join only services configuration while a human
     // operation is in flight. Never reenter the dialogue/control ticket.
     return m::cache_configuration::Receipt{{on_owner() && phase_.state() == S::Consuming ? m::settings::Code::busy : m::settings::Code::unavailable}};
@@ -2027,7 +2029,7 @@ public:
   struct JoinedCommand {
     ConfigurationJoiner joiner;
     HumanReply run(Impl* session, DialogueOwner* owner, HumanLine input) {
-      auto result = session->dispatch(owner, &joiner, transfer::move(input));
+      auto result = session->dispatch(owner, &joiner.port, transfer::move(input));
       if(!session->phase_.dispatch<E::Finish>()) std::terminate();
       return result;
     }
@@ -2149,7 +2151,7 @@ ConfigurationReply HumanDialogueSession::configuration(ConfigurationQuery query,
 ConfigurationStep HumanDialogueSession::begin_configuration(ConfigurationQuery query) { return impl_->begin_configuration(query); }
 ConfigurationStep HumanDialogueSession::resume_configuration(ConfigurationReadWake wake) { return impl_->resume_configuration(wake); }
 HumanReply HumanDialogueSession::consume(DialogueOwner* owner, DialogueJoiner* joiner, HumanLine input) {
-  return impl_->consume(owner, joiner, transfer::move(input), impl_.get());
+  return impl_->consume(owner, joiner, transfer::move(input), &impl_->configuration_slot);
 }
 HumanReply HumanDialogueSession::consume(DialogueOwner* owner, DialogueJoiner* joiner, HumanLine input, ConfigurationPort* configuration) {
   return impl_->consume(owner, joiner, transfer::move(input), configuration);

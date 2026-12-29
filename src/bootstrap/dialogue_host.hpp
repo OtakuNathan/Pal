@@ -82,7 +82,8 @@ struct HumanHostTextGraph {
   std::optional<DialogueTextRecipe> recipe;
 };
 using HumanHostTextTransfer = std::variant<HumanHostTextGraph, HumanRefused, HumanFailed>;
-class HumanDialogueHost final : public ConfigurationPort {
+class HumanDialogueHost final {
+  ResidentSlot<ConfigurationPort, HumanDialogueHost> configuration_slot_{this};
   class Impl;
   std::unique_ptr<Impl> impl_;
   class Construction {
@@ -92,6 +93,7 @@ class HumanDialogueHost final : public ConfigurationPort {
 
 public:
   explicit HumanDialogueHost(Construction);
+  [[nodiscard]] ConfigurationAccess borrow_configuration() { return configuration_slot_.borrow(); }
   ~HumanDialogueHost();
   HumanDialogueHost(HumanDialogueHost const&) = delete;
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
@@ -150,13 +152,13 @@ public:
   [[nodiscard]] HumanHostClose close();
   [[nodiscard]] std::optional<ReviewProviderSelection> review_provider_selection() const noexcept;
   [[nodiscard]] bool physical_admission_current() const noexcept;
-  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner*) override;
-  [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner*) override;
+  [[nodiscard]] ConfigurationReply configuration(ConfigurationQuery, IdentityReceiptJoiner*);
+  [[nodiscard]] ConfigurationReply memory_swap_status(memory::l3_inventory::SwapStatusQuery, IdentityReceiptJoiner*);
 
 private:
   [[nodiscard]] ConfigurationReply read_configuration(ConfigurationQuery, IdentityReceiptJoiner*, std::optional<memory::l3_inventory::SwapStatusQuery>);
 
 public:
-  [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner*) override;
+  [[nodiscard]] ConfigurationReply cache_configuration(model::cache_configuration::Patch, DialogueJoiner*);
 };
 }

@@ -307,12 +307,12 @@ HumanDelivery HumanDialogueHost::consume(DialogueJoiner* joiner, HumanEnvelope i
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return {route, HumanFailed{HumanError::not_ready}};
   auto* text = std::get_if<std::string>(&input.input);
   if(!route.scope || !route.request || !text) return {route, HumanFailed{HumanError::invalid_input}};
-  return {route, impl_->human->consume(impl_->owner.get(), joiner, HumanLine{std::exchange(*text, {}), route.scope}, this)};
+  return {route, impl_->human->consume(impl_->owner.get(), joiner, HumanLine{std::exchange(*text, {}), route.scope}, &configuration_slot_)};
 }
 HumanReply HumanDialogueHost::finish_side(DialogueJoiner* joiner, DialogueWait wait) {
   if(!impl_->admitted() || impl_->configuration_routes->can_close()) return HumanFailed{HumanError::not_ready};
   if(!impl_->owner->side_waiting(wait.ticket, wait.fd)) return HumanFailed{HumanError::turn, {}, DialogueFault{DialogueCode::stale}};
-  ConfigurationJoiner scoped(joiner, this);
+  ConfigurationJoiner scoped(joiner, &configuration_slot_);
   return human_text_result(scoped.finish_side(impl_->owner.get(), DialogueStep(transfer::move(wait))));
 }
 std::optional<channel::CommandMenu> HumanDialogueHost::cold_command_menu() {
@@ -747,7 +747,7 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(std::string root, std
   auto observed_epoch = owner->epoch();
   auto* initial_epoch = std::get_if<prompt::EpochObservation>(&observed_epoch);
   if(!initial_epoch) return fail(Stage::epoch, std::get<DialogueFault>(transfer::move(observed_epoch)));
-  if(!impl->human->initialize_identity(initial_epoch->cold(), joiner)) return fail(Stage::identity_profile, {});
+  if(!impl->human->initialize_identity(initial_epoch->cold(), joiner->receipts())) return fail(Stage::identity_profile, {});
   auto access = owner->configure_secret_store({root, transfer::move(username), hostname});
   auto* closed = std::get_if<m::CloseResult>(&access);
   if(!closed) return fail(Stage::secret_store, std::get<DialogueFault>(transfer::move(access)));

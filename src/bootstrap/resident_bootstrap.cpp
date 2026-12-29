@@ -53,17 +53,18 @@ namespace m = model;
 namespace {
 // Cold startup joins only existing physical receipt tickets. There is no
 // stdin/socket consumer, normal-turn reducer, or second model dispatcher.
-class ColdDialogueJoiner final : public DialogueJoiner {
+class ColdDialogueJoiner final {
   uv_loop_t loop_{};
   const bool ready_ = uv_loop_init(&loop_) == 0;
 
 public:
+  ResidentSlot<DialogueJoiner, ColdDialogueJoiner> port{this};
   ColdDialogueJoiner() = default;
   ColdDialogueJoiner(ColdDialogueJoiner const&) = delete;
   ~ColdDialogueJoiner() {
     if(ready_ && uv_loop_close(&loop_)) std::terminate();
   }
-  int wait_identity(int fd) override {
+  int wait_identity(int fd) {
     if(!ready_ || fd < 0) return UV_EINVAL;
     ReceiptWatch watch(&loop_);
     if(auto code = watch.arm(fd)) return code;
@@ -86,7 +87,7 @@ public:
       if(!uv_run(&loop_, UV_RUN_ONCE) && !joined.result) std::terminate();
     return std::exchange(joined.result, {});
   }
-  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override {
+  std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, JoinScope) {
     if(!ready_) return {};
     while(auto* wait = std::get_if<DialogueWait>(&step)) {
       if(wait->delta || wait_identity(wait->fd)) return {};
@@ -1808,7 +1809,7 @@ public:
     }
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(
-        root_, std::exchange(deployment_, {}), &cold, HumanDialogueHost::Channels{mount_mode_, external_factory_.kinds, external_factory_.source},
+        root_, std::exchange(deployment_, {}), &cold.port, HumanDialogueHost::Channels{mount_mode_, external_factory_.kinds, external_factory_.source},
         HumanDialogueHost::Session{.stream = true, .review = true, .tool_guidance = [port = callback_] { return port->owner->effects_.tool_guidance(); }},
         transfer::move(admitted), transfer::move(owners));
     if(std::holds_alternative<HumanStartupFailure>(startup)) {
@@ -1949,7 +1950,7 @@ public:
     }
     for(auto declaration = declarations.external.cbegin(); declaration != declarations.external.cend(); ++declaration)
       if(declaration->opens()) channel_ids.push_back(declaration->endpoint);
-    auto graph = host_->transfer_text_graph(&cold);
+    auto graph = host_->transfer_text_graph(&cold.port);
     auto* transferred = std::get_if<HumanHostTextGraph>(&graph);
     if(!transferred) {
       report({{"event", "error"}, {"stage", "common_text_prepare"}});
