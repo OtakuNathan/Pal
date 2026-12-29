@@ -92,7 +92,7 @@ class DelayBook {
         return 0;
       }
       entry->active = &timer_;
-      timer_.data = this;
+      uv_handle_set_data(interop::uv_handle(&timer_), this);
       status = uv_timer_start(&timer_, fired, plan_->ms, 0);
       if(status) {
         entry->close_as(DelayOutcome::failed, status);

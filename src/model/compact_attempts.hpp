@@ -215,7 +215,9 @@ public:
     entry->submitting = false;
     if(entry->route) {
       if(!entry->has_marker() || !replay::window_output(&proposal->output, entry->successor->marker.value->shape)) {
-        std::fprintf(stderr, "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"%s\"}\n", entry->has_marker() ? "window" : "marker");
+        std::fputs(entry->has_marker() ? "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"window\"}\n"
+                                       : "pal-diag {\"event\":\"compact_proposal_refused\",\"reason\":\"marker\"}\n",
+                   stderr);
         return {{Action::refused, 0, "invalid native compact proposal"}};
       }
       entry->output.emplace(replay::CompactOutputPin{flux_foundry::make_lite_ptr<const ir::Json>(std::exchange(proposal->output, {}))});
