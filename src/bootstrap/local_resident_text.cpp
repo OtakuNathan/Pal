@@ -98,7 +98,7 @@ RouteWriteResult execute(UserRouteWriteJob job) noexcept {
   return result;
 }
 struct EventReply {
-  std::unique_ptr<TaskEventSource> source;
+  port::Owner<TaskEventSource> source;
   TaskRead result;
   std::optional<TaskDecision> decision{};
   std::optional<ir::SnapshotRef> capture{};
@@ -106,7 +106,7 @@ struct EventReply {
 };
 struct EventJob {
   uv_loop_t* loop;
-  std::unique_ptr<TaskEventSource> source;
+  port::Owner<TaskEventSource> source;
   std::string claim;
   TaskDisposition disposition = TaskDisposition::refused;
   std::optional<TaskSelection> selection;
@@ -434,7 +434,7 @@ class LocalResidentTextChannel::Impl {
     channel::UserRoute route;
   };
   std::optional<NoticeBinding> notice_binding_;
-  std::unique_ptr<TaskEventSource> events_;
+  port::Owner<TaskEventSource> events_;
   TaskEventWatch event_watch_;
   bool event_job_ = false;
   bool event_retained_ = true;
@@ -555,7 +555,7 @@ class LocalResidentTextChannel::Impl {
   // The observation port is independent of task cards and their delivery credits.
   // One outstanding loan bounds work until a round or background opening accepts it.
   TaskEventWatch observation_watch_;
-  std::unique_ptr<TaskEventSource> tool_source_;
+  port::Owner<TaskEventSource> tool_source_;
   std::optional<TaskNotice> tool_notice_;
   std::optional<ir::SnapshotRef> tool_capture_;
   EventReceiver::Mailbox tool_mailbox_;
@@ -1595,13 +1595,13 @@ public:
     wake();
   }
   bool refresh_menu(channel::CommandMenu menu) noexcept { return on_owner() && socket_ && socket_->refresh_menu(transfer::move(menu)); }
-  int bind_tool_observations(std::unique_ptr<TaskEventSource> source) noexcept {
+  int bind_tool_observations(port::Owner<TaskEventSource> source) noexcept {
     if(!source || !on_owner() || phase_.state() != S::Serving || tool_source_) return UV_EINVAL;
     if(int rc = observation_watch_.attach(loop_, source->descriptor(), this, readable_observation)) return rc;
     lease::access::make_rw(tool_source_).assign(transfer::move(source));
     return 0;
   }
-  int change_events(std::unique_ptr<TaskEventSource> source) noexcept {
+  int change_events(port::Owner<TaskEventSource> source) noexcept {
     if(!on_owner() || phase_.state() != S::Serving || report_.system) return UV_ECANCELED;
     if(source) {
       if(int rc = event_watch_.attach(loop_, source->descriptor(), this, readable_event)) return rc;
@@ -2033,7 +2033,7 @@ public:
   LocalResidentChannelReport report() const { return report_; }
 };
 void LocalResidentTextChannel::wake_observations() const noexcept { impl_->wake_observations(); }
-int LocalResidentTextChannel::bind_tool_observations(std::unique_ptr<TaskEventSource> source) const noexcept {
+int LocalResidentTextChannel::bind_tool_observations(port::Owner<TaskEventSource> source) const noexcept {
   return impl_->bind_tool_observations(transfer::move(source));
 }
 void LocalResidentTextChannel::bind_observations(BackgroundIngress offer, LocalObservationSource source) const {
@@ -2074,7 +2074,7 @@ void LocalResidentTextChannel::change_provider(std::string id, ToolPluginAction 
   impl_->change_provider(transfer::move(id), action, transfer::move(finish));
 }
 bool LocalResidentTextChannel::refresh_menu(channel::CommandMenu menu) const noexcept { return impl_->refresh_menu(transfer::move(menu)); }
-int LocalResidentTextChannel::change_events(std::unique_ptr<TaskEventSource> source) const noexcept { return impl_->change_events(transfer::move(source)); }
+int LocalResidentTextChannel::change_events(port::Owner<TaskEventSource> source) const noexcept { return impl_->change_events(transfer::move(source)); }
 Reply::Result LocalResidentTextChannel::enqueue(DialogueTextDelivery value) noexcept { return impl_->enqueue(transfer::move(value)); }
 OpeningContext LocalResidentTextChannel::take_opening_context(std::string_view binding, std::string_view message) noexcept {
   return impl_->take_opening_context(binding, message);

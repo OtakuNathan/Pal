@@ -9,15 +9,14 @@
 namespace pal::native_v1::bootstrap::sidecar_host {
 using ReadEvent = Once<TaskResponse>;
 using EventRequest = std::function<bool(TaskQuery, TaskResponsePort)>;
-class EventSource final : public TaskEventSource {
+class EventSource final {
   transport::Socket pulse_;
   EventRequest post_;
 
 public:
   EventSource(transport::Socket pulse, EventRequest post) : pulse_(transfer::move(pulse)), post_(transfer::move(post)) {}
-  int descriptor() const noexcept override { return *pulse_; }
-  bool asynchronous() const noexcept override { return true; }
-  bool begin(TaskQuery job, TaskResponsePort done) noexcept override {
+  int descriptor() const noexcept { return *pulse_; }
+  bool begin(TaskQuery job, TaskResponsePort done) noexcept {
     if(job.claim.empty() && !job.selection) {
       char marker;
       ssize_t n;
@@ -26,9 +25,6 @@ public:
     }
     return post_(transfer::move(job), transfer::move(done));
   }
-  TaskDecision select(TaskSelection) noexcept override { return TaskDecision::uncertain; }
-  TaskRead take() noexcept override { return TaskPoll::failed; }
-  TaskRead settle(std::string, TaskDisposition) noexcept override { return TaskPoll::failed; }
 };
 struct Origins {
   std::map<Id, channel::UserRoute> values;

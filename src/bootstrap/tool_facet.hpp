@@ -156,7 +156,7 @@ struct ToolBindingReleased {
 };
 struct TaskBinding {
   ToolFacetManifest manifest;
-  std::unique_ptr<TaskEventSource> source;
+  port::Owner<TaskEventSource> source;
 };
 using ToolBindingOutcome = std::variant<ToolFacetManifest, ToolBindingReleased, std::string, TaskBinding, ToolBindingIdle>;
 
@@ -208,7 +208,7 @@ public:
 struct ToolFacetScope {
   std::unique_ptr<ToolFacet> facet;
   std::unique_ptr<ToolFacetRetirement> retirement;
-  std::unique_ptr<TaskEventSource> events{}, observations{};
+  port::Owner<TaskEventSource> events{}, observations{};
 };
 
 // Pure C++ native tool registration (works with zero Python interpreter).

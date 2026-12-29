@@ -2521,7 +2521,7 @@ std::uint64_t NativeToolExecutionHost::generation() const noexcept { return impl
 
 std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
                                                                      std::function<void(std::uint64_t)> retired,
-                                                                     std::optional<std::unique_ptr<TaskEventSource>> events) noexcept {
+                                                                     std::optional<port::Owner<TaskEventSource>> events) noexcept {
   if(!impl_->owner_.here() || !retired || !impl_->facet_owner_->facet || impl_->facet_owner_->calls.closing() || expected != generation() ||
      candidate.generation <= expected)
     return ToolHostError{ToolHostCode::invalid_manifest, "stale or unavailable tool registry"};
@@ -2570,7 +2570,7 @@ std::optional<ToolHostError> NativeToolExecutionHost::publish_routes(std::uint64
   // publish_controls invokes the barrier synchronously. All copies
   // observe the same single-use event change and its receipt.
   struct EventChange {
-    mutable std::optional<std::unique_ptr<TaskEventSource>> source;
+    mutable std::optional<port::Owner<TaskEventSource>> source;
     mutable int error{};
     bool commit(lease::access::shared_access<Management const> port) const noexcept {
       if(source) error = port->change_events(std::exchange(source, std::nullopt).value());

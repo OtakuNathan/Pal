@@ -48,7 +48,7 @@ class Directory final {
   mutable Projections views_;
   mutable Origins origins_;
   mutable std::map<std::string, std::pair<std::string, Id>> loans_;
-  mutable std::unique_ptr<TaskEventSource> initial_events_, initial_observations_;
+  mutable port::Owner<TaskEventSource> initial_events_, initial_observations_;
   mutable std::map<Id, unsigned> acquisitions_;
   void acquired(std::string const* key, Id attachment, Id ticket, int rc) const noexcept {
     auto tally = acquisitions_.find(attachment);
@@ -115,7 +115,7 @@ class Directory final {
   TaskResponse event_response(Json item, bool selection, std::string_view id, bool background) const {
     return read_event(transfer::move(item), selection, id == installation_.observations ? &origins_ : nullptr, background);
   }
-  std::unique_ptr<TaskEventSource> source(std::string id) const noexcept {
+  port::Owner<TaskEventSource> source(std::string id) const noexcept {
     auto it = sessions_.find(id);
     if(it == sessions_.end() || it->second->notification() < 0) return {};
     int fd = posix::duplicate_cloexec(it->second->notification(), 3);
@@ -141,7 +141,7 @@ class Directory final {
             EventTransfer{port, attachment, {}, Once<Json>{transfer::move(reply)}}.pull(event_query(transfer::move(job)));
           });
     };
-    return std::make_unique<EventSource>(transport::Socket(fd), transfer::move(request));
+    return port::make<TaskEventSource, EventSource>(transport::Socket(fd), transfer::move(request));
   }
   mutable std::map<std::string, std::unique_ptr<BuiltinService>> builtin_;
   struct Invocation {
@@ -1344,9 +1344,9 @@ public:
     if(!directory_ || root != root_) return {};
     return port::make<ReviewSourceOperation, ProducerProof>(device());
   }
-  std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+  port::Owner<PluginTextPort> create_text(std::string token) noexcept override {
     if(!directory_ || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != token.npos) return {};
-    return std::make_unique<TextPort>(device(), transfer::move(token));
+    return port::make<PluginTextPort, TextPort>(device(), transfer::move(token));
   }
 };
 }

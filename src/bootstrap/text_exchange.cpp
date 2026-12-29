@@ -45,13 +45,13 @@ struct Settle {
 };
 struct Job {
   uv_loop_t* loop;
-  std::unique_ptr<PluginTextPort> port;
+  port::Owner<PluginTextPort> port;
   std::optional<Settle> settlement;
 };
 struct Reply {
   using Value = std::variant<PluginTextRead, bool>;
   Value value;
-  std::unique_ptr<PluginTextPort> port;
+  port::Owner<PluginTextPort> port;
 };
 // The worker owns only the language port and detached values, never the
 // model binding or loop owner. Both calls return through the same FF join.
@@ -96,14 +96,14 @@ public:
 struct Exchange {
   mutable uv_poll_t watch{};
   persistence::Descriptor descriptor;
-  mutable std::unique_ptr<PluginTextPort> port;
+  mutable port::Owner<PluginTextPort> port;
   mutable lease::access::exclusive_access<DialogueTextEffects> effects;
   std::vector<PluginTextGrant> grants;
   TextExchangeDone done;
   mutable TextExchangeJoin receipt{TextExchangeCode::joined};
   mutable Phase phase{};
   lease::access::shared_access<Exchange const> continuation = lease::access::make_ro(std::as_const(*this));
-  Exchange(persistence::Descriptor fd, std::unique_ptr<PluginTextPort> language_port, lease::access::exclusive_access<DialogueTextEffects> target,
+  Exchange(persistence::Descriptor fd, port::Owner<PluginTextPort> language_port, lease::access::exclusive_access<DialogueTextEffects> target,
            std::vector<PluginTextGrant> authorized, TextExchangeDone complete) noexcept
       : descriptor(transfer::move(fd)), port(transfer::move(language_port)), effects(transfer::move(target)), grants(transfer::move(authorized)),
         done(transfer::move(complete)) {}
@@ -194,7 +194,7 @@ struct Exchange {
   }
 };
 }
-int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<PluginTextPort> port, lease::access::exclusive_access<DialogueTextEffects> effects,
+int attach_text_exchange(uv_loop_s* loop, int descriptor, port::Owner<PluginTextPort> port, lease::access::exclusive_access<DialogueTextEffects> effects,
                          std::vector<PluginTextGrant> grants, TextExchangeDone done) noexcept {
   if(!loop || !port || descriptor < 0 || !done || grants.empty()) return UV_EINVAL;
   for(auto item = grants.cbegin(); item != grants.cend(); ++item)

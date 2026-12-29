@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/command_port.hpp"
 #include "../execution/output_geometry.hpp"
 #include "plugin_change.hpp"
 #include <pal_native/storage/owner.hpp>
@@ -32,13 +33,10 @@ struct RecallBinding {
   port::Owner<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
-struct TaskEventSink {
-  virtual ~TaskEventSink() = default;
-  virtual int change(std::unique_ptr<TaskEventSource>) noexcept = 0;
-};
+using TaskEventSink = port::Command<int, port::Owner<TaskEventSource>>;
 struct TaskEventPort {
   std::string plugin;
-  std::unique_ptr<TaskEventSink> sink;
+  port::Owner<TaskEventSink> sink;
 };
 // Only the public projection crosses the language boundary.
 struct ControlTextEndpoint {
@@ -161,7 +159,7 @@ public:
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.
   [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired,
-                                                            std::optional<std::unique_ptr<TaskEventSource>> events) noexcept;
+                                                            std::optional<port::Owner<TaskEventSource>> events) noexcept;
   [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
                                                             std::function<void(std::uint64_t)> retired) noexcept {
     return publish_routes(expected, transfer::move(candidate), transfer::move(retired), {});

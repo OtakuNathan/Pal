@@ -338,7 +338,7 @@ public:
   HumanDialogueSession& operator=(HumanDialogueSession const&) = delete;
   [[nodiscard]] bool configure_identity(std::string database, std::optional<std::string> fixture);
   [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner*);
-  [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
+  [[nodiscard]] bool configure_refresh(port::Owner<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
   [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands, PluginPublishBarrier);
   [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands commands) { return publish_plugin_commands(transfer::move(commands), {}); }

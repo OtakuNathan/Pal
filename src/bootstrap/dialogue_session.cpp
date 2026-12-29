@@ -584,7 +584,7 @@ class HumanDialogueSession::Impl final : public ConfigurationPort {
   Phase phase_;
   HumanSessionOptions options_;
   std::unique_ptr<IdentitySource> identity_;
-  std::unique_ptr<HumanModelRefreshSource> refresh_source_;
+  port::Owner<HumanModelRefreshSource> refresh_source_;
   control::RouteRegistry routes_;
   std::map<std::uint64_t, PluginCommands> plugin_commands_;
 
@@ -1282,7 +1282,7 @@ public:
   bool initialize_identity(bool cold, IdentityReceiptJoiner* joiner) {
     return on_owner() && phase_.state() == S::Prepared && identity_ && identity_->initialize(cold, joiner) && phase_.dispatch<E::Initialize>();
   }
-  bool configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) {
+  bool configure_refresh(port::Owner<HumanModelRefreshSource> source) {
     if(!on_owner() || phase_.state() != S::Initialized || refresh_source_ || !source) return false;
     lease::access::make_rw(refresh_source_).assign(transfer::move(source));
     return true;
@@ -2147,7 +2147,7 @@ bool HumanDialogueSession::configure_identity(std::string database, std::optiona
   return impl_->configure_identity(transfer::move(database), transfer::move(fixture));
 }
 bool HumanDialogueSession::initialize_identity(bool cold, IdentityReceiptJoiner* joiner) { return impl_->initialize_identity(cold, joiner); }
-bool HumanDialogueSession::configure_refresh(std::unique_ptr<HumanModelRefreshSource> source) { return impl_->configure_refresh(transfer::move(source)); }
+bool HumanDialogueSession::configure_refresh(port::Owner<HumanModelRefreshSource> source) { return impl_->configure_refresh(transfer::move(source)); }
 PluginCommandReceipt HumanDialogueSession::publish_plugin_commands(PluginCommands update, PluginPublishBarrier barrier) {
   return impl_->publish_plugin_commands(transfer::move(update), transfer::move(barrier));
 }

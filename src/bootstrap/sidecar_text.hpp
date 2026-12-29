@@ -88,13 +88,13 @@ inline ir::Json text_result(TextRunResult value) {
 
 // Called only by the FF exchange worker. The owner loop validates the
 // capture scope, purpose and current model binding before dispatch.
-class TextPort final : public PluginTextPort {
+class TextPort final {
   DevicePost send_;
   std::string token_;
 
 public:
   TextPort(DevicePost send, std::string token) : send_(transfer::move(send)), token_(transfer::move(token)) {}
-  PluginTextRead take() noexcept override {
+  PluginTextRead take() noexcept {
     using J = ir::Json;
     auto reply = lifecycle_request(&send_, {"text:" + token_, sidecar::Text::id, J::array({token_}).dump()});
     if(!reply) return {};
@@ -118,7 +118,7 @@ public:
                                            parts[6].get<Id>(), effort, parts[8].get<std::uint32_t>()});
     return read;
   }
-  bool settle(std::string ticket, TextRunResult result) noexcept override {
+  bool settle(std::string ticket, TextRunResult result) noexcept {
     auto receipt = text_result(transfer::move(result));
     if(!receipt.is_array()) return false;
     auto message = ir::Json::array({token_, transfer::move(ticket), transfer::move(receipt)}).dump();

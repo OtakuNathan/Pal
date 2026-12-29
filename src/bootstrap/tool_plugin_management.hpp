@@ -74,7 +74,7 @@ struct NativeToolExecutionHost::Management {
     std::optional<pr::Step> retiring{};
 
     std::optional<ToolFacetManifest> staged{};
-    std::optional<std::unique_ptr<TaskEventSource>> events{};
+    std::optional<port::Owner<TaskEventSource>> events{};
     std::uint64_t candidate{};
     std::optional<std::uint64_t> switch_ticket{};
     bool idle_confirmed = false;
@@ -209,7 +209,7 @@ struct NativeToolExecutionHost::Management {
     lease::access::make_rw(state->clock).assign(transfer::move(pending));
     return true;
   }
-  int change_events(std::unique_ptr<TaskEventSource> source) const noexcept { return state->ports.task_events.sink->change(transfer::move(source)); }
+  int change_events(port::Owner<TaskEventSource> source) const noexcept { return state->ports.task_events.sink->invoke(transfer::move(source)); }
   void after_deadline_write() const noexcept;
   bool current_generation(std::uint64_t id) const noexcept { return state->host->generation() == id; }
   Enqueue submit_control(PluginControlInput input, std::string text, PluginControlDone done) const noexcept {

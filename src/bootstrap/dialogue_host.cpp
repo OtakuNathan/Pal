@@ -153,7 +153,7 @@ std::optional<Deployment> deployment(std::string path) {
 }
 // The source retains the actual startup composition and only proposes a
 // fresh trusted model inventory. It cannot remount other resident owners.
-class ManifestModelRefreshSource final : public HumanModelRefreshSource {
+class ManifestModelRefreshSource final {
   std::string path_;
   std::optional<std::string> system_;
   std::vector<p::manifest::Module> modules_;
@@ -166,7 +166,7 @@ class ManifestModelRefreshSource final : public HumanModelRefreshSource {
 public:
   ManifestModelRefreshSource(std::string path, std::optional<std::string> system, std::vector<p::manifest::Module> modules, std::uint64_t attempts)
       : path_(transfer::move(path)), system_(transfer::move(system)), modules_(ordered(transfer::move(modules))), attempts_(attempts) {}
-  HumanRefreshSourceRead read() const override {
+  HumanRefreshSourceRead read() const {
     auto candidate = deployment(path_);
     if(!candidate) return HumanRefreshSourceError::invalid_deployment;
     if(candidate->system != system_ || ordered(std::exchange(candidate->modules, {})) != modules_) return HumanRefreshSourceError::changed_composition;
@@ -178,13 +178,13 @@ public:
 // declarations may be refreshed, but changed on-disk images cannot claim
 // to be the already-loaded generation. Explicit deployment mode retains
 // its separately admitted image refresh path.
-class BundleModelRefreshSource final : public HumanModelRefreshSource {
+class BundleModelRefreshSource final {
   m::HostEndpointPolicyQuery initial_;
   std::uint64_t attempts_;
 
 public:
   BundleModelRefreshSource(m::HostEndpointPolicyQuery initial, std::uint64_t attempts) : initial_(transfer::move(initial)), attempts_(attempts) {}
-  HumanRefreshSourceRead read() const override {
+  HumanRefreshSourceRead read() const {
     auto bundle = read_native_bundle();
     if(!std::holds_alternative<BundleInventory>(bundle)) return HumanRefreshSourceError::invalid_deployment;
     auto inventory = std::get<BundleInventory>(transfer::move(bundle));
@@ -719,9 +719,9 @@ HumanHostStartup HumanDialogueHost::Impl::Startup::prepare(std::string root, std
   std::string username(user->pw_name);
   std::vector<std::string> shapes;
   for(auto item = spec->query.shapes.cbegin(); item != spec->query.shapes.cend(); ++item) shapes.push_back(item->identity);
-  std::unique_ptr<HumanModelRefreshSource> refresh = manifest ? std::unique_ptr<HumanModelRefreshSource>(storage::try_owner<ManifestModelRefreshSource>(
-                                                                    *manifest, spec->system, spec->modules, cfg->recovery_attempts))
-                                                              : storage::try_owner<BundleModelRefreshSource>(spec->query, cfg->recovery_attempts);
+  port::Owner<HumanModelRefreshSource> refresh =
+      manifest ? port::create<HumanModelRefreshSource, ManifestModelRefreshSource>(*manifest, spec->system, spec->modules, cfg->recovery_attempts)
+               : port::create<HumanModelRefreshSource, BundleModelRefreshSource>(spec->query, cfg->recovery_attempts);
   if(!refresh) return fail(Stage::allocation, p::Failure{p::Code::unavailable, ENOMEM});
   impl->human.emplace(HumanSessionOptions{cfg->fallback_output, cfg->context_margin, cfg->request_ms, cfg->compact_ms, session.stream, session.review,
                                           cache_control, std::exchange(session.tool_guidance, {})});

@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/port.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_effects.hpp"
 
@@ -17,10 +18,27 @@ struct PluginTextRead {
   std::optional<PluginTextRequest> request{};
 };
 class PluginTextPort {
+  using Self = PluginTextPort;
+  struct Operations {
+    PluginTextRead (*take)(Self*) noexcept;
+    bool (*settle)(Self*, std::string, TextRunResult) noexcept;
+    void (*destroy)(Self*) noexcept;
+  };
+  Operations const* const ops_;
+  template <class, class> friend class port::Instance;
+  friend struct port::Release<Self>;
+  explicit PluginTextPort(Operations const* ops) noexcept : ops_(ops) {}
+  ~PluginTextPort() = default;
+  template <class Box> static consteval Operations bind() {
+    using Impl = typename Box::Target;
+    return {.take = Box::template method<&Impl::take>(), .settle = Box::template method<&Impl::settle>(), .destroy = Box::destroy};
+  }
+
 public:
-  virtual PluginTextRead take() noexcept = 0;
-  virtual bool settle(std::string ticket, TextRunResult) noexcept = 0;
-  virtual ~PluginTextPort() = default;
+  PluginTextPort(PluginTextPort const&) = delete;
+  PluginTextPort& operator=(PluginTextPort const&) = delete;
+  PluginTextRead take() noexcept { return ops_->take(this); }
+  bool settle(std::string ticket, TextRunResult result) noexcept { return ops_->settle(this, transfer::move(ticket), transfer::move(result)); }
 };
 struct PluginTextGrant {
   std::string scope, purpose;
@@ -47,7 +65,7 @@ struct TextExchangeJoin {
   std::string outstanding{};
 };
 using TextExchangeDone = std::function<void(TextExchangeJoin)>;
-[[nodiscard]] int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<PluginTextPort> port,
+[[nodiscard]] int attach_text_exchange(uv_loop_s* loop, int descriptor, port::Owner<PluginTextPort> port,
                                        lease::access::exclusive_access<DialogueTextEffects> effects, std::vector<PluginTextGrant> grants,
                                        TextExchangeDone done) noexcept;
 }

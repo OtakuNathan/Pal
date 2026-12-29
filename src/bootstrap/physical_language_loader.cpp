@@ -231,7 +231,7 @@ public:
     if(!initialize()) return {};
     return ports_->create_tool_facet(transfer::move(root), transfer::move(mount));
   }
-  std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
+  port::Owner<PluginTextPort> create_text(std::string token) noexcept override {
     // A text mailbox belongs to an already attached facet.
     if(!ports_) return {};
     return ports_->create_text(transfer::move(token));

@@ -104,7 +104,7 @@ class LocalResidentTextChannel final : public DialogueTextSink {
   std::unique_ptr<Impl> impl_;
 
 public:
-  [[nodiscard]] int bind_tool_observations(std::unique_ptr<TaskEventSource>) const noexcept;
+  [[nodiscard]] int bind_tool_observations(port::Owner<TaskEventSource>) const noexcept;
   void wake_observations() const noexcept;
   void bind_observations(BackgroundIngress, LocalObservationSource) const;
   std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;
@@ -145,7 +145,7 @@ public:
   void save_auth(std::string, std::string, channel::AuthChange, PreferenceDone) const;
   void save_endpoint(std::string, std::string, ToolPluginAction, PreferenceDone) const;
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) const noexcept;
-  [[nodiscard]] int change_events(std::unique_ptr<TaskEventSource>) const noexcept;
+  [[nodiscard]] int change_events(port::Owner<TaskEventSource>) const noexcept;
   Reply::Result enqueue(DialogueTextDelivery) noexcept override;
   OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
   bool compact_pending(std::string_view, std::string_view) const noexcept override;
