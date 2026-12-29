@@ -1,3 +1,4 @@
+#include "closed_receipt.hpp"
 #include "../../include/pal_native/drain.hpp"
 #include "../../include/pal_native/json_write.hpp"
 #include <utility>
@@ -1841,4 +1842,20 @@ pal_model_replay_repair_v1() noexcept {
                                     "function_call", "call_id", true);
         }};
     return &descriptor;
+}
+
+extern "C"
+    __attribute__((visibility("default"))) pal::native_v1::model::closed_receipt::Image const*
+    pal_model_closed_receipt_v1() noexcept {
+    using namespace pal::native_v1::model;
+    return closed_receipt::descriptor<shapes::ResponsesConverter,
+                                      closed_receipt::Layout::responses>();
+}
+
+extern "C"
+    __attribute__((visibility("default"))) pal::native_v1::model::closed_receipt::Image const*
+    pal_model_round_receipt_v1() noexcept {
+    using namespace pal::native_v1::model;
+    return closed_receipt::descriptor<shapes::ResponsesConverter, closed_receipt::Layout::responses,
+                                      true>();
 }

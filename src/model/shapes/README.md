@@ -13,6 +13,14 @@ are shared by the standalone build and the full native core:
 - The owner supplies transport ports; the standalone tests use a finite
   in-memory port, never a real transport or provider credential.
 
+The optional `pal_model_closed_receipt_v1` descriptor exposes plain closed
+input encoding for the checkpoint probes. It leaves the required
+`pal_model_module_v1` descriptor unchanged. The image validates its narrow
+input profile and returns message positions. The host supplies the sealed
+storage and captures item boundaries. Replaying reasoning, authorizing a
+target endpoint, committing a cut and authenticating a journal remain
+outside this entry. A receipt cannot establish model compatibility.
+
 Model-specific strategy/assembly, execution, channels, persistence and
 resident lifecycle are outside this build profile. The images still use
 the production IR, Portal, Lease, FF and Jacquard contracts. This is an

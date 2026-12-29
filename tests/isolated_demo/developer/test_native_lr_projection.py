@@ -1424,3 +1424,176 @@ def test_satellite_refuses_mispaired_tools_and_invalid_sources(build, tmp_path, 
     baseline.mkdir()
     assert len(satellite_probe(build, baseline, "ir-write", {"blocks": [block]})) == 1
     assert rows == satellite_probe(build, baseline, "ir-stage", {"reset": False})
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_requires_matching_image_and_refuses_replay(build, tmp_path, shape):
+    from shutil import copy2
+    from pal.llm.ir import ReplayEnvelope
+
+    driver = receipt_driver(build, shape)
+    copy2(build / driver, tmp_path / driver)
+    for library in build.glob("libpal_native_ir.*"):
+        (tmp_path / library.name).symlink_to(library.resolve())
+    image = tmp_path / f"pal_model_{shape.value}.so"
+    foreign = next(other for other in WireShape if other != shape)
+    root = tmp_path / "journal"
+    root.mkdir()
+
+    def write(block):
+        return satellite_probe(tmp_path, root, "receipt-write", {"blocks": [block]}, driver=driver)
+
+    block = receipt_turn(0, "closed")
+    assert write(block) == {"refusal": "image"}
+    image.symlink_to((build / f"pal_model_{foreign.value}.so").resolve())
+    assert write(block) == {"refusal": "image"}
+    image.unlink()
+    image.symlink_to((build / f"pal_model_{shape.value}.so").resolve())
+    original = block["segment"][1]
+    replay = ReplayEnvelope(shape, "endpoint", "offline", {"output": [{"type": "reasoning", "id": "r"}]})
+    block["segment"][1] = message_to_payload(replace(
+        text(MessageRole.ASSISTANT, "done", "answer0"), replay=replay))
+    assert write(block) == {"refusal": "unsupported"}
+    block["segment"][1] = original
+    assert len(write(block)) == 1
+    image.unlink()
+    assert satellite_probe(tmp_path, root, "sat-load", {}, driver=driver)["restore_ns"] > 0
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_restart_with_unprojected_tail(build, tmp_path, shape):
+    from pal.llm.serde import message_from_payload
+
+    driver = receipt_driver(build, shape)
+    blocks = [receipt_turn(i, f"line {i} 你好") for i in range(3)]
+    messages = tuple(message_from_payload(m) for block in blocks for m in block["segment"])
+    next_user = text(MessageRole.USER, "next", "right")
+    _, (shell, full) = exchange(build, shape, [
+        entry("full", replace(tool_request(), messages=(next_user,))),
+        entry("full", replace(tool_request(), messages=messages + (next_user,)))])
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    assert len(invoke("receipt-write", {"blocks": blocks[:-1], "deferred": blocks[-1]})) == 2
+    cold = {"frozen_blocks": 2, "deferred_messages": 2}
+    assert invoke("sat-load", {}) == cold
+    restored = invoke("read", json.loads(shell))
+    assert restored["request"].encode() == full
+    assert [row["satellite"]["turn"] for row in restored["index"]] == [b["turn_id"] for b in blocks]
+    assert invoke("sat-load", {}) == cold
+    rows = invoke("sat-stage", {"reset": False})
+    assert [row["message_id"] for row in rows] == [m.message_id for m in messages]
+    assert invoke("advance", {"reset": False})
+    assert invoke("publish", {})["complete"]
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_satellite_never_drops_deferred_replay(build, tmp_path, shape):
+    from pal.llm.ir import ReplayEnvelope
+
+    driver = receipt_driver(build, shape)
+    first, tail = receipt_turn(0, "first"), receipt_turn(1, "last")
+    replay = ReplayEnvelope(shape, "endpoint", "offline", {"output": [{"type": "reasoning", "id": "private"}]})
+    tail["segment"][1]["replay"] = message_to_payload(replace(
+        text(MessageRole.ASSISTANT, "done", "answer1"), replay=replay))["replay"]
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    assert len(invoke("receipt-write", {"blocks": [first], "deferred": tail})) == 1
+    shell = {"messages": [{"role": "user", "content": "next"}]}
+    assert invoke("read", shell) == {"refusal": "deferred_projection"}
+    assert invoke("sat-load", {}) == {"frozen_blocks": 1, "deferred_messages": 2}
+    rows = invoke("sat-stage", {"reset": True})
+    assert [row["message_id"] for row in rows] == ["user0", "answer0", "user1", "answer1"]
+
+
+def tool_rounds(count):
+    blocks = []
+    for i in range(count):
+        calls = tuple(ToolCallIR(f"{i}-{k}", "lookup", {"key": k}) for k in range(2))
+        results = tuple(ToolResultIR(c.call_id, c.name, "" if not k else "结果 👋") for k, c in enumerate(calls))
+        batch = [LLMMessageIR(MessageRole.ASSISTANT, (TextPartIR("inspect"), *calls), message_id=f"a{i}"),
+                 LLMMessageIR(MessageRole.TOOL, results, message_id=f"r{i}")]
+        if not i:
+            batch.insert(0, text(MessageRole.USER, "start", "u"))
+        blocks.append({"turn_id": "same-turn", "fields": {}, "segment": list(map(message_to_payload, batch))})
+    return blocks
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_round_fence_same_pin_and_fifo(build, tmp_path, shape):
+    from pal.llm.serde import message_from_payload
+
+    driver = receipt_driver(build, shape)
+    blocks = tool_rounds(4)
+    messages = []
+    steps = []
+    for block in blocks:
+        messages.extend(message_from_payload(m) for m in block["segment"])
+        steps.append(entry("full", replace(tool_request(), messages=tuple(messages))))
+    _, full = exchange(build, shape, steps)
+    # Only the outer request comes from the oracle. The fence gets no
+    # precomputed positions, input items or serialized result bytes.
+    field = "input" if shape in (WireShape.OPENAI_RESPONSE, WireShape.GEMINI_INTERACTIONS) else "messages"
+    shell = json.loads(full[0])
+    shell[field] = []
+
+    def invoke(action, data):
+        return satellite_probe(build, tmp_path, action, data, driver=driver)
+
+    receipt = invoke("round-write", {"blocks": blocks, "shell": shell, "terminal": True})
+    assert receipt.get("joined") == len(blocks) + 1, receipt
+    assert [req.encode() for req in receipt["requests"]] == full
+    cold = invoke("round-read", shell)
+    assert cold["request"].encode() == full[-1]
+    assert [len(row["satellite"]["tools"]) for row in cold["index"]] == [2] * len(blocks)
+    rows = invoke("round-stage", {"reset": True})
+    baseline = tmp_path / "baseline"
+    baseline.mkdir()
+    original = dict(blocks[0], segment=[message_to_payload(m) for m in messages])
+    assert len(satellite_probe(build, baseline, "ir-write", {"blocks": [original]})) == 1
+    assert rows == satellite_probe(build, baseline, "ir-stage", {"reset": True})
+    assert invoke("round-read", {**shell, field: [{"role": "user"}]}) == {"refusal": "open_seam"}
+    assert invoke("read", shell) == {"refusal": "incompatible"}
+
+
+@pytest.mark.parametrize("shape", list(WireShape))
+def test_round_fence_no_next_request_and_failed_capture(build, tmp_path, shape):
+    driver = receipt_driver(build, shape)
+    field = "input" if shape in (WireShape.OPENAI_RESPONSE, WireShape.GEMINI_INTERACTIONS) else "messages"
+    blocks = tool_rounds(3)
+
+    def invoke(root, action, data):
+        return satellite_probe(build, root, action, data, driver=driver)
+
+    assert invoke(tmp_path, "round-write", {"blocks": blocks}) == {"joined": 3, "requests": []}
+    assert len(invoke(tmp_path, "round-read", {field: []})["index"]) == 3
+    for bad in ("storage", "barrier", "duplicate", "partial", "permuted", "orphan", "interjection", "turn", "name"):
+        root = tmp_path / bad
+        root.mkdir()
+        data = {"blocks": tool_rounds(3)}
+        parts = data["blocks"][1]["segment"][-1]["parts"]
+        if bad in ("storage", "barrier"):
+            data["fail_at"] = 1
+            data["terminal"] = bad == "barrier"
+        elif bad == "turn":
+            data["blocks"][1]["turn_id"] = "other"
+        elif bad == "interjection":
+            data["blocks"][1]["segment"].insert(0, message_to_payload(text(MessageRole.USER, "more", "extra")))
+        elif bad == "name":
+            parts[0]["name"] = "other"
+        elif bad == "duplicate":
+            parts[1]["call_id"] = parts[0]["call_id"]
+        elif bad == "partial":
+            parts.pop()
+        elif bad == "permuted":
+            parts.reverse()
+        else:
+            parts[0]["call_id"] = "foreign"
+        refused = invoke(root, "round-write", data)
+        expected = {"turn": "turn_mismatch", "storage": "storage", "barrier": "storage"}
+        assert refused["refusal"] == expected.get(bad, "unsupported")
+        recovered = invoke(root, "round-read", {field: []})
+        assert [row["message_id"] for row in recovered["index"]] == ["cut-0"]

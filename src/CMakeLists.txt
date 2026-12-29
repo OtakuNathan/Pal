@@ -176,7 +176,7 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 set(thread_users pal_native_resident_owner native_resident_noexcept_driver native_recovery_claim_driver
                     native_http_bridge_driver native_ws_bridge_driver native_model_registry_noexcept_driver
                     pal_native_model_host native_model_observation_noexcept_driver native_identity_read_lane_driver
-                    native_l3_inventory_lane_driver native_resident_journal_driver native_review_coordinator_driver
+                    native_l3_inventory_lane_driver native_resident_journal_driver native_closed_wire_test_common native_review_coordinator_driver
                     native_review_store_driver pal_native_cold_restore pal_native_dialogue pal_native_human_session
                     pal_native_resident_bootstrap)
                 # Only fixture::Worker's existing typed uv_thread_create adapter.
@@ -2582,7 +2582,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
             ${PAL_NATIVE_FF_INCLUDE_DIR} ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${PAL_NATIVE_LEASE_INCLUDE_DIR})
         target_link_libraries(native_closed_wire_test_common PUBLIC pal_native_archive_redaction pal_native_model_registry pal_native_http
             pal_native_manifest OpenSSL::Crypto pthread)
-        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        if(PAL_NATIVE_MODEL_NOEXCEPT AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(native_closed_wire_test_common PUBLIC -fno-exceptions)
             target_compile_definitions(native_closed_wire_test_common PUBLIC JSON_NOEXCEPTION)
         endif()
@@ -2596,6 +2596,7 @@ if(PAL_NATIVE_BUILD_IR AND PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
             add_executable(${probe} ${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/closed_wire_encoder.cpp)
             target_link_libraries(${probe} PRIVATE native_closed_wire_test_common)
             target_compile_definitions(${probe} PRIVATE PAL_PROBE_${shape}=1)
+            add_dependencies(${probe} pal_model_${shape})
             add_dependencies(native_closed_wire_probes ${probe})
         endforeach()
     endif()
