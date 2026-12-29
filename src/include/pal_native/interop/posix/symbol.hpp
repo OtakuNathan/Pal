@@ -8,12 +8,12 @@ namespace pal::native_v1::interop {
 // dladdr locates the image of a loaded function. Do not dereference the
 // function address as data or retain it past the lifetime of the image.
 template <class Entry>
-  requires std::is_function_v<std::remove_pointer_t<Entry>>
+    requires std::is_function_v<std::remove_pointer_t<Entry>>
 bool image_location(Entry entry, Dl_info* source) noexcept {
 #ifdef PAL_LIMITED_CPP
-  return ::dladdr(lcpp::unsafe_reinterpret_cast<void const*>(entry), source) != 0;
+    return ::dladdr(lcpp::unsafe_reinterpret_cast<void const*>(entry), source) != 0;
 #else
-  return ::dladdr(reinterpret_cast<void const*>(entry), source) != 0;
+    return ::dladdr(reinterpret_cast<void const*>(entry), source) != 0;
 #endif
 }
 }

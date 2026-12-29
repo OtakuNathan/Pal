@@ -8,8 +8,13 @@ namespace pal::native_v1::storage {
 template <class T> using OpaqueOwner = std::unique_ptr<T, void (*)(T*) noexcept>;
 
 template <class T> [[nodiscard]] OpaqueOwner<T> opaque(std::unique_ptr<T> owner) noexcept {
-  return OpaqueOwner<T>(owner.release(), [](T* released) noexcept { std::unique_ptr<T> retiring(released); });
+    return OpaqueOwner<T>(owner.release(),
+                          [](T* released) noexcept { std::unique_ptr<T> retiring(released); });
 }
-template <class T, class... Args> [[nodiscard]] OpaqueOwner<T> make_opaque(Args... args) { return opaque(std::make_unique<T>(transfer::move(args)...)); }
-template <class T, class... Args> [[nodiscard]] OpaqueOwner<T> try_opaque(Args... args) noexcept { return opaque(try_owner<T>(transfer::move(args)...)); }
+template <class T, class... Args> [[nodiscard]] OpaqueOwner<T> make_opaque(Args... args) {
+    return opaque(std::make_unique<T>(transfer::move(args)...));
+}
+template <class T, class... Args> [[nodiscard]] OpaqueOwner<T> try_opaque(Args... args) noexcept {
+    return opaque(try_owner<T>(transfer::move(args)...));
+}
 }

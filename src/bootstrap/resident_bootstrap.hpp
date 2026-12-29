@@ -12,11 +12,14 @@ enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_f
 // consequence of supplying a Python language image. The optional physical
 // factory may be absent on a Native-only installation.
 struct InstalledComposition {
-  port::Owner<LanguagePortFactory> ports{};
-  std::string python, source_root;
+    port::Owner<LanguagePortFactory> ports{};
+    std::string python, source_root;
 };
 // Exactly one declaration authority supplies the resident's physical providers.
-using ResidentProviders = std::variant<ExternalChannelFactory, LanguageComposition, InstalledComposition>;
-[[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
-                                                        channel::LocalMountMode mode, ResidentProviders providers, bool enable_tools);
+using ResidentProviders =
+    std::variant<ExternalChannelFactory, LanguageComposition, InstalledComposition>;
+[[nodiscard]] ResidentBootstrapCode
+run_common_resident(std::string root, std::optional<std::string> deployment,
+                    presentation::DiagnosticSink output, channel::LocalMountMode mode,
+                    ResidentProviders providers, bool enable_tools);
 }
