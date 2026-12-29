@@ -24,6 +24,7 @@ struct AdmittedInvocation {
 };
 }
 #include "python_import.hpp"
+#include "../live/python_arguments.hpp"
 #include "../live/embedding_facet_converters.hpp"
 namespace portal {
 template <> struct CheckedPython::converter<migration::Request> {
@@ -45,6 +46,9 @@ namespace mutation = pal::native_v1::memory::mutation;
 namespace recall = pal::native_v1::memory::recall;
 namespace review = pal::native_v1::memory::review_coordinator;
 namespace portal {
+namespace image {
+inline Object cstring(char const* value) noexcept { return value ? Object(PyUnicode_FromString(value)) : none(); }
+}
 namespace {
 using Backend = CheckedPython;
 using Ref = image::Object;
@@ -65,18 +69,22 @@ PyObject* frame_value(Backend::context_t ctx, c::HumanFrame frame) {
   return std::visit(
       [ctx](auto value) -> PyObject* {
         using T = decltype(value);
-        if constexpr(std::is_same_v<T, c::TextDelta>) return Py_BuildValue("(sN)", "text", Backend::converter<std::string>::to(ctx, value.text));
-        else if constexpr(std::is_same_v<T, c::ControlText>) return Py_BuildValue("(sN)", "text", Backend::converter<std::string>::to(ctx, value.human));
+        if constexpr(std::is_same_v<T, c::TextDelta>)
+          return image::receipt(image::cstring("text"), Ref(Backend::converter<std::string>::to(ctx, value.text))).release();
+        else if constexpr(std::is_same_v<T, c::ControlText>)
+          return image::receipt(image::cstring("text"), Ref(Backend::converter<std::string>::to(ctx, value.human))).release();
         else if constexpr(std::is_same_v<T, c::Completed>)
-          return Py_BuildValue("(sss)", "complete", value.kind == c::CompletionKind::generation ? "generation" : "control",
-                               value.reason == c::FinishReason::stop ? "stop" : "interrupted");
+          return image::receipt(image::cstring("complete"), image::cstring(value.kind == c::CompletionKind::generation ? "generation" : "control"),
+                                image::cstring(value.reason == c::FinishReason::stop ? "stop" : "interrupted"))
+              .release();
         else if constexpr(std::is_same_v<T, c::PresentationFailure>)
-          return Py_BuildValue("(ssN)", "failure", value.kind == c::FailureKind::terminal ? "terminal" : "generation",
-                               Backend::converter<std::string>::to(ctx, value.human.empty() ? value.diagnostic : value.human));
+          return image::receipt(image::cstring("failure"), image::cstring(value.kind == c::FailureKind::terminal ? "terminal" : "generation"),
+                                Ref(Backend::converter<std::string>::to(ctx, value.human.empty() ? value.diagnostic : value.human)))
+              .release();
         else if constexpr(std::is_same_v<T, c::InteractiveCard>) {
           auto mode = value.mode == c::InteractionMode::open ? "open" : value.mode == c::InteractionMode::update ? "update" : "resolve";
-          return Py_BuildValue("(ssN)", "interaction", mode, Backend::converter<std::string>::to(ctx, value.projection));
-        } else return Py_BuildValue("(s)", "message_end");
+          return image::receipt(image::cstring("interaction"), image::cstring(mode), Ref(Backend::converter<std::string>::to(ctx, value.projection))).release();
+        } else return image::receipt(image::cstring("message_end")).release();
       },
       transfer::move(frame));
 }
@@ -120,11 +128,15 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
     namespace n = pal::native_v1;
     auto text = [ctx](std::string_view part) { return converter<std::string>::to(ctx, part); };
     if(auto* measured = std::get_if<b::TextMeasurement>(&value))
-      return Py_BuildValue("(sNK)", "measurement", PyBool_FromLong(measured->ready), static_cast<unsigned long long>(measured->estimated_input_tokens));
+      return image::receipt(image::cstring("measurement"), Ref(PyBool_FromLong(measured->ready)),
+                            static_cast<unsigned long long>(measured->estimated_input_tokens))
+          .release();
     if(auto* completed = std::get_if<b::TextCompletion>(&value)) {
       if(completed->finish != n::ir::Finish::stop && completed->finish != n::ir::Finish::length) return nullptr;
-      return Py_BuildValue("(sNsLLd)", "completion", text(completed->text), completed->finish == n::ir::Finish::stop ? "stop" : "length",
-                           static_cast<long long>(completed->input_tokens), static_cast<long long>(completed->output_tokens), completed->cost);
+      return image::receipt(image::cstring("completion"), Ref(text(completed->text)),
+                            image::cstring(completed->finish == n::ir::Finish::stop ? "stop" : "length"), static_cast<long long>(completed->input_tokens),
+                            static_cast<long long>(completed->output_tokens), Ref(PyFloat_FromDouble(completed->cost)))
+          .release();
     }
     if(auto* fault = std::get_if<n::Fault>(&value)) {
       auto name = [](n::FaultKind kind) {
@@ -151,8 +163,9 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
         }
         return "unknown";
       };
-      return Py_BuildValue("(sssN)", "failure", fault->extent == n::Extent::not_applied ? "not_submitted" : "unknown", name(fault->kind),
-                           text(fault->diagnostic));
+      return image::receipt(image::cstring("failure"), image::cstring(fault->extent == n::Extent::not_applied ? "not_submitted" : "unknown"),
+                            image::cstring(name(fault->kind)), Ref(text(fault->diagnostic)))
+          .release();
     }
     auto error = std::get<b::TextFailure>(transfer::move(value));
     using Extent = n::model::Extent;
@@ -196,14 +209,15 @@ template <> struct CheckedPython::converter<b::TextRunResult> {
     if(error.persistence) detail += " persistence=" + error.persistence->diagnostic;
     if(error.accounting) detail += " accounting=" + std::to_string(int(*error.accounting));
     if(error.outstanding) detail += " stream outstanding";
-    return Py_BuildValue("(sssN)", "failure", extent, kind, text(detail));
+    return image::receipt(image::cstring("failure"), image::cstring(extent), image::cstring(kind), Ref(text(detail))).release();
   }
 };
 template <> struct CheckedPython::converter<b::TaskSelection> {
   static PyObject* to(context_t ctx, b::TaskSelection value) {
     auto text = [ctx](std::string_view part) { return converter<std::string>::to(ctx, part); };
-    return Py_BuildValue("(NNNNNN)", text(value.id), text(value.token), value.input ? text(*value.input) : image::none().release(), text(value.route.endpoint),
-                         text(value.route.channel), text(value.route.scope));
+    return image::receipt(Ref(text(value.id)), Ref(text(value.token)), Ref(value.input ? text(*value.input) : image::none().release()),
+                          Ref(text(value.route.endpoint)), Ref(text(value.route.channel)), Ref(text(value.route.scope)))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::TaskEventBinding> {
@@ -283,8 +297,9 @@ template <> struct CheckedPython::converter<b::TaskRead> {
 };
 template <> struct CheckedPython::converter<mutation::Request> {
   static PyObject* to(context_t ctx, mutation::Request request) {
-    return Py_BuildValue("(INN)", static_cast<unsigned>(request.action), converter<std::string>::to(ctx, request.provider),
-                         converter<std::string>::to(ctx, request.payload));
+    return image::receipt(static_cast<unsigned>(request.action), Ref(converter<std::string>::to(ctx, request.provider)),
+                          Ref(converter<std::string>::to(ctx, request.payload)))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<mutation::Reply> {
@@ -308,8 +323,10 @@ template <> struct CheckedPython::converter<recall::Query> {
   static PyObject* to(context_t ctx, recall::Query value) {
     auto text = [ctx](std::string_view field) { return converter<std::string>::to(ctx, field); };
     auto strings = [ctx](std::span<const std::string> values) { return string_tuple(ctx, values); };
-    return Py_BuildValue("(NNNNNNNNNi)", text(value.provider), text(value.mem_ref), text(value.level), text(value.task_id), text(value.view), text(value.scope),
-                         strings(value.queries), strings(value.topic_scope), value.kind ? text(*value.kind) : image::none().release(), value.limit);
+    return image::receipt(Ref(text(value.provider)), Ref(text(value.mem_ref)), Ref(text(value.level)), Ref(text(value.task_id)), Ref(text(value.view)),
+                          Ref(text(value.scope)), Ref(strings(value.queries)), Ref(strings(value.topic_scope)),
+                          Ref(value.kind ? text(*value.kind) : image::none().release()), static_cast<int>(value.limit))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<recall::FacetReply> {
@@ -331,9 +348,11 @@ template <> struct CheckedPython::converter<b::ReviewEmbeddingConfiguration> {
   static PyObject* to(context_t ctx, b::ReviewEmbeddingConfiguration value) {
     Ref urls(string_tuple(ctx, value.remote_urls));
     if(!urls) return nullptr;
-    return Py_BuildValue("(NNNNNNddd)", Backend::converter<std::string>::to(ctx, value.model), Backend::converter<std::string>::to(ctx, value.revision),
-                         Backend::converter<std::string>::to(ctx, value.processing), Backend::converter<std::string>::to(ctx, value.keep_alive),
-                         Backend::converter<std::string>::to(ctx, value.local_url), urls.release(), value.local_timeout, value.remote_timeout, value.cooldown);
+    return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.model)), Ref(Backend::converter<std::string>::to(ctx, value.revision)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.processing)), Ref(Backend::converter<std::string>::to(ctx, value.keep_alive)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.local_url)), Ref(urls.release()), Ref(PyFloat_FromDouble(value.local_timeout)),
+                          Ref(PyFloat_FromDouble(value.remote_timeout)), Ref(PyFloat_FromDouble(value.cooldown)))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::ReviewBindingProof> {
@@ -365,9 +384,10 @@ template <> struct CheckedPython::converter<review::FacetRequest> {
   static PyObject* to(context_t ctx, review::FacetRequest value) {
     Ref refs(string_tuple(ctx, value.refs));
     if(!refs) return nullptr;
-    return Py_BuildValue("(INNNNN)", static_cast<unsigned>(value.kind), Backend::converter<std::string>::to(ctx, value.provider),
-                         Backend::converter<std::string>::to(ctx, value.batch), Backend::converter<std::string>::to(ctx, value.source),
-                         Backend::converter<std::string>::to(ctx, value.requests), refs.release());
+    return image::receipt(static_cast<unsigned>(value.kind), Ref(Backend::converter<std::string>::to(ctx, value.provider)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.batch)), Ref(Backend::converter<std::string>::to(ctx, value.source)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.requests)), Ref(refs.release()))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<review::FacetReply> {
@@ -389,7 +409,7 @@ namespace refresh = ::pal::native_v1::memory::index_refresh;
 template <> struct CheckedPython::converter<refresh::Request> {
   static PyObject* to(context_t ctx, refresh::Request value) {
     auto* name = value.provider ? Backend::converter<std::string>::to(ctx, *value.provider) : image::none().release();
-    return Py_BuildValue("(NIN)", name, value.limit, PyBool_FromLong(value.retry_failed));
+    return image::receipt(Ref(name), static_cast<unsigned>(value.limit), Ref(PyBool_FromLong(value.retry_failed))).release();
   }
 };
 template <> struct CheckedPython::converter<refresh::Receipt> {
@@ -409,8 +429,9 @@ template <> struct CheckedPython::converter<refresh::Receipt> {
 namespace gf = ::pal::native_v1::memory::swap_facet;
 template <> struct CheckedPython::converter<gf::Request> {
   static PyObject* to(context_t ctx, gf::Request value) {
-    return Py_BuildValue("(INN)", static_cast<unsigned>(value.kind), Backend::converter<std::string>::to(ctx, value.candidate),
-                         Backend::converter<std::string>::to(ctx, value.payload));
+    return image::receipt(static_cast<unsigned>(value.kind), Ref(Backend::converter<std::string>::to(ctx, value.candidate)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.payload)))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<gf::Reply> {
@@ -432,14 +453,17 @@ template <> struct CheckedPython::converter<b::ToolBindingChange> {
   static PyObject* to(context_t ctx, b::ToolBindingChange change) {
     if(change.discovered) {
       auto facts = std::exchange(*change.discovered, {});
-      return Py_BuildValue("(KKNNNN(NNN))", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
-                           Backend::converter<std::string>::to(ctx, change.provider), PyBool_FromLong(change.attach), PyBool_FromLong(change.enabling),
-                           PyBool_FromLong(change.refresh), Backend::converter<std::string>::to(ctx, facts.version), string_tuple(ctx, facts.dependencies),
-                           PyBool_FromLong(facts.controls));
+      return image::receipt(static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
+                            Ref(Backend::converter<std::string>::to(ctx, change.provider)), Ref(PyBool_FromLong(change.attach)),
+                            Ref(PyBool_FromLong(change.enabling)), Ref(PyBool_FromLong(change.refresh)),
+                            image::receipt(Ref(Backend::converter<std::string>::to(ctx, facts.version)), Ref(string_tuple(ctx, facts.dependencies)),
+                                           Ref(PyBool_FromLong(facts.controls))))
+          .release();
     }
-    return Py_BuildValue("(KKNNNN)", static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
-                         Backend::converter<std::string>::to(ctx, change.provider), PyBool_FromLong(change.attach), PyBool_FromLong(change.enabling),
-                         PyBool_FromLong(change.refresh));
+    return image::receipt(static_cast<unsigned long long>(change.base), static_cast<unsigned long long>(change.generation),
+                          Ref(Backend::converter<std::string>::to(ctx, change.provider)), Ref(PyBool_FromLong(change.attach)),
+                          Ref(PyBool_FromLong(change.enabling)), Ref(PyBool_FromLong(change.refresh)))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::ToolGeneration> {
@@ -448,23 +472,27 @@ template <> struct CheckedPython::converter<b::ToolGeneration> {
 template <> struct CheckedPython::converter<b::ToolFacetInvokeRequest> {
   static PyObject* to(context_t ctx, b::ToolFacetInvokeRequest value) {
     if(value.transform)
-      return Py_BuildValue("(NNNNNNKKK(NN))", Backend::converter<std::string>::to(ctx, value.turn_id), Backend::converter<std::string>::to(ctx, value.call_id),
-                           Backend::converter<std::string>::to(ctx, value.alias), Backend::converter<std::string>::to(ctx, value.canonical),
-                           Backend::converter<std::string>::to(ctx, value.arguments_json), Backend::converter<std::string>::to(ctx, value.mode),
-                           static_cast<unsigned long long>(value.round_index), static_cast<unsigned long long>(value.call_index),
-                           static_cast<unsigned long long>(value.batch_size), PyBool_FromLong(value.transform->completed),
-                           Backend::converter<std::string>::to(ctx, value.transform->text));
+      return image::receipt(
+                 Ref(Backend::converter<std::string>::to(ctx, value.turn_id)), Ref(Backend::converter<std::string>::to(ctx, value.call_id)),
+                 Ref(Backend::converter<std::string>::to(ctx, value.alias)), Ref(Backend::converter<std::string>::to(ctx, value.canonical)),
+                 Ref(Backend::converter<std::string>::to(ctx, value.arguments_json)), Ref(Backend::converter<std::string>::to(ctx, value.mode)),
+                 static_cast<unsigned long long>(value.round_index), static_cast<unsigned long long>(value.call_index),
+                 static_cast<unsigned long long>(value.batch_size),
+                 image::receipt(Ref(PyBool_FromLong(value.transform->completed)), Ref(Backend::converter<std::string>::to(ctx, value.transform->text))))
+          .release();
     if(!value.source_hints.empty())
-      return Py_BuildValue("(NNNNNNKKKN)", Backend::converter<std::string>::to(ctx, value.turn_id), Backend::converter<std::string>::to(ctx, value.call_id),
-                           Backend::converter<std::string>::to(ctx, value.alias), Backend::converter<std::string>::to(ctx, value.canonical),
-                           Backend::converter<std::string>::to(ctx, value.arguments_json), Backend::converter<std::string>::to(ctx, value.mode),
-                           static_cast<unsigned long long>(value.round_index), static_cast<unsigned long long>(value.call_index),
-                           static_cast<unsigned long long>(value.batch_size), Backend::converter<std::string>::to(ctx, value.source_hints));
-    return Py_BuildValue("(NNNNNNKKK)", Backend::converter<std::string>::to(ctx, value.turn_id), Backend::converter<std::string>::to(ctx, value.call_id),
-                         Backend::converter<std::string>::to(ctx, value.alias), Backend::converter<std::string>::to(ctx, value.canonical),
-                         Backend::converter<std::string>::to(ctx, value.arguments_json), Backend::converter<std::string>::to(ctx, value.mode),
-                         static_cast<unsigned long long>(value.round_index), static_cast<unsigned long long>(value.call_index),
-                         static_cast<unsigned long long>(value.batch_size));
+      return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.turn_id)), Ref(Backend::converter<std::string>::to(ctx, value.call_id)),
+                            Ref(Backend::converter<std::string>::to(ctx, value.alias)), Ref(Backend::converter<std::string>::to(ctx, value.canonical)),
+                            Ref(Backend::converter<std::string>::to(ctx, value.arguments_json)), Ref(Backend::converter<std::string>::to(ctx, value.mode)),
+                            static_cast<unsigned long long>(value.round_index), static_cast<unsigned long long>(value.call_index),
+                            static_cast<unsigned long long>(value.batch_size), Ref(Backend::converter<std::string>::to(ctx, value.source_hints)))
+          .release();
+    return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.turn_id)), Ref(Backend::converter<std::string>::to(ctx, value.call_id)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.alias)), Ref(Backend::converter<std::string>::to(ctx, value.canonical)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.arguments_json)), Ref(Backend::converter<std::string>::to(ctx, value.mode)),
+                          static_cast<unsigned long long>(value.round_index), static_cast<unsigned long long>(value.call_index),
+                          static_cast<unsigned long long>(value.batch_size))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::AdmittedInvocation> {
@@ -474,11 +502,17 @@ template <> struct CheckedPython::converter<b::AdmittedInvocation> {
     using enum pal::native_v1::execution::admission::Decision;
     auto* rule = static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag));
     if(!rule) return nullptr;
-    PyObject *required{}, *granted{};
-    const char* mode{};
-    if(!PyArg_ParseTuple(args, "OsO", &required, &mode, &granted)) return nullptr;
+    if(!image::arguments::arity(args, 3)) return nullptr;
+    auto* required = PyTuple_GetItem(args, 0);
+    auto mode = image::arguments::text(PyTuple_GetItem(args, 1));
+    if(!mode) return nullptr;
+    if(mode->find('\0') != mode->npos) {
+      PyErr_SetString(PyExc_ValueError, "embedded null character");
+      return nullptr;
+    }
+    auto* granted = PyTuple_GetItem(args, 2);
     if(!PyBool_Check(required) || !PyBool_Check(granted)) return image::none().release();
-    switch(rule->decide(PyObject_IsTrue(required) == 1, mode, PyObject_IsTrue(granted) == 1)) {
+    switch(rule->decide(PyObject_IsTrue(required) == 1, *mode, PyObject_IsTrue(granted) == 1)) {
     case dispatch:
       return PyUnicode_FromString("none");
     case prompt:
@@ -685,7 +719,7 @@ template <> struct CheckedPython::converter<c::CommandMenu> {
   static PyObject* to(context_t, c::CommandMenu menu) {
     auto count = menu.entries.size();
     return image::sequence(count,
-                           [rows = transfer::move(menu).entries](std::size_t i) mutable {
+                           [rows = std::span(menu.entries)](std::size_t i) {
                              auto* row = &rows[i];
                              return image::receipt(std::exchange(row->name, {}), std::exchange(row->description, {}));
                            })
@@ -849,21 +883,25 @@ template <> struct CheckedPython::converter<b::QueuedTaskNotice> {
         [text](auto item) -> PyObject* {
           if constexpr(std::is_same_v<decltype(item), std::string>) return text(item);
           else if constexpr(std::is_same_v<decltype(item), b::TaskCard>)
-            return Py_BuildValue("(sN)",
-                                 item.mode == b::TaskCardMode::memory    ? "memory"
-                                 : item.mode == b::TaskCardMode::resolve ? "resolve"
-                                                                         : "open",
-                                 text(item.projection));
-          else return Py_BuildValue("(NNNNN)", text(item.path), text(item.name), text(item.mime), text(item.caption), text(item.sha256));
+            return image::receipt(image::cstring(item.mode == b::TaskCardMode::memory    ? "memory"
+                                                 : item.mode == b::TaskCardMode::resolve ? "resolve"
+                                                                                         : "open"),
+                                  Ref(text(item.projection)))
+                .release();
+          else
+            return image::receipt(Ref(text(item.path)), Ref(text(item.name)), Ref(text(item.mime)), Ref(text(item.caption)), Ref(text(item.sha256))).release();
         },
         std::exchange(value.content, {}));
-    return Py_BuildValue("(KNNNN)", static_cast<unsigned long long>(value.ticket), text(value.scope), text(value.reply_target), text(value.delivery_id), body);
+    return image::receipt(static_cast<unsigned long long>(value.ticket), Ref(text(value.scope)), Ref(text(value.reply_target)), Ref(text(value.delivery_id)),
+                          Ref(body))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::QueuedSleepNotice> {
   static PyObject* to(context_t ctx, b::QueuedSleepNotice value) {
-    return Py_BuildValue("(KNN)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, value.request),
-                         Backend::converter<std::string>::to(ctx, value.reply_target));
+    return image::receipt(static_cast<unsigned long long>(value.ticket), Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.reply_target)))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::QueuedCacheNotice> {
@@ -872,35 +910,39 @@ template <> struct CheckedPython::converter<b::QueuedCacheNotice> {
         [ctx](auto item) -> PyObject* {
           using T = decltype(item);
           if constexpr(std::is_same_v<T, b::CacheNoticeCard>) {
-            return Py_BuildValue("(sNNNNKKs)", "show", Backend::converter<std::string>::to(ctx, item.identity),
-                                 Backend::converter<std::string>::to(ctx, item.compact), Backend::converter<std::string>::to(ctx, item.dismiss),
-                                 Backend::converter<std::string>::to(ctx, item.disable), static_cast<unsigned long long>(item.context_tokens),
-                                 static_cast<unsigned long long>(item.remaining_seconds), b::cache_notice_reason(item.fallback).data());
+            return image::receipt(image::cstring("show"), Ref(Backend::converter<std::string>::to(ctx, item.identity)),
+                                  Ref(Backend::converter<std::string>::to(ctx, item.compact)), Ref(Backend::converter<std::string>::to(ctx, item.dismiss)),
+                                  Ref(Backend::converter<std::string>::to(ctx, item.disable)), static_cast<unsigned long long>(item.context_tokens),
+                                  static_cast<unsigned long long>(item.remaining_seconds), image::cstring(b::cache_notice_reason(item.fallback).data()))
+                .release();
           } else if constexpr(std::is_same_v<T, b::CacheHotResult>) {
             auto* proposal = item.proposal ? Backend::converter<std::string>::to(ctx, *item.proposal) : image::none().release();
             if(!proposal) return nullptr;
-            return Py_BuildValue("(sNsNN)", "result", Backend::converter<std::string>::to(ctx, item.identity), b::cache_hot_outcome(item.outcome).data(),
-                                 proposal, PyBool_FromLong(item.proposal_unconfirmed));
-          } else return Py_BuildValue("(sN)", "withdraw", Backend::converter<std::string>::to(ctx, item.identity));
+            return image::receipt(image::cstring("result"), Ref(Backend::converter<std::string>::to(ctx, item.identity)),
+                                  image::cstring(b::cache_hot_outcome(item.outcome).data()), Ref(proposal), Ref(PyBool_FromLong(item.proposal_unconfirmed)))
+                .release();
+          } else return image::receipt(image::cstring("withdraw"), Ref(Backend::converter<std::string>::to(ctx, item.identity))).release();
         },
         std::exchange(value.projection, {}));
     if(!projection) return nullptr;
-    return Py_BuildValue("(KNNN)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, value.request),
-                         Backend::converter<std::string>::to(ctx, value.reply_target), projection);
+    return image::receipt(static_cast<unsigned long long>(value.ticket), Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                          Ref(Backend::converter<std::string>::to(ctx, value.reply_target)), Ref(projection))
+        .release();
   }
 };
 template <> struct CheckedPython::converter<b::QueueRouteKey> {
   static PyObject* to(context_t ctx, b::QueueRouteKey value) {
     if(value.remember)
-      return Py_BuildValue("(NKN)", Backend::converter<std::string>::to(ctx, value.request), static_cast<unsigned long long>(value.token), PyBool_FromLong(1));
-    return Py_BuildValue("(NK)", Backend::converter<std::string>::to(ctx, value.request), static_cast<unsigned long long>(value.token));
+      return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.request)), static_cast<unsigned long long>(value.token), Ref(PyBool_FromLong(1)))
+          .release();
+    return image::receipt(Ref(Backend::converter<std::string>::to(ctx, value.request)), static_cast<unsigned long long>(value.token)).release();
   }
 };
 template <> struct CheckedPython::converter<b::ToolServiceProviders> {
   static PyObject* to(context_t ctx, b::ToolServiceProviders services) {
     auto count = services.candidates.size();
     return image::sequence(count,
-                           [rows = transfer::move(services).candidates, ctx](std::size_t i) mutable {
+                           [rows = std::span(services.candidates), ctx](std::size_t i) {
                              auto* item = &rows[i];
                              Ref dependencies(string_tuple(ctx, item->dependencies));
                              if(!dependencies) return Ref{};
@@ -919,10 +961,11 @@ template <> struct CheckedPython::converter<c::TaskDestinations> {
   static PyObject* to(context_t, c::TaskDestinations value) {
     auto count = value.routes.size();
     return image::sequence(count,
-                           [rows = transfer::move(value).routes](std::size_t i) mutable {
+                           [rows = std::span(value.routes)](std::size_t i) {
                              auto* route = &rows[i];
-                             return Ref(
-                                 Py_BuildValue("(ssss)", route->endpoint.c_str(), route->channel.c_str(), route->reply_target.c_str(), route->scope.c_str()));
+                             return Ref(image::receipt(image::cstring(route->endpoint.c_str()), image::cstring(route->channel.c_str()),
+                                                       image::cstring(route->reply_target.c_str()), image::cstring(route->scope.c_str()))
+                                            .release());
                            })
         .release();
   }
@@ -939,12 +982,12 @@ template <> struct CheckedPython::converter<b::QueueRouteSnapshot> {
 template <> struct CheckedPython::converter<b::QueuedHumanPresentation> {
   static PyObject* to(context_t ctx, b::QueuedHumanPresentation value) {
     auto count = value.frames.size();
-    auto frames = image::sequence(
-        count, [ctx, rows = std::exchange(value.frames, {})](std::size_t i) mutable { return Ref(frame_value(ctx, std::exchange(rows[i], {}))); });
+    auto frames = image::sequence(count, [ctx, rows = std::span(value.frames)](std::size_t i) { return Ref(frame_value(ctx, std::exchange(rows[i], {}))); });
     if(!frames) return nullptr;
-    return Py_BuildValue("(KNKNKs)", static_cast<unsigned long long>(value.ticket), Backend::converter<std::string>::to(ctx, value.request),
-                         static_cast<unsigned long long>(value.route_token), frames.release(), static_cast<unsigned long long>(value.extent),
-                         value.kind == b::LocalDeliveryKind::terminal ? "terminal" : "preview");
+    return image::receipt(static_cast<unsigned long long>(value.ticket), Ref(Backend::converter<std::string>::to(ctx, value.request)),
+                          static_cast<unsigned long long>(value.route_token), transfer::move(frames), static_cast<unsigned long long>(value.extent),
+                          image::cstring(value.kind == b::LocalDeliveryKind::terminal ? "terminal" : "preview"))
+        .release();
   }
 };
 }
