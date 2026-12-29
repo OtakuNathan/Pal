@@ -85,7 +85,7 @@ public:
   }
   bool available() const noexcept { return job_.has_value(); }
   int submit() noexcept {
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     return uv_queue_work(job_.get().loop, &work_, work, joined);
   }
 };
@@ -206,7 +206,7 @@ int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<Plugin
   if(!holder) return UV_ENOMEM;
   if(int rc = uv_poll_init(loop, &holder->watch, holder->descriptor.get())) return rc;
   auto* owner = holder.release();
-  owner->watch.data = owner;
+  uv_handle_set_data(interop::uv_handle(&owner->watch), owner);
   if(int rc = uv_poll_start(&owner->watch, UV_READABLE, Exchange::readable)) owner->finish(TextExchangeCode::watch, rc);
   return 0;
 }

@@ -190,8 +190,8 @@ inline bool same(sqlite3_stmt* a, sqlite3_stmt* b, int i) noexcept {
   if(kind == SQLITE_NULL) return true;
   if(kind == SQLITE_INTEGER) return sqlite3_column_int64(a, i) == sqlite3_column_int64(b, i);
   if(kind == SQLITE_FLOAT) return sqlite3_column_double(a, i) == sqlite3_column_double(b, i);
-  auto* x = sqlite3_column_blob(a, i);
-  auto* y = sqlite3_column_blob(b, i);
+  auto* x = static_cast<unsigned char const*>(sqlite3_column_blob(a, i));
+  auto* y = static_cast<unsigned char const*>(sqlite3_column_blob(b, i));
   auto n = sqlite3_column_bytes(a, i), m = sqlite3_column_bytes(b, i);
   if(n != m) return false;
   return n == 0 || (x && y && std::memcmp(x, y, static_cast<std::size_t>(n)) == 0);

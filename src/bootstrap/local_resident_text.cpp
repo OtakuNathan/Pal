@@ -207,7 +207,7 @@ public:
           return 0;
         }
         auto* slot = ticket.release();
-        slot->ready.data = slot;
+        uv_handle_set_data(interop::uv_handle(&slot->ready), slot);
         if(!job_->source->begin(TaskQuery{job_->claim, job_->disposition, job_->selection, job_->background},
                                 [slot](TaskResponse response) { slot->complete(transfer::move(response)); }))
           slot->complete({});
@@ -217,7 +217,7 @@ public:
     return submit_work();
   }
   int submit_work() noexcept {
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
     if(status) {
       job_.reset();
@@ -1236,7 +1236,7 @@ class LocalResidentTextChannel::Impl {
       receiver.emplace(flux_foundry::error_t<UserRouteWriteError>{UserRouteWriteError{UV_ENOMEM}});
   }
   template <class Handle> static void retire_loop_handle(Handle* handle) noexcept {
-    handle->data = handle;
+    uv_handle_set_data(interop::uv_handle(handle), handle);
     uv_close(interop::uv_handle(handle), [](uv_handle_t* closed) { std::unique_ptr<Handle> retired(static_cast<Handle*>(uv_handle_get_data(closed))); });
   }
   void finish_shutdown(LocalHubCloseReceipt receipt) noexcept {
@@ -1642,14 +1642,14 @@ public:
       return false;
     }
     wake_ = async.release();
-    wake_->data = this;
+    uv_handle_set_data(interop::uv_handle(wake_), this);
     if(auto status = uv_check_init(loop, check.get()); status) {
       report_.system = status;
       finish_shutdown({true, {}});
       return false;
     }
     check_ = check.release();
-    check_->data = this;
+    uv_handle_set_data(interop::uv_handle(check_), this);
     if(auto status = uv_check_start(check_, [](uv_check_t* h) { static_cast<Impl*>(h->data)->pump(); }); status) {
       report_.system = status;
       finish_shutdown({true, {}});

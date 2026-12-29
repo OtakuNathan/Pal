@@ -77,22 +77,13 @@ public:
   // backend hook requests cancellation without treating it as physical join.
   // FF's ordinary eager cancel handler would complete before libuv releases
   // work_; reuse its lifetime/resume machinery but publish only after-work.
-  struct Delegate : Base::access_delegate {
-    Awaitable* operation;
-    void provide_cancel_handler(flux_foundry::detail::flow_async_cancel_handler_t* handler, flux_foundry::detail::flow_async_notify_handler_dropped_t* dropped,
-                                flux_foundry::detail::flow_async_cancel_param_t* parameter) noexcept {
-      operation->retain();
-      *parameter = operation;
-      *handler = [](void* value, flux_foundry::cancel_kind) noexcept { static_cast<Awaitable*>(value)->cancel(); };
-      *dropped = [](void* value) noexcept { static_cast<Awaitable*>(value)->release(); };
-    }
-  };
+  using Delegate = interop::cancel::Binding<typename Base::access_delegate, Awaitable>;
   using access_delegate = Delegate;
   Delegate delegate() noexcept { return {Base::delegate(), this}; }
   int submit() noexcept {
     this->retain();
     job_.get().access->queue();
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     const auto code = job_.get().loop ? uv_queue_work(job_.get().loop, &work_, work, joined) : UV_EINVAL;
     if(code) {
       job_.get().access->refused(code);

@@ -322,7 +322,7 @@ public:
     const auto flags = fd_ < 0 ? -1 : ::fcntl(fd_, F_GETFL);
     if(flags < 0 || !(flags & O_NONBLOCK) || uv_poll_init(loop_, &poll_, fd_)) return false;
     poll_initialized_ = true;
-    poll_.data = this;
+    uv_handle_set_data(interop::uv_handle(&poll_), this);
     if(uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* handle, int status, int) {
          auto* self = static_cast<QueuedTransport*>(handle->data);
          if(status < 0) {
@@ -347,7 +347,7 @@ public:
       return false;
     if(uv_timer_init(loop_, &deadline_)) return false;
     deadline_initialized_ = true;
-    deadline_.data = this;
+    uv_handle_set_data(interop::uv_handle(&deadline_), this);
     pump(); // preloaded values are valid even before the first wake
     return true;
   }

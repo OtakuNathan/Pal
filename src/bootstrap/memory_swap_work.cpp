@@ -1,3 +1,4 @@
+#include "pal_native/interop/uv/handle.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
@@ -282,7 +283,7 @@ class Awaitable final : public flux_foundry::fast_awaitable_base<Awaitable, Rece
     OPENSSL_thread_stop();
   }
   void queue_publication() noexcept {
-    publish_.data = this;
+    uv_req_set_data(interop::uv_request(&publish_), this);
     auto code = job_->port->post(&publish_, publish, joined);
     if(code) joined(&publish_, code);
   }
@@ -313,7 +314,7 @@ public:
   }
   bool available() const noexcept { return bool(job_); }
   int submit() noexcept {
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     auto code = job_->port->post(&work_, work, joined);
     if(code) {
       job_.reset();

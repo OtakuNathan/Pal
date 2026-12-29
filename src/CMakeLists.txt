@@ -173,15 +173,30 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 # dlopen credits and typed function lookup only. Lifetime,
                 # provenance, ABI and quarantine decisions remain checked.
                 list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/loader")
-                if(target STREQUAL "pal_native_resident_owner" OR target STREQUAL "native_resident_noexcept_driver"
-                   OR target STREQUAL "native_recovery_claim_driver"
-                   OR target STREQUAL "native_http_bridge_driver" OR target STREQUAL "native_ws_bridge_driver"
-                   OR target STREQUAL "native_model_registry_noexcept_driver" OR target STREQUAL "pal_native_model_host"
-                   OR target STREQUAL "native_model_observation_noexcept_driver")
+                set(thread_users pal_native_resident_owner native_resident_noexcept_driver native_recovery_claim_driver
+                    native_http_bridge_driver native_ws_bridge_driver native_model_registry_noexcept_driver
+                    pal_native_model_host native_model_observation_noexcept_driver native_identity_read_lane_driver
+                    native_l3_inventory_lane_driver native_resident_journal_driver native_review_coordinator_driver
+                    native_review_store_driver pal_native_cold_restore pal_native_dialogue pal_native_human_session
+                    pal_native_resident_bootstrap)
+                if(target IN_LIST thread_users)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
-                if(target STREQUAL "native_resident_noexcept_driver")
-                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi/walk")
+                if(target STREQUAL "native_resident_noexcept_driver" OR target STREQUAL "pal_native_resident_bootstrap")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/walk")
+                endif()
+                # The only accesses to uv_stdio_container_t and siginfo_t union payloads.
+                set(process_users _pal_plugin_manager native_plugin_service_driver native_sidecar_driver pal_native_dialogue)
+                if(target IN_LIST process_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/process")
+                endif()
+                # FF's cancellation delegate and allocator ABI only.
+                set(cancel_users _pal_execution_logical _pal_execution_process native_execution_gate_driver
+                    native_file_commit_driver native_file_io_driver native_file_mutation_driver native_file_read_driver
+                    native_file_registry_driver native_file_text_driver native_local_process_driver native_read_window_benchmark
+                    native_snapshot_capture_driver pal_native_dialogue)
+                if(target IN_LIST cancel_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/ff/cancel")
                 endif()
                 # Only the private libcurl ABI has access to erased native handles,
                 # variadic option pairs and the tagged CURLMSG_DONE union.

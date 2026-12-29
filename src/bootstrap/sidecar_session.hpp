@@ -406,11 +406,8 @@ public:
     auto label = std::to_string(link);
     iovec bytes{label.data(), label.size()};
     alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
-    msghdr m{};
-    m.msg_iov = &bytes;
-    m.msg_iovlen = 1;
-    m.msg_control = control;
-    m.msg_controllen = sizeof(control);
+    msghdr m{
+        .msg_name = nullptr, .msg_namelen = 0, .msg_iov = &bytes, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control), .msg_flags = 0};
     // One SCM_RIGHTS item. CMSG_LEN(0) includes native header padding.
     static_assert(sizeof(cmsghdr) <= CMSG_LEN(0));
     static_assert(CMSG_LEN(0) + sizeof(int) <= sizeof(control));

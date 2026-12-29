@@ -227,7 +227,7 @@ public:
     for(auto signal = signals_.begin(); signal != signals_.end(); ++signal) {
       if(!signal->initialized) continue;
       if(uv_signal_stop(&signal->handle)) ok = false;
-      signal->handle.data = &*signal;
+      uv_handle_set_data(interop::uv_handle(&signal->handle), &*signal);
       uv_close(interop::uv_handle(&signal->handle), [](uv_handle_t* h) { static_cast<StopWatch*>(h->data)->joined = true; });
     }
     for(auto signal = signals_.begin(); signal != signals_.end(); ++signal) {
@@ -251,7 +251,7 @@ public:
       auto* signal = &signals_[i];
       if(uv_signal_init(&loop_, &signal->handle)) return SocketStartCode::signals;
       signal->initialized = true;
-      signal->handle.data = this;
+      uv_handle_set_data(interop::uv_handle(&signal->handle), this);
       if(uv_signal_start(&signal->handle, [](uv_signal_t* h, int) { static_cast<Consumer*>(h->data)->stopping_ = true; }, kinds[i]))
         return SocketStartCode::signals;
     }

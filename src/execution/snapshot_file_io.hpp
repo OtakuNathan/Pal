@@ -27,7 +27,8 @@ template <class T> struct Outcome {
   Failure failure{};
   T value{};
 };
-inline Failure system_failure(FileStage stage, int error = errno) noexcept { return {FileCode::system, stage, error, 0}; }
+inline Failure system_failure(FileStage stage, int error) noexcept { return {FileCode::system, stage, error, 0}; }
+inline Failure system_failure(FileStage stage) noexcept { return system_failure(stage, errno); }
 inline Failure crypto_failure() noexcept { return {FileCode::crypto, FileStage::digest, 0, 0}; }
 inline bool valid_identity(std::string_view id) noexcept {
   return id.size() == 32 && std::all_of(id.begin(), id.end(), [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); });

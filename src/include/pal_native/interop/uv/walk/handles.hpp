@@ -1,6 +1,6 @@
 #pragma once
 #include <uv.h>
-namespace fixture {
+namespace pal::native_v1::interop {
 // uv_walk invokes this typed visitor synchronously and does not retain it.
 template <class Visitor> void visit_handles(uv_loop_t* loop, Visitor visitor) noexcept {
   uv_walk(

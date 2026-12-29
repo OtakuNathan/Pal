@@ -1,3 +1,4 @@
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -566,8 +567,7 @@ class FacetWorkerLane {
   std::binary_semaphore ready_{0};
   int error_ = UV_EINVAL;
   bool started_ = false;
-  static void entry(void* raw) noexcept {
-    auto* self = static_cast<FacetWorkerLane*>(raw);
+  static void entry(FacetWorkerLane* self) noexcept {
     auto status = uv_loop_init(&self->loop_);
     if(status) {
       self->error_ = status;
@@ -589,7 +589,7 @@ class FacetWorkerLane {
 
 public:
   FacetWorkerLane() noexcept {
-    auto status = uv_thread_create(&thread_, entry, this);
+    auto status = interop::start_thread<FacetWorkerLane, entry>(&thread_, this);
     if(status) {
       error_ = status;
       return;
@@ -890,7 +890,7 @@ struct NativeToolExecutionHost::Impl {
     DeferredResult(FacetAccess state, std::function<void()> action) : guard(transfer::move(state)), finish(transfer::move(action)) {}
     int open(uv_loop_t* loop) noexcept {
       auto code = uv_timer_init(loop, &handle);
-      if(!code) handle.data = this;
+      if(!code) uv_handle_set_data(interop::uv_handle(&handle), this);
       return code;
     }
     static void retire(uv_handle_t* raw) noexcept {
@@ -912,7 +912,7 @@ struct NativeToolExecutionHost::Impl {
 
     int open(uv_loop_t* loop, uv_async_cb cb) noexcept {
       auto code = uv_async_init(loop, &async, cb);
-      if(!code) async.data = static_cast<Job*>(this);
+      if(!code) uv_handle_set_data(interop::uv_handle(&async), static_cast<Job*>(this));
       return code;
     }
     void wake(detail::ToolCompletion::Arrival step) const noexcept {
@@ -1756,7 +1756,7 @@ struct NativeToolExecutionHost::Impl {
           std::optional<ToolCallOutcome> result;
           Detached(NativeDelivery work, NativeToolDone complete, FacetAccess state)
               : delivery(transfer::move(work)), done(transfer::move(complete)), owner(transfer::move(state)) {
-            task.data = this;
+            uv_req_set_data(interop::uv_request(&task), this);
           }
         };
         auto state = facet_owner_->access;

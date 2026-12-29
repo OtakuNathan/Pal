@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <span>
 #include <algorithm>
 #include <fcntl.h>
 #ifdef _WIN32
@@ -319,9 +320,11 @@ inline void transaction(State* state, Temporary* temporary) {
     error(state, Stage::temporary_open, code);
     return;
   }
-  auto bytes = input->native_payload ? file_buffer::view(&input->planned) : std::string_view(input->replacement.value);
+  // The transaction owns both backing stores. libuv takes a writable
+  // uv_buf_t even for synchronous writes and never owns the payload.
+  auto bytes = input->native_payload ? std::span<char>{input->planned.bytes.get(), input->planned.size} : std::span<char>{state->request.replacement.value};
   for(std::size_t offset = 0; offset < bytes.size();) {
-    auto buffer = uv_buf_init(const_cast<char*>(bytes.data() + offset), static_cast<unsigned>(std::min<std::size_t>(bytes.size() - offset, 65536)));
+    auto buffer = uv_buf_init(bytes.data() + offset, static_cast<unsigned>(std::min<std::size_t>(bytes.size() - offset, 65536)));
     auto count = fs(uv_fs_write, temporary->descriptor.value, &buffer, 1u, -1);
     if(count == UV_EINTR) continue;
     if(count <= 0) {

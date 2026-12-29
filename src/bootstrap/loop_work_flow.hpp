@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/uv/handle.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "loop_work.hpp"
 #include "pal_native/resident.hpp"
@@ -59,7 +60,7 @@ private:
     auto queue = job_->loop;
     auto request = *std::exchange(job_, std::nullopt);
     input_.emplace(transfer::move(request).work);
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     // Only the owning payload is needed off-loop. Release the queue
     // port before any inline refusal can reenter the service.
     return queue->post(&work_, work, joined);

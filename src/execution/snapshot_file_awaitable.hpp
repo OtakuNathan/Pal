@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/uv/handle.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "snapshot_orphan_io.hpp"
@@ -246,7 +247,7 @@ public:
   explicit FileAwaitable(flux_foundry::result_t<Job, FlowFailure> input) noexcept : job_(input.has_value() ? transfer::move(input).value() : Job{}) {}
   bool available() const noexcept { return true; }
   int submit() noexcept {
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     int status = job_.loop ? uv_queue_work(job_.loop, &work_, work, joined) : UV_EINVAL;
     if(status) {
       // Submission refusal transfers the writer back unchanged; no later

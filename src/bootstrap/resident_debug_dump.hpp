@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/uv/handle.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../history/turn_table.hpp"
@@ -82,7 +83,7 @@ public:
   bool busy() const noexcept { return capture_.has_value(); }
   void submit(uv_loop_t* loop, Capture capture) {
     capture_.emplace(transfer::move(capture));
-    request_.data = this;
+    uv_req_set_data(interop::uv_request(&request_), this);
     auto code = uv_queue_work(
         loop, &request_,
         [](uv_work_t* req) {

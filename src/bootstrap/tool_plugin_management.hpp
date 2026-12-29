@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/posix/process/child.hpp"
 #include <pal_native/interop/uv/handle.hpp>
 #include <pal_native/storage/owner.hpp>
 #include <pal_native/transfer.hpp>
@@ -283,13 +284,12 @@ struct NativeToolExecutionHost::Management {
       auto* life = &watch->lifetime;
       if(life->state() == service::S::Ready) {
         if(!entry->attached || !state->managers.contains(item->first)) continue;
-        siginfo_t info{};
-        auto rc = ::waitid(P_PID, static_cast<id_t>(watch->pid), &info, WEXITED | WNOHANG | WNOWAIT);
+        auto rc = interop::observe_exit(watch->pid);
         if(rc < 0 && errno != ECHILD) {
           if(errno != EINTR) std::fprintf(stderr, "plugin %s Manager observation failed (%d)\n", item->first.c_str(), errno);
           continue;
         }
-        if(rc == 0 && !info.si_pid) continue;
+        if(rc == 0) continue;
         if(auto routes = manager_routes(item->first)) lease::access::make_rw(watch->blocked).assign(transfer::move(routes).value());
         auto next = life->exited(life->generation(), now);
         std::fprintf(stderr, "plugin %s Manager exited, retry delay %llu ms\n", item->first.c_str(), static_cast<unsigned long long>(next.delay_ms));

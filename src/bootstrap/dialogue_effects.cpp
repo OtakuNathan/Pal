@@ -78,7 +78,7 @@ public:
   }
   bool available() const noexcept { return bool(job_); }
   int submit() noexcept {
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
     if(status) {
       job_.reset();
@@ -111,7 +111,7 @@ public:
   }
   bool available() const noexcept { return bool(job_); }
   int submit() noexcept {
-    work_.data = this;
+    uv_req_set_data(interop::uv_request(&work_), this);
     auto status = job_->loop ? uv_queue_work(job_->loop, &work_, work, joined) : UV_EINVAL;
     if(status) {
       job_.reset();
@@ -736,7 +736,7 @@ class DialogueTextEffects::Impl {
         existing->reset();
         return watch_failed(fd, status);
       }
-      slot->handle.data = slot;
+      uv_handle_set_data(interop::uv_handle(&slot->handle), slot);
     }
     auto status = uv_poll_start(&(*existing)->handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
       auto* watch = static_cast<Watch*>(handle->data);

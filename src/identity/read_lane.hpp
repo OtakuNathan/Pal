@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "read_values.hpp"
 #include "pal_native/thread_affinity.hpp"
@@ -60,7 +61,7 @@ class ReadLane final {
   bool started_ = false;
 
   bool on_consumer() const noexcept { return consumer_.here(); }
-  static void entry(void* raw) noexcept { static_cast<ReadLane*>(raw)->run(); }
+  static void entry(ReadLane* self) noexcept { self->run(); }
   void run() noexcept {
     owner_.emplace();
     startup_.emplace(owner_->apply(OpenReadOnly{std::exchange(path_, {})}));
@@ -109,7 +110,7 @@ public:
       init_.emplace(status);
       return;
     }
-    if(auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+    if(auto error = interop::start_thread<ReadLane, entry>(&thread_, this); error != 0) {
       init_->system = error;
       return;
     }

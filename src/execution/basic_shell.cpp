@@ -79,7 +79,7 @@ class Child final : public ProcessHandle {
     static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<uv_poll_t> retired(static_cast<uv_poll_t*>(handle->data)); }
     void operator()(uv_poll_t* watcher) const noexcept {
       uv_poll_stop(watcher);
-      watcher->data = watcher;
+      uv_handle_set_data(interop::uv_handle(watcher), watcher);
       uv_close(interop::uv_handle(watcher), dispose);
     }
   };
@@ -109,7 +109,7 @@ class Child final : public ProcessHandle {
     if(pending.descriptor >= 0) {
       auto fd = storage::try_owner<uv_poll_t>();
       if(fd && !uv_poll_init(timer_.loop, fd.get(), pending.descriptor)) {
-        fd->data = this;
+        uv_handle_set_data(interop::uv_handle(fd.get()), this);
         watcher_.reset(fd.release());
         if(uv_poll_start(watcher_.get(), UV_READABLE, poll)) watcher_.reset();
       }
@@ -139,7 +139,7 @@ public:
       return {};
     }
     auto* job = child.release();
-    job->timer_.data = job;
+    uv_handle_set_data(interop::uv_handle(&job->timer_), job);
     if(auto code = job->process_.start(transfer::move(input))) {
       uv_close(interop::uv_handle(&job->timer_), dispose);
       local::Result result;

@@ -101,7 +101,7 @@ class DialogueIngress final {
       return;
     }
     auto buffer = uv_buf_init(scratch_.data(), static_cast<unsigned>(std::min(room(), scratch_.size())));
-    read_.data = this;
+    uv_req_set_data(interop::uv_request(&read_), this);
     auto result = uv_fs_read(loop_, &read_, fd_, &buffer, 1, -1, [](uv_fs_t* request) {
       auto* self = static_cast<DialogueIngress*>(request->data);
       auto count = request->result;
@@ -188,7 +188,7 @@ public:
       }
       poll_initialized_ = true;
       stopped_ = true;
-      poll_.data = this;
+      uv_handle_set_data(interop::uv_handle(&poll_), this);
     }
     move_phase<E::Start>();
     arm();

@@ -60,7 +60,7 @@ public:
 struct Pair {
   Socket host, child;
 };
-inline std::variant<Pair, int> open_pair(int kind = SOCK_STREAM) noexcept {
+inline std::variant<Pair, int> open_pair(int kind) noexcept {
   int pair[2];
   if(int rc = uv_socketpair(kind, 0, pair, UV_NONBLOCK_PIPE, 0)) return rc;
   Socket host(pair[0]), child(pair[1]);
@@ -70,6 +70,7 @@ inline std::variant<Pair, int> open_pair(int kind = SOCK_STREAM) noexcept {
 #endif
   return Pair{transfer::move(host), transfer::move(child)};
 }
+inline std::variant<Pair, int> open_pair() noexcept { return open_pair(SOCK_STREAM); }
 using Demand = std::function<void(sidecar::Request)>;
 struct Watch final : uv_poll_t {
   struct Alarm final : uv_timer_t {
@@ -275,7 +276,7 @@ public:
     watch->inbound.resize(rpc::header_size);
     watch->attachment = attachment;
     watch_.reset(watch.release());
-    watch_->alarm->data = watch_.get();
+    uv_handle_set_data(interop::uv_handle(static_cast<uv_timer_t*>(watch_->alarm.get())), watch_.get());
     return 0;
   }
   [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment) noexcept { return bind(loop, transfer::move(socket), attachment, {}); }

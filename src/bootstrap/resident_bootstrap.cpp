@@ -1,3 +1,4 @@
+#include "pal_native/interop/uv/walk/handles.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "resident_bootstrap.hpp"
@@ -502,15 +503,11 @@ class CommonTextService final {
                       {"barriers", v.barriers}});
     }
     auto handles = ir::Json::object();
-    uv_walk(
-        loop,
-        [](uv_handle_t* h, void* arg) {
-          auto* kind = uv_handle_type_name(h->type);
-          auto* counts = static_cast<ir::Json*>(arg);
-          auto name = kind ? kind : "unknown";
-          wire_json::put(counts, name, counts->value(name, std::size_t{}) + 1);
-        },
-        &handles);
+    interop::visit_handles(loop, [counts = &handles](uv_handle_t* h) noexcept {
+      auto* kind = uv_handle_type_name(h->type);
+      auto name = kind ? kind : "unknown";
+      wire_json::put(counts, name, counts->value(name, std::size_t{}) + 1);
+    });
     wire_json::put(&scene, "handles", transfer::move(handles));
     ir::Json summary{
         {"event", "resident_debug_scene"}, {"activity", scene.at("activity")}, {"active_turns", scene.at("active_turns")}, {"handles", scene.at("handles")}};
@@ -780,7 +777,7 @@ class CommonTextService final {
         slot->reset();
         return configuration_wake({wait, status});
       }
-      watch->handle.data = watch;
+      uv_handle_set_data(interop::uv_handle(&watch->handle), watch);
     }
     auto status = uv_poll_start(&slot->value().handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
       auto* watch = static_cast<ConfigurationWatch*>(handle->data);
@@ -1740,7 +1737,7 @@ public:
       auto status = uv_signal_init(loop, &signals_[i]);
       if(status) return false;
       signal_initialized_[i] = true;
-      signals_[i].data = this;
+      uv_handle_set_data(interop::uv_handle(&signals_[i]), this);
       if(uv_signal_start(
              &signals_[i],
              [](uv_signal_t* h, int kind) {

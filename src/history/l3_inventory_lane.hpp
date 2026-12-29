@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "memory_swap_status_reader.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../include/pal_native/thread_affinity.hpp"
@@ -48,7 +49,7 @@ class Lane final {
   int producer_cleanup_ = 0;
   bool started_ = false;
   bool on_consumer() const noexcept { return consumer_.here(); }
-  static void entry(void* raw) noexcept { static_cast<Lane*>(raw)->run(); }
+  static void entry(Lane* self) noexcept { self->run(); }
   struct Completion final : index_refresh::Reply {
     Port port;
     p::JournalNumber ticket;
@@ -148,7 +149,7 @@ public:
       lease::access::make_rw(init_).assign(status);
       return;
     }
-    if(auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+    if(auto error = interop::start_thread<Lane, entry>(&thread_, this); error != 0) {
       init_.system = error;
       return;
     }

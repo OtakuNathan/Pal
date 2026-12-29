@@ -1,7 +1,7 @@
 #include "pal_native/resident.hpp"
 #include "foreground.hpp"
 #include "fixture_worker.hpp"
-#include "abi/walk/handles.hpp"
+#include "pal_native/interop/uv/walk/handles.hpp"
 #include "../../../src/detail/lane_credits.hpp"
 #include <latch>
 #include <array>
@@ -145,8 +145,7 @@ void check_user_transfer_capacity() {
   check(offer(0, UserInput{"first", std::nullopt, "2"}) == AdmissionSubmission::queued);
   check(offer(1, UserInput{"second", std::nullopt, "3"}) == AdmissionSubmission::queued);
   check(offer(2, UserInput{"third", std::nullopt, "4"}) == AdmissionSubmission::queued);
-  check(receipts[0].read() == Enqueue::invalid && receipts[1].read() == Enqueue::invalid &&
-        receipts[2].read() == Enqueue::invalid);
+  check(receipts[0].read() == Enqueue::invalid && receipts[1].read() == Enqueue::invalid && receipts[2].read() == Enqueue::invalid);
   Receipt<Enqueue> timer_admitted{Enqueue::invalid};
   Receipt<bool> timer_cancelled{false};
   Count timer_terminal;
@@ -165,8 +164,7 @@ void check_user_transfer_capacity() {
   wait([t = &timer_terminal] { return t->size() == 1; });
   check(timer_admitted.read() == Enqueue::queued && timer_cancelled.read());
   wait([t = &receipts[2]] { return t->read() != Enqueue::invalid; });
-  check(receipts[0].read() == Enqueue::duplicate && receipts[1].read() == Enqueue::queued &&
-        receipts[2].read() == Enqueue::full);
+  check(receipts[0].read() == Enqueue::duplicate && receipts[1].read() == Enqueue::queued && receipts[2].read() == Enqueue::full);
   wait([resident] { return resident->snapshot().pending_users == 2; });
   check(resident->stop_and_join().clean);
 }
@@ -185,7 +183,7 @@ void check_stop_during_view_publication() {
     }
     void shutdown() noexcept {
       stopped = true;
-      fixture::visit_handles(loop, [this](uv_handle_t* handle) noexcept {
+      pal::native_v1::interop::visit_handles(loop, [this](uv_handle_t* handle) noexcept {
         if(uv_handle_get_type(handle) == UV_TIMER && !uv_is_closing(handle)) open_timer = true;
       });
     }

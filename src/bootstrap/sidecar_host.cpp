@@ -1,3 +1,4 @@
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/read_range.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -185,7 +186,7 @@ class Directory final {
   std::binary_semaphore ready_{0};
   std::variant<ToolFacetManifest, std::string> initial_{std::string("plugin startup incomplete")};
   Bus access_ = lease::access::make_ro<lease::access::shared>(std::as_const(*this));
-  static void thread(void* context) noexcept { static_cast<Directory*>(context)->run(); }
+  static void thread(Directory* self) noexcept { self->run(); }
   static void tick(uv_timer_t* timer) noexcept {
     auto* self = &*static_cast<Directory*>(timer->data);
     self->retired_.clear();
@@ -285,7 +286,7 @@ class Directory final {
       close();
       return failed("plugin owner timer unavailable");
     }
-    timer_.data = this;
+    uv_handle_set_data(interop::uv_handle(&timer_), this);
     auto reject = [this, close, failed](std::string error) {
       if(executor_) executor_->close();
       retire();
@@ -387,7 +388,7 @@ class Directory final {
     executor_.emplace(std::nothrow, loop, 256, 32);
     if(executor_->error()) return reject("plugin owner executor unavailable");
     if(uv_async_init(loop, &shutdown_, drain)) return reject("plugin owner shutdown unavailable");
-    shutdown_.data = this;
+    uv_handle_set_data(interop::uv_handle(&shutdown_), this);
     initial.manifest.unavailable_on_start.assign(unavailable_.begin(), unavailable_.end());
     unavailable_.clear();
     initial_.emplace<ToolFacetManifest>(transfer::move(initial).manifest);
@@ -780,7 +781,7 @@ public:
     if(started_ && !close()) std::fputs("plugin host cleanup failed\n", stderr);
   }
   std::variant<ToolFacetManifest, std::string> open() noexcept {
-    if(uv_thread_create(&thread_, thread, this)) return std::string("failed to start plugin owner");
+    if(interop::start_thread<Directory, thread>(&thread_, this)) return std::string("failed to start plugin owner");
     started_ = true;
     ready_.acquire();
     if(std::holds_alternative<std::string>(initial_)) {

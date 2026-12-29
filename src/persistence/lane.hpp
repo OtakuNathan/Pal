@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "journal.hpp"
 #include "reset_commit.hpp"
 #include "pal_native/archive_calendar.hpp"
@@ -74,7 +75,7 @@ class Lane {
   std::optional<Cell> cell_;
   std::optional<Failure> init_{Failure{Code::unavailable}};
   bool started_ = false;
-  static void entry(void* raw) noexcept { static_cast<Lane*>(raw)->run(); }
+  static void entry(Lane* self) noexcept { self->run(); }
   void run() noexcept {
     if(auto error = uv_loop_init(&loop_); error != 0) {
       init_->system = error;
@@ -200,7 +201,7 @@ public:
       if(!init_->ok()) return;
       init_.emplace(Failure{Code::unavailable});
     }
-    if(auto error = uv_thread_create(&thread_, entry, this); error != 0) {
+    if(auto error = interop::start_thread<Lane, entry>(&thread_, this); error != 0) {
       init_->system = error;
       return;
     }

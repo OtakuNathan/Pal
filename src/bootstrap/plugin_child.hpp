@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/interop/posix/process/child.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../config/plugin_service.hpp"
 #include <uv.h>
@@ -112,10 +113,11 @@ public:
     if(step.action == service::Action::detached) timer_.reset();
     return step;
   }
-  [[nodiscard]] int terminate(Number generation, int signal = SIGTERM) noexcept {
+  [[nodiscard]] int terminate(Number generation, int signal) noexcept {
     if(!process_ || !process_->join || process_->generation != generation || lifetime_.state() != service::S::Stopping) return UV_EINVAL;
     return uv_process_kill(process_.get(), signal);
   }
+  [[nodiscard]] int terminate(Number generation) noexcept { return terminate(generation, SIGTERM); }
   // A broken authenticated connection is an unexpected exit. Do not
   // manufacture a Stop event or erase its recovery history.
   [[nodiscard]] int disconnect(Number generation) noexcept {
@@ -178,25 +180,21 @@ public:
     if(spec.session_leader) {
       for(int fd : {1, 2}) {
         if(fd == 1 && spec.private_fd >= 0) continue;
-        stdio[fd].flags = UV_INHERIT_FD;
-        stdio[fd].data.fd = fd;
+        interop::inherit_descriptor(&stdio[fd], fd);
       }
     }
     if(spec.private_fd >= 0) {
-      stdio[3].flags = UV_INHERIT_FD;
-      stdio[3].data.fd = spec.private_fd;
+      interop::inherit_descriptor(&stdio[3], spec.private_fd);
       options.stdio_count = 4;
     }
     if(spec.peer_fd >= 0) {
       if(spec.private_fd < 0 || spec.private_fd == spec.peer_fd) return UV_EINVAL;
-      stdio[4].flags = UV_INHERIT_FD;
-      stdio[4].data.fd = spec.peer_fd;
+      interop::inherit_descriptor(&stdio[4], spec.peer_fd);
       options.stdio_count = 5;
     }
     if(spec.assignment_fd != -1) {
       if(spec.assignment_fd < 3 || spec.peer_fd < 0 || spec.assignment_fd == spec.peer_fd || spec.assignment_fd == spec.private_fd) return UV_EINVAL;
-      stdio[5].flags = UV_INHERIT_FD;
-      stdio[5].data.fd = spec.assignment_fd;
+      interop::inherit_descriptor(&stdio[5], spec.assignment_fd);
       options.stdio_count = 6;
     }
     if(int rc = uv_spawn(loop, process.get(), &options)) {

@@ -189,13 +189,13 @@ public:
       return false;
     }
     poll_init_ = true;
-    poll_.data = this;
+    uv_handle_set_data(interop::uv_handle(&poll_), this);
     if(uv_timer_init(loop_, &timer_)) {
       move<E::Fail>();
       return false;
     }
     timer_init_ = true;
-    timer_.data = this;
+    uv_handle_set_data(interop::uv_handle(&timer_), this);
     move<E::Start>();
     return true;
   }
@@ -727,7 +727,7 @@ public:
       return false;
     }
     initialized_ = true;
-    poll_.data = this;
+    uv_handle_set_data(interop::uv_handle(&poll_), this);
     move<E::Start>();
     arm();
     return phase_.state() == S::Reading;
