@@ -152,7 +152,7 @@ class AccessRun final {
   AccessMachine phase_;
   IoPort<SecretIo> store_;
   IoPort<HttpIo> http_;
-  std::unique_ptr<shapes::JsonExchangeBase> refresh_;
+  shapes::JsonExchangeOwner refresh_;
   // The parked exchange cannot hold a pin on its own owner. A drive lends it
   // the current receiver's pin only while executing start/resume. On a queued
   // pull, the next HTTP receiver is the only continuation retaining the run.
@@ -246,7 +246,7 @@ class AccessRun final {
       return http::owned_receiver([self = transfer::move(self)](http::Observation value) noexcept { self->resume_refresh(self, transfer::move(value)); });
     };
     using Exchange = shapes::JsonExchange<RefreshResult, decode_refresh, decltype(callback), decltype(receiver), true>;
-    auto exchange = storage::try_owner<Exchange>(http_, transfer::move(callback), transfer::move(receiver));
+    auto exchange = image::create<shapes::JsonExchangePort, Exchange>(http_, transfer::move(callback), transfer::move(receiver));
     if(!exchange) {
       if(request.body && !request.body->empty()) OPENSSL_cleanse(request.body->data(), request.body->size());
       refreshed(self, shapes::failure(FailureKind::unavailable), shapes::JoinState::joined, {});

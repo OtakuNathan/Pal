@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+namespace transfer = pal::native_v1::transfer;
 namespace m = pal::native_v1::model;
 namespace s = m::shapes;
 namespace ir = pal::native_v1::ir;
@@ -66,11 +67,11 @@ struct Settlement {
   s::JoinState state = s::JoinState::unresolved;
 };
 struct TestExchangeOwner {
-  std::unique_ptr<s::JsonExchangeBase> value;
+  s::JsonExchangeOwner value;
   void start(http::RequestId id) { value->start(id); }
   void resume(http::Observation observation) { value->resume(std::move(observation)); }
 };
-auto exchange(flux_foundry::lite_ptr<Io> io, std::shared_ptr<Settlement> settled) {
+auto exchange(flux_foundry::lite_ptr<Io> io, Settlement* settled) {
   auto owner = std::make_unique<TestExchangeOwner>();
   auto complete = [settled](m::CountResult value, s::JoinState state) noexcept {
     check(!settled->result);
@@ -78,10 +79,12 @@ auto exchange(flux_foundry::lite_ptr<Io> io, std::shared_ptr<Settlement> settled
     settled->state = state;
   };
   auto receiver = [route = owner.get()]() noexcept {
-    return http::owned_receiver([route](http::Observation&& value) noexcept { route->resume(std::move(value)); });
+    return http::owned_receiver([route](http::Observation value) noexcept { route->resume(std::move(value)); });
   };
-  owner->value = std::make_unique<s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>>(m::IoPort<m::HttpIo>(std::move(io)),
-                                                                                                                   std::move(complete), std::move(receiver));
+  using Operation = s::JsonExchange<m::CountResult, decode, decltype(complete), decltype(receiver)>;
+  auto slot = m::image::create<s::JsonExchangePort, Operation>(m::IoPort<m::HttpIo>(transfer::move(io)), transfer::move(complete), transfer::move(receiver));
+  check(bool(slot));
+  owner->value.reset(slot.release());
   return owner;
 }
 namespace rw = s::responses_wire;
@@ -553,9 +556,9 @@ int scanner_benchmark() {
       auto value = rw::parse(samples[i % samples.size()], mode);
       auto* event = std::get_if<rw::Event>(&value);
       check(event);
-      checksum += event->delta.size() + event->name.size() + event->output;
+      checksum += event->delta.size() + event->name.size() + static_cast<size_t>(event->output);
     }
-    return std::pair{1000. * (std::clock() - start) / CLOCKS_PER_SEC, checksum};
+    return std::pair{1000. * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC, checksum};
   };
   for(unsigned round = 0; round < 5; ++round) {
     for(unsigned offset = 0; offset < scanner_modes.size(); ++offset) {
@@ -587,7 +590,7 @@ int dom_scanner_benchmark() {
       check(root);
       checksum += root->at("delta").at("text").get_ref<std::string const&>().size();
     }
-    return std::pair{1000. * (std::clock() - start) / CLOCKS_PER_SEC, checksum};
+    return std::pair{1000. * static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC, checksum};
   };
   for(unsigned round = 0; round < 5; ++round) {
     for(unsigned i = 0; i < 2; ++i) {
@@ -623,7 +626,9 @@ int responses_parser_benchmark() {
         check(event);
         auto type = event->at("type").get<std::string>();
         auto delta = event->at("delta").get<std::string>();
-        bytes += delta.size() + std::get<0>(s::required_counter(lease::access::make_ro(static_cast<ir::Json const&>(*event)), "output_index")) + type.size();
+        bytes += delta.size() +
+                 static_cast<size_t>(std::get<0>(s::required_counter(lease::access::make_ro(static_cast<ir::Json const&>(*event)), "output_index"))) +
+                 type.size();
       }
     }
     auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -672,24 +677,24 @@ int three_shape_parser_benchmark() {
       {R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}})",
        R"({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"think more"}})",
        R"({"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"hello\"}"}})"},
-      aw::parse, [](aw::Event const& event, std::size_t) { return event.name.size() + event.index + event.text.size(); },
+      aw::parse, [](aw::Event const& event, std::size_t) { return event.name.size() + static_cast<size_t>(event.index) + event.text.size(); },
       [](ir::Json const& root, std::size_t index) {
         constexpr std::array keys{"text", "thinking", "partial_json"};
         auto tag = root.at("type").get<std::string>();
         auto text = root.at("delta").at(keys[index]).get<std::string>();
-        return tag.size() + std::get<0>(s::required_counter(lease::access::make_ro(std::as_const(root)), "index")) + text.size();
+        return tag.size() + static_cast<size_t>(std::get<0>(s::required_counter(lease::access::make_ro(std::as_const(root)), "index"))) + text.size();
       });
   measure_shape_parser<gw::Event>(
       "gemini",
       {R"({"event_type":"step.delta","index":0,"delta":{"type":"text","text":"hello"}})",
        R"({"event_type":"step.delta","index":1,"delta":{"type":"thought_signature","signature":"sig-more"}})",
        R"({"event_type":"step.delta","index":2,"delta":{"type":"arguments_delta","arguments":"{\"query\":\"hello\"}"}})"},
-      gw::parse, [](gw::Event const& event, std::size_t) { return event.name.size() + event.index + event.text.size(); },
+      gw::parse, [](gw::Event const& event, std::size_t) { return event.name.size() + static_cast<size_t>(event.index) + event.text.size(); },
       [](ir::Json const& root, std::size_t index) {
         constexpr std::array keys{"text", "signature", "arguments"};
         auto tag = root.at("event_type").get<std::string>();
         auto text = root.at("delta").at(keys[index]).get<std::string>();
-        return tag.size() + std::get<0>(s::required_counter(lease::access::make_ro(std::as_const(root)), "index")) + text.size();
+        return tag.size() + static_cast<size_t>(std::get<0>(s::required_counter(lease::access::make_ro(std::as_const(root)), "index"))) + text.size();
       });
   measure_shape_parser<cw::Event>(
       "completion",
@@ -1476,7 +1481,8 @@ int main(int argc, char** argv) {
   }
   {
     auto io = flux_foundry::make_lite_ptr<Io>();
-    auto state = std::make_shared<Settlement>();
+    Settlement receipt;
+    auto* state = &receipt;
     auto op = exchange(io, state);
     op->start({1});
     io->emit(http::Head{200, {}, http::ReceivedFraming::bytes});
@@ -1487,7 +1493,8 @@ int main(int argc, char** argv) {
   }
   {
     auto io = flux_foundry::make_lite_ptr<Io>();
-    auto state = std::make_shared<Settlement>();
+    Settlement receipt;
+    auto* state = &receipt;
     auto op = exchange(io, state);
     op->start({1});
     io->emit(http::Chunk{"body without head"});
@@ -1498,7 +1505,8 @@ int main(int argc, char** argv) {
   {
     auto io = flux_foundry::make_lite_ptr<Io>();
     io->refusals = 1;
-    auto state = std::make_shared<Settlement>();
+    Settlement receipt;
+    auto* state = &receipt;
     auto op = exchange(io, state);
     op->start({1});
     check(io->cancels == 1 && !state->result && io->pending.has_value());
@@ -1508,7 +1516,8 @@ int main(int argc, char** argv) {
   {
     auto io = flux_foundry::make_lite_ptr<Io>();
     io->refusals = 2;
-    auto state = std::make_shared<Settlement>();
+    Settlement receipt;
+    auto* state = &receipt;
     auto op = exchange(io, state);
     op->start({1});
     check(state->result && state->state == s::JoinState::unresolved && std::get<m::Failure>(*state->result).extent == m::Extent::unknown);

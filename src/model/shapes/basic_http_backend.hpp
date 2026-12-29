@@ -143,7 +143,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
     // a cold Count preceding any compatible generation prefix.
     std::unique_ptr<ProjectionCache<Converter>> raw_count_projection;
     std::map<std::uint64_t, Stream> streams;
-    std::map<std::uint64_t, std::unique_ptr<JsonExchangeBase>> auxiliaries;
+    std::map<std::uint64_t, JsonExchangeOwner> auxiliaries;
     CountCache count_cache;
     std::uint64_t next_id = 1, next_aux = 1;
     static constexpr bool supports_count = requires(EndpointConfig const* c, ir::Request const* r, ir::Json value) {
@@ -786,7 +786,7 @@ template <class Converter> struct BasicHttpBackend : portal::backend_base<BasicH
         return http::owned_receiver([this, id](http::Observation value) noexcept { resume_exchange(id, transfer::move(value)); });
       };
       using Exchange = JsonExchange<Result, Decode, decltype(settlement), decltype(receiver)>;
-      auto exchange = storage::try_owner<Exchange>(io, transfer::move(settlement), transfer::move(receiver));
+      auto exchange = image::create<JsonExchangePort, Exchange>(io, transfer::move(settlement), transfer::move(receiver));
       if(!exchange) return complete<Result>(transfer::move(done), failure(FailureKind::unavailable));
       auto [where, inserted] = auxiliaries.emplace(id, nullptr);
       if(!inserted) return complete<Result>(transfer::move(done), failure(FailureKind::unavailable));
