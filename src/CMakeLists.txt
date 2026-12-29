@@ -183,7 +183,7 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 list(APPEND thread_users native_http_pool_noexcept_driver native_ws_port_driver
                     native_model_service_driver native_model_socket_owner_driver native_cache_notice_lifetime_driver
                     native_dialogue_driver native_text_portal_driver native_local_hub_driver
-                    native_tool_execution_driver native_dialogue_tool_loop_driver)
+                    native_tool_execution_driver native_dialogue_tool_loop_driver native_sidecar_driver)
                 if(target IN_LIST thread_users)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()

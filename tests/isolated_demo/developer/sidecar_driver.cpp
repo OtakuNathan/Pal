@@ -1,10 +1,20 @@
+#include <pal_native/transfer.hpp>
+#include <utility>
+#include <pal_native/loop_commands.hpp>
+#include "fixture_worker.hpp"
+#include <iostream>
+#include <iomanip>
+#include <lease/lease.hpp>
+#include <pal_native/json_write.hpp>
 #include "sidecar_session.hpp"
 #include "scoped_models.hpp"
 #include <filesystem>
 #include "sidecar_result.hpp"
 #include "sidecar_events.hpp"
 #include "sidecar_device.hpp"
-#include <thread>
+
+namespace native = pal::native_v1;
+namespace wire_json = native::wire_json;
 namespace launch = pal::native_v1::bootstrap::sidecar_launch;
 #include "plugin_transport.hpp"
 #include <algorithm>
@@ -12,28 +22,37 @@ namespace launch = pal::native_v1::bootstrap::sidecar_launch;
 #include <cstdio>
 #include <cstdlib>
 #include <numeric>
+namespace transfer = pal::native_v1::transfer;
 namespace transport = pal::native_v1::bootstrap::plugin_transport;
 namespace child = pal::native_v1::bootstrap::plugin_child;
 namespace api = pal::native_v1::sidecar;
 namespace service = pal::native_v1::config::plugin_service;
 using namespace transport;
+struct Counter final {
+  int value{};
+  native::LoopCommands<Counter> events{lease::access::make_rw(*this)};
+  void add(int delta) noexcept { value += delta; }
+  auto adjust(int delta) const noexcept {
+    return [port = events.port(), delta]() noexcept { port->call<&Counter::add>(delta); };
+  }
+};
 struct Fixture {
   uv_loop_t loop{};
   child::Child process;
   Channel port;
   bool exited{};
   std::vector<api::Receipt> results;
-  template <class M> void start(std::string payload = {}, transport::Deadline timeout = 6000) {
-    assert(!port.request<M>(std::move(payload), timeout, Done{[this](Reply reply) {
+  template <class M> void start(std::string payload, transport::Deadline timeout) {
+    assert(!port.request<M>(transfer::move(payload), timeout, Done{[this](Reply reply) {
                               assert(std::holds_alternative<Bytes>(reply));
                               auto result = rpc::decode_response<M>(wire::view(std::get<Bytes>(reply)), limits);
                               assert(result && result.value.attachment == process.generation());
-                              results.push_back(std::move(result.value));
+                              results.push_back(transfer::move(result).value);
                             }}));
   }
-  template <class M> api::Receipt call(std::string payload = {}, bool accepted = true) {
+  template <class M> api::Receipt call(std::string payload, bool accepted) {
     auto prior = results.size();
-    start<M>(std::move(payload));
+    start<M>(transfer::move(payload), 6000);
     while(results.size() == prior) assert(uv_run(&loop, UV_RUN_ONCE) || results.size() != prior);
     assert(results.back().accepted == accepted);
     return results.back();
@@ -54,32 +73,32 @@ struct Fixture {
     for(unsigned i = 0; i < warm + count; ++i) {
       results.clear();
       auto before = uv_hrtime();
-      for(auto const& request : requests) start<api::Invoke>(request);
+      for(auto it = requests.begin(); it != requests.end(); ++it) start<api::Invoke>(*it, 6000);
       while(results.size() < width) assert(uv_run(&loop, UV_RUN_ONCE));
       if(i >= warm) samples.push_back(uv_hrtime() - before);
       unsigned seen{};
-      for(auto const& receipt : results) {
-        auto slot = receipt.serial - first;
-        assert(receipt.accepted && slot < width && !(seen & (1u << slot)));
+      for(auto item = results.begin(); item != results.end(); ++item) {
+        auto slot = item->serial - first;
+        assert(item->accepted && slot < width && !(seen & (1u << slot)));
         seen |= 1u << slot;
-        assert(receipt.body.find(values[slot]) != std::string::npos);
+        assert(item->body.find(values[slot]) != std::string::npos);
       }
       first += width;
     }
     std::ranges::sort(samples);
     auto ns = std::accumulate(samples.begin(), samples.end(), std::uint64_t{});
-    std::printf(R"({"bytes":%zu,"width":%u,"batches":%u,"batch_p50_us":%.2f,"batch_p95_us":%.2f,"batch_p99_us":%.2f,"calls_per_s":%.0f})"
-                "\n",
-                bytes, width, count, static_cast<double>(samples[count / 2 - 1]) / 1e3, static_cast<double>(samples[count * 95 / 100 - 1]) / 1e3,
-                static_cast<double>(samples[count * 99 / 100 - 1]) / 1e3, width * count * 1e9 / static_cast<double>(ns));
+    std::cout << R"({"bytes":)" << bytes << R"(,"width":)" << width << R"(,"batches":)" << count << std::fixed << std::setprecision(2) << R"(,"batch_p50_us":)"
+              << static_cast<double>(samples[count / 2 - 1]) / 1e3 << R"(,"batch_p95_us":)" << static_cast<double>(samples[count * 95 / 100 - 1]) / 1e3
+              << R"(,"batch_p99_us":)" << static_cast<double>(samples[count * 99 / 100 - 1]) / 1e3 << R"(,"calls_per_s":)" << std::setprecision(0)
+              << width * count * 1e9 / static_cast<double>(ns) << "}\n";
     // A normal control request gives the next run the last issued serial.
-    call<api::ProbeIdle>();
+    call<api::ProbeIdle>({}, true);
   }
   void run(std::string python, std::string path, std::string script, bool sandbox, bool measure) {
     assert(!uv_loop_init(&loop));
     auto pair = std::get<Pair>(open_pair());
     auto step = process.launch();
-    assert(!port.bind(&loop, std::move(pair.host), step.generation));
+    assert(!port.bind(&loop, pair.host.take(), step.generation));
     child::Launch command{python, {"-B", script}, {"PYTHONPATH=" + path}, *pair.child};
     auto cfg = launch::configure({{"sandbox", sandbox ? "platform" : "off"}}, false);
     auto policy = std::get<launch::Policy>(cfg);
@@ -87,23 +106,23 @@ struct Fixture {
     if(sandbox) {
       auto split = path.find(':');
       auto venv = std::filesystem::path(python).parent_path().parent_path();
-      grants.mounts = {{venv.string(), "/pal/runtime"},
-                       {std::filesystem::canonical(path.substr(split + 1) + "/pal").string(), "/pal/pal"},
-                       {path.substr(0, split) + "/_pal_sidecar.so", "/pal/_pal_sidecar.so"},
-                       {std::filesystem::canonical(script).string(), "/pal/fixture.py"}};
-      command = {"/pal/runtime/bin/python", {"-B", "/pal/fixture.py", "sandbox"}, {}, *pair.child};
+      grants.mounts.assign({{venv.string(), "/pal/runtime"},
+                            {std::filesystem::canonical(path.substr(split + 1) + "/pal").string(), "/pal/pal"},
+                            {path.substr(0, split) + "/_pal_sidecar.so", "/pal/_pal_sidecar.so"},
+                            {std::filesystem::canonical(script).string(), "/pal/fixture.py"}});
+      lease::access::make_rw(command).assign(child::Launch{"/pal/runtime/bin/python", {"-B", "/pal/fixture.py", "sandbox"}, {}, *pair.child});
     }
-    auto plan = launch::local(std::move(command), policy, std::move(grants));
-    assert(!process.spawn(&loop, step, std::get<child::Launch>(std::move(plan)), [this](child::Exit exit) {
+    auto plan = launch::local(transfer::move(command), policy, transfer::move(grants));
+    assert(!process.spawn(&loop, step, std::get<child::Launch>(transfer::move(plan)), [this](child::Exit exit) {
       assert(exit.status == 0 && !exit.signal);
       assert(process.exited(exit.generation, uv_now(&loop)).action == service::Action::detached);
       exited = true;
     }));
     pair.child.reset();
-    auto hello = call<api::Handshake>("fixture");
+    auto hello = call<api::Handshake>("fixture", true);
     assert(hello.body == "fixture");
     assert(process.authenticate(hello.attachment, uv_now(&loop)).action == service::Action::available);
-    auto contract = call<api::Describe>().body;
+    auto contract = call<api::Describe>({}, true).body;
     assert(contract.find("fixture.echo") != std::string::npos);
     auto invoke = [](std::string value) { return R"({"alias":"echo","canonical":"fixture.echo","arguments":{"value":")" + value + R"("}})"; };
     start<api::Invoke>(invoke("first"), std::nullopt);
@@ -115,37 +134,37 @@ struct Fixture {
         uv_sleep(10);
       }
     }
-    start<api::Invoke>(invoke("second"));
+    start<api::Invoke>(invoke("second"), 6000);
     while(results.size() < 4) assert(uv_run(&loop, UV_RUN_ONCE));
     assert(results[2].serial == 4 && results[2].body.find("second") != std::string::npos);
     assert(results[3].serial == 3 && results[3].body.find(R"("delivery_token":"3")") != std::string::npos);
-    assert(call<api::ProbeIdle>().body == "false");
+    assert(call<api::ProbeIdle>({}, true).body == "false");
     call<api::Drain>("", false);
     call<api::Acknowledge>("3", false);
-    call<api::Commit>("3");
+    call<api::Commit>("3", true);
     call<api::Commit>("3", false);
-    call<api::Acknowledge>("3");
-    call<api::Invoke>(invoke("verify"));
+    call<api::Acknowledge>("3", true);
+    call<api::Invoke>(invoke("verify"), true);
     call<api::Invoke>(R"({"alias":"echo","canonical":"fixture.echo","arguments":{"value":7}})", false);
-    assert(call<api::ProbeIdle>().body == "true");
+    assert(call<api::ProbeIdle>({}, true).body == "true");
     auto previous = results.size();
     auto cancelled = results.back().serial + 1;
     start<api::Invoke>(invoke("wait"), std::nullopt);
-    start<api::Cancel>(std::to_string(cancelled));
+    start<api::Cancel>(std::to_string(cancelled), 6000);
     while(results.size() < previous + 2) assert(uv_run(&loop, UV_RUN_ONCE));
     for(auto i = previous; i < results.size(); ++i) {
       if(results[i].serial == cancelled) assert(!results[i].accepted && results[i].body == "cancelled_check_effect");
       else assert(results[i].accepted && results[i].serial == cancelled + 1);
     }
-    assert(call<api::ProbeIdle>().body == "true");
+    assert(call<api::ProbeIdle>({}, true).body == "true");
     if(measure) {
       for(auto bytes : {1024u, 65536u})
         for(auto width : {1u, 16u}) benchmark(bytes, width);
     }
-    call<api::Drain>();
+    call<api::Drain>({}, true);
     call<api::Invoke>(invoke("late"), false);
     assert(process.stop(step.generation).action == service::Action::terminate);
-    call<api::Shutdown>();
+    call<api::Shutdown>({}, true);
     port.close();
     uv_run(&loop, UV_RUN_DEFAULT);
     assert(exited);
@@ -159,36 +178,38 @@ struct Fixture {
       host::Declaration plugin{"fixture", host::Json::parse(contract), {python, {"-B", script}, {"PYTHONPATH=" + path}}, policy, {}};
       plugin.policy.idle_timeout_seconds = 1;
       host::Session session(port, plugin);
-      int opened = 0;
+      Counter opened;
       for(unsigned i = 0; i < 8; ++i)
-        session.activate(host::Notify{[&](int rc) {
+        session.activate(host::Notify{[seen = opened.adjust(1)](int rc) {
           assert(!rc);
-          ++opened;
+          seen();
         }});
-      while(opened < 8) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+      while(opened.value < 8) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       auto first = session.attachment();
       assert(session.active() && first == 1);
       // A malformed payload may retract its own token, never a prior claim.
-      auto bad_receipt = [&]() { return host::decode("fixture", session.port(), api::Receipt{first, 1, true, R"({"delivery_token":"broken","ok":true})"}); };
+      auto bad_receipt = [first, access = session.port()]() {
+        return host::decode("fixture", access, api::Receipt{first, 1, true, R"({"delivery_token":"broken","ok":true})"});
+      };
       auto rejected = bad_receipt();
       assert(std::get<host::RejectedDelivery>(rejected).token == "broken");
       assert(session.reserved("broken"));
       auto duplicate = bad_receipt();
-      auto denied = std::get<pal::native_v1::bootstrap::ToolFacetInvokeReply>(std::move(duplicate));
+      auto denied = std::get<pal::native_v1::bootstrap::ToolFacetInvokeReply>(transfer::move(duplicate));
       assert(!denied.ok && !denied.delivery_token && session.reserved("broken"));
       session.settle("broken");
       auto good = host::decode("fixture", session.port(),
                                api::Receipt{first, 2, true, R"({"delivery_token":"ready","ok":true,"effect":"none","retry":null,"content":"accepted"})"});
-      auto accepted = std::get<pal::native_v1::bootstrap::ToolFacetInvokeReply>(std::move(good));
+      auto accepted = std::get<pal::native_v1::bootstrap::ToolFacetInvokeReply>(transfer::move(good));
       assert(accepted.ok && accepted.content == "accepted" && accepted.delivery_token == "fixture:1:ready");
       assert(session.reserved("ready"));
       session.settle("ready");
-      bool notified = false;
-      session.request<api::Invoke>(invoke("quick"), std::nullopt, transport::ResponsePort{[&](Response response) {
+      Counter notified;
+      session.request<api::Invoke>(invoke("quick"), std::nullopt, transport::ResponsePort{[seen = notified.adjust(1)](Response response) {
                                      assert(std::get<api::Receipt>(response).accepted);
-                                     notified = true;
+                                     seen();
                                    }});
-      while(!notified) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+      while(!notified.value) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       session.hold();
       session.probe(host::Notify{[](int rc) { assert(rc == UV_EBUSY); }});
       session.release();
@@ -202,25 +223,25 @@ struct Fixture {
       }
       session.tick();
       while(!session.dormant()) assert(uv_run(&owner.loop, UV_RUN_ONCE) || session.dormant());
-      session.activate(host::Notify{[&](int rc) {
+      session.activate(host::Notify{[seen = opened.adjust(1)](int rc) {
         assert(!rc);
-        ++opened;
+        seen();
       }});
-      while(opened < 9) assert(uv_run(&owner.loop, UV_RUN_ONCE));
+      while(opened.value < 9) assert(uv_run(&owner.loop, UV_RUN_ONCE));
       assert(session.active() && session.attachment() != first);
-      session.retire(host::Notify{[&](int rc) {
+      session.retire(host::Notify{[seen = opened.adjust(-1)](int rc) {
         assert(!rc);
-        --opened;
+        seen();
       }});
-      while(opened > 8) assert(uv_run(&owner.loop, UV_RUN_ONCE) || opened == 8);
-      plugin.contract["tools"][0]["description"] = "stale";
+      while(opened.value > 8) assert(uv_run(&owner.loop, UV_RUN_ONCE) || opened.value == 8);
+      wire_json::put(&plugin.contract["tools"][0], "description", "stale");
       host::Session stale(port, plugin);
-      stale.activate(host::Notify{[&](int rc) {
+      stale.activate(host::Notify{[seen = opened.adjust(-1)](int rc) {
         assert(rc == UV_EPROTO);
-        --opened;
+        seen();
       }});
       uv_run(&owner.loop, UV_RUN_DEFAULT);
-      assert(stale.dormant() && opened == 7);
+      assert(stale.dormant() && opened.value == 7);
     }
     uv_run(&owner.loop, UV_RUN_DEFAULT);
     assert(!uv_loop_close(&owner.loop));
@@ -231,12 +252,12 @@ void reject_bad_correlation(bool stale) {
   assert(!uv_loop_init(&loop));
   auto pair = std::get<Pair>(open_pair());
   Channel port;
-  assert(!port.bind(&loop, std::move(pair.host), 7));
-  unsigned failed = 0;
-  auto done = [&](Reply result) {
+  assert(!port.bind(&loop, pair.host.take(), 7));
+  Counter failed;
+  auto done = [arrive = failed.adjust(1)](Reply result) {
     auto trouble = std::get<Trouble>(result);
     assert(trouble.submitted && trouble.system == UV_EPROTO);
-    ++failed;
+    arrive();
   };
   assert(!port.request<api::Invoke>("one", 3000, Done{done}));
   assert(!port.request<api::Invoke>("two", 3000, Done{done}));
@@ -254,65 +275,72 @@ void reject_bad_correlation(bool stale) {
   assert(api::respond(&bad, api::Invoke::id, {stale ? 6u : 7u, stale ? 1u : 99u, true, "bad"}) == wire::errc::ok);
   assert(::write(*pair.child, bad.data(), bad.size()) == ssize_t(bad.size()));
   uv_run(&loop, UV_RUN_DEFAULT);
-  assert(failed == 2 && port.disconnect_code() == UV_EPROTO);
+  assert(failed.value == 2 && port.disconnect_code() == UV_EPROTO);
   assert(port.request<api::Invoke>("", 1000, Done{done}) == UV_ENOTCONN);
   port.close();
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(!uv_loop_close(&loop));
 }
-void isolated_deadline() {
-  uv_loop_t loop{};
-  assert(!uv_loop_init(&loop));
-  auto pair = std::get<Pair>(open_pair());
+struct DeadlineTest final {
   Channel port;
-  assert(!port.bind(&loop, std::move(pair.host), 7));
-  int completed = 0, expired = 0;
-  auto done = [&](Response reply) {
+  int completed{}, expired{};
+  native::LoopCommands<DeadlineTest> events{lease::access::make_rw(*this)};
+  void complete(Response reply) {
     assert(std::get<api::Receipt>(reply).accepted);
     ++completed;
-  };
-  assert(port.exchange<api::Invoke>("slow", std::nullopt, ResponsePort{done}) == 1);
-  assert(port.exchange<api::ProbeIdle>("", 100, ResponsePort{[&](Response reply) {
-                                         auto error = std::get<Trouble>(reply);
-                                         assert(error.submitted && error.system == UV_ETIMEDOUT);
-                                         ++expired;
-                                         assert(port.exchange<api::Decision>("resume", std::nullopt, ResponsePort{done}) == 3);
-                                       }}) == 2);
-  while(!expired) assert(uv_run(&loop, UV_RUN_ONCE));
-  assert(port.connected() && !port.disconnect_code() && !completed);
-  assert(uv_run(&loop, UV_RUN_ONCE));
-  auto reply = [&](auto method, std::uint64_t serial) {
-    Bytes bytes;
-    assert(api::respond(&bytes, method, {7, serial, true, "ok"}) == wire::errc::ok);
-    assert(::write(*pair.child, bytes.data(), bytes.size()) == ssize_t(bytes.size()));
-  };
-  reply(api::ProbeIdle::id, 2);
-  reply(api::Decision::id, 3);
-  reply(api::Invoke::id, 1);
-  while(port.pending()) uv_run(&loop, UV_RUN_ONCE);
-  assert(port.connected() && expired == 1 && completed == 2);
-  port.close();
-  uv_run(&loop, UV_RUN_DEFAULT);
-  assert(!uv_loop_close(&loop));
-}
+  }
+  void timeout(Response reply) {
+    auto error = std::get<Trouble>(reply);
+    assert(error.submitted && error.system == UV_ETIMEDOUT);
+    ++expired;
+    assert(port.exchange<api::Decision>("resume", std::nullopt, receiver<&DeadlineTest::complete>()) == 3);
+  }
+  template <auto Method> ResponsePort receiver() const {
+    return ResponsePort{[target = events.port()](Response reply) { target->call<Method>(transfer::move(reply)); }};
+  }
+  void run() {
+    uv_loop_t loop{};
+    assert(!uv_loop_init(&loop));
+    auto pair = std::get<Pair>(open_pair());
+    assert(!port.bind(&loop, pair.host.take(), 7));
+    assert(port.exchange<api::Invoke>("slow", std::nullopt, receiver<&DeadlineTest::complete>()) == 1);
+    assert(port.exchange<api::ProbeIdle>("", 100, receiver<&DeadlineTest::timeout>()) == 2);
+    while(!expired) assert(uv_run(&loop, UV_RUN_ONCE));
+    assert(port.connected() && !port.disconnect_code() && !completed);
+    assert(uv_run(&loop, UV_RUN_ONCE));
+    auto reply = [fd = *pair.child](auto method, std::uint64_t serial) {
+      Bytes bytes;
+      assert(api::respond(&bytes, method, {7, serial, true, "ok"}) == wire::errc::ok);
+      assert(::write(fd, bytes.data(), bytes.size()) == ssize_t(bytes.size()));
+    };
+    reply(api::ProbeIdle::id, 2);
+    reply(api::Decision::id, 3);
+    reply(api::Invoke::id, 1);
+    while(port.pending()) uv_run(&loop, UV_RUN_ONCE);
+    assert(port.connected() && expired == 1 && completed == 2);
+    port.close();
+    uv_run(&loop, UV_RUN_DEFAULT);
+    assert(!uv_loop_close(&loop));
+  }
+};
 void pressure() {
   uv_loop_t loop{};
   assert(!uv_loop_init(&loop));
   auto pair = std::get<Pair>(open_pair());
   Channel port;
-  assert(!port.bind(&loop, std::move(pair.host), 1));
-  int calls = 0;
-  auto done = [&](Reply reply) {
+  assert(!port.bind(&loop, pair.host.take(), 1));
+  Counter calls;
+  auto done = [arrive = calls.adjust(1)](Reply reply) {
     auto error = std::get<Trouble>(reply);
     assert(!error.submitted && error.system == UV_ECANCELED);
-    ++calls;
+    arrive();
   };
   for(int i = 0; i < 28; ++i) assert(!port.request<api::Invoke>("", 1000, Done{done}));
   assert(port.request<api::Invoke>("", 1000, Done{done}) == UV_EBUSY);
   for(int i = 0; i < 4; ++i) assert(!port.request<api::Cancel>("1", 1000, Done{done}));
   assert(port.request<api::Cancel>("1", 1000, Done{done}) == UV_EBUSY);
   port.close();
-  assert(calls == 32);
+  assert(calls.value == 32);
   uv_run(&loop, UV_RUN_DEFAULT);
   assert(!uv_loop_close(&loop));
 }
@@ -322,24 +350,24 @@ void event_ownership() {
   using J = host::Json;
   auto packet = J::array({"claim", "id", J::array({"observation", "ready"}), "", "", "", ""});
   auto result = host::read_event(packet, false, nullptr, true);
-  auto notice = std::get<b::TaskNotice>(std::move(result.read));
+  auto notice = std::get<b::TaskNotice>(transfer::move(result).read);
   assert(std::get<b::TaskObservation>(notice.content).text == "ready");
   assert(notice.claim == "claim" && notice.id == "id" && notice.route.endpoint.empty());
   auto failed = [](b::TaskResponse response) { return std::get<b::TaskPoll>(response.read) == b::TaskPoll::failed; };
   assert(failed(host::read_event(packet, false, nullptr, false)));
-  packet[3] = "endpoint";
+  wire_json::put(&packet, 3u, "endpoint");
   assert(failed(host::read_event(packet, false, nullptr, true)));
-  packet[4] = "chat";
-  packet[5] = "target";
-  packet[6] = "scope";
+  wire_json::put(&packet, 4u, "chat");
+  wire_json::put(&packet, 5u, "target");
+  wire_json::put(&packet, 6u, "scope");
   auto routed = host::read_event(packet, false, nullptr, true);
-  auto to = std::get<b::TaskNotice>(std::move(routed.read));
+  auto to = std::get<b::TaskNotice>(transfer::move(routed).read);
   assert(to.route.endpoint == "endpoint" && to.route.reply_target == "target" && to.route.scope == "scope");
   host::Origins origins;
   origins.values.emplace(32, to.route);
   auto data = J::array({"claim", "id", "body", "32", "untrusted", "untrusted", "untrusted"});
   auto reply = host::read_event(data, false, &origins);
-  auto old = std::get<b::TaskNotice>(std::move(reply.read));
+  auto old = std::get<b::TaskNotice>(transfer::move(reply).read);
   assert(old.route == to.route && std::get<std::string>(std::get<b::TaskContent>(old.content)) == "body");
   J release = {{"released_origins", J::array({32u})}};
   origins.release(&release);
@@ -356,13 +384,24 @@ void device_completion() {
   };
   assert(host::lifecycle_request(&immediate, {"test", 1}) == "first");
   for(unsigned i = 0; i < 16; ++i) {
-    std::optional<std::thread> worker;
-    host::DevicePost async = [&](host::DeviceCall, host::DeviceDone reply) {
-      worker.emplace([done = std::move(reply)]() mutable { done(std::string("delivered")); });
-      return true;
+    struct Delayed {
+      host::DeviceDone done;
+      void operator()() noexcept { done(std::string("delivered")); }
     };
+    struct Completion {
+      std::optional<fixture::Worker<Delayed>> worker;
+      native::LoopCommands<Completion> commands{lease::access::make_rw(*this)};
+      bool start(host::DeviceDone reply) {
+        worker.emplace(Delayed{transfer::move(reply)});
+        return true;
+      }
+      host::DevicePost submission() const {
+        return [owner = commands.port()](host::DeviceCall, host::DeviceDone reply) { return owner->call<&Completion::start>(transfer::move(reply)); };
+      }
+    } completion;
+    auto async = completion.submission();
     auto result = host::lifecycle_request(&async, {"test", 1});
-    worker->join();
+    completion.worker->join();
     assert(result == "delivered");
   }
 }
@@ -416,14 +455,14 @@ int main(int argc, char** argv) {
   assert(std::holds_alternative<launch::Failure>(launch::configure({{"sandbox", "platform"}, {"docker_image", "pal:latest"}}, false, true)));
   assert(std::holds_alternative<launch::Failure>(launch::configure({{"sandbox", "platform"}, {"docker_image", digest}}, false, false)));
   launch::Grants grants;
-  grants.interpreter = std::filesystem::absolute(argv[1]).string();
-  grants.relay = std::filesystem::canonical(argv[3]).string();
-  grants.mounts = {{grants.relay, "/pal/plugin"}};
+  grants.interpreter.assign(std::filesystem::absolute(argv[1]).string());
+  grants.relay.assign(std::filesystem::canonical(argv[3]).string());
+  grants.mounts.assign({{grants.relay, "/pal/plugin"}});
   auto host = std::get<child::Launch>(launch::docker({"/pal/plugin/sidecar", {}, {}, 8, true, 9}, mac, grants));
   assert(host.image == grants.interpreter && host.private_fd == 8 && host.peer_fd == 9 && host.environment.empty());
   auto spec = nlohmann::json::parse(host.arguments.back(), nullptr, false);
   assert(spec["image"] == digest && spec["network"] == false && spec["command"][0] == "/pal/plugin/sidecar");
-  isolated_deadline();
+  DeadlineTest{}.run();
   pressure();
   reject_bad_correlation(true);
   reject_bad_correlation(false);
