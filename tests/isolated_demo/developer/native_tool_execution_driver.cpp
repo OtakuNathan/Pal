@@ -322,7 +322,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
       check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(loop, build_options(std::this_thread::get_id())));
       check(host->has_tools());
-      check(port.bind_tool_port(std::move(host)));
+      check(port.bind_tool_port(b::NativeToolExecutionHost::publish(n::transfer::move(host))));
       return true;
     }
     void shutdown() noexcept { closure = port.detach(); }
@@ -506,8 +506,8 @@ void test_tool_declared_context_follows_the_batch(std::string const& lib_dir) {
     options.facet = facet_sample<ContextFacet>();
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
     std::optional<b::ToolCallResult> held;
-    check(!host->begin_turn("ctx"));
-    check(host->begin_turn("ctx", n::channel::UserRoute{"origin", "socket", R"({"request_id":"one"})", "exact", {}}));
+    check(!host->begin_turn("ctx", {}, {}));
+    check(host->begin_turn("ctx", n::channel::UserRoute{"origin", "socket", R"({"request_id":"one"})", "exact", {}}, {}));
     check(host->submit_call({"ctx", "ctx-call", "facet_manual", ir::Json::object(), 0, {0, 1, 0}, true},
                             [&](b::ToolCallOutcome result) { held = take<b::ToolCallResult>(std::move(result)); }) == n::Enqueue::queued);
     bool joined = false;
@@ -1582,7 +1582,7 @@ void test_plugin_management() {
     options.facet = facet_sample<ManagedFacet>(fault);
     options.installed_tool_plugins = {"weather"};
     auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
-    check(host->begin_turn("live"));
+    check(host->begin_turn("live", {}, {}));
     std::optional<b::ToolCallResult> old;
     check(host->submit_call({"live", "hold", "call_tool", {{"alias", "facet_weather"}}, 0, {0, 1, 0}, true},
                             [&](b::ToolCallOutcome value) { old.emplace(take<b::ToolCallResult>(std::move(value))); }) == n::Enqueue::queued);
@@ -1733,7 +1733,7 @@ void test_live_registry() {
   auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(&loop, std::move(options)));
   auto frozen = host->frozen_tools();
   auto identity = ir::tool_definitions(&frozen).data();
-  check(identity && host->generation() == 1 && host->begin_turn("live"));
+  check(identity && host->generation() == 1 && host->begin_turn("live", {}, {}));
   std::vector<std::uint64_t> drained;
   auto retire = [&](std::uint64_t generation) { drained.push_back(generation); };
   auto changed = ReloadFacet::manifest(2, false);
@@ -1782,7 +1782,7 @@ void test_live_registry() {
   check(drained == std::vector<std::uint64_t>({1, 2}));
   host->end_turn("live");
   check(drained == std::vector<std::uint64_t>({1, 2, 3}));
-  check(host->begin_turn("next"));
+  check(host->begin_turn("next", {}, {}));
   auto delivery = take<b::ToolCallResult>(invoke({"next", "hold", "facet_math", ir::Json::object(), 0, {0, 1, 0}, true}));
   check(delivery.commit_delivery());
   auto acknowledge = delivery.acknowledge;

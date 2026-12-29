@@ -277,7 +277,7 @@ public:
   [[nodiscard]] DialogueClose detach() noexcept;
   [[nodiscard]] bool bind_auto_profile(AutoProfilePort);
   [[nodiscard]] prompt::ToolGuidance tool_guidance() const;
-  [[nodiscard]] bool bind_tool_port(std::unique_ptr<ToolExecutionPort>);
+  [[nodiscard]] bool bind_tool_port(port::Owner<ToolExecutionPort>);
   bool supports_compaction() const noexcept;
   Enqueue submit(Effect) noexcept;
   void cancel_generation(Ticket) noexcept;

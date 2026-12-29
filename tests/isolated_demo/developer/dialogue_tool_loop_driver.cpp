@@ -215,7 +215,7 @@ m::MountInput make_mount(std::string const& dir, std::string url) {
 }
 
 std::uint64_t configure_owner(b::DialogueOwner& owner, m::MountInput config) {
-  m::HostEndpointFacts endpoint{"endpoint", kDigest, "fixture-origin"};
+  m::HostEndpointFacts endpoint{"endpoint", kDigest, "fixture-origin", false, false, false, {}, {}};
   endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
                                              endpoint.replay_origin,
                                              {},
@@ -245,7 +245,9 @@ int wait_fd(int fd) {
 }
 
 // Asynchronous libuv timer-driven ToolExecutionPort for testing real FF suspension/resumption.
-class FixtureToolPort final : public b::ToolExecutionPort {
+class FixtureToolPort final {
+  using ToolPort = n::port::Member<b::ToolExecutionPort, FixtureToolPort>;
+  ToolPort execution_{this};
   uv_loop_t* loop_;
   ir::ToolBatch tools_;
   std::function<b::ToolCallOutcome(b::ToolCallRequest const&)> execute_;
@@ -297,18 +299,27 @@ public:
     for(auto& cb : ready) (void)schedule_fire(std::move(cb));
   }
 
-  ir::ToolBatch frozen_tools() const noexcept override { return tools_; }
-  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations) noexcept override {
+  static n::port::Owner<b::ToolExecutionPort> publish(std::unique_ptr<FixtureToolPort> owner) noexcept {
+    return ToolPort::take<&FixtureToolPort::execution_>(n::transfer::move(owner));
+  }
+  n::prompt::ToolGuidance guidance() const { return {}; }
+  std::uint64_t parallel_generation(b::ReadToolCall) const noexcept { return 0; }
+  std::size_t source_width(std::string_view) const noexcept { return 1; }
+  void quiesce(std::function<void()> joined) noexcept {
+    if(joined) joined();
+  }
+  ir::ToolBatch frozen_tools() const noexcept { return tools_; }
+  bool begin_turn(std::string turn_id, std::optional<n::channel::UserRoute> route, n::channel::TaskDestinations) noexcept {
     if(route && route->scope == "denied") return false;
     if(turn_id.starts_with("package:")) check(route && route->scope == "initiating-scope" && route->reply_target == "private-destination");
     began.push_back(std::move(turn_id));
     return true;
   }
-  void seal_batch(std::string turn_id) noexcept override { sealed.push_back(turn_id); }
-  void interrupt_turn(std::string turn_id) noexcept override { interrupted.push_back(turn_id); }
-  void end_turn(std::string turn_id) noexcept override { ended.push_back(turn_id); }
+  void seal_batch(std::string turn_id) noexcept { sealed.push_back(turn_id); }
+  void interrupt_turn(std::string turn_id) noexcept { interrupted.push_back(turn_id); }
+  void end_turn(std::string turn_id) noexcept { ended.push_back(turn_id); }
 
-  n::Enqueue submit_call(b::ToolCallRequest request, std::function<void(b::ToolCallOutcome)> finish) noexcept override {
+  n::Enqueue submit_call(b::ToolCallRequest request, std::function<void(b::ToolCallOutcome)> finish) noexcept {
     seen_calls.push_back(request);
     auto outcome = execute_(request);
     // Force every physical delivery onto another loop iteration. The refusal,
@@ -343,6 +354,7 @@ struct ScenarioResult {
 struct TestTrace final {
 private:
   ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TestTrace> observer_slot_{this};
+
 public:
   [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
   std::atomic<unsigned> releases{0};
@@ -409,10 +421,11 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
   FixtureToolPort* raw_port = nullptr;
 
   struct Service final {
-private:
-  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
-public:
-  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
     b::DialogueTextEffects& port;
     ScenarioResult& out;
     std::string root, lib_dir, url;
@@ -460,7 +473,7 @@ public:
       if(tools_enabled) {
         auto tp = std::make_unique<FixtureToolPort>(loop, make_echo_tools(), tool_fn, delay_ms, hold_tools);
         raw_port = tp.get();
-        check(port.bind_tool_port(std::move(tp)));
+        check(port.bind_tool_port(FixtureToolPort::publish(n::transfer::move(tp))));
       }
       return true;
     }

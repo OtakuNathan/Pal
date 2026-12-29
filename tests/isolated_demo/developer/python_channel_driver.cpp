@@ -331,7 +331,7 @@ int tool_bindings(std::string root) {
   auto host = std::get<std::unique_ptr<b::NativeToolExecutionHost>>(std::move(created));
   auto frozen = host->frozen_tools();
   auto identity = n::ir::tool_definitions(&frozen).data();
-  require(identity && host->begin_turn("turn"));
+  require(identity && host->begin_turn("turn", {}, {}));
   auto call = [&](std::string name, n::ir::Json args) {
     std::optional<b::ToolCallOutcome> result;
     require(host->submit_call({"turn", "call", std::move(name), std::move(args), 0, {0, 1, 0}, true},

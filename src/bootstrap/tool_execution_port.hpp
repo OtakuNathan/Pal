@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/port.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "tool_transform.hpp"
 #include "../prompt/tool_guidance.hpp"
@@ -93,23 +94,59 @@ using ToolCallOutcome = std::variant<ToolCallResult, Fault, ToolTransform>;
 // exactly once on the owner loop.
 using ReadToolCall = lease::access::shared_access<ir::ToolCall const>;
 class ToolExecutionPort {
-public:
-  virtual ir::ToolBatch frozen_tools() const noexcept = 0;
-  virtual prompt::ToolGuidance guidance() const { return {}; }
-  virtual bool tools_enabled() const noexcept { return bool(frozen_tools()); }
-  virtual std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
-  [[nodiscard]] virtual bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept { return true; }
-  virtual std::uint64_t parallel_generation(ReadToolCall) const noexcept { return 0; }
-  virtual std::size_t source_width(std::string_view) const noexcept { return 1; }
-  virtual Enqueue submit_call(ToolCallRequest, std::function<void(ToolCallOutcome)> finish) noexcept = 0;
-  virtual void seal_batch(std::string) noexcept {}
-  virtual void interrupt_turn(std::string) noexcept {}
-  virtual void end_turn(std::string) noexcept {}
-  // Owner-loop shutdown barrier. Completion follows every admitted physical
-  // worker and callback handle; the port remains alive through completion.
-  virtual void quiesce(std::function<void()> joined) noexcept {
-    if(joined) joined();
+  using Self = ToolExecutionPort;
+  struct Operations {
+    ir::ToolBatch (*frozen_tools)(Self const*) noexcept;
+    prompt::ToolGuidance (*guidance)(Self const*);
+    bool (*begin_turn)(Self*, std::string, std::optional<channel::UserRoute>, channel::TaskDestinations) noexcept;
+    std::uint64_t (*parallel_generation)(Self const*, ReadToolCall) noexcept;
+    std::size_t (*source_width)(Self const*, std::string_view) noexcept;
+    Enqueue (*submit_call)(Self*, ToolCallRequest, std::function<void(ToolCallOutcome)>) noexcept;
+    void (*seal_batch)(Self*, std::string) noexcept;
+    void (*interrupt_turn)(Self*, std::string) noexcept;
+    void (*end_turn)(Self*, std::string) noexcept;
+    // Shutdown joins all physical work before this port can retire.
+    void (*quiesce)(Self*, std::function<void()>) noexcept;
+    void (*destroy)(Self*) noexcept;
+  };
+  Operations const* const ops_;
+  template <class, class> friend class port::Member;
+  friend struct port::Release<Self>;
+  explicit ToolExecutionPort(Operations const* ops) noexcept : ops_(ops) {}
+  ~ToolExecutionPort() = default;
+  template <class Box> static consteval Operations bind() {
+    using Impl = typename Box::Target;
+    return {.frozen_tools = Box::template method<&Impl::frozen_tools>(),
+            .guidance = Box::template method<&Impl::guidance>(),
+            .begin_turn = Box::template method<&Impl::begin_turn>(),
+            .parallel_generation = Box::template method<&Impl::parallel_generation>(),
+            .source_width = Box::template method<&Impl::source_width>(),
+            .submit_call = Box::template method<&Impl::submit_call>(),
+            .seal_batch = Box::template method<&Impl::seal_batch>(),
+            .interrupt_turn = Box::template method<&Impl::interrupt_turn>(),
+            .end_turn = Box::template method<&Impl::end_turn>(),
+            .quiesce = Box::template method<&Impl::quiesce>(),
+            .destroy = Box::destroy};
   }
-  virtual ~ToolExecutionPort() = default;
+
+public:
+  ToolExecutionPort(ToolExecutionPort const&) = delete;
+  ToolExecutionPort& operator=(ToolExecutionPort const&) = delete;
+  ir::ToolBatch frozen_tools() const noexcept { return ops_->frozen_tools(this); }
+  prompt::ToolGuidance guidance() const { return ops_->guidance(this); }
+  bool begin_turn(std::string turn, std::optional<channel::UserRoute> route, channel::TaskDestinations destinations) noexcept {
+    return ops_->begin_turn(this, transfer::move(turn), transfer::move(route), transfer::move(destinations));
+  }
+  std::uint64_t parallel_generation(ReadToolCall call) const noexcept { return ops_->parallel_generation(this, transfer::move(call)); }
+  std::size_t source_width(std::string_view name) const noexcept { return ops_->source_width(this, name); }
+  Enqueue submit_call(ToolCallRequest request, std::function<void(ToolCallOutcome)> finish) noexcept {
+    return ops_->submit_call(this, transfer::move(request), transfer::move(finish));
+  }
+  void seal_batch(std::string turn) noexcept { return ops_->seal_batch(this, transfer::move(turn)); }
+  void interrupt_turn(std::string turn) noexcept { return ops_->interrupt_turn(this, transfer::move(turn)); }
+  void end_turn(std::string turn) noexcept { return ops_->end_turn(this, transfer::move(turn)); }
+  void quiesce(std::function<void()> joined) noexcept { return ops_->quiesce(this, transfer::move(joined)); }
+  bool tools_enabled() const noexcept { return bool(frozen_tools()); }
+  std::string tool_choice() const { return tools_enabled() ? "auto" : "none"; }
 };
 }

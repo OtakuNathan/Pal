@@ -2219,7 +2219,7 @@ public:
         report({{"event", "error"}, {"stage", "failure_observer_binding"}});
         return false;
       }
-      if(tool_host->has_tools() && !effects_.bind_tool_port(transfer::move(tool_host))) {
+      if(tool_host->has_tools() && !effects_.bind_tool_port(NativeToolExecutionHost::publish(transfer::move(tool_host)))) {
         report({{"event", "error"}, {"stage", "native_tool_bind"}});
         return false;
       }

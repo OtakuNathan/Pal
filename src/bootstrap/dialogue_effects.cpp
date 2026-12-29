@@ -367,7 +367,7 @@ class DialogueTextEffects::Impl {
   std::optional<ThreadAffinity> owner_thread_;
   std::unique_ptr<DialogueOwner> owner_;
   Output output_;
-  std::unique_ptr<ToolExecutionPort> tool_port_;
+  port::Owner<ToolExecutionPort> tool_port_;
   TurnFailureObserver failure_observer_;
   CoreEvents events_;
   ir::Json turn_event_, tool_event_, side_event_;
@@ -698,7 +698,7 @@ class DialogueTextEffects::Impl {
         return close_side_batch(Fault{FaultKind::outbox_rejected, Extent::not_applied, "side tool message presentation rejected"});
       if(side_->tool_scope.empty()) {
         auto scope = "btw:" + side_->message;
-        if(!tool_port_->begin_turn(scope)) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read scope refused"});
+        if(!tool_port_->begin_turn(scope, {}, {})) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read scope refused"});
         side_->tool_scope.assign(transfer::move(scope));
       }
       return submit_side_read();
@@ -1563,7 +1563,7 @@ public:
     lease::access::make_rw(failure_observer_).assign(transfer::move(observer));
     return true;
   }
-  bool bind_tool_port(std::unique_ptr<ToolExecutionPort> port) {
+  bool bind_tool_port(port::Owner<ToolExecutionPort> port) {
     if(!on_owner() || tool_port_ || !port || active_ || pending_) return false;
     lease::access::make_rw(tool_port_).assign(transfer::move(port));
     if(recipe_) {
@@ -2173,7 +2173,7 @@ void DialogueTextEffects::fire_core_event(std::string topic, ir::Json event) { i
 std::uint64_t DialogueTextEffects::subscribe_core_events(ObservationPort sink) { return impl_->subscribe_core_events(transfer::move(sink)); }
 void DialogueTextEffects::unsubscribe_core_events(std::uint64_t id) { impl_->unsubscribe_core_events(id); }
 bool DialogueTextEffects::bind_failure_observer(TurnFailureObserver observer) { return impl_->bind_failure_observer(transfer::move(observer)); }
-bool DialogueTextEffects::bind_tool_port(std::unique_ptr<ToolExecutionPort> port) { return impl_->bind_tool_port(transfer::move(port)); }
+bool DialogueTextEffects::bind_tool_port(port::Owner<ToolExecutionPort> port) { return impl_->bind_tool_port(transfer::move(port)); }
 bool DialogueTextEffects::supports_compaction() const noexcept { return impl_->supports_compaction(); }
 Enqueue DialogueTextEffects::submit(Effect effect) noexcept { return impl_->submit(transfer::move(effect)); }
 void DialogueTextEffects::cancel_generation(Ticket ticket) noexcept { impl_->cancel_generation(ticket); }
