@@ -22,10 +22,10 @@ using Slot = loop_work::Slot<OpenResult>;
 using Port = loop_work::Port<OpenResult>;
 }
 using CommitDone = std::function<void(CommitReply)>;
-Enqueue run_authorized_commit(loop_work::QueuePort, review_work::Port, std::string root, std::string batch, std::unique_ptr<ReviewProviderOperation>,
-                              std::unique_ptr<ReviewSourceOperation>, CommitDone) noexcept;
+Enqueue run_authorized_commit(loop_work::QueuePort, review_work::Port, std::string root, std::string batch, port::Owner<ReviewProviderOperation>,
+                              port::Owner<ReviewSourceOperation>, CommitDone) noexcept;
 // The explicit human control sends one owning route and exact batch
 // selection to the Memory Review owner. No model/tool caller has this port.
-Enqueue run_memory_review(loop_work::QueuePort, review_work::Port, std::string root, ReviewRequest, channel::UserRoute,
-                          std::unique_ptr<ReviewProviderOperation>, std::unique_ptr<ReviewSourceOperation>, LocalReviewDone) noexcept;
+Enqueue run_memory_review(loop_work::QueuePort, review_work::Port, std::string root, ReviewRequest, channel::UserRoute, port::Owner<ReviewProviderOperation>,
+                          port::Owner<ReviewSourceOperation>, LocalReviewDone) noexcept;
 }

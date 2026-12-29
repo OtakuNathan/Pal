@@ -125,7 +125,7 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
     return result.finish(Stage::seal);
   result.settlement.emplace(transaction(
       root, true,
-      [projection, previous = job->original, id, root, stamp, review = &review, ready, rows = transfer::move(rows)](sqlite3* catalog) mutable -> Result {
+      [projection, previous = job->original, id, root, stamp, review = &review, ready](sqlite3* catalog, Json rows) -> Result {
         auto projected = projection(catalog, previous);
         if(auto* error = std::get_if<RecoveryFault>(&projected)) return *error;
         auto original = std::get<Job>(transfer::move(projected));
@@ -136,7 +136,7 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
         auto declared = exact.value["profile"].dump();
         // The durable owner checks the current frozen marker/guard and exact
         // source cursor again inside the same publication transaction.
-        auto code = swap::detail::publish(catalog, root, transfer::move(exact), std::exchange(rows, {}), transfer::move(declared), stamp,
+        auto code = swap::detail::publish(catalog, root, transfer::move(exact), transfer::move(rows), transfer::move(declared), stamp,
                                           {true, true, true, false, false}, *review ? std::exchange((*review)->report, {}) : std::string{});
         if(code != SQLITE_OK) return fault(swap::Stage::write, code);
         auto loaded = read_job(catalog, id, true);
@@ -144,7 +144,8 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
         auto row = std::get<std::optional<Job>>(transfer::move(loaded));
         if(!row || row->phase != State::Committed) return fault(swap::Stage::read, SQLITE_CORRUPT);
         return *transfer::move(row);
-      }));
+      },
+      transfer::move(rows)));
   if(!ok(&*result.settlement, true)) return result.finish(Stage::settlement);
   result.job.assign(result.settlement->jobs.front());
   return result.finish(Stage::complete);

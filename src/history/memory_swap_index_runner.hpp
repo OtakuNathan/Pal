@@ -12,7 +12,7 @@ namespace pal::native_v1::memory::swap_runner {
 struct Batch {
   std::string root, id, generation, provider, row;
   swap::Json profile;
-  std::unique_ptr<index_refresh::Operation> facet;
+  port::Owner<index_refresh::Operation> facet;
 };
 enum class Code { batch, terminal, refused, failed, unconfirmed };
 struct Result {
@@ -89,7 +89,7 @@ inline Result accept(Batch batch, Json report, std::string stamp) {
 // The currently mounted physical factory can only index its already
 // committed generation. Prepublication migration requires a separate
 // scoped source/target facet and cannot silently enter this runner.
-inline Result start(std::string root, std::string id, std::string stamp, std::unique_ptr<index_refresh::Operation> facet, bool resume,
+inline Result start(std::string root, std::string id, std::string stamp, port::Owner<index_refresh::Operation> facet, bool resume,
                     std::optional<swap::RecoverySelection> recovery) {
   using namespace detail;
   Json preparation{{"job_id", id}, {"resume", resume}};
@@ -163,7 +163,7 @@ inline Result publish(Batch batch, index_refresh::Receipt physical, std::string 
     return failed(transfer::move(batch), "Memory index physical batch receipt invalid", index_refresh::Code::unconfirmed, transfer::move(stamp));
   return accept(transfer::move(batch), *transfer::move(value), transfer::move(stamp));
 }
-inline Result next(Batch batch, std::string stamp, std::unique_ptr<index_refresh::Dispatch>* dispatch) {
+inline Result next(Batch batch, std::string stamp, port::Owner<index_refresh::Dispatch>* dispatch) {
   auto admitted = detail::accept(transfer::move(batch), nullptr, stamp);
   if(!admitted.next) return admitted;
   auto* ready = &*admitted.next;

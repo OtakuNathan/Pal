@@ -1210,12 +1210,12 @@ public:
 };
 // Invoked on the existing Memory review worker. The resident loop never
 // waits on the source Manager or admits a different plugin as verifier.
-class ProducerProof final : public ReviewSourceOperation {
+class ProducerProof final {
   DevicePost post_;
 
 public:
   explicit ProducerProof(DevicePost post) : post_(transfer::move(post)) {}
-  ReviewSourceReceipt invoke(std::string source) noexcept override {
+  ReviewSourceReceipt invoke(std::string source) noexcept {
     using Code = memory::review_coordinator::FacetCode;
     DeviceCall call{{}, sidecar::Review::id, transfer::move(source)};
     call.deadline = 6500;
@@ -1333,16 +1333,16 @@ public:
       return reply ? std::exchange(*reply, {}) : std::string{};
     };
   }
-  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool refresh) noexcept override {
+  port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool refresh) noexcept override {
     if(!has_native_review_image(module, selection.provider) || (!root_.empty() && root_ != selection.root)) return {};
     if(root_.empty()) root_.assign(selection.root);
     auto tokens = archive_tokenizer();
     if(!tokens) return {};
     return mounted_review::mount(transfer::move(selection), refresh, transfer::move(tokens));
   }
-  std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
+  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
     if(!directory_ || root != root_) return {};
-    return std::make_unique<ProducerProof>(device());
+    return port::make<ReviewSourceOperation, ProducerProof>(device());
   }
   std::unique_ptr<PluginTextPort> create_text(std::string token) noexcept override {
     if(!directory_ || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != token.npos) return {};

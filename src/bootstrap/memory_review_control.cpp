@@ -26,8 +26,8 @@ struct OpenJob {
   std::string root, timestamp;
   ReviewRequest request;
   channel::UserRoute route;
-  std::unique_ptr<ReviewProviderOperation> provider;
-  std::unique_ptr<ReviewSourceOperation> source;
+  port::Owner<ReviewProviderOperation> provider;
+  port::Owner<ReviewSourceOperation> source;
   bool commit_only = false;
 };
 OpenResult absent(std::string batch) { return {OpenCode::ok, batch.empty() ? "No pending memory proposals." : "Memory review batch not found."}; }
@@ -109,7 +109,8 @@ OpenResult open_review(OpenJob job) {
     // Observe the actual selected provider on the FF storage worker;
     // the committed review source never chooses its own provider.
     namespace l3 = memory::l3_inventory;
-    auto observed = l3::providers(job.root, persistence::Descriptor(::pal::native_v1::posix::open_file(job.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    auto observed =
+        l3::providers(job.root, persistence::Descriptor(::pal::native_v1::posix::open_file(job.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     auto* selected = std::get_if<l3::ProviderSnapshot>(&observed);
     if(!selected) return {OpenCode::storage, "Native memory proposal has no admitted committed provider."};
     stage_provider.assign(std::exchange(selected->provider, {}));
@@ -367,7 +368,7 @@ Enqueue enqueue(loop_work::QueuePort queue, review_work::Port port, OpenJob job,
 }
 }
 Enqueue run_authorized_commit(loop_work::QueuePort queue, review_work::Port port, std::string root, std::string batch,
-                              std::unique_ptr<ReviewProviderOperation> provider, std::unique_ptr<ReviewSourceOperation> source, CommitDone done) noexcept {
+                              port::Owner<ReviewProviderOperation> provider, port::Owner<ReviewSourceOperation> source, CommitDone done) noexcept {
   auto now = dialogue_timestamp();
   if(!now || !done || root.empty() || batch.empty() || batch.size() > 256 || batch.find('\0') != batch.npos) return Enqueue::invalid;
   return enqueue(transfer::move(queue), transfer::move(port),
@@ -384,7 +385,7 @@ Enqueue run_authorized_commit(loop_work::QueuePort queue, review_work::Port port
                  });
 }
 Enqueue run_memory_review(loop_work::QueuePort queue, review_work::Port port, std::string root, ReviewRequest request, channel::UserRoute route,
-                          std::unique_ptr<ReviewProviderOperation> provider, std::unique_ptr<ReviewSourceOperation> source, LocalReviewDone done) noexcept {
+                          port::Owner<ReviewProviderOperation> provider, port::Owner<ReviewSourceOperation> source, LocalReviewDone done) noexcept {
   auto now = dialogue_timestamp();
   if(!now || !done || root.empty() || request.batch.size() > 256 || request.batch.find('\0') != request.batch.npos ||
      (request.action && request.batch.empty()) || (request.stage && (request.action || request.batch.empty())))

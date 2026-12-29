@@ -88,7 +88,7 @@ public:
   }
   std::string task_owner() const { return task_owner_; }
   void task_published(bool attached) noexcept { task_attached_ = attached; }
-  std::unique_ptr<ReviewSourceOperation> review_source(LanguagePortFactory* ports, std::string root) const noexcept {
+  port::Owner<ReviewSourceOperation> review_source(LanguagePortFactory* ports, std::string root) const noexcept {
     return task_attached_ && !task_owner_.empty() ? ports->create_bunshin_review_source(transfer::move(root)) : nullptr;
   }
 };

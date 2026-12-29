@@ -11,7 +11,7 @@ namespace pal::native_v1::memory::swap_generation {
 struct Prepared {
   std::string root, id, source, source_provider, candidate, provider, row;
   swap::Json profile;
-  std::unique_ptr<swap_facet::Operation> facet;
+  port::Owner<swap_facet::Operation> facet;
 };
 struct Admitted {
   Prepared work;
@@ -134,7 +134,7 @@ inline Result fail_claimed(Prepared job, Result value, Stage stage, std::string 
 }
 // Launch and copy while ordinary turns still run. The returned owning
 // continuation has no live fence, repository or interpreter borrow.
-inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume,
+inline Result admit(std::string root, std::string id, port::Owner<swap_facet::Operation> facet, std::string stamp, bool resume,
                     std::optional<swap_facet::Reply> physical, std::optional<swap::RecoverySelection> recovery, std::string unavailable) {
   using namespace detail;
   using swap_runner::detail::transact;
@@ -204,7 +204,7 @@ inline Result copy(Admitted input, std::string stamp, swap::Receipt storage, std
   result.next.emplace(transfer::move(work));
   return result;
 }
-inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume) {
+inline Result prepare(std::string root, std::string id, port::Owner<swap_facet::Operation> facet, std::string stamp, bool resume) {
   auto result = admit(transfer::move(root), transfer::move(id), transfer::move(facet), stamp, resume, {}, {}, {});
   if(!result.admitted) return result;
   auto admitted = *std::exchange(result.admitted, {});
@@ -215,7 +215,7 @@ inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_fac
 // mounted physical facet describes its own configuration; the native
 // durable store reserves the job under the current source binding.
 inline Result admit_create(std::string root, std::string source, std::string source_provider, std::string target_provider,
-                           std::unique_ptr<swap_facet::Operation> facet, std::string stamp) {
+                           port::Owner<swap_facet::Operation> facet, std::string stamp) {
   using namespace detail;
   Result result;
   if(!facet || !swap::detail::identifier(source) || !valid_provider_id(source_provider) || !valid_provider_id(target_provider) ||
@@ -259,8 +259,8 @@ inline Result admit_create(std::string root, std::string source, std::string sou
   work.creation.emplace(transfer::move(created_job).storage);
   return work;
 }
-inline Result create(std::string root, std::string source, std::string source_provider, std::string target_provider,
-                     std::unique_ptr<swap_facet::Operation> facet, std::string stamp) {
+inline Result create(std::string root, std::string source, std::string source_provider, std::string target_provider, port::Owner<swap_facet::Operation> facet,
+                     std::string stamp) {
   auto result = admit_create(transfer::move(root), transfer::move(source), transfer::move(source_provider), transfer::move(target_provider),
                              transfer::move(facet), stamp);
   if(!result.admitted) return result;
@@ -271,7 +271,7 @@ inline Result create(std::string root, std::string source, std::string source_pr
 struct Reviewed {
   std::string root, source, candidate;
   publication::ReviewedCandidate approval;
-  std::unique_ptr<swap_facet::Operation> facet;
+  port::Owner<swap_facet::Operation> facet;
 };
 namespace detail {
 inline Result finalize(Prepared job, Result result, std::string stamp, std::optional<publication::ReviewedCandidate> review) {

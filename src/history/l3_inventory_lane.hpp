@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
@@ -24,7 +25,7 @@ struct InspectionJob {
   config::RuntimeConfig configuration;
   InspectionKind kind = InspectionKind::inventory;
   std::optional<index_refresh::Request> refresh;
-  std::unique_ptr<index_refresh::Operation> operation;
+  port::Owner<index_refresh::Operation> operation;
   std::optional<SwapStatusQuery> swap;
 };
 // One native storage producer. All SQLite work, including FTS/inventory
@@ -36,13 +37,19 @@ class Lane final {
   const ThreadAffinity consumer_{};
   // Only the queue crosses the producer/consumer boundary. Replies share
   // one stable endpoint, including a detached completion during shutdown.
-  struct Mailbox final {
-    mutable p::TypedAsyncTransport<Outcome> queue;
-    void complete(p::JournalNumber ticket, Outcome value) const noexcept { queue.complete(ticket, transfer::move(value)); }
+  using Queue = p::TypedAsyncTransport<Outcome>;
+  class Producer final {
+    Queue* const queue_;
+
+  public:
+    explicit Producer(Queue* queue) noexcept : queue_(queue) {}
+    Producer(Producer const&) = delete;
+    void complete(p::JournalNumber ticket, Outcome value) const noexcept { queue_->complete(ticket, transfer::move(value)); }
   };
-  using Port = lease::access::shared_access<Mailbox const>;
-  Mailbox mailbox_;
-  Port replies_ = lease::access::make_ro(std::as_const(mailbox_));
+  using Port = lease::access::shared_access<Producer const, lease::access::shared>;
+  Queue queue_;
+  Producer const producer_{&queue_};
+  Port replies_ = lease::access::make_ro<lease::access::shared>(producer_);
   uv_loop_t loop_{};
   uv_thread_t thread_{};
   std::binary_semaphore ready_{0};
@@ -52,14 +59,16 @@ class Lane final {
   bool started_ = false;
   bool on_consumer() const noexcept { return consumer_.here(); }
   static void entry(Lane* self) noexcept { self->run(); }
-  struct Completion final : index_refresh::Reply {
+  struct Completion final {
     Port port;
     p::JournalNumber ticket;
     p::Descriptor directory;
     index_refresh::Binding binding;
     Completion(decltype(port) sink, p::JournalNumber t, p::Descriptor dir, index_refresh::Binding target) noexcept
         : port(transfer::move(sink)), ticket(t), directory(transfer::move(dir)), binding(transfer::move(target)) {}
-    void finish(index_refresh::Receipt receipt) noexcept override {
+    void finish(index_refresh::Delivery delivery) noexcept {
+      // Release the image effect before publishing its owned receipt.
+      auto receipt = index_refresh::settle(transfer::move(delivery));
       if(receipt.code == index_refresh::Code::completed) {
         auto state = providers(binding.root, directory.take());
         auto* selected = std::get_if<ProviderSnapshot>(&state);
@@ -77,11 +86,11 @@ class Lane final {
     auto* roster = std::get_if<ProviderSnapshot>(&selected);
     return roster && roster->provider == binding->provider && roster->generation == binding->generation;
   }
-  // The operation's vtable belongs to the optional image. Retire it on
+  // The operation's dispatch table belongs to the optional image. Retire it on
   // this worker before starting the detached transport or posting a result.
   struct Refresh final {
-    std::unique_ptr<index_refresh::Operation> operation;
-    std::variant<std::unique_ptr<index_refresh::Dispatch>, index_refresh::Receipt> start(index_refresh::Request request) {
+    port::Owner<index_refresh::Operation> operation;
+    std::variant<port::Owner<index_refresh::Dispatch>, index_refresh::Receipt> start(index_refresh::Request request) {
       if(auto dispatch = operation->detach(request)) return dispatch;
       return operation->invoke(transfer::move(request));
     }
@@ -94,14 +103,14 @@ class Lane final {
         return replies_->complete(ticket, index_refresh::Receipt{index_refresh::Code::refused, {}, {}, "Memory index refresh provider generation changed."});
       }
       job->refresh->provider.emplace(binding.provider);
-      auto reply = storage::try_owner<Completion>(replies_, ticket, job->directory.take(), transfer::move(binding));
+      auto reply = port::create<index_refresh::Reply, Completion>(replies_, ticket, job->directory.take(), transfer::move(binding));
       if(!reply) {
         job->operation.reset();
         return replies_->complete(ticket, index_refresh::Receipt{index_refresh::Code::refused, {}, {}, "Memory index refresh completion allocation failed."});
       }
       auto request = *std::exchange(job->refresh, {});
       auto result = Refresh{std::exchange(job->operation, {})}.start(transfer::move(request));
-      if(auto* dispatch = std::get_if<std::unique_ptr<index_refresh::Dispatch>>(&result)) return (*dispatch)->start(&loop_, transfer::move(reply));
+      if(auto* dispatch = std::get_if<port::Owner<index_refresh::Dispatch>>(&result)) return (*dispatch)->start(&loop_, transfer::move(reply));
       return reply->finish(std::get<index_refresh::Receipt>(transfer::move(result)));
     }
     auto root = std::exchange(job->root, {});
@@ -147,7 +156,7 @@ class Lane final {
 
 public:
   Lane() {
-    if(auto status = mailbox_.queue.status(); !status.ok()) {
+    if(auto status = queue_.status(); !status.ok()) {
       lease::access::make_rw(init_).assign(status);
       return;
     }
@@ -163,37 +172,37 @@ public:
   Lane& operator=(Lane const&) = delete;
   ~Lane() {
     if(!stop_producer().ok()) std::fputs("native L3 inventory FF loop join failed\n", stderr);
-    mailbox_.queue.after_producer_join();
+    queue_.after_producer_join();
   }
   [[nodiscard]] p::Failure status() const noexcept { return init_; }
-  [[nodiscard]] int wake_fd() const noexcept { return mailbox_.queue.fd(); }
+  [[nodiscard]] int wake_fd() const noexcept { return queue_.fd(); }
   [[nodiscard]] p::Admission submit(InspectionJob job) noexcept {
     if(!on_consumer()) return {{p::Code::unavailable}};
     if(!init_.ok()) return {init_};
     if(job.root.empty() || !job.directory.valid() || (job.kind == InspectionKind::refresh && (!job.refresh || !job.operation)) ||
        (job.kind == InspectionKind::swap_status) != bool(job.swap))
       return {{p::Code::invalid}};
-    auto admission = mailbox_.queue.preview();
+    auto admission = queue_.preview();
     if(!admission.failure.ok()) return admission;
     auto ticket = admission.ticket;
     // The executor joins before this lane can retire. Only the job and
     // ticket travel to the worker; dispatch uses the producer's own loop.
-    Task task{[this, ticket, job = transfer::move(job)]() mutable noexcept { execute(ticket, &job); }};
+    Task task{ff_static::bind_once([this, ticket](InspectionJob item) noexcept { execute(ticket, &item); }, transfer::move(job))};
     if(executor_->try_dispatch_batch(&task, 1) != 1) return {{p::Code::busy}};
-    if(!mailbox_.queue.admit(ticket)) std::terminate();
+    if(!queue_.admit(ticket)) std::terminate();
     return admission;
   }
-  [[nodiscard]] p::TypedTaken<Outcome> take(p::JournalNumber ticket) noexcept { return mailbox_.queue.take(ticket); }
+  [[nodiscard]] p::TypedTaken<Outcome> take(p::JournalNumber ticket) noexcept { return queue_.take(ticket); }
   [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system, bool mutating) noexcept {
     if(!on_consumer()) return {{p::Code::unavailable}};
-    auto observed = mailbox_.queue.take(ticket);
+    auto observed = queue_.take(ticket);
     if(!observed.transport.ok() && !observed.ready) {
       if(mutating) observed.transport.extent = p::Extent::unknown;
       return {observed.transport};
     }
     auto cleanup = stop_producer();
-    auto taken = observed.ready ? transfer::move(observed) : mailbox_.queue.take(ticket);
-    auto closed = mailbox_.queue.close();
+    auto taken = observed.ready ? transfer::move(observed) : queue_.take(ticket);
+    auto closed = queue_.close();
     return {{p::Code::io, system, mutating ? p::Extent::unknown : p::Extent::not_applied,
              !cleanup.ok()  ? cleanup.system
              : !closed.ok() ? closed.system
@@ -204,10 +213,10 @@ public:
 
   [[nodiscard]] p::Failure close() noexcept {
     if(!on_consumer()) return {p::Code::unavailable};
-    auto idle = mailbox_.queue.can_close();
+    auto idle = queue_.can_close();
     if(!idle.ok()) return idle;
     auto joined = stop_producer();
-    auto closed = mailbox_.queue.close();
+    auto closed = queue_.close();
     return joined.ok() ? closed : joined;
   }
 };

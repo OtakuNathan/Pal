@@ -134,8 +134,7 @@ public:
   [[nodiscard]] bool retire_text_advice(std::uint64_t ticket, std::uint64_t scope);
   [[nodiscard]] ConfigurationStep begin_text_configuration(std::uint64_t ticket, ConfigurationQuery, std::optional<model::cache_configuration::Patch>,
                                                            bool cache_idle, std::optional<memory::index_refresh::Request>,
-                                                           std::unique_ptr<memory::index_refresh::Operation>,
-                                                           std::optional<memory::l3_inventory::SwapStatusQuery>);
+                                                           port::Owner<memory::index_refresh::Operation>, std::optional<memory::l3_inventory::SwapStatusQuery>);
   [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery, bool cache_idle, bool joined_pause);
   [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle) {
     return begin_text_memory_effect(ticket, transfer::move(query), cache_idle, false);

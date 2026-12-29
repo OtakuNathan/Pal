@@ -16,15 +16,15 @@ template <class Callback> class LoopCallbacks final {
     Callback callback;
     std::unique_ptr<Node> next{};
   };
-  mutable std::unique_ptr<Node> pending_;
-  mutable std::uint64_t next_ = 1;
+  std::unique_ptr<Node> pending_;
+  std::uint64_t next_ = 1;
 
 public:
   LoopCallbacks() = default;
   LoopCallbacks(LoopCallbacks const&) = delete;
   LoopCallbacks& operator=(LoopCallbacks const&) = delete;
   bool busy() const noexcept { return bool(pending_); }
-  [[nodiscard]] std::uint64_t reserve(Callback callback) const noexcept {
+  [[nodiscard]] std::uint64_t reserve(Callback callback) noexcept {
     if(!next_) return 0;
     auto entry = storage::try_owner<Node>(next_, transfer::move(callback));
     if(!entry) return 0;
@@ -32,7 +32,7 @@ public:
     pending_.reset(entry.release());
     return next_++;
   }
-  Callback take(std::uint64_t ticket) const noexcept {
+  Callback take(std::uint64_t ticket) noexcept {
     auto* link = &pending_;
     while(*link && (*link)->ticket != ticket) link = &(*link)->next;
     if(!*link) std::terminate(); // internal FF ticket must be live exactly once

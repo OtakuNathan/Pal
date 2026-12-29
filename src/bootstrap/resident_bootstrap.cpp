@@ -332,7 +332,7 @@ class CommonTextService final {
   std::unique_ptr<ToolFacetRetirement> tool_retirement_;
   bool enable_tools_ = false;
   std::vector<ReviewProviderRegistration> review_lineages_;
-  std::unique_ptr<ReviewProviderFactory> review_provider_;
+  port::Owner<ReviewProviderFactory> review_provider_;
   std::optional<ReviewProviderSelection> review_selection_;
   std::optional<memory::ResidentL3Directory> review_directory_;
   std::optional<memory::ModuleReceipt> review_mount_;
@@ -340,7 +340,7 @@ class CommonTextService final {
   struct DetachedReviewMount {
     std::string provider;
     memory::ModuleReceipt membership;
-    std::unique_ptr<ReviewProviderFactory> factory;
+    port::Owner<ReviewProviderFactory> factory;
   };
   std::vector<DetachedReviewMount> detached_review_mounts_;
   std::optional<DetachedReviewMount> pending_review_mount_;
@@ -848,7 +848,7 @@ class CommonTextService final {
     return success && settled.code == memory::BindingCode::ok && settled.operation == pin.operation && settled.mount == pin.mount &&
            settled.payload == pin.payload && settled.provider == pin.provider && settled.generation == pin.generation;
   }
-  std::unique_ptr<memory::swap_facet::Operation> generation_facet(std::string provider) {
+  port::Owner<memory::swap_facet::Operation> generation_facet(std::string provider) {
     if(!review_bound()) return {};
     memory::swap_facet::Source source{root_, review_selection_->provider, review_selection_->generation};
     if(provider == source.provider) return review_provider_->make_swap_generation(transfer::move(source));
@@ -1127,7 +1127,7 @@ class CommonTextService final {
     if(fatal && stop_) stop_();
   }
   struct ColdTargetRestoration {
-    std::unique_ptr<memory::swap_facet::Operation> facet;
+    port::Owner<memory::swap_facet::Operation> facet;
     std::string diagnostic;
   };
   ColdTargetRestoration restore_cold_target(ColdDialogueJoiner* cold, std::string provider) {
@@ -1543,8 +1543,8 @@ class CommonTextService final {
                            else done({{channel::PresentationFailure{channel::FailureKind::terminal, "Could not disable cache reminders."}}, {}});
                          });
   }
-  void start_cold_recovery(std::optional<swap_work::Receipt> observed, std::unique_ptr<memory::index_refresh::Operation> facet,
-                           std::unique_ptr<memory::swap_facet::Operation> generation_facet, std::string unavailable) {
+  void start_cold_recovery(std::optional<swap_work::Receipt> observed, port::Owner<memory::index_refresh::Operation> facet,
+                           port::Owner<memory::swap_facet::Operation> generation_facet, std::string unavailable) {
     if(!observed || !observed->scanned_jobs) return;
     namespace swap = memory::swap;
     namespace runner = memory::swap_runner;
@@ -2374,7 +2374,7 @@ public:
   Enqueue commit_authorized(std::string batch, CommitDone done) noexcept {
     if(!loop_work_ || !host_ || !ticket_ || review_slot_.busy() || swap_busy() || !done) return Enqueue::full;
     if(review_provider_ && !review_bound()) return Enqueue::closed;
-    auto provider = review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
+    auto provider = review_bound() ? review_provider_->make() : port::Owner<ReviewProviderOperation>{};
     if(review_provider_ && !provider) return Enqueue::full;
     auto source = provider && language_ ? plugins_.review_source(language_->ports.get(), root_) : nullptr;
     return run_authorized_commit(loop_work_->port(), review_receipt_, root_, transfer::move(batch), transfer::move(provider), transfer::move(source),
@@ -2389,7 +2389,7 @@ public:
   Enqueue review(ReviewRequest request, channel::UserRoute route, LocalReviewDone done) noexcept {
     if(!loop_work_ || !host_ || !ticket_ || review_slot_.busy() || swap_busy() || !done) return Enqueue::full;
     if(review_provider_ && !review_bound()) return Enqueue::closed;
-    auto provider = !request.stage && review_bound() ? review_provider_->make() : std::unique_ptr<ReviewProviderOperation>{};
+    auto provider = !request.stage && review_bound() ? review_provider_->make() : port::Owner<ReviewProviderOperation>{};
     if(!request.stage && review_provider_ && !provider) return Enqueue::full;
     auto source = provider && language_ && request.action && (request.action->decision == "submit" || request.action->decision == "retry")
                       ? plugins_.review_source(language_->ports.get(), root_)

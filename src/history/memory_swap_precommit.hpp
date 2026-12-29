@@ -36,7 +36,7 @@ using Result = std::variant<Job, RecoveryFault>;
 inline RecoveryFault fault(swap::Stage stage, int code) { return {stage, code}; }
 // One catalogue transaction per receipt. No physical provider call or
 // backup is performed under the catalogue writer transaction.
-template <class Fn> inline swap::Receipt transaction(std::string root, bool writing, Fn fn) {
+template <class Fn, class... Input> inline swap::Receipt transaction(std::string root, bool writing, Fn fn, Input... input) {
   struct Transaction {
     bool writing;
     swap::Receipt receipt{};
@@ -61,13 +61,13 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
       if(receipt.cleanup && stage == swap::Stage::complete) receipt.stage = swap::Stage::cleanup;
       return std::exchange(receipt, {});
     }
-    swap::Receipt execute(std::string root, Fn work) {
+    swap::Receipt execute(std::string root, Fn work, Input... payload) {
       if(!connection.open(root, writing)) return finish(swap::Stage::open, connection.code);
       auto db = connection.db.get();
       auto code = exec(db, writing ? "BEGIN IMMEDIATE" : "BEGIN");
       if(code != SQLITE_OK) return finish(swap::Stage::begin, code);
       if(writing && (code = sqlite3_busy_timeout(db, 0)) != SQLITE_OK) return finish(swap::Stage::begin, code);
-      auto value = work(db);
+      auto value = work(db, transfer::move(payload)...);
       if(auto* error = std::get_if<RecoveryFault>(&value)) return finish(error->stage, error->sqlite);
       receipt.jobs.push_back(std::get<Job>(transfer::move(value)).original);
       if(writing) {
@@ -78,7 +78,7 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
       return finish(swap::Stage::complete, 0);
     }
   };
-  return Transaction{writing}.execute(transfer::move(root), transfer::move(fn));
+  return Transaction{writing}.execute(transfer::move(root), transfer::move(fn), transfer::move(input)...);
 }
 inline bool ok(swap::Receipt const* value, bool writing) noexcept {
   return value->stage == swap::Stage::complete && !value->system && !value->sqlite && !value->cleanup && value->jobs.size() == 1 &&

@@ -210,12 +210,12 @@ public:
   ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
     return ports_ ? ports_->release_channel(transfer::move(module), transfer::move(generation)) : ChannelRelease::failed;
   }
-  std::unique_ptr<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
+  port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
     if(!initialize()) return {};
     if(!has_native_review_image(module, selection.provider)) return ports_->create_review(transfer::move(module), transfer::move(selection), index_refresh);
     return mounted_review::mount(transfer::move(selection), index_refresh, ports_->archive_tokenizer());
   }
-  std::unique_ptr<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
+  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
     if(!initialize()) return {};
     return ports_->create_bunshin_review_source(transfer::move(root));
   }

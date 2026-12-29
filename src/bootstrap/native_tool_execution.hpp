@@ -29,7 +29,7 @@ struct ToolHostError {
 
 struct RecallBinding {
   std::string provider;
-  std::unique_ptr<memory::recall::Operation> operation;
+  port::Owner<memory::recall::Operation> operation;
 };
 using BindRecall = std::function<RecallBinding()>;
 struct TaskEventSink {

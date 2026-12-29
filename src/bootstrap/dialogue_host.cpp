@@ -227,7 +227,7 @@ public:
     return step;
   }
   ConfigurationStep begin_memory_read(ConfigurationQuery query, std::optional<memory::index_refresh::Request> refresh,
-                                      std::unique_ptr<memory::index_refresh::Operation> operation, std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
+                                      port::Owner<memory::index_refresh::Operation> operation, std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
     namespace l3 = memory::l3_inventory;
     auto failure = [query](persistence::Failure value) -> ConfigurationStep {
       return ConfigurationReply{MemoryInspectionReceipt{query, l3::InspectionFailure{value, std::nullopt}}};
@@ -439,7 +439,7 @@ ConfigurationReply HumanDialogueHost::finish_text_plugin_inspection(std::uint64_
 ConfigurationStep HumanDialogueHost::begin_text_configuration(std::uint64_t ticket, ConfigurationQuery query,
                                                               std::optional<m::cache_configuration::Patch> patch, bool cache_idle,
                                                               std::optional<memory::index_refresh::Request> refresh,
-                                                              std::unique_ptr<memory::index_refresh::Operation> operation,
+                                                              port::Owner<memory::index_refresh::Operation> operation,
                                                               std::optional<memory::l3_inventory::SwapStatusQuery> swap) {
   if(!impl_->text_admitted(ticket) || !impl_->configuration_routes || impl_->configuration_lease) return ConfigurationReply{ConfigurationUnavailable{}};
   auto route = impl_->configuration_routes->acquire(query);

@@ -55,16 +55,16 @@ inline ir::Result<recall::Input> decode(ir::Json args) {
 }
 
 struct Work {
-  std::unique_ptr<recall::Operation> operation;
+  port::Owner<recall::Operation> operation;
   recall::Query query;
-  struct Reply final : recall::Reply {
+  struct Reply final {
     recall::Query input;
     ToolReplyOwner owner;
     Reply(recall::Query request, ToolReplyOwner port) : input(transfer::move(request)), owner(transfer::move(port)) {}
-    void finish(recall::FacetReply response) noexcept override { owner->finish(project(std::exchange(input, {}), transfer::move(response))); }
+    void finish(recall::FacetReply response) noexcept { owner->finish(project(std::exchange(input, {}), transfer::move(response))); }
   };
   void start(uv_loop_s* loop, ToolReplyOwner port) noexcept {
-    auto reply = storage::try_owner<Reply>(query, transfer::move(port));
+    auto reply = port::create<recall::Reply, Reply>(query, transfer::move(port));
     if(reply) operation->start(loop, std::exchange(query, {}), transfer::move(reply));
   }
   static ToolFacetInvokeReply project(recall::Query query, recall::FacetReply response) noexcept {

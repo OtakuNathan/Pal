@@ -24,7 +24,7 @@ inline bool same_image(struct stat before, struct stat after) noexcept {
 }
 // A factory pins its image until retirement. An admitted operation takes
 // its own loader pin and may finish after the factory has been detached.
-class ImageBinding final : public ReviewBindingOperation {
+class ImageBinding final {
   // A dlopen pin is a loader credit, not an owned allocation. RTLD_NOLOAD
   // adds one credit to precisely the same image for every admitted operation.
   using ImagePin = interop::Library;
@@ -35,7 +35,7 @@ class ImageBinding final : public ReviewBindingOperation {
 public:
   ImageBinding(ImagePin pin, ReviewImageV1 api, ReviewProviderSelection selection)
       : pin_(transfer::move(pin)), api_(api), selection_(transfer::move(selection)) {}
-  ReviewBindingProof invoke() noexcept override { return api_.binding(std::exchange(selection_, {})); }
+  ReviewBindingProof invoke() noexcept { return api_.binding(std::exchange(selection_, {})); }
   static std::unique_ptr<ImageBinding> load(std::string path, ReviewProviderSelection selection) noexcept {
     persistence::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat initial{}, after{}, named{};
@@ -91,10 +91,22 @@ public:
   }
   memory::recall::FacetReply exact(memory::recall::Query query) noexcept { return api_.exact(std::exchange(selection_, {}), transfer::move(query)); }
   std::unique_ptr<ImageBinding> operation(std::string path) const noexcept {
+    auto pin = retain(transfer::move(path));
+    if(!pin) return {};
+    return storage::try_owner<ImageBinding>(transfer::move(pin), api_, selection_);
+  }
+  port::Owner<ReviewBindingOperation> binding(std::string path) const noexcept {
+    auto pin = retain(transfer::move(path));
+    if(!pin) return {};
+    return port::create<ReviewBindingOperation, ImageBinding>(transfer::move(pin), api_, selection_);
+  }
+
+private:
+  ImagePin retain(std::string path) const noexcept {
     // Never substitute a freshly installed generation for this mount.
     ImagePin pin;
     if(!pin.open(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD) || !pin.same_image(&pin_)) return {};
-    return storage::try_owner<ImageBinding>(transfer::move(pin), api_, selection_);
+    return pin;
   }
 };
 }

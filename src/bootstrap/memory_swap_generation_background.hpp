@@ -26,7 +26,7 @@ public:
   using ReviewDone = std::function<void(ReviewResult)>;
   struct Review {
     std::string run, source;
-    std::unique_ptr<memory::swap_facet::Operation> facet;
+    port::Owner<memory::swap_facet::Operation> facet;
     ReviewStart start;
     ReviewDone done;
   };

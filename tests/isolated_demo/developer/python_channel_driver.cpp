@@ -53,16 +53,16 @@ int swap_worker(std::string root, std::string id, std::string mode) {
     input.mem_ref = std::move(id);
     input.kind = "fact";
     auto* state = PyEval_SaveThread();
-    struct Capture final : recall::Reply {
+    struct Capture final {
       lease::access::exclusive_access<std::optional<recall::FacetReply>> output;
       explicit Capture(decltype(output) value) : output(std::move(value)) {}
-      void finish(recall::FacetReply result) noexcept override { output->emplace(std::move(result)); }
+      void finish(recall::FacetReply result) noexcept { output->emplace(std::move(result)); }
     };
     auto result = recall::run(std::move(input), [&operation](recall::Query q) {
       uv_loop_t loop{};
       if(uv_loop_init(&loop)) return recall::FacetReply{};
       std::optional<recall::FacetReply> value;
-      operation->start(&loop, std::move(q), std::make_unique<Capture>(lease::access::make_rw(value)));
+      operation->start(&loop, std::move(q), pal::native_v1::port::make<recall::Reply, Capture>(lease::access::make_rw(value)));
       uv_run(&loop, UV_RUN_DEFAULT);
       if(uv_loop_close(&loop) || !value) return recall::FacetReply{};
       return std::move(*value);
@@ -305,7 +305,7 @@ int queue_receipts(std::string root) {
   scope.facet->start_control(7, "malformed", std::make_unique<Control>(lease::access::make_rw(malformed)));
   require(malformed.completions == 0 && malformed.destructions == 1);
   scope.facet->start_control(7, "later", std::make_unique<Control>(lease::access::make_rw(later)));
-  require(scope.facet->lifecycle(b::ToolFacetLifecycleKind::begin_turn, "turn", {}, {{{"endpoint", "channel", "reply", "scope"}}}));
+  require(scope.facet->lifecycle(b::ToolFacetLifecycleKind::begin_turn, "turn", {}, {{{"endpoint", "channel", "reply", "scope", {}}}}));
   scope.facet.reset();
   require(scope.retirement->close());
   require(later.completions == 1 && later.destructions == 1 && later.text == "settled");
