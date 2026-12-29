@@ -163,20 +163,19 @@ inline Outcome<Fingerprint> fingerprint(int file, std::uint64_t minimum) {
            c.tv_sec, c.tv_nsec}};
 }
 class Mapping {
-  void* const failed_ = posix::failed_mapping();
-  void* data_;
+  unsigned char* data_;
   std::size_t size_ = 0;
 
 public:
-  Mapping(int fd, std::size_t size) : data_(::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0)), size_(size) {}
+  Mapping(int fd, std::size_t size) : data_(static_cast<unsigned char*>(::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0))), size_(size) {}
   Mapping(Mapping const&) = delete;
   Mapping& operator=(Mapping const&) = delete;
   ~Mapping() {
     if(valid()) (void)::munmap(data_, size_);
   }
-  bool valid() const noexcept { return data_ != failed_; }
+  bool valid() const noexcept { return data_ != posix::failed_mapping<unsigned char>(); }
   // Only synchronous decoding borrows this encrypted mapping under the read fence.
-  std::span<unsigned char const> bytes() const noexcept { return {static_cast<unsigned char const*>(data_), size_}; }
+  std::span<unsigned char const> bytes() const noexcept { return {data_, size_}; }
 };
 struct Loaded {
   Json indexed;
