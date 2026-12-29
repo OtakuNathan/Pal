@@ -117,7 +117,7 @@ public:
     advance<Event::CountJoined>();
     return true;
   }
-  BudgetResult settle(std::uint64_t ticket, bool cancelled = false) {
+  BudgetResult settle(std::uint64_t ticket, bool cancelled) {
     if(ticket != ticket_) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "stale native recovery budget ticket");
     if(settled_) return *settled_;
     if(state() != State::Joined || !plan_.plan.policy.terms)
@@ -142,6 +142,8 @@ public:
     }
     return *settled_;
   }
+  BudgetResult settle(std::uint64_t ticket) { return settle(ticket, false); }
+
   bool matches(std::uint64_t submit, std::uint64_t attempt, std::uint64_t upper, ir::ResponseRef previous) const noexcept {
     return state() == State::Ready && ticket_ != std::numeric_limits<std::uint64_t>::max() && submit == ticket_ + 1 && attempt == attempt_ && upper == upper_ &&
            previous == previous_;

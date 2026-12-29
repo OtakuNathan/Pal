@@ -78,9 +78,9 @@ inline std::optional<std::string> model_entry_socket() {
   if(value == nullptr || *value == '\0') return std::nullopt;
   return std::string(value);
 }
-inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right = {}, ir::ToolBatch tools = {},
-                                                                 ir::FrozenInput input = {}, std::vector<replay::MessageSlot> slots = {},
-                                                                 std::optional<ir::ResolvedPolicy> policy = {}, ir::ActiveInput active = {}) {
+inline std::variant<ir::RequestRef, Failure> decode_host_request(std::string value, ir::MessageBatch right, ir::ToolBatch tools, ir::FrozenInput input,
+                                                                 std::vector<replay::MessageSlot> slots, std::optional<ir::ResolvedPolicy> policy,
+                                                                 ir::ActiveInput active) {
   auto decoded = replay::decode_request_envelope(value, transfer::move(slots), transfer::move(right), transfer::move(tools), transfer::move(input), policy,
                                                  transfer::move(active));
   if(std::holds_alternative<ir::Error>(decoded)) return request_failure(std::get<ir::Error>(transfer::move(decoded)));
@@ -218,42 +218,65 @@ public:
     }
     return Receipt(transfer::move(failure));
   }
-  std::optional<HostNumber> prepare(BoundService service, bool poll, std::optional<HostCountPolicy> terms = {},
-                                    std::optional<compact::AttemptId> submission = {}, std::string cache_turn = {}, std::string capture_endpoint = {},
-                                    HostNumber heartbeat_token = {}, std::string recovery_endpoint = {}, std::optional<Generate> origin = {},
-                                    std::optional<RecoveryPermit> continuation = {}, std::optional<budget::RecoverySeed> recovery_seed = {},
-                                    std::optional<RecoveryCountBinding> recovery_count = {}, std::optional<LeftAccess> recovery_left = {},
-                                    std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> candidate = {},
-                                    HostNumber generation_count_call = {}, std::optional<HumanUsageEvidence> human = {}) {
+  // Stream kinds are closed here. A heartbeat cannot carry an attempt
+  // or a replay seed, and only an auxiliary request can open a compact.
+  struct Generation {
+    std::string cache_turn, capture_endpoint, recovery_endpoint;
+    std::optional<Generate> origin;
+    std::optional<RecoveryPermit> continuation;
+    std::optional<budget::RecoverySeed> recovery_seed;
+    std::optional<LeftAccess> recovery_left, capture_left;
+    std::optional<anchor::Candidate> candidate;
+    std::optional<HumanUsageEvidence> human;
+  };
+  struct Auxiliary {
+    std::optional<HostCountPolicy> terms;
+    std::optional<compact::AttemptId> submission;
+    HostNumber generation_count_call;
+    std::optional<HumanUsageEvidence> human;
+  };
+  struct Heartbeat {
+    HostNumber token;
+  };
+  template <class Opening>
+    requires(std::same_as<Opening, Generation> || std::same_as<Opening, Auxiliary> || std::same_as<Opening, RecoveryCountBinding> ||
+             std::same_as<Opening, Heartbeat>)
+  std::optional<HostNumber> prepare(BoundService service, bool poll, Opening input) {
     if(!service || !next_ || entries_.size() >= capacity_) return {};
     auto number = next_++;
-    auto compact_effect = submission;
-    if(!compact_effect && terms)
-      if(auto* count = std::get_if<compact::CountTerms>(&*terms)) compact_effect.emplace(count->attempt);
-    if(compact_effect && !compacts.open_physical(*compact_effect, number)) return {};
+    if constexpr(std::same_as<Opening, Auxiliary>) {
+      auto compact_effect = input.submission;
+      if(!compact_effect && input.terms)
+        if(auto* count = std::get_if<compact::CountTerms>(&*input.terms)) compact_effect.emplace(count->attempt);
+      if(compact_effect && !compacts.open_physical(*compact_effect, number)) return {};
+    }
     auto [where, inserted] = entries_.try_emplace(number, transfer::move(service));
     if(!inserted) host_invariant("native model stream identity reused");
-    where->second.poll = poll;
-    where->second.cache_turn.assign(transfer::move(cache_turn));
-    where->second.capture_endpoint.assign(transfer::move(capture_endpoint));
-    where->second.heartbeat_token.value = heartbeat_token.value;
-    where->second.recovery_endpoint.assign(transfer::move(recovery_endpoint));
-    if(origin) where->second.recovery_origin.emplace(*transfer::move(origin));
-    if(continuation) where->second.recovery_attempt.emplace(*transfer::move(continuation));
-    where->second.generation_call.value = recovery_seed && recovery_seed->facts ? recovery_seed->facts->generation_call : 0;
-    where->second.generation_count_call.value = generation_count_call.value;
-    if(recovery_seed) where->second.recovery_seed.emplace(*transfer::move(recovery_seed));
-    if(recovery_count) where->second.recovery_count.emplace(*transfer::move(recovery_count));
-    if(recovery_left) where->second.recovery_left.emplace(*transfer::move(recovery_left));
-    if(capture_left) where->second.capture_left.emplace(*transfer::move(capture_left));
-    where->second.host_anchor_only = candidate && !candidate->context.provider_scope;
-    if(candidate) where->second.anchor_candidate.emplace(*transfer::move(candidate));
-    if(human) where->second.human.emplace(*transfer::move(human));
-    if(terms) where->second.payload.emplace<HostCountPolicy>(*terms);
-    if(submission) where->second.payload.emplace<compact::AttemptId>(*submission);
+    auto* entry = &where->second;
+    entry->poll = poll;
+    if constexpr(std::same_as<Opening, Generation>) {
+      entry->cache_turn.assign(std::exchange(input.cache_turn, {}));
+      entry->capture_endpoint.assign(std::exchange(input.capture_endpoint, {}));
+      entry->recovery_endpoint.assign(std::exchange(input.recovery_endpoint, {}));
+      if(input.origin) entry->recovery_origin.emplace(*std::exchange(input.origin, {}));
+      if(input.continuation) entry->recovery_attempt.emplace(*std::exchange(input.continuation, {}));
+      entry->generation_call.value = input.recovery_seed && input.recovery_seed->facts ? input.recovery_seed->facts->generation_call : 0;
+      if(input.recovery_seed) entry->recovery_seed.emplace(*std::exchange(input.recovery_seed, {}));
+      if(input.recovery_left) entry->recovery_left.emplace(*std::exchange(input.recovery_left, {}));
+      if(input.capture_left) entry->capture_left.emplace(*std::exchange(input.capture_left, {}));
+      entry->host_anchor_only = input.candidate && !input.candidate->context.provider_scope;
+      if(input.candidate) entry->anchor_candidate.emplace(*std::exchange(input.candidate, {}));
+      if(input.human) entry->human.emplace(*std::exchange(input.human, {}));
+    } else if constexpr(std::same_as<Opening, Auxiliary>) {
+      entry->generation_count_call.value = input.generation_count_call.value;
+      if(input.human) entry->human.emplace(*std::exchange(input.human, {}));
+      if(input.terms) entry->payload.emplace<HostCountPolicy>(*input.terms);
+      if(input.submission) entry->payload.emplace<compact::AttemptId>(*input.submission);
+    } else if constexpr(std::same_as<Opening, RecoveryCountBinding>) entry->recovery_count.emplace(transfer::move(input));
+    else entry->heartbeat_token.value = input.token.value;
     return HostNumber{number};
   }
-  void publish(HostNumber number, StreamId lower, bool logical_retry = false) noexcept {
+  void publish(HostNumber number, StreamId lower, bool logical_retry) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || (!lower.value && !logical_retry) || !found->second.phase.dispatch<HostStreamMachine::Event::Publish>())
       host_invariant("native model stream publication invariant");
@@ -466,7 +489,7 @@ public:
     else if(auto* item = std::get_if<ItemCommitted>(&value)) entry->items.emplace(item->item_id, item->kind);
     entry->preview.emplace(std::get<ir::AssistantPreviewRef>(transfer::move(appended)));
     return HostObservation(transfer::move(value), transfer::move(pin), *entry->preview, entry->items.size(),
-                           transfer::move(linked_call).value_or(ir::AssistantDeltaRef{}));
+                           transfer::move(linked_call).value_or(ir::AssistantDeltaRef{}), {});
   }
   bool pulling(HostNumber number) const noexcept {
     auto found = entries_.find(number.value);
@@ -494,7 +517,7 @@ public:
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::CloseFailed>())
       host_invariant("native model stream close failure invariant");
   }
-  LogicalJoinReceipt join(HostNumber number, bool accepted = false) noexcept {
+  LogicalJoinReceipt join(HostNumber number, bool accepted) noexcept {
     auto found = entries_.find(number.value);
     if(found == entries_.end() || !found->second.phase.dispatch<HostStreamMachine::Event::Join>()) host_invariant("native model stream join invariant");
     if(accepted && found->second.anchor_attempt && found->second.anchor_read)
@@ -603,7 +626,7 @@ class ModelHostState {
     HostSelectionPrepare request;
     control::SelectionCommit ledger;
     HostSelectionReceipt receipt;
-    HostSelectionReceipt finish(HostSelectionCode code, settings::SelectionReceipt storage, std::optional<Failure> error = {}) const {
+    HostSelectionReceipt finish(HostSelectionCode code, settings::SelectionReceipt storage, std::optional<Failure> error) const {
       return {code,
               0,
               receipt.access_settled,
@@ -625,12 +648,18 @@ class ModelHostState {
   }
   std::optional<PendingSelection> pending_selection_;
   std::uint64_t next_selection_ticket_ = 1;
-  HostSelectionReceipt fail_selection(HostSelectionCode code, std::optional<Failure> failure = {}, settings::SelectionReceipt setting = {}) {
+  HostSelectionReceipt fail_selection(HostSelectionCode code, std::optional<Failure> failure, settings::SelectionReceipt setting) {
     (void)pending_selection_->ledger.settle(control::SelectionEffect::fail);
     auto result = pending_selection_->finish(code, transfer::move(setting), transfer::move(failure));
     pending_selection_.reset();
     return result;
   }
+  HostSelectionReceipt fail_selection(HostSelectionCode code) { return fail_selection(transfer::move(code), {}, {}); }
+
+  HostSelectionReceipt fail_selection(HostSelectionCode code, std::optional<Failure> failure) {
+    return fail_selection(transfer::move(code), transfer::move(failure), {});
+  }
+
   usage::Ledger usage_ledger_;
   std::map<std::uint64_t, generation_call::Call> generation_calls_;
   std::uint64_t next_generation_call_ = 1;
@@ -1012,11 +1041,14 @@ class ModelHostState {
       return;
     }
     ++drain_->index;
-    close(id, [this](CloseResult result) noexcept {
-      if(std::holds_alternative<Failure>(result)) std::fputs("native model host: abandoned stream close unresolved\n", stderr);
-      // Never collect an image on its own completion callback stack.
-      defer([this]() noexcept { advance(); });
-    });
+    close(
+        id,
+        [this](CloseResult result) noexcept {
+          if(std::holds_alternative<Failure>(result)) std::fputs("native model host: abandoned stream close unresolved\n", stderr);
+          // Never collect an image on its own completion callback stack.
+          defer([this]() noexcept { advance(); });
+        },
+        GenerationDisposition::discard, true);
   }
 
   template <class Done> struct TransportRetirement {
@@ -1576,7 +1608,7 @@ public:
   }
   DelayOpened begin_delay(DelayMilliseconds value) {
     if(registry_.bind("").status().code != RegistryCode::missing) return {{PollCode::unavailable}};
-    return delays_.begin(value);
+    return delays_.begin(value, {});
   }
   DelayTaken take_delay(HostNumber id) noexcept { return delays_.take(id); }
   PollStatus cancel_delay(HostNumber id) noexcept { return delays_.cancel(id); }
@@ -1613,7 +1645,7 @@ public:
     pools_->record(input->scope, PoolBinding{input->direct, input->ca, transport});
     return transport;
   }
-  MountReply mount(MountRequest request, std::optional<replay::CatalogBinding> catalog = {}) {
+  MountReply mount(MountRequest request, std::optional<replay::CatalogBinding> catalog) {
     if(!request.valid()) return {{RegistryCode::invalid_identity}};
     auto const* spec = &*request.spec();
     if(spec->scope.empty() || spec->endpoint_id.empty() || spec->model_id.empty() || spec->shape.empty()) return {{RegistryCode::invalid_identity}};
@@ -1724,9 +1756,8 @@ public:
     if(!admission && admission.code != RegistryCode::missing) return {LeftCode::stale, "native model registry not accepting left"};
     return lefts_->synchronize(transfer::move(input));
   }
-  budget::Reply measure_budget(budget::Input input) { return measure_request(transfer::move(input)).reply; }
-  budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment input, ir::RequestRef retained_history = {},
-                                                      ir::RequestRef retained_fixed = {}) {
+  budget::Reply measure_budget(budget::Input input) { return measure_request(transfer::move(input), false, {}, false).reply; }
+  budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment input, ir::RequestRef retained_history, ir::RequestRef retained_fixed) {
     using namespace budget;
     auto unbound = [](BoundarySelection const* value) {
       auto* text = std::get_if<std::string>(value);
@@ -1737,19 +1768,19 @@ public:
       return {Code::invalid, "invalid switch advice measurement scope"};
     input.history.key.scope.assign("pal:control:model-switch:history");
     input.fixed.key.scope.assign("pal:control:model-switch:fixed");
-    auto history = measure_request(std::exchange(input.history, {}), false, transfer::move(retained_history)).reply;
+    auto history = measure_request(std::exchange(input.history, {}), false, transfer::move(retained_history), false).reply;
     if(!history) {
       if(history.code != Code::effort_binding && history.code != Code::window_origin && history.code != Code::opaque_binding &&
          history.code != Code::history_feature)
         return {history.code, history.diagnostic, SwitchStage::history};
       input.facts.incompatible = true;
     }
-    auto fixed = measure_request(std::exchange(input.fixed, {}), false, transfer::move(retained_fixed)).reply;
+    auto fixed = measure_request(std::exchange(input.fixed, {}), false, transfer::move(retained_fixed), false).reply;
     if(!fixed) return {fixed.code, fixed.diagnostic, SwitchStage::fixed};
     input.facts.fixed_tokens = fixed.estimate;
     return {Code::ok, {}, SwitchStage::none, switch_advice(transfer::move(input).facts), history.prepared_stable, fixed.prepared_stable};
   }
-  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false) {
+  budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage, ir::RequestRef retained, bool retain_recovery) {
     std::optional<replay::CatalogBinding> catalogue;
     if(auto* guard = std::get_if<replay::GuardUse>(&input.replay_policy); guard && guard->pin.valid() && guard->pin.policy()->catalog)
       catalogue.emplace(*guard->pin.policy()->catalog);
@@ -1812,7 +1843,7 @@ public:
   LeftReceipt forget_left(LeftAccess input) { return lefts_->forget(transfer::move(input)); }
   std::variant<ir::RequestRef, Failure> decode_projection(std::string encoded, std::optional<LeftAccess> left_access, ir::MessageBatch right,
                                                           ir::ToolBatch tools, ir::FrozenInput input, std::vector<replay::MessageSlot> slots,
-                                                          std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active = {}) {
+                                                          std::optional<ir::ResolvedPolicy> policy, ir::ActiveInput active) {
     if(input && left_access) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "conflicting frozen prefixes");
     auto decoded = decode_host_request(transfer::move(encoded), transfer::move(right), transfer::move(tools), transfer::move(input), transfer::move(slots),
                                        policy, transfer::move(active));
@@ -1879,17 +1910,17 @@ public:
     }
     auto ticket = input.ticket;
     if(!binding->budget_terms(ticket)) {
-      done(recovery_budget_opening(binding->settle_budget(ticket)));
+      done(recovery_budget_opening(binding->settle_budget(ticket, false)));
       return;
     }
     auto request = binding->budget_request(ticket);
     auto service = binding->service();
-    auto number = streams_->prepare(service, input.poll, {}, {}, {}, {}, {}, {}, {}, {}, {}, RecoveryCountBinding{binding, ticket});
+    auto number = streams_->prepare(service, input.poll, RecoveryCountBinding{binding, ticket});
     if(!number) {
       if(!binding->budget_failed(ticket, host_failure(FailureKind::unavailable, Extent::not_submitted, "native recovery count capacity")) ||
          !binding->budget_joined(ticket))
         host_invariant("native recovery count admission lost ticket");
-      done(recovery_budget_opening(binding->settle_budget(ticket)));
+      done(recovery_budget_opening(binding->settle_budget(ticket, false)));
       return;
     }
     bool split = request->has_prefix();
@@ -1897,7 +1928,7 @@ public:
     invoke(transfer::move(operation), Extent::not_submitted,
            [this, number = *number, binding = transfer::move(binding), ticket, done = transfer::move(done)](AuxPrepareResult result) mutable noexcept {
              if(auto* opened = std::get_if<StreamOpened>(&result)) {
-               streams_->publish(number, opened->id);
+               streams_->publish(number, opened->id, false);
                done(HostRecoveryBudgetOpening(HostOpened{number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
                return;
              }
@@ -1910,7 +1941,7 @@ public:
                  host_invariant("native recovery count protocol lost ticket");
              }
              streams_->refuse(number);
-             done(recovery_budget_opening(binding->settle_budget(ticket)));
+             done(recovery_budget_opening(binding->settle_budget(ticket, false)));
            });
   }
   recovery::BudgetResult finish_recovery_budget(HostRecoveryBudgetFinish input) {
@@ -2227,18 +2258,17 @@ public:
                          std::exchange(input.cache_scope, {}),
                          std::exchange(input.context, {})};
     command.recovery.continuation.emplace(transfer::move(input).permit);
-    generate(
-        transfer::move(command),
-        [done = transfer::move(done), pending_facts = ff_static::pending(transfer::move(facts))](HostGenerateResult result) mutable noexcept {
-          auto facts = pending_facts.steal();
-          if(auto* opened = std::get_if<HostOpened>(&result)) opened->recovery_projection.emplace(transfer::move(facts));
-          done(transfer::move(result));
-        },
-        transfer::move(prepared).request);
+    generate(transfer::move(command),
+             [done = transfer::move(done), pending_facts = ff_static::pending(transfer::move(facts))](HostGenerateResult result) mutable noexcept {
+               auto facts = pending_facts.steal();
+               if(auto* opened = std::get_if<HostOpened>(&result)) opened->recovery_projection.emplace(transfer::move(facts));
+               done(transfer::move(result));
+             },
+             transfer::move(prepared).request, {}, {}, {});
   }
   template <class Done>
-  void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right, std::optional<std::uint64_t> reminder_estimate = {},
-                                   std::string human_turn = {}, std::optional<budget::PaidHotCompact> hot = {}) {
+  void generate_retained_with_call(HostGenerate input, Done done, ir::RequestRef right, std::optional<std::uint64_t> reminder_estimate, std::string human_turn,
+                                   std::optional<budget::PaidHotCompact> hot) {
     auto call = HostNumber{input.recovery_budget && input.recovery_budget->facts ? input.recovery_budget->facts->generation_call : 0};
     if(call.value && (!input.recovery.capture || !input.catalog ||
                       !claim_generation_call(call, input.input.endpoint, input.catalog->generation, input.recovery_budget->facts))) {
@@ -2254,8 +2284,8 @@ public:
         transfer::move(right), reminder_estimate, transfer::move(human_turn), transfer::move(hot));
   }
   template <class Done>
-  void generate(HostGenerate input, Done done, ir::RequestRef retained = {}, std::optional<std::uint64_t> reminder_estimate = {}, std::string human_turn = {},
-                std::optional<budget::PaidHotCompact> hot = {}) {
+  void generate(HostGenerate input, Done done, ir::RequestRef retained, std::optional<std::uint64_t> reminder_estimate, std::string human_turn,
+                std::optional<budget::PaidHotCompact> hot) {
     std::optional<HumanUsageEvidence> human;
     if(input.accounting == GenerationAccounting::human) {
       auto identity = input.catalog ? human_identity(*input.catalog) : std::nullopt;
@@ -2426,7 +2456,7 @@ public:
               else
                 open_generation(transfer::move(service), transfer::move(endpoint), transfer::move(command), poll, capture, transfer::move(done), {}, options,
                                 retain_recovery, transfer::move(continuation), transfer::move(recovery_seed), transfer::move(recovery_left),
-                                transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human));
+                                transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human), {});
             };
         // The large detached opening belongs to this one cold continuation,
         // not every inline invocation slot.
@@ -2437,14 +2467,13 @@ public:
     }
     open_generation(transfer::move(service), transfer::move(endpoint), transfer::move(command), input.poll, capture, transfer::move(done), {}, input.retry,
                     input.recovery.capture, transfer::move(continuation), std::exchange(input.recovery_budget, {}), transfer::move(recovery_left),
-                    transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human));
+                    transfer::move(capture_left), transfer::move(anchor_candidate), transfer::move(human), {});
   }
   template <class Done>
-  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim = {},
-                       RetryOptions options = {}, bool retain_recovery = false, std::optional<RecoveryPermit> continuation = {},
-                       std::optional<budget::RecoverySeed> recovery_seed = {}, std::optional<LeftAccess> recovery_left = {},
-                       std::optional<LeftAccess> capture_left = {}, std::optional<anchor::Candidate> anchor_candidate = {},
-                       std::optional<HumanUsageEvidence> human = {}, std::optional<budget::PaidHotCompact> hot = {}) {
+  void open_generation(BoundService service, std::string endpoint, Generate command, bool poll, bool capture, Done done, std::optional<HostNumber> claim,
+                       RetryOptions options, bool retain_recovery, std::optional<RecoveryPermit> continuation,
+                       std::optional<budget::RecoverySeed> recovery_seed, std::optional<LeftAccess> recovery_left, std::optional<LeftAccess> capture_left,
+                       std::optional<anchor::Candidate> anchor_candidate, std::optional<HumanUsageEvidence> human, std::optional<budget::PaidHotCompact> hot) {
     if(continuation && !continuation->binding->can_start(continuation->ticket, continuation->previous)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native recovery permit is not current")));
       return;
@@ -2482,11 +2511,17 @@ public:
     auto endpoint_for_capture = capture ? endpoint : std::string{};
     auto endpoint_for_recovery = retain_recovery ? transfer::move(endpoint) : std::string{};
     auto origin_for_recovery = retain_recovery ? std::optional<Generate>(command) : std::nullopt;
-    auto number = streams_->prepare(service, poll, {}, {}, transfer::move(turn_for_stream), transfer::move(endpoint_for_capture), {},
-                                    transfer::move(endpoint_for_recovery), transfer::move(origin_for_recovery), continuation,
-                                    retain_recovery ? std::exchange(recovery_seed, {}) : std::nullopt, {},
-                                    retain_recovery ? std::exchange(recovery_left, {}) : std::nullopt, capture ? std::exchange(capture_left, {}) : std::nullopt,
-                                    transfer::move(anchor_candidate), {}, transfer::move(human));
+    auto number = streams_->prepare(service, poll,
+                                    HostStreams::Generation{.cache_turn = transfer::move(turn_for_stream),
+                                                            .capture_endpoint = transfer::move(endpoint_for_capture),
+                                                            .recovery_endpoint = transfer::move(endpoint_for_recovery),
+                                                            .origin = transfer::move(origin_for_recovery),
+                                                            .continuation = continuation,
+                                                            .recovery_seed = retain_recovery ? std::exchange(recovery_seed, {}) : std::nullopt,
+                                                            .recovery_left = retain_recovery ? std::exchange(recovery_left, {}) : std::nullopt,
+                                                            .capture_left = capture ? std::exchange(capture_left, {}) : std::nullopt,
+                                                            .candidate = transfer::move(anchor_candidate),
+                                                            .human = transfer::move(human)});
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
@@ -2515,7 +2550,7 @@ public:
              auto done = pending_done.steal();
              if(auto* opened = std::get_if<StreamOpened>(&result)) {
                if(auto* slot = retry_slot(number)) slot->attempt.opened(opened->id);
-               streams_->publish(number, opened->id);
+               streams_->publish(number, opened->id, false);
                streams_->anchor_prepared(number, &opened->evidence);
                HostOpened receipt{number, opened->wire_bytes, -1, std::exchange(opened->evidence, {})};
                receipt.cache_ownership = cache_ownership;
@@ -2635,7 +2670,7 @@ public:
                              transfer::move(retained).guard, limits, input.timeout_ms, input.poll},
                             transfer::move(done), true);
   }
-  template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done, bool retained_context = false) {
+  template <class Done> void prepare_owned_successor(OwnedSuccessorOpening input, Done done, bool retained_context) {
     if(!retained_context && bool(streams_.borrow_ro()->compacts.catalogue(input.attempt))) {
       done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "catalogue compact requires retained successor context")));
       return;
@@ -2660,7 +2695,7 @@ public:
                           {},
                           {},
                           request->active_input};
-    auto measured = measure_request(transfer::move(context), false, request);
+    auto measured = measure_request(transfer::move(context), false, request, false);
     if(!measured.reply) {
       done(OwnedSuccessorResult(measured.reply));
       return;
@@ -2720,9 +2755,10 @@ public:
   };
   template <class Done>
   void prepare_owned_compact(HostAux input, compact::AttemptId attempt, compact::OwnedOp operation, budget::GenerateSeed seed, ir::RequestRef retained,
-                             Done done, std::optional<HumanUsageEvidence> accounting = {}, std::string debug_id = {}) {
+                             Done done, std::optional<HumanUsageEvidence> accounting, std::string debug_id) {
     if(operation != compact::OwnedOp::submit) {
-      prepare_aux(transfer::move(input), transfer::move(done), {}, transfer::move(retained), {}, OwnedDescription{attempt, operation, transfer::move(seed)});
+      prepare_aux(transfer::move(input), transfer::move(done), {}, transfer::move(retained), {}, OwnedDescription{attempt, operation, transfer::move(seed)},
+                  {});
       return;
     }
     auto step = streams_->compacts.reserve_submission(attempt, &seed);
@@ -2753,8 +2789,8 @@ public:
   }
   using CompactDescriptionDone = std::function<void(HostAuxResult)>;
   template <class Done>
-  void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done, bool account_human = false,
-                              std::string debug_id = {}) {
+  void describe_compact_input(GenerateOpening opening, compact::AttemptId attempt, compact::OwnedOp operation, Done done, bool account_human,
+                              std::string debug_id) {
     if(opening.seed.hot_compact || !opening.seed.right || opening.seed.endpoint != opening.mount.endpoint() || !opening.timeout_ms ||
        !catalog_current(opening.seed.catalog, opening.seed.endpoint) ||
        !valid_measured_prefix(&opening.projection, bool(opening.left), opening.seed.active_input)) {
@@ -2806,8 +2842,9 @@ public:
             done(transfer::move(result));
             return;
           }
-          describe_compact_input(std::exchange(*pending, {}), id, compact::OwnedOp::describe_pending, transfer::move(done));
-        });
+          describe_compact_input(std::exchange(*pending, {}), id, compact::OwnedOp::describe_pending, transfer::move(done), false, {});
+        },
+        false, {});
   }
   bool compact_program_owned(compact::AttemptId id) const noexcept {
     return compact_programs_.contains(id.value) || streams_.borrow_ro()->compacts.native_owned(id);
@@ -2820,7 +2857,7 @@ public:
   }
   void compact_continue(compact::AttemptId id, CompactDone done) {
     defer([this, id, done = std::make_unique<CompactDone>(transfer::move(done))]() mutable noexcept {
-      drive_compact_program(id, false, std::exchange(*done, {}));
+      drive_compact_program(id, false, std::exchange(*done, {}), {});
     });
   }
   template <class Result> void compact_count_result(compact::AttemptId id, Result value, CompactDone done) {
@@ -2839,7 +2876,7 @@ public:
         },
         transfer::move(value));
   }
-  void drive_compact_program(compact::AttemptId id, bool submit, CompactDone done, std::string debug_id = {}) {
+  void drive_compact_program(compact::AttemptId id, bool submit, CompactDone done, std::string debug_id) {
     using E = compact::ProgramEffect;
     auto found = compact_programs_.find(id.value);
     if(found == compact_programs_.end()) {
@@ -2956,8 +2993,7 @@ public:
     compact_yield(id, host_failure(FailureKind::invalid_request, Extent::unknown, "native compact program physical effect not joined or refused"),
                   transfer::move(done));
   }
-  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound = false, bool account_human = false,
-                               std::string debug_id = {}) {
+  void advance_compact_program(CompactProgramAdvance input, CompactDone done, bool native_bound, bool account_human, std::string debug_id) {
     auto id = input.attempt;
     auto found = compact_programs_.find(id.value);
     auto* program = found == compact_programs_.end() ? nullptr : found->second.get();
@@ -3023,7 +3059,7 @@ public:
     auto timeout = opening.timeout_ms;
     GenerateOpening measured{std::exchange(opening.seed, {}), std::exchange(opening.projection, {}), MountRequest(*transfer::move(mount)), {}, timeout, false};
     advance_compact_program({id, transfer::move(measured), timeout, true, false, false}, transfer::move(done), true,
-                            input.accounting == GenerationAccounting::human);
+                            input.accounting == GenerationAccounting::human, {});
   }
   template <class Done> void prepare_retained_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, ir::RequestRef original, Done done) {
     auto call = input.generation_count_call;
@@ -3038,24 +3074,22 @@ public:
     });
   }
   template <class Done> void prepare_scored_count(HostAux input, HostCountPolicy terms, ir::RequestRef retained, Done done) {
-    prepare_aux(
-        transfer::move(input),
-        [this, terms, done = transfer::move(done)](HostAuxResult value) mutable noexcept {
-          if(auto* count = std::get_if<Counted>(&value)) {
-            auto receipt = streams_->settle_count<HostBudgetOpening>(terms, count->input_tokens, Extent::not_submitted);
-            done(transfer::move(receipt));
-          } else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
-          else if(std::holds_alternative<Failure>(value))
-            done(HostStreams::settle_failed_count<HostBudgetOpening>(terms, std::get<Failure>(transfer::move(value))));
-          else if(std::holds_alternative<MountReply>(value)) done(HostBudgetOpening(std::get<MountReply>(transfer::move(value))));
-          else host_invariant("budget count returned unexpected evidence");
-        },
-        terms, transfer::move(retained));
+    prepare_aux(transfer::move(input),
+                [this, terms, done = transfer::move(done)](HostAuxResult value) mutable noexcept {
+                  if(auto* count = std::get_if<Counted>(&value)) {
+                    auto receipt = streams_->settle_count<HostBudgetOpening>(terms, count->input_tokens, Extent::not_submitted);
+                    done(transfer::move(receipt));
+                  } else if(auto* stream = std::get_if<HostOpened>(&value)) done(HostBudgetOpening(*stream));
+                  else if(std::holds_alternative<Failure>(value))
+                    done(HostStreams::settle_failed_count<HostBudgetOpening>(terms, std::get<Failure>(transfer::move(value))));
+                  else if(std::holds_alternative<MountReply>(value)) done(HostBudgetOpening(std::get<MountReply>(transfer::move(value))));
+                  else host_invariant("budget count returned unexpected evidence");
+                },
+                terms, transfer::move(retained), {}, {}, {});
   }
   template <class Done>
-  void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms = {}, ir::RequestRef retained = {},
-                   std::optional<compact::AttemptId> submission = {}, std::optional<OwnedDescription> description = {},
-                   std::optional<HumanUsageEvidence> accounting = {}) {
+  void prepare_aux(HostAux input, Done done, std::optional<HostCountPolicy> terms, ir::RequestRef retained, std::optional<compact::AttemptId> submission,
+                   std::optional<OwnedDescription> description, std::optional<HumanUsageEvidence> accounting) {
     if(input.mount) {
       if(input.mount->endpoint() != input.input.endpoint) {
         done(HostAuxResult(host_failure(FailureKind::invalid_request)));
@@ -3109,8 +3143,7 @@ public:
              });
       return;
     }
-    auto number = streams_->prepare(service, input.poll, terms, submission, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, input.generation_count_call,
-                                    transfer::move(accounting));
+    auto number = streams_->prepare(service, input.poll, HostStreams::Auxiliary{terms, submission, input.generation_count_call, transfer::move(accounting)});
     if(!number) {
       done(HostAuxResult(host_failure(FailureKind::unavailable)));
       return;
@@ -3119,7 +3152,7 @@ public:
         service.prepare_aux({std::get<ir::RequestRef>(transfer::move(decoded)), input.kind, input.mode, input.target, input.input.timeout_ms, split});
     invoke(transfer::move(operation), Extent::not_submitted, [this, number = *number, done = transfer::move(done)](AuxPrepareResult result) mutable noexcept {
       if(auto* opened = std::get_if<StreamOpened>(&result)) {
-        streams_->publish(number, opened->id);
+        streams_->publish(number, opened->id, false);
         done(HostAuxResult(HostOpened{number, opened->wire_bytes, -1, {}, opened->compact_marker_count}));
       } else {
         streams_->refuse(number);
@@ -3290,7 +3323,8 @@ public:
              finish_observation(number, transfer::move(value), transfer::move(done));
            });
   }
-  template <class Done> void next_observed(HostNumber number, Done done, bool poll = false) {
+  template <class Done> void next_observed(HostNumber number, Done done) { next_observed(number, transfer::move(done), false); }
+  template <class Done> void next_observed(HostNumber number, Done done, bool poll) {
     auto found = streams_->begin_pull(number, poll);
     if(auto* failure = std::get_if<Failure>(&found)) {
       done(HostObservation(std::exchange(*failure, {})));
@@ -3397,8 +3431,8 @@ public:
     }
     invoke(entry->service.cancel({entry->lower}), Extent::unknown, transfer::move(done));
   }
-  template <class Done>
-  void close(HostNumber number, Done done, GenerationDisposition disposition = GenerationDisposition::discard, bool retain_carrier = true) {
+  template <class Done> void close(HostNumber number, Done done) { close(number, transfer::move(done), GenerationDisposition::discard, true); }
+  template <class Done> void close(HostNumber number, Done done, GenerationDisposition disposition, bool retain_carrier) {
     auto entry = streams_->begin_close(number);
     if(!entry) {
       done(CloseResult(host_failure(FailureKind::closed, Extent::unknown)));
@@ -3413,7 +3447,7 @@ public:
       slot->attempt.request_cancel();
       slot->attempt.retire(true);
       retries_.erase(number.value);
-      join_generation_effect(streams_->join(number), number);
+      join_generation_effect(streams_->join(number, false), number);
       done(CloseResult(Joined{}));
       return;
     }
@@ -3606,7 +3640,7 @@ public:
       done(CloseResult(host_failure(FailureKind::closed, Extent::unknown, "native cache acceptance turn retired")));
       return;
     }
-    close(number, transfer::move(done), GenerationDisposition::accept);
+    close(number, transfer::move(done), GenerationDisposition::accept, true);
   }
   template <class Done> void prepare_keepalive(HostKeepaliveOpen input, Done done) {
     if(paid_carrier_ && paid_carrier_->token == input.token.value) {
@@ -3622,7 +3656,7 @@ public:
       done(HostGenerateResult(host_failure(FailureKind::closed, Extent::not_submitted, "native keepalive token retired")));
       return;
     }
-    auto number = streams_->prepare(slot->service, input.poll, {}, {}, {}, {}, input.token);
+    auto number = streams_->prepare(slot->service, input.poll, HostStreams::Heartbeat{input.token});
     if(!number) {
       done(HostGenerateResult(host_failure(FailureKind::unavailable)));
       return;
@@ -3630,7 +3664,7 @@ public:
     invoke(slot->service.prepare_keepalive({std::exchange(slot->ticket, {}), input.timeout_ms}), Extent::not_submitted,
            [this, number = *number, done = transfer::move(done)](GenerateResult result) mutable noexcept {
              if(auto* opened = std::get_if<StreamOpened>(&result)) {
-               streams_->publish(number, opened->id);
+               streams_->publish(number, opened->id, false);
                done(HostGenerateResult(HostOpened{number, opened->wire_bytes, -1, std::exchange(opened->evidence, {})}));
              } else {
                streams_->refuse(number);
@@ -3721,10 +3755,13 @@ public:
     }
     auto number = *work->stream;
     work->stream.reset();
-    close(number, [this](CloseResult result) {
-      if(std::holds_alternative<Failure>(result)) paid_work_->receipt.physical_cleanup.emplace(std::get<Failure>(transfer::move(result)));
-      finish_paid();
-    });
+    close(
+        number,
+        [this](CloseResult result) {
+          if(std::holds_alternative<Failure>(result)) paid_work_->receipt.physical_cleanup.emplace(std::get<Failure>(transfer::move(result)));
+          finish_paid();
+        },
+        GenerationDisposition::discard, true);
   }
   void schedule_paid_next() {
     Task task{[this]() noexcept { paid_next(); }};
@@ -3750,30 +3787,33 @@ public:
       }
       work->receipt.extent = Extent::unknown;
     }
-    next_observed(*work->stream, [this](Observed result) {
-      auto* work = &*paid_work_;
-      auto* receipt = &work->receipt;
-      if(auto* actual = std::get_if<HostObservation>(&result)) {
-        if(auto* activity = std::get_if<Activity>(&actual->value)) {
-          if(activity->http_status) work->head.emplace(*activity->http_status);
-          if(activity->http_status || activity->wire_send || activity->first_socket_frame) receipt->extent = Extent::submitted;
-          observe_paid_evidence(std::exchange(activity->evidence, {}));
-          schedule_paid_next();
-          return;
-        }
-        if(auto* terminal = std::get_if<KeepaliveCompleted>(&actual->value)) {
-          work->completed = true;
-          receipt->extent = Extent::submitted;
-          observe_paid_evidence(std::exchange(terminal->evidence, {}));
-        } else if(auto* error = std::get_if<Failure>(&actual->value)) {
-          if(receipt->extent != Extent::submitted || error->extent == Extent::submitted) receipt->extent = error->extent;
-          observe_paid_evidence(std::exchange(error->evidence, {}));
-          receipt->failure.emplace(std::exchange(*error, {}));
-        } else if(std::holds_alternative<Cancelled>(actual->value)) work->stop = true;
-        else receipt->failure.emplace(host_failure(FailureKind::protocol, receipt->extent, "unexpected paid cache observation"));
-      } else receipt->failure.emplace(host_failure(FailureKind::protocol, receipt->extent, "unexpected paid cache receipt"));
-      close_paid();
-    });
+    next_observed(
+        *work->stream,
+        [this](Observed result) {
+          auto* work = &*paid_work_;
+          auto* receipt = &work->receipt;
+          if(auto* actual = std::get_if<HostObservation>(&result)) {
+            if(auto* activity = std::get_if<Activity>(&actual->value)) {
+              if(activity->http_status) work->head.emplace(*activity->http_status);
+              if(activity->http_status || activity->wire_send || activity->first_socket_frame) receipt->extent = Extent::submitted;
+              observe_paid_evidence(std::exchange(activity->evidence, {}));
+              schedule_paid_next();
+              return;
+            }
+            if(auto* terminal = std::get_if<KeepaliveCompleted>(&actual->value)) {
+              work->completed = true;
+              receipt->extent = Extent::submitted;
+              observe_paid_evidence(std::exchange(terminal->evidence, {}));
+            } else if(auto* error = std::get_if<Failure>(&actual->value)) {
+              if(receipt->extent != Extent::submitted || error->extent == Extent::submitted) receipt->extent = error->extent;
+              observe_paid_evidence(std::exchange(error->evidence, {}));
+              receipt->failure.emplace(std::exchange(*error, {}));
+            } else if(std::holds_alternative<Cancelled>(actual->value)) work->stop = true;
+            else receipt->failure.emplace(host_failure(FailureKind::protocol, receipt->extent, "unexpected paid cache observation"));
+          } else receipt->failure.emplace(host_failure(FailureKind::protocol, receipt->extent, "unexpected paid cache receipt"));
+          close_paid();
+        },
+        false);
   }
   template <class Done> void run_paid_heartbeat(PaidHeartbeat command, Done done) {
     if(paid_work_) {
@@ -4028,7 +4068,7 @@ public:
       done(transfer::move(out));
     });
   }
-  template <class Done> void prepare_selection(HostSelectionPrepare input, Done done, std::optional<std::string> commit_timestamp = {}) {
+  template <class Done> void prepare_selection(HostSelectionPrepare input, Done done, std::optional<std::string> commit_timestamp) {
     if(pending_selection_ || pending_catalog_ || !next_selection_ticket_) {
       done(HostSelectionReceipt{HostSelectionCode::busy});
       return;
@@ -4160,7 +4200,7 @@ public:
     if(!storage.storage || storage.storage.extent != settings::Extent::committed)
       return fail_selection(HostSelectionCode::storage, {}, transfer::move(storage));
     if(storage.view) project_effort(&*storage.view);
-    auto result = pending_selection_->finish(HostSelectionCode::ok, transfer::move(storage));
+    auto result = pending_selection_->finish(HostSelectionCode::ok, transfer::move(storage), {});
     result.settings_committed = true;
     result.published = true; // durable selection operation has published the view
     if(pending_selection_->ledger.settle(control::SelectionEffect::settings_committed).code != control::SelectionCode::ok ||
@@ -4383,9 +4423,9 @@ class ModelHostLane {
   template <class R, class Input, class Call> R submit(Input input, Call call, R unavailable, R full) noexcept {
     return wait<R>([pending = flux_foundry::inplace_t<Input>(transfer::move(input)), call = transfer::move(call)](
                        StateAccess access, auto done) mutable { call(transfer::move(access), pending.steal(), transfer::move(done)); },
-                   transfer::move(unavailable), transfer::move(full));
+                   transfer::move(unavailable), transfer::move(full), false);
   }
-  template <class R, class F> R wait(F fn, R unavailable, R full, bool drain = false) noexcept {
+  template <class R, class F> R wait(F fn, R unavailable, R full, bool drain) noexcept {
     if(!init_ || (!drain && admission_closed_.sent())) return unavailable;
     auto ticket = replies_.try_reserve();
     if(!ticket) return full;
@@ -4401,7 +4441,7 @@ class ModelHostLane {
   }
 
 public:
-  explicit ModelHostLane(std::size_t capacity = 16) : capacity_(capacity), replies_(capacity && capacity <= 128 ? capacity + 2 : 0) {
+  explicit ModelHostLane(std::size_t capacity) : capacity_(capacity), replies_(capacity && capacity <= 128 ? capacity + 2 : 0) {
     if(!capacity_ || capacity_ > 128) {
       init_.code = HostInitCode::executor;
       init_.system = UV_EINVAL;
@@ -4415,6 +4455,8 @@ public:
     started_ = true;
     ready_.acquire();
   }
+  ModelHostLane() : ModelHostLane(16) {}
+
   ModelHostLane(ModelHostLane const&) = delete;
   ModelHostLane& operator=(ModelHostLane const&) = delete;
   ~ModelHostLane() {
@@ -4481,13 +4523,17 @@ public:
                   producer.complete(ModelAsyncResult(std::in_place_type<HostCataloguePrepared>, transfer::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, RetainedGenerate>)
-                generate_retained_on_lane(*state_, transfer::move(value), [producer](HostGenerateResult result) noexcept {
-                  producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, transfer::move(result)));
-                });
+                generate_retained_on_lane(*state_, transfer::move(value),
+                                          [producer](HostGenerateResult result) noexcept {
+                                            producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, transfer::move(result)));
+                                          },
+                                          GenerationAccounting::none, false, {});
               else if constexpr(std::is_same_v<Input, BoundRetainedGenerate>)
-                generate_bound_on_lane(*state_, transfer::move(value), [producer](HostGenerateResult result) noexcept {
-                  producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, transfer::move(result)));
-                });
+                generate_bound_on_lane(*state_, transfer::move(value),
+                                       [producer](HostGenerateResult result) noexcept {
+                                         producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, transfer::move(result)));
+                                       },
+                                       GenerationAccounting::none, GenerationPurpose::conversation, false, {}, {});
               else if constexpr(std::is_same_v<Input, BoundHumanGenerate>)
                 generate_human_on_lane(*state_, transfer::move(value), [producer](HostGenerateResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<HostGenerateResult>, transfer::move(result)));
@@ -4535,9 +4581,10 @@ public:
                   producer.complete(ModelAsyncResult(std::in_place_type<CancelResult>, transfer::move(result)));
                 });
               else if constexpr(std::is_same_v<Input, AsyncClose>)
-                (*state_)->host->close(value.stream, [producer](CloseResult result) noexcept {
-                  producer.complete(ModelAsyncResult(std::in_place_type<CloseResult>, transfer::move(result)));
-                });
+                (*state_)->host->close(
+                    value.stream,
+                    [producer](CloseResult result) noexcept { producer.complete(ModelAsyncResult(std::in_place_type<CloseResult>, transfer::move(result))); },
+                    GenerationDisposition::discard, true);
               else if constexpr(std::is_same_v<Input, AsyncAccept>)
                 (*state_)->host->accept_stream(value.stream, [producer](CloseResult result) noexcept {
                   producer.complete(ModelAsyncResult(std::in_place_type<CloseResult>, transfer::move(result)));
@@ -4564,7 +4611,7 @@ public:
     auto result = native_operations_[ticket.slot]->take_value(ticket.operation);
     return {result.status, std::exchange(result.value, {})};
   }
-  PollAdmission begin_poll(HostNumber number, bool presentation = false) noexcept {
+  PollAdmission begin_poll(HostNumber number, bool presentation) noexcept {
     if(!on_consumer()) return {{PollCode::wrong_owner}};
     if(!init_ || admission_closed_.sent()) return {{PollCode::unavailable}};
     collect_retired_polls();
@@ -4588,6 +4635,7 @@ public:
     }
     return admitted;
   }
+  PollAdmission begin_poll(HostNumber number) noexcept { return begin_poll(number, false); }
   PollAdmission begin_presentation_poll(HostNumber number) noexcept { return begin_poll(number, true); }
   PollTaken take_poll(PollKey key) noexcept { return take_observed_poll(key).raw(); }
   ObservedPoll take_observed_poll(PollKey key) noexcept {
@@ -4619,7 +4667,8 @@ public:
   }
   budget::SwitchAssessmentReply measure_switch_advice(budget::SwitchAssessment value) noexcept {
     return submit<budget::SwitchAssessmentReply>(
-        transfer::move(value), [](StateAccess state, auto value, auto done) mutable { done(state->host->measure_switch_advice(transfer::move(value))); },
+        transfer::move(value),
+        [](StateAccess state, auto value, auto done) mutable { done(state->host->measure_switch_advice(transfer::move(value), {}, {})); },
         {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
   budget::CountPlan plan_count_request(budget::PlanningInput input) noexcept { return plan_request(transfer::move(input), false, false).budget.count; }
@@ -4722,9 +4771,11 @@ private:
           auto result = state->host->measure_switch_advice({transfer::move(checked),
                                                             transfer::move(fixed),
                                                             {source.value_or(""), transfer::move(target), bool(source), handoff, incompatible,
-                                                             advice.compact_required, plan->policy.target, 0, advice.basis.reserved_output}});
+                                                             advice.compact_required, plan->policy.target, 0, advice.basis.reserved_output}},
+                                                           {}, {});
           done(HostCatalogueSwitchReceipt{transfer::move(admission), transfer::move(result)});
-        });
+        },
+        {});
   }
   template <class Done> static void control_on_lane(StateAccess state, ModelControlInput input, Done done) {
     std::visit(
@@ -4931,7 +4982,8 @@ public:
                               return;
                             }
                             done(PreparedCompact(PreparedCompactGeneration{transfer::move(prepared), std::get<compact::AttemptId>(started)}));
-                          });
+                          },
+                          {});
         },
         host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
   }
@@ -4944,7 +4996,7 @@ private:
     auto endpoint = input.request.key.endpoint;
     input.request.key.scope.assign("pal:control:model-switch:history");
     input.request.replay_policy.emplace<replay::GuardUse>(replay::GuardUse{pin, false, true, std::nullopt});
-    auto measured = state->host->measure_request(std::exchange(input.request, {}));
+    auto measured = state->host->measure_request(std::exchange(input.request, {}), false, {}, false);
     if(!measured.reply) return {measured.reply.code, measured.reply.diagnostic};
     if(!measured.right || measured.right->has_prefix()) return {budget::Code::invalid, "materialized switch input has a native prefix"};
     auto limits = state->host->bind_budget_limits(input.limits, measured.catalog, measured.right);
@@ -4994,8 +5046,7 @@ private:
                                               transfer::move(measured).right, std::get<ir::RequestRef>(transfer::move(fixed)));
   }
   template <class Done>
-  static void measure_planned(StateAccess state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done,
-                              CompactProjection projection = {}) {
+  static void measure_planned(StateAccess state, budget::PlanningInput input, bool retain_usage, bool retain_input, Done done, CompactProjection projection) {
     auto measured = state->host->measure_request(std::exchange(input.request, {}), retain_usage, {}, retain_input);
     auto bound =
         measured.reply ? state->host->bind_budget_limits(input.limits, measured.catalog, measured.right) : ModelHostState::BoundBudgetLimits(input.limits);
@@ -5029,7 +5080,7 @@ private:
   budget::PreparedGeneration plan_request(budget::PlanningInput input, bool retain_usage, bool retain_input) noexcept {
     return submit<budget::PreparedGeneration>(transfer::move(input),
                                               [retain_usage, retain_input](StateAccess state, auto input, auto done) mutable {
-                                                measure_planned(state, transfer::move(input), retain_usage, retain_input, transfer::move(done));
+                                                measure_planned(state, transfer::move(input), retain_usage, retain_input, transfer::move(done), {});
                                               },
                                               {budget::Code::closed, "native model host closed"}, {budget::Code::capacity, "native model host queue full"});
   }
@@ -5059,7 +5110,8 @@ public:
   }
   MountReply mount(MountInput value) noexcept { return mount_config(MountRequest(transfer::move(value))); }
   MountReply mount_config(MountRequest value) noexcept {
-    return submit<MountReply>(transfer::move(value), [](StateAccess state, auto value, auto done) mutable { done(state->host->mount(transfer::move(value))); },
+    return submit<MountReply>(transfer::move(value),
+                              [](StateAccess state, auto value, auto done) mutable { done(state->host->mount(transfer::move(value), {})); },
                               {{RegistryCode::closed}}, {{RegistryCode::capacity}});
   }
   CloseResult configure_secrets(security::SecretStoreSetup input) noexcept {
@@ -5079,13 +5131,13 @@ public:
   }
   DelayOpened begin_delay(DelayMilliseconds value) noexcept {
     return wait<DelayOpened>([value](StateAccess state, auto done) { done(state->host->begin_delay(value)); }, {{PollCode::unavailable}},
-                             {{PollCode::overflow}});
+                             {{PollCode::overflow}}, false);
   }
   DelayTaken take_delay(HostNumber id) noexcept {
-    return wait<DelayTaken>([id](StateAccess state, auto done) { done(state->host->take_delay(id)); }, {{PollCode::unavailable}}, {{PollCode::busy}});
+    return wait<DelayTaken>([id](StateAccess state, auto done) { done(state->host->take_delay(id)); }, {{PollCode::unavailable}}, {{PollCode::busy}}, false);
   }
   PollStatus cancel_delay(HostNumber id) noexcept {
-    return wait<PollStatus>([id](StateAccess state, auto done) { done(state->host->cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy});
+    return wait<PollStatus>([id](StateAccess state, auto done) { done(state->host->cancel_delay(id)); }, {PollCode::unavailable}, {PollCode::busy}, false);
   }
   usage::Reply apply_usage(usage::Command value) noexcept {
     return submit<usage::Reply>(transfer::move(value),
@@ -5094,13 +5146,13 @@ public:
   }
   endpoints::Inventory read_endpoint_catalog(endpoints::Query value) noexcept {
     return wait<endpoints::Inventory>([value](StateAccess state, auto done) mutable { done(state->host->read_endpoint_catalog(value)); },
-                                      {settings::Code::unavailable, 0, "native model owner closed"},
-                                      {settings::Code::busy, 0, "native model owner queue full"});
+                                      {settings::Code::unavailable, 0, "native model owner closed"}, {settings::Code::busy, 0, "native model owner queue full"},
+                                      false);
   }
   endpoints::DeclarationInventory read_endpoint_declarations(endpoints::Query value) noexcept {
     return wait<endpoints::DeclarationInventory>([value](StateAccess state, auto done) mutable { done(state->host->read_endpoint_declarations(value)); },
                                                  {settings::Code::unavailable, 0, "native model host closed"},
-                                                 {settings::Code::busy, 0, "native model host queue full"});
+                                                 {settings::Code::busy, 0, "native model host queue full"}, false);
   }
   HostEndpointPolicyInventory read_endpoint_policies(HostEndpointPolicyQuery value) noexcept {
     return submit<HostEndpointPolicyInventory>(
@@ -5136,15 +5188,15 @@ public:
   }
   HostCatalogueViewReceipt read_catalogue_view(HostCatalogueViewQuery value) noexcept {
     return wait<HostCatalogueViewReceipt>([value](StateAccess state, auto done) { done(state->host->read_catalogue_view(value)); }, {HostCatalogCode::closed},
-                                          {HostCatalogCode::busy});
+                                          {HostCatalogCode::busy}, false);
   }
   HostCatalogueReminderReceipt read_catalogue_reminder(HostCatalogueReminderQuery value) noexcept {
     return wait<HostCatalogueReminderReceipt>([value](StateAccess state, auto done) { done(state->host->read_catalogue_reminder(value)); },
-                                              {HostCatalogCode::closed}, {HostCatalogCode::busy});
+                                              {HostCatalogCode::closed}, {HostCatalogCode::busy}, false);
   }
   HostCatalogueCacheReceipt read_catalogue_cache_snapshot(HostCatalogueViewQuery value) noexcept {
     return wait<HostCatalogueCacheReceipt>([value](StateAccess state, auto done) { done(state->host->read_catalogue_cache_snapshot(value)); },
-                                           {HostCatalogCode::closed}, {HostCatalogCode::busy});
+                                           {HostCatalogCode::closed}, {HostCatalogCode::busy}, false);
   }
   HostCatalogueMetadataReceipt read_catalogue_metadata(HostCatalogueRouteQuery value) noexcept {
     return submit<HostCatalogueMetadataReceipt>(
@@ -5201,7 +5253,7 @@ public:
   HostSelectionReceipt prepare_selection(HostSelectionPrepare value) noexcept {
     return submit<HostSelectionReceipt>(
         transfer::move(value),
-        [](StateAccess state, auto value, auto done) mutable { state->host->prepare_selection(transfer::move(value), transfer::move(done)); },
+        [](StateAccess state, auto value, auto done) mutable { state->host->prepare_selection(transfer::move(value), transfer::move(done), {}); },
         {HostSelectionCode::closed}, {HostSelectionCode::busy});
   }
   HostSelectionReceipt commit_selection(HostSelectionCommit value) noexcept {
@@ -5268,7 +5320,8 @@ public:
   }
   RegistryJoin shutdown() noexcept {
     if(native_operations_used_.sent() && !on_consumer()) return {{RegistryCode::wrong_owner}};
-    auto joined = wait<RegistryJoin>([](StateAccess state, auto done) { done(state->host->shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}});
+    auto joined =
+        wait<RegistryJoin>([](StateAccess state, auto done) { done(state->host->shutdown()); }, {{RegistryCode::closed}}, {{RegistryCode::capacity}}, false);
     if(joined && on_consumer())
       for(auto channel = native_operations_.cbegin(); channel != native_operations_.cend(); ++channel)
         if(*channel && (*channel)->pending_receipt()) return {{RegistryCode::bound_with_work}};
@@ -5357,8 +5410,9 @@ public:
     });
   }
   HostGenerateResult generate(HostGenerate value) noexcept {
-    return open_stream<HostGenerateResult>(
-        transfer::move(value), [](StateAccess state, HostGenerate input, auto done) { state->host->generate(transfer::move(input), transfer::move(done)); });
+    return open_stream<HostGenerateResult>(transfer::move(value), [](StateAccess state, HostGenerate input, auto done) {
+      state->host->generate(transfer::move(input), transfer::move(done), {}, {}, {}, {});
+    });
   }
   HostGenerateResult prepare_keepalive(HostKeepaliveOpen value) noexcept {
     return open_stream<HostGenerateResult>(transfer::move(value), [](StateAccess state, HostKeepaliveOpen input, auto done) {
@@ -5418,11 +5472,11 @@ private:
     return {transfer::move(value).opening, transfer::move(input)};
   }
   static constexpr auto start_retained_generation = [](StateAccess state, HostGenerate input, auto done, ir::RequestRef right) {
-    state->host->generate_retained_with_call(transfer::move(input), transfer::move(done), transfer::move(right));
+    state->host->generate_retained_with_call(transfer::move(input), transfer::move(done), transfer::move(right), {}, {}, {});
   };
   template <class Done>
-  static void generate_retained_on_lane(StateAccess state, RetainedGenerate value, Done done, GenerationAccounting accounting = GenerationAccounting::none,
-                                        bool prompt_debug = false, std::string human_turn = {}) {
+  static void generate_retained_on_lane(StateAccess state, RetainedGenerate value, Done done, GenerationAccounting accounting, bool prompt_debug,
+                                        std::string human_turn) {
     if(value.opening.seed.hot_compact &&
        (accounting != GenerationAccounting::human || value.context.purpose != GenerationPurpose::semantic_compaction || !value.opening.seed.semantic_prefix)) {
       done(HostGenerateResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "native paid compact requires bound semantic accounting")));
@@ -5511,9 +5565,8 @@ private:
                            std::exchange(value.cache_turn, {}), std::exchange(value.sealed_round_through, {}));
   }
   template <class Done>
-  static void generate_bound_on_lane(StateAccess state, BoundRetainedGenerate value, Done done, GenerationAccounting accounting = GenerationAccounting::none,
-                                     GenerationPurpose purpose = GenerationPurpose::conversation, bool prompt_debug = false, std::string human_turn = {},
-                                     std::string sealed_round_through = {}) {
+  static void generate_bound_on_lane(StateAccess state, BoundRetainedGenerate value, Done done, GenerationAccounting accounting, GenerationPurpose purpose,
+                                     bool prompt_debug, std::string human_turn, std::string sealed_round_through) {
     auto* opening = &value.opening;
     if(opening->seed.hot_compact &&
        (accounting != GenerationAccounting::human || purpose != GenerationPurpose::semantic_compaction || !opening->seed.semantic_prefix ||
@@ -5579,20 +5632,21 @@ public:
     if(value.kind == AuxKind::describe_compact) value.opening.poll = false;
     return open_measured<HostAuxResult>(std::exchange(value.opening, {}), HostAux{{}, value.kind, value.mode, value.target, {}, false, {}},
                                         [](StateAccess state, HostAux input, auto done, ir::RequestRef right) {
-                                          state->host->prepare_aux(transfer::move(input), transfer::move(done), {}, transfer::move(right));
+                                          state->host->prepare_aux(transfer::move(input), transfer::move(done), {}, transfer::move(right), {}, {}, {});
                                         });
   }
   HostAuxResult prepare_aux(HostAux value) noexcept {
     if(value.kind == AuxKind::describe_compact) value.poll = false;
-    return open_stream<HostAuxResult>(
-        transfer::move(value), [](StateAccess state, HostAux input, auto done) { state->host->prepare_aux(transfer::move(input), transfer::move(done)); });
+    return open_stream<HostAuxResult>(transfer::move(value), [](StateAccess state, HostAux input, auto done) {
+      state->host->prepare_aux(transfer::move(input), transfer::move(done), {}, {}, {}, {}, {});
+    });
   }
   HostBudgetOpening prepare_budget_count(HostBudgetCount input) noexcept {
     auto* request = &input.request;
     if(request->kind != AuxKind::count || request->mode != CountMode::generation || request->target)
       return host_failure(FailureKind::invalid_request, Extent::not_submitted, "budget count requires generation input");
     auto terms = input.terms;
-    return open_count(transfer::move(input).request, terms);
+    return open_count(transfer::move(input).request, terms, {}, {});
   }
   HostBudgetOpening open_retained_count(RetainedCount input) noexcept {
     auto terms = input.seed.terms;
@@ -5612,7 +5666,7 @@ public:
           if(state->host->compact_program_owned(input.attempt)) done(compact::Step{compact::Action::refused, 0, "compact program owns effect"});
           else done(state->host->control_compact(input));
         },
-        refused, refused);
+        refused, refused, false);
   }
   compact::CatalogueCompleted finalize_catalogue_compact(HostNumber input) noexcept {
     return wait<compact::CatalogueCompleted>(
@@ -5621,7 +5675,7 @@ public:
             done(compact::CatalogueCompleted(compact::Step{compact::Action::refused, 0, "Compact admission received an out-of-order receipt"}));
           else done(state->host->finalize_catalogue_compact(input));
         },
-        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable), false);
   }
   compact::ReplayCompleted complete_compact_replay(compact::CompleteReplay input) noexcept {
     return wait<compact::ReplayCompleted>(
@@ -5630,15 +5684,15 @@ public:
             done(compact::ReplayCompleted(compact::Step{compact::Action::refused, 0, "compact program owns completion"}));
           else done(state->host->complete_compact_replay(input));
         },
-        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable));
+        host_failure(FailureKind::closed), host_failure(FailureKind::unavailable), false);
   }
   compact::FailureDisposition finish_compact(compact::Finish input) noexcept {
     return wait<compact::FailureDisposition>([input](StateAccess state, auto done) { done(state->host->finish_compact(input)); },
-                                             compact::FailureDisposition::invalid, compact::FailureDisposition::invalid);
+                                             compact::FailureDisposition::invalid, compact::FailureDisposition::invalid, false);
   }
   CompactProgramResult advance_compact_program(CompactProgramAdvance input) noexcept {
     return open_stream<CompactProgramResult>(transfer::move(input), [](StateAccess state, CompactProgramAdvance args, auto done) {
-      state->host->advance_compact_program(transfer::move(args), transfer::move(done));
+      state->host->advance_compact_program(transfer::move(args), transfer::move(done), false, false, {});
     });
   }
   HostAuxResult describe_owned_compact_pair(OwnedCompactPair input) noexcept {
@@ -5663,7 +5717,9 @@ public:
           auto seed = pending_seed.steal();
           if(state->host->compact_program_owned(attempt))
             done(HostAuxResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns submission")));
-          else state->host->prepare_owned_compact(transfer::move(args), attempt, operation, transfer::move(seed), transfer::move(right), transfer::move(done));
+          else
+            state->host->prepare_owned_compact(transfer::move(args), attempt, operation, transfer::move(seed), transfer::move(right), transfer::move(done), {},
+                                               {});
         });
   }
   HostBudgetOpening open_compact_count(CompactCountOpening input) noexcept {
@@ -5708,7 +5764,7 @@ public:
     return open_stream<OwnedSuccessorResult>(transfer::move(input), [](StateAccess state, OwnedSuccessorOpening args, auto done) {
       if(state->host->compact_program_owned(args.attempt))
         done(OwnedSuccessorResult(host_failure(FailureKind::invalid_request, Extent::not_submitted, "compact program owns successor")));
-      else state->host->prepare_owned_successor(transfer::move(args), transfer::move(done));
+      else state->host->prepare_owned_successor(transfer::move(args), transfer::move(done), false);
     });
   }
   HostBudgetOpening open_source_price(GenerateOpening input) noexcept {
@@ -5758,7 +5814,7 @@ private:
     return open_count(transfer::move(args), terms, std::exchange(input.seed.right, {}), std::exchange(input.projection, {}));
   }
 
-  HostBudgetOpening open_count(HostAux request, HostCountPolicy terms, ir::RequestRef retained = {}, CountProjection projection = {}) noexcept {
+  HostBudgetOpening open_count(HostAux request, HostCountPolicy terms, ir::RequestRef retained, CountProjection projection) noexcept {
     return open_stream<HostBudgetOpening>(
         transfer::move(request), [terms, pending_retained = ff_static::pending(transfer::move(retained)),
                                   pending_projection = ff_static::pending(transfer::move(projection))](StateAccess state, HostAux args, auto done) mutable {

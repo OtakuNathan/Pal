@@ -72,7 +72,9 @@ public:
     return std::exchange(series_, transfer::move(replacement));
   }
   explicit StableBatchList(std::initializer_list<MessageBatch> leading) : leading_(leading) {}
-  explicit StableBatchList(std::vector<MessageBatch> leading, BatchSeries series = {}) : leading_(transfer::move(leading)), series_(transfer::move(series)) {}
+  explicit StableBatchList(std::vector<MessageBatch> leading, BatchSeries series) : leading_(transfer::move(leading)), series_(transfer::move(series)) {}
+  explicit StableBatchList(std::vector<MessageBatch> leading) : StableBatchList(transfer::move(leading), {}) {}
+
   std::size_t size() const noexcept { return leading_.size() + series_.size(); }
   bool empty() const noexcept { return size() == 0; }
   void prepend(MessageBatch batch) { leading_.insert(leading_.begin(), transfer::move(batch)); }

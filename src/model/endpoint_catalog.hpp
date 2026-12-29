@@ -63,7 +63,7 @@ inline bool read_field(sqlite3_stmt* stmt, int column, bool* target) {
   return true;
 }
 }
-inline Inventory read_catalog(sqlite3* database, Query query, std::optional<std::string> identity = std::nullopt) {
+inline Inventory read_catalog(sqlite3* database, Query query, std::optional<std::string> identity) {
   if(!database) return {settings::Code::unavailable, 0, "native endpoint catalogue not configured"};
   auto sql = std::string(catalog_detail::select_all);
   if(query.enabled_only) sql += " WHERE enabled=1";
@@ -101,6 +101,8 @@ inline Inventory read_catalog(sqlite3* database, Query query, std::optional<std:
   if(code != SQLITE_DONE) return catalog_detail::failure(sqlite3_extended_errcode(database));
   return result;
 }
+inline Inventory read_catalog(sqlite3* database, Query query) { return read_catalog(database, transfer::move(query), std::nullopt); }
+
 // The owner retains one bounded raw catalogue inventory. Only exact
 // row equality can authorize reuse; a revision is not a content hash.
 class RevisionCatalog {

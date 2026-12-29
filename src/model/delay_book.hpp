@@ -43,7 +43,7 @@ class DelayBook {
     DelayOutcome outcome = DelayOutcome::failed;
     int system = 0;
     explicit Entry(std::function<void(HostNumber, DelayTaken)> callback) : completion(transfer::move(callback)) {}
-    void close_as(DelayOutcome value, int error = 0) noexcept {
+    void close_as(DelayOutcome value, int error) noexcept {
       bool advanced = value == DelayOutcome::elapsed     ? phase.dispatch<Event::Expire>()
                       : value == DelayOutcome::cancelled ? phase.dispatch<Event::Cancel>()
                                                          : phase.dispatch<Event::Fail>();
@@ -72,7 +72,7 @@ class DelayBook {
     }
     static void fired(uv_timer_t* timer) noexcept {
       auto* self = static_cast<Awaitable*>(timer->data);
-      self->plan_->entry->close_as(DelayOutcome::elapsed);
+      self->plan_->entry->close_as(DelayOutcome::elapsed, 0);
       uv_timer_stop(timer);
       uv_close(interop::uv_handle(timer), closed);
     }
@@ -102,7 +102,7 @@ class DelayBook {
     }
     static void cancel(Entry* entry) noexcept {
       if(!entry->active || entry->phase.state() != State::Scheduled) std::terminate();
-      entry->close_as(DelayOutcome::cancelled);
+      entry->close_as(DelayOutcome::cancelled, 0);
       uv_timer_stop(entry->active);
       uv_close(interop::uv_handle(entry->active), closed);
     }
@@ -158,7 +158,7 @@ class DelayBook {
 public:
   DelayBook(uv_loop_t* loop, std::size_t capacity) : loop_(loop), capacity_(capacity) {}
   bool empty() const noexcept { return entries_.empty(); }
-  DelayOpened begin(DelayMilliseconds delay, std::function<void(HostNumber, DelayTaken)> completion = {}) {
+  DelayOpened begin(DelayMilliseconds delay, std::function<void(HostNumber, DelayTaken)> completion) {
     if(draining_) return {{PollCode::unavailable}};
     if(!delay.value || delay.value > 40000) return {{PollCode::refused}};
     if(!next_ || entries_.size() >= capacity_) return {{PollCode::overflow}};

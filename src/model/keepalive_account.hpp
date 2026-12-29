@@ -57,7 +57,7 @@ class Book {
         return renewals ? Decision::compact : Decision::stop;
       return Decision::heartbeat;
     }
-    Receipt receipt(double now, bool accepted = false) const {
+    Receipt receipt(double now, bool accepted) const {
       auto value =
           Receipt{Code::ok, accepted, id, attempts, renewals, action_budget(terms), target, uncached, expires, spent, last_cost, terms, decision(now), stopped};
       value.in_flight = state() == State::Renewing || state() == State::Detached;
@@ -161,7 +161,7 @@ public:
       if(old == detached_.end() || !old->second.match(&command)) return error(Code::invalid);
       auto now = command.now;
       old->second.settle(transfer::move(command), false);
-      auto value = old->second.receipt(now);
+      auto value = old->second.receipt(now, false);
       detached_.erase(old);
       return value;
     }
@@ -174,20 +174,20 @@ public:
     if(!a->match(&command)) return {};
     switch(command.action) {
     case Action::begin:
-      if(a->decision(command.now) != Decision::heartbeat) return a->receipt(command.now);
+      if(a->decision(command.now) != Decision::heartbeat) return a->receipt(command.now, false);
       a->advance<Event::Begin>();
       ++a->attempts;
       return a->receipt(command.now, true);
     case Action::current:
       return a->receipt(command.now, a->state() == State::Renewing && command.now < a->expires);
     case Action::claim:
-      if(a->decision(command.now) != Decision::compact) return a->receipt(command.now);
+      if(a->decision(command.now) != Decision::compact) return a->receipt(command.now, false);
       a->advance<Event::Claim>();
       return a->receipt(command.now, true);
     case Action::valid:
       return a->receipt(command.now, a->valid_compact(command.now));
     case Action::consume:
-      if(!a->valid_compact(command.now)) return a->receipt(command.now);
+      if(!a->valid_compact(command.now)) return a->receipt(command.now, false);
       a->advance<Event::Consume>();
       {
         auto result = a->receipt(command.now, true);

@@ -515,10 +515,11 @@ struct HostObservation {
   std::size_t committed_count = 0;
   ir::AssistantDeltaRef linked_call{};
   RecoveryBindingRef recovery{};
-  explicit HostObservation(Observation v, ir::AssistantDeltaRef d = {}, ir::AssistantPreviewRef p = {}, std::size_t commits = 0,
-                           ir::AssistantDeltaRef call = {}, RecoveryBindingRef binding = {}) noexcept
+  explicit HostObservation(Observation v, ir::AssistantDeltaRef d, ir::AssistantPreviewRef p, std::size_t commits, ir::AssistantDeltaRef call,
+                           RecoveryBindingRef binding) noexcept
       : value(transfer::move(v)), delta(transfer::move(d)), preview(transfer::move(p)), committed_count(commits), linked_call(transfer::move(call)),
         recovery(transfer::move(binding)) {}
+  explicit HostObservation(Observation v) noexcept : HostObservation(transfer::move(v), {}, {}, 0, {}, {}) {}
 };
 struct PollTaken {
   PollStatus status{};
@@ -662,10 +663,12 @@ struct MeasuredRequest {
   ir::ActiveInput active_input{};
   RecoveryFactsRef recovery{};
   std::optional<replay::CatalogBinding> catalog{};
-  explicit MeasuredRequest(Reply result, ir::RequestRef request = {}, std::string binding = {}, UsagePrefix prefix = {}, ir::ActiveInput active = {},
-                           RecoveryFactsRef facts = {}) noexcept
+  explicit MeasuredRequest(Reply result, ir::RequestRef request, std::string binding, UsagePrefix prefix, ir::ActiveInput active,
+                           RecoveryFactsRef facts) noexcept
       : reply(result), right(transfer::move(request)), endpoint(transfer::move(binding)), usage(transfer::move(prefix)), active_input(transfer::move(active)),
         recovery(transfer::move(facts)) {}
+  explicit MeasuredRequest(Reply result) noexcept : MeasuredRequest(transfer::move(result), {}, {}, {}, {}, {}) {}
+
   MeasuredRequest(Code code, std::string_view diagnostic) noexcept : reply{code, diagnostic} {}
 };
 // Only a pending Count retains the measured suffix. Endpoint binding stays
@@ -1323,7 +1326,9 @@ struct HostInit {
   int system = 0;
   explicit operator bool() const noexcept { return code == HostInitCode::ok; }
 };
-inline Failure host_failure(FailureKind kind, Extent extent = Extent::not_submitted, std::string diagnostic = {}) {
-  return {kind, extent, transfer::move(diagnostic), {}, nullptr, {}};
-}
+inline Failure host_failure(FailureKind kind, Extent extent, std::string diagnostic) { return {kind, extent, transfer::move(diagnostic), {}, nullptr, {}}; }
+inline Failure host_failure(FailureKind kind) { return host_failure(kind, Extent::not_submitted, {}); }
+
+inline Failure host_failure(FailureKind kind, Extent extent) { return host_failure(kind, extent, {}); }
+
 }

@@ -122,9 +122,13 @@ inline std::optional<std::string> configuration_digest(HostEndpointPolicyRecord 
   if(ir::validate_wire_json(&material)) return {};
   return sha256(nlohmann::json(material).dump(-1, ' ', true));
 }
-inline HostEndpointPolicyInventory refuse(HostEndpointPolicyCode code, std::string endpoint, std::string diagnostic, RegistryStatus image_status = {}) {
+inline HostEndpointPolicyInventory refuse(HostEndpointPolicyCode code, std::string endpoint, std::string diagnostic, RegistryStatus image_status) {
   return {.code = code, .image_status = image_status, .refused = transfer::move(endpoint), .diagnostic = transfer::move(diagnostic), .rows = {}};
 }
+inline HostEndpointPolicyInventory refuse(HostEndpointPolicyCode code, std::string endpoint, std::string diagnostic) {
+  return refuse(code, transfer::move(endpoint), transfer::move(diagnostic), {});
+}
+
 using Artifacts = std::map<std::string, ColdImageArtifact, std::less<>>;
 inline std::optional<Artifacts> registry(std::vector<ColdImageArtifact> input) {
   Artifacts out;

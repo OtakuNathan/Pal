@@ -30,7 +30,7 @@ inline ir::Status sum(Size* a, Size b) noexcept {
   a->native_window = a->native_window || b.native_window;
   return {};
 }
-inline ir::Result<std::uint64_t> token_count(Size size, bool nonempty = true) noexcept {
+inline ir::Result<std::uint64_t> token_count(Size size, bool nonempty) noexcept {
   if(!nonempty) return std::uint64_t{0};
   if(!add(&size.native_tokens, size.chars / 4 + (size.chars % 4 != 0))) return limit();
   return std::max<std::uint64_t>(1, size.native_tokens);
@@ -89,7 +89,7 @@ inline ir::Result<std::uint64_t> python_float_bytes(double value) noexcept {
   } else length += digits + (digits > 1 ? 1 : 0) + 2 + std::max<std::uint64_t>(2, decimal_bytes(std::abs(exponent)));
   return length;
 }
-inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t depth = 0) noexcept {
+inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t depth) noexcept {
   if(depth >= 128) return ir::Error{ir::ErrorKind::limit, "native budget JSON depth"};
   if(value->is_string()) return string_json_bytes(value->get_ref<std::string const&>());
   if(value->is_number_unsigned()) return decimal_bytes(value->get<std::uint64_t>());
@@ -114,6 +114,8 @@ inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value, std::size_t d
   }
   return n;
 }
+inline ir::Result<std::uint64_t> json_bytes(ir::Json const* value) noexcept { return json_bytes(value, 0); }
+
 inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
   Size result;
   result.image = std::ranges::find(message.parts, ir::Part{ir::Image{}}.index(), &ir::Part::index) != message.parts.end();
@@ -200,6 +202,6 @@ inline ir::Result<std::uint64_t> estimate(ir::Request const* request) noexcept {
   if(std::holds_alternative<ir::Error>(tools)) return std::get<ir::Error>(transfer::move(tools));
   auto total = std::get<0>(messages);
   if(sum(&total, std::get<0>(tools))) return limit();
-  return token_count(total);
+  return token_count(total, true);
 }
 }

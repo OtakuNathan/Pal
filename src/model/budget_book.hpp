@@ -268,7 +268,7 @@ inline Reply guard_semantic_request(ir::RequestRef request, replay::HistoryAdmis
   return {};
 }
 inline Reply guard_replay(Sequence const* sequence, replay::Policy const* policy, bool check_route, bool check_payload,
-                          std::optional<replay::HistoryAdmission> history = {}) {
+                          std::optional<replay::HistoryAdmission> history) {
   if(history)
     for(auto segment = sequence->segments.cbegin(); segment != sequence->segments.cend(); ++segment)
       if(auto issue = (*segment)->replay.history.issue(policy, *history); !issue.empty()) return {Code::history_feature, issue};
@@ -505,7 +505,7 @@ class Book {
     auto source = std::get<0>(transfer::move(decoded));
     return segment_facts(ir::MessageRange(source));
   }
-  ir::Result<Prepared> prepare(Input input, ir::RequestRef retained = {}) {
+  ir::Result<Prepared> prepare(Input input, ir::RequestRef retained) {
     if(!valid(&input)) return schema("invalid native budget identity");
     bool frozen = retained || input.frozen_tools;
     if(retained) {
@@ -648,10 +648,11 @@ class Book {
   }
 
 public:
-  explicit Book(std::size_t capacity = 256) : capacity_(std::max<std::size_t>(1, capacity)) {}
+  explicit Book(std::size_t capacity) : capacity_(std::max<std::size_t>(1, capacity)) {}
+  Book() : Book(256) {}
+
   Reply measure(Input input) { return measure_request(transfer::move(input)).reply; }
-  MeasuredRequest measure_request(Input input, bool retain_usage = false, ir::RequestRef retained = {}, bool retain_recovery = false,
-                                  std::optional<HostRecoveryRules> rules = {}) {
+  MeasuredRequest measure_request(Input input, bool retain_usage, ir::RequestRef retained, bool retain_recovery, std::optional<HostRecoveryRules> rules) {
     auto active = input.active_input;
     auto generation_call = input.generation_call;
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
@@ -735,11 +736,19 @@ public:
     return MeasuredRequest{
         result, transfer::move(value).request, transfer::move(bk).key.endpoint, transfer::move(prefix), transfer::move(active), transfer::move(recovery)};
   }
+  MeasuredRequest measure_request(Input input) { return measure_request(transfer::move(input), false, {}, false, {}); }
+
+  MeasuredRequest measure_request(Input input, bool retain_usage) { return measure_request(transfer::move(input), retain_usage, {}, false, {}); }
+
+  MeasuredRequest measure_request(Input input, bool retain_usage, ir::RequestRef retained, bool retain_recovery) {
+    return measure_request(transfer::move(input), retain_usage, transfer::move(retained), retain_recovery, {});
+  }
+
   Reply remember(Remember input) {
     if(boundary_empty(&input.input.boundary) || input.input.key.scope.empty()) return {Code::invalid, "missing native budget boundary"};
     if(ordinal_ >= std::numeric_limits<std::uint64_t>::max() - 2) return {Code::limit, "native budget ordinal exhausted"};
     auto key = input.input.key;
-    auto prepared = prepare(std::exchange(input.input, {}));
+    auto prepared = prepare(std::exchange(input.input, {}), {});
     if(std::holds_alternative<ir::Error>(prepared)) return reply_error(std::get<ir::Error>(transfer::move(prepared)));
     auto value = std::get<0>(transfer::move(prepared));
     BoundaryKey bk{key, std::exchange(value.boundary, {})};

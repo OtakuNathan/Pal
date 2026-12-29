@@ -60,9 +60,8 @@ class Attempts {
     return (!*a && !*b) ||
            (*a && *b && (*a)->owner == (*b)->owner && (*a)->generation == (*b)->generation && (*a)->endpoint == (*b)->endpoint && (*a)->digest == (*b)->digest);
   }
-  static Failure stale(Extent extent = Extent::not_submitted) {
-    return host_failure(FailureKind::invalid_request, extent, "stale or out-of-order compact count");
-  }
+  static Failure stale(Extent extent) { return host_failure(FailureKind::invalid_request, extent, "stale or out-of-order compact count"); }
+  static Failure stale() { return stale(Extent::not_submitted); }
 
 public:
   explicit Attempts(std::size_t capacity) : capacity_(capacity) {}

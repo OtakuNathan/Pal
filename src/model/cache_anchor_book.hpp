@@ -119,7 +119,9 @@ class Book {
   }
 
 public:
-  explicit Book(std::size_t maximum = 256) : maximum_(std::max<std::size_t>(1, maximum)) {}
+  explicit Book(std::size_t maximum) : maximum_(std::max<std::size_t>(1, maximum)) {}
+  Book() : Book(256) {}
+
   std::optional<Attempt> prepared(std::uint64_t sequence, Candidate candidate, GenerationEvidence const* evidence, Tick at) {
     if(!sequence || !candidate.request || candidate.request->logical_scope_id.empty() || candidate.context.transient) return {};
     auto selected_dialect = dialect(evidence);

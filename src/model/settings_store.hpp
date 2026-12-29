@@ -23,10 +23,12 @@ inline std::optional<std::string> setting_key(Key key) {
   if(key.kind != Kind::effort || key.endpoint.empty() || strip(key.endpoint) != key.endpoint) return {};
   return "think_level:" + key.endpoint;
 }
-inline Reply sqlite_failure(int error, Extent extent = Extent::not_applied, int cleanup = 0) noexcept {
+inline Reply sqlite_failure(int error, Extent extent, int cleanup) noexcept {
   auto primary = error & 0xff;
   return {primary == SQLITE_BUSY || primary == SQLITE_LOCKED ? Code::busy : Code::storage, error, cleanup, extent};
 }
+inline Reply sqlite_failure(int error) noexcept { return sqlite_failure(error, Extent::not_applied, 0); }
+
 using ::pal::native_v1::sqlite::Database;
 using ::pal::native_v1::sqlite::Statement;
 using ::pal::native_v1::sqlite::bind_text;
@@ -58,7 +60,7 @@ inline Reply read_persisted_key(sqlite3* database, std::string key) {
   return read_persisted_key(database, *transfer::move(key));
 }
 
-inline Reply rollback_transaction(detail::Database* database, Reply cause, bool commit_attempted = false) noexcept {
+inline Reply rollback_transaction(detail::Database* database, Reply cause, bool commit_attempted) noexcept {
   if(sqlite3_get_autocommit(database->get())) {
     if(commit_attempted) cause.extent = Extent::unknown;
     return cause;
@@ -94,11 +96,13 @@ class Store {
     if(code != SQLITE_DONE) return detail::sqlite_failure(sqlite3_extended_errcode(database_.get()));
     return {};
   }
-  Reply rollback(Reply cause, bool commit_attempted = false) noexcept { return rollback_transaction(&database_, transfer::move(cause), commit_attempted); }
+  Reply rollback(Reply cause, bool commit_attempted) noexcept { return rollback_transaction(&database_, transfer::move(cause), commit_attempted); }
+  Reply rollback(Reply cause) noexcept { return rollback(transfer::move(cause), false); }
+
   Reply finish_transaction() noexcept { return commit_transaction(&database_); }
 
 public:
-  [[nodiscard]] Reply configure(Configure value, bool read_only = false) {
+  [[nodiscard]] Reply configure(Configure value, bool read_only) {
     if(value.path.empty() || value.path.find('\0') != std::string::npos || database_) return {Code::invalid};
     sqlite3* raw = nullptr;
     auto code = sqlite3_open_v2(value.path.c_str(), &raw, (read_only ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX, nullptr);
@@ -112,6 +116,8 @@ public:
     database_.reset(candidate.release());
     return {};
   }
+  [[nodiscard]] Reply configure(Configure value) { return configure(transfer::move(value), false); }
+
   [[nodiscard]] endpoints::Inventory catalog(endpoints::Query query) { return endpoints::read_catalog(database_.get(), query); }
   [[nodiscard]] endpoints::RevisionInventory catalog_revision(endpoints::RevisionQuery query) {
     return catalog_revisions_.read(database_.get(), transfer::move(query));

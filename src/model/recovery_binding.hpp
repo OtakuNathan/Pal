@@ -66,7 +66,7 @@ class RecoveryBinding final {
 
 public:
   RecoveryBinding(RecoveryOwnerId owner, BoundService service, std::string endpoint, Generate origin, ir::ResponseRef root,
-                  std::optional<budget::RecoverySeed> seed = {}, std::optional<LeftAccess> left = {})
+                  std::optional<budget::RecoverySeed> seed, std::optional<LeftAccess> left)
       : owner_(owner), service_(transfer::move(service)), endpoint_(transfer::move(endpoint)), origin_(transfer::move(origin)), root_(transfer::move(root)),
         original_left_(transfer::move(left)), budget_limits_(seed ? std::optional<budget::Limits>(seed->limits) : std::nullopt),
         policy_rules_(seed && seed->facts ? seed->facts->rules : std::nullopt), catalogue_owned_(seed && seed->facts && seed->facts->context),
@@ -136,7 +136,7 @@ public:
   bool budget_report(std::uint64_t ticket, budget::Tokens count) const noexcept { return budget_attempt_ && budget_attempt_->report(ticket, count); }
   bool budget_failed(std::uint64_t ticket, Failure error) const { return budget_attempt_ && budget_attempt_->failed(ticket, transfer::move(error)); }
   bool budget_joined(std::uint64_t ticket) const noexcept { return budget_attempt_ && budget_attempt_->joined(ticket); }
-  recovery::BudgetResult settle_budget(std::uint64_t ticket, bool cancelled = false) const {
+  recovery::BudgetResult settle_budget(std::uint64_t ticket, bool cancelled) const {
     if(!budget_attempt_) return host_failure(FailureKind::invalid_request, Extent::not_submitted, "missing native recovery budget");
     return budget_attempt_->settle(ticket, cancelled);
   }

@@ -184,7 +184,7 @@ public:
     auto found = values_.find(access.key);
     return found != values_.end() && access.token && found->second.published->token == access.token;
   }
-  std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right, ir::ActiveInput active = {}) const {
+  std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right, ir::ActiveInput active) const {
     auto found = values_.find(access.key);
     if(found == values_.end() || found->second.published->token != access.token || !access.token)
       return LeftReceipt{LeftCode::stale, "native left token stale"};
@@ -197,6 +197,10 @@ public:
       if(found->second.ids.contains(message.message_id)) return LeftReceipt{LeftCode::schema, "right overlaps frozen left identity"};
     return found->second.published->value;
   }
+  std::variant<ir::FrozenLeftRef, LeftReceipt> resolve(LeftAccess access, ir::MessageBatch right) const {
+    return resolve(transfer::move(access), transfer::move(right), {});
+  }
+
   LeftReceipt forget(LeftAccess access) noexcept {
     auto found = values_.find(access.key);
     if(!valid(&access.key)) return {LeftCode::invalid, "invalid native left scope"};
