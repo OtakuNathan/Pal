@@ -23,7 +23,7 @@ class RecoveryOwnerId final {
 
 public:
   static std::optional<RecoveryOwnerId> mint() noexcept {
-    static ::pal::native_v1::detail::SerialNumber owners;
+    static ::pal::native_v1::detail::SerialIssuer const owners;
     if(auto id = owners.next()) return RecoveryOwnerId(*id);
     return {};
   }

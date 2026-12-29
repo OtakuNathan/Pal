@@ -1287,7 +1287,7 @@ class TurnTable final {
     std::vector<std::string> compact_order{};
     std::set<std::string, std::less<>> compact_retained{};
   };
-  inline static pal::native_v1::detail::SerialNumber next_table_;
+  inline static pal::native_v1::detail::SerialIssuer const next_table_;
   static std::uint64_t allocate_table() noexcept { return next_table_.next().value_or(0); }
   const std::uint64_t table_id_ = allocate_table();
   const ThreadAffinity owner_{};

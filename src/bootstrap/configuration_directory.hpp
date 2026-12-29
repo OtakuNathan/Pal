@@ -92,7 +92,7 @@ public:
   using Creation = std::variant<std::unique_ptr<Directory>, Fault>;
   using Acquisition = std::variant<Lease, Fault>;
   [[nodiscard]] static Creation build(std::vector<Declaration> declarations, CacheControlMount cache = CacheControlMount::configured, bool plugins = false) {
-    static detail::SerialNumber sequence;
+    static detail::SerialIssuer const sequence;
     auto identity = sequence.next();
     if(!identity) return Fault{Stage::declaration, kernel::ModuleCode::exhausted};
     auto directory = storage::try_owner<Directory>(CreationKey{}, *identity);

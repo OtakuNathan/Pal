@@ -51,7 +51,7 @@ static_assert(Phase::validate_rulebook());
 using S = Phase::State;
 using E = Phase::Event;
 std::uint64_t session_identity() noexcept {
-  static detail::SerialNumber next;
+  static detail::SerialIssuer const next;
   return next.next().value_or(0);
 }
 DialogueFault fault(DialogueCode code) { return {code, {}}; }

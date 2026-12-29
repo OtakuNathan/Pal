@@ -15,7 +15,7 @@ namespace {
 // Process-scoped, cold-only allocation belongs to the stable Native host,
 // not to a reloadable language image.
 std::optional<std::string> allocate_ticket() noexcept {
-  static detail::SerialNumber tickets;
+  static detail::SerialIssuer const tickets;
   auto id = tickets.next();
   if(!id) return {};
   return "physical-" + std::to_string(*id);
