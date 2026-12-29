@@ -456,7 +456,7 @@ int cache_notice_port(std::string root, std::string module) {
                                                   std::uint64_t{1} << b::human_scope_bits, ports->create(std::move(module), "physical-1"));
   require(bool(transport));
   auto* thread = PyEval_SaveThread();
-  require(transport->start(root, {}) && transport->cache_notice_capable());
+  require(transport->start(root, {}) && b::supports(transport->capabilities(), b::ChannelCapabilities::cache_notice));
   auto wait = [&](auto condition) {
     const auto expiry = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while(!condition() && std::chrono::steady_clock::now() < expiry) {

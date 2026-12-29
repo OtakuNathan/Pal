@@ -74,13 +74,7 @@ enum class IngressFence { ready, busy, failed, unsupported };
 class HumanPhysicalTransport {
 public:
   virtual bool start(std::string root, std::optional<std::string> binding) noexcept = 0;
-  virtual bool interaction_capable() const noexcept { return false; }
-  virtual bool model_confirmation_capable() const noexcept { return false; }
-  virtual bool reset_confirmation_capable() const noexcept { return false; }
-  virtual bool model_menu_capable() const noexcept { return false; }
-  virtual bool control_panel_capable() const noexcept { return false; }
-  virtual bool cache_notice_capable() const noexcept { return false; }
-  virtual bool cache_hot_result_capable() const noexcept { return false; }
+  virtual ChannelCapabilities capabilities() const noexcept { return ChannelCapabilities::none; }
   virtual bool ready() const noexcept = 0;
   virtual std::string auth_fields() noexcept { return {}; }
   virtual IngressFence fence(bool) noexcept { return IngressFence::unsupported; }
@@ -161,13 +155,7 @@ public:
   }
 
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
-  [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] bool model_confirmation_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] bool reset_confirmation_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] bool model_menu_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] bool control_panel_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] bool cache_hot_result_capable(HumanReplyRoute route) const noexcept;
+  [[nodiscard]] ChannelCapabilities capabilities(HumanReplyRoute route) const noexcept;
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember);
   [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute route, std::string request, std::string session) {
     return user_route(transfer::move(route), transfer::move(request), transfer::move(session), false);

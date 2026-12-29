@@ -1314,8 +1314,8 @@ class CommonTextService final {
     if(continuation_ || configuration_done_ || (cache_owner_ && cache_owner_->observing()) ||
        (resident_view_ && resident_view_().barriers.contains("memory_maintenance")))
       return Enqueue::full;
-    auto interactive = line.capabilities.model_confirmation;
-    auto reset_interactive = line.capabilities.reset_confirmation;
+    auto interactive = supports(line.capabilities, ChannelCapabilities::model_confirmation);
+    auto reset_interactive = supports(line.capabilities, ChannelCapabilities::reset_confirmation);
     auto step = host_->begin_text_control(*ticket_, transfer::move(line));
     if(auto* reply = std::get_if<HumanResidentReply>(&step)) {
       // A command panel consumes any pending human draft just as the

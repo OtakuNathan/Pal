@@ -1627,7 +1627,7 @@ public:
     // one pending permit before entering the ordinary confirm route.
     std::optional<MenuAction> selected_menu;
     if(auto* choice = std::get_if<HumanMenuChoice>(&line.choice)) {
-      if(!line.text.empty() || !line.capabilities.model_menu || choice->kind != HumanMenuKind::model)
+      if(!line.text.empty() || !supports(line.capabilities, ChannelCapabilities::model_menu) || choice->kind != HumanMenuKind::model)
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       auto selected = select_menu(std::get<HumanMenuChoice>(std::exchange(line.choice, {})), line.scope);
       if(std::holds_alternative<HumanRefused>(selected)) return resident_finish(std::get<HumanRefused>(transfer::move(selected)));
@@ -1635,8 +1635,8 @@ public:
       selected_menu.emplace(std::get<MenuAction>(transfer::move(selected)));
     }
     if(auto* choice = std::get_if<HumanResetChoice>(&line.choice)) {
-      if(!line.text.empty() || !line.capabilities.reset_confirmation || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::reset ||
-         draft_->request != choice->identity || choice->token.empty())
+      if(!line.text.empty() || !supports(line.capabilities, ChannelCapabilities::reset_confirmation) || line.scope != scope_ || !draft_ ||
+         draft_->kind != DraftKind::reset || draft_->request != choice->identity || choice->token.empty())
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       if(draft_->cancel_token == choice->token) {
         if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
@@ -1647,11 +1647,11 @@ public:
       line.text.assign("/reset confirm " + draft_->request);
     }
     if(auto* choice = std::get_if<HumanModelChoice>(&line.choice)) {
-      if(!line.text.empty() || !line.capabilities.model_confirmation || line.scope != scope_ || !draft_ || draft_->kind != DraftKind::selection ||
-         draft_->request != choice->identity || choice->token.empty())
+      if(!line.text.empty() || !supports(line.capabilities, ChannelCapabilities::model_confirmation) || line.scope != scope_ || !draft_ ||
+         draft_->kind != DraftKind::selection || draft_->request != choice->identity || choice->token.empty())
         return resident_finish(HumanRefused{HumanRefusal::no_confirmation});
       if(choice->token == draft_->choice_token) line.text.assign("/confirm");
-      else if(line.capabilities.model_menu && choice->token == draft_->cancel_token) {
+      else if(supports(line.capabilities, ChannelCapabilities::model_menu) && choice->token == draft_->cancel_token) {
         // Retire the exact switch permit before requesting a new catalogue.
         if(auto code = discard(DraftKind::selection); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
         selected_menu.emplace(MenuBackToModels{});
@@ -1710,13 +1710,13 @@ public:
     if(auto code = discard_all(); code != control::PendingCode::ok) return resident_finish(pending_failure(code));
     auto args = std::exchange(command.arguments, {});
     if(kind == Command::control && args.empty()) {
-      auto reply = command_catalogue(line.capabilities.control_panel);
-      if(!line.capabilities.control_panel) return resident_finish(transfer::move(reply));
+      auto reply = command_catalogue(supports(line.capabilities, ChannelCapabilities::control_panel));
+      if(!supports(line.capabilities, ChannelCapabilities::control_panel)) return resident_finish(transfer::move(reply));
       return MenuReply{transfer::move(reply)}.panel(this);
     }
     if(kind == Command::log) {
       if(auto request = log_request(transfer::move(args))) {
-        if(request->setting || !line.capabilities.control_panel) return resident_finish(*request);
+        if(request->setting || !supports(line.capabilities, ChannelCapabilities::control_panel)) return resident_finish(*request);
         auto card = publish_choices(HumanMenuKind::panel, {{"Start logging", PanelCommand{Command::log, "start"}},
                                                            {"Stop logging", PanelCommand{Command::log, "end"}},
                                                            {"Back", PanelCommand{Command::control}}});
@@ -1753,11 +1753,13 @@ public:
     else if(kind == Command::model && args.size() == 2) {
       if(!resident_phase_.dispatch<RE::SwitchQuery>()) return resident_finish(HumanFailed{HumanError::not_ready});
       auto endpoint = args[0];
-      return HumanResidentQuery{m::HostCatalogueRouteQuery{generation_, std::exchange(args[0], {}), false},
-                                HumanSwitchRoute{transfer::move(endpoint), std::exchange(args[1], {}), line.capabilities.model_menu}};
+      return HumanResidentQuery{
+          m::HostCatalogueRouteQuery{generation_, std::exchange(args[0], {}), false},
+          HumanSwitchRoute{transfer::move(endpoint), std::exchange(args[1], {}), supports(line.capabilities, ChannelCapabilities::model_menu)}};
     }
     if(work) {
-      work->expected.model_menu = kind == Command::cache_policy ? line.capabilities.control_panel : line.capabilities.model_menu;
+      work->expected.model_menu = kind == Command::cache_policy ? supports(line.capabilities, ChannelCapabilities::control_panel)
+                                                                : supports(line.capabilities, ChannelCapabilities::model_menu);
       if(active_menu_endpoint) work->expected.endpoint.assign(*transfer::move(active_menu_endpoint));
       if(menu_effort_endpoint)
         if(auto* effort = std::get_if<m::HostCatalogueEffortCommit>(&work->input)) effort->endpoint.emplace(transfer::move(menu_effort_endpoint).value());

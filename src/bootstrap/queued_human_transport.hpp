@@ -18,12 +18,18 @@ struct QueueRouteKey {
 struct QueueRouteSnapshot {
   std::optional<std::string> reply_target;
 };
+// Legacy tuples and Portal frames use the same ordered flag prefix,
+// followed by the optional task destination. The wire stays unchanged.
+inline constexpr std::array queue_flag_order{ChannelCapabilities::interaction,  ChannelCapabilities::sleep_notice,     ChannelCapabilities::model_confirmation,
+                                             ChannelCapabilities::cache_notice, ChannelCapabilities::cache_hot_result, ChannelCapabilities::reset_confirmation,
+                                             ChannelCapabilities::model_menu,   ChannelCapabilities::control_panel,    ChannelCapabilities::task_notice};
+[[nodiscard]] constexpr bool valid_queue_capabilities(ChannelCapabilities flags) noexcept {
+  return (!supports(flags, ChannelCapabilities::cache_hot_result) || supports(flags, ChannelCapabilities::cache_notice)) &&
+         (!supports(flags, control_cards) || supports(flags, ChannelCapabilities::interaction));
+}
 struct QueueOpenReceipt {
   int fd = -1;
-  bool interactive = false;
-  bool sleep_notice = false;
-  bool model_confirmation = false;
-  bool cache_notice = false, cache_hot_result = false, reset_confirmation = false, model_menu = false, control_panel = false, task_notice = false;
+  ChannelCapabilities capabilities{};
   std::optional<HumanRouteFacts> task_default{};
 };
 enum class QueueRead { empty, failed };
@@ -66,14 +72,7 @@ public:
   virtual std::string auth_fields() noexcept { return {}; }
   virtual IngressFence fence(bool) noexcept { return IngressFence::unsupported; }
   virtual bool open(std::string root, channel::ExternalChannelDeclaration) noexcept = 0;
-  virtual bool interaction_capable() const noexcept { return false; }
-  virtual bool model_confirmation_capable() const noexcept { return false; }
-  virtual bool reset_confirmation_capable() const noexcept { return false; }
-  virtual bool model_menu_capable() const noexcept { return false; }
-  virtual bool control_panel_capable() const noexcept { return false; }
-  virtual bool sleep_notice_capable() const noexcept { return false; }
-  virtual bool cache_notice_capable() const noexcept { return false; }
-  virtual bool cache_hot_result_capable() const noexcept { return false; }
+  virtual ChannelCapabilities capabilities() const noexcept { return ChannelCapabilities::none; }
   virtual LocalDeliveryCode submit_cache_notice(QueuedCacheNotice) noexcept { return LocalDeliveryCode::wrong_route; }
   virtual std::optional<HumanRouteFacts> task_default() const noexcept { return {}; }
   virtual LocalDeliveryCode submit_task_notice(QueuedTaskNotice) noexcept { return LocalDeliveryCode::wrong_route; }

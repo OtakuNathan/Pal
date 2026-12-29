@@ -729,53 +729,23 @@ template <> struct CheckedPython::converter<c::CommandMenu> {
 template <> struct CheckedPython::converter<b::QueueOpenReceipt> {
   static std::optional<b::QueueOpenReceipt> from(context_t ctx, PyObject* row) {
     std::optional<b::HumanRouteFacts> destination;
-    bool interactive = false, sleep_notice = false, model_confirmation = false, cache_notice = false, cache_hot_result = false, reset_confirmation = false,
-         model_menu = false, control_panel = false, task_notice = false;
+    b::ChannelCapabilities advertised{};
     if(PyTuple_CheckExact(row)) {
-      auto n = PyTuple_Size(row);
-      if((n < 2 || n > 11) || !PyBool_Check(PyTuple_GetItem(row, 1))) return {};
-      if(n >= 3) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 2))) return {};
-        sleep_notice = PyObject_IsTrue(PyTuple_GetItem(row, 2)) == 1;
+      const auto n = PyTuple_Size(row);
+      constexpr auto end = static_cast<Py_ssize_t>(b::queue_flag_order.size()) + 1;
+      if(n < 2 || n > end + 1) return {};
+      for(Py_ssize_t index = 1; index < std::min(n, end); ++index) {
+        auto* field = PyTuple_GetItem(row, index);
+        if(!PyBool_Check(field)) return {};
+        if(PyObject_IsTrue(field) == 1) advertised = advertised | b::queue_flag_order[static_cast<std::size_t>(index - 1)];
       }
-      interactive = PyObject_IsTrue(PyTuple_GetItem(row, 1)) == 1;
-      if(n >= 4) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 3))) return {};
-        model_confirmation = PyObject_IsTrue(PyTuple_GetItem(row, 3)) == 1;
-        if(model_confirmation && !interactive) return {};
-      }
-      if(n >= 5) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 4))) return {};
-        cache_notice = PyObject_IsTrue(PyTuple_GetItem(row, 4)) == 1;
-        if(cache_notice && !interactive) return {};
-      }
-      if(n >= 6) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 5))) return {};
-        cache_hot_result = PyObject_IsTrue(PyTuple_GetItem(row, 5)) == 1;
-        if(cache_hot_result && !cache_notice) return {};
-      }
-      if(n >= 7) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 6))) return {};
-        reset_confirmation = PyObject_IsTrue(PyTuple_GetItem(row, 6)) == 1;
-        if(reset_confirmation && !interactive) return {};
-      }
-      if(n >= 8) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 7))) return {};
-        model_menu = PyObject_IsTrue(PyTuple_GetItem(row, 7)) == 1;
-        if(model_menu && !interactive) return {};
-      }
-      if(n >= 9) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 8))) return {};
-        control_panel = PyObject_IsTrue(PyTuple_GetItem(row, 8)) == 1;
-        if(control_panel && !interactive) return {};
-      }
-      if(n >= 10) {
-        if(!PyBool_Check(PyTuple_GetItem(row, 9))) return {};
-        task_notice = PyObject_IsTrue(PyTuple_GetItem(row, 9)) == 1;
-      }
-      if(n == 11) {
-        auto* pair = PyTuple_GetItem(row, 10);
-        if(!task_notice || !PyTuple_CheckExact(pair) || PyTuple_Size(pair) != 2) return {};
+      // Python queue hooks deliver cache notices as interactive cards.
+      if(!b::valid_queue_capabilities(advertised) ||
+         (b::supports(advertised, b::ChannelCapabilities::cache_notice) && !b::supports(advertised, b::ChannelCapabilities::interaction)))
+        return {};
+      if(n == end + 1) {
+        auto* pair = PyTuple_GetItem(row, end);
+        if(!b::supports(advertised, b::ChannelCapabilities::task_notice) || !PyTuple_CheckExact(pair) || PyTuple_Size(pair) != 2) return {};
         auto scope = string_value(ctx, PyTuple_GetItem(pair, 0));
         auto target = string_value(ctx, PyTuple_GetItem(pair, 1));
         if(!scope || !target || scope->empty() || target->empty() || scope->size() > 65536 || target->size() > 65536 || scope->find('\0') != scope->npos ||
@@ -791,11 +761,8 @@ template <> struct CheckedPython::converter<b::QueueOpenReceipt> {
       PyErr_Clear();
       return {};
     }
-    if(fd < 0 && (interactive || sleep_notice || model_confirmation || cache_notice || reset_confirmation || model_menu || control_panel || task_notice))
-      return {};
-    return b::QueueOpenReceipt{static_cast<int>(fd),       interactive,        sleep_notice, model_confirmation, cache_notice,
-                               cache_hot_result,           reset_confirmation, model_menu,   control_panel,      task_notice,
-                               transfer::move(destination)};
+    if(fd < 0 && advertised != b::ChannelCapabilities::none) return {};
+    return b::QueueOpenReceipt{static_cast<int>(fd), advertised, transfer::move(destination)};
   }
 };
 template <> struct CheckedPython::converter<b::QueuedHumanIngress> {
@@ -1056,8 +1023,8 @@ class PythonPort final : public HumanQueuePort {
   };
   std::optional<Hooks> hooks_;
   int fd_ = -1;
-  bool attempted_ = false, interactive_ = false, sleep_notice_ = false, model_confirmation_ = false, cache_notice_ = false, cache_hot_result_ = false,
-       reset_confirmation_ = false, model_menu_ = false, control_panel_ = false, task_notice_ = false;
+  bool attempted_ = false;
+  ChannelCapabilities capabilities_{};
   std::optional<HumanRouteFacts> task_default_;
 
 public:
@@ -1105,41 +1072,26 @@ public:
             }
             echo_fd_ = *descriptor;
           }
-          interactive_ = receipt.interactive;
-          sleep_notice_ = receipt.sleep_notice;
-          model_confirmation_ = receipt.model_confirmation;
-          cache_notice_ = receipt.cache_notice;
-          cache_hot_result_ = receipt.cache_hot_result;
-          reset_confirmation_ = receipt.reset_confirmation;
-          model_menu_ = receipt.model_menu;
-          control_panel_ = receipt.control_panel;
-          if(cache_notice_) hooks_->cache.load(module);
-          task_notice_ = receipt.task_notice;
+          capabilities_ = receipt.capabilities;
+          if(supports(capabilities_, ChannelCapabilities::cache_notice)) hooks_->cache.load(module);
           if(receipt.task_default) task_default_.emplace(transfer::move(receipt).task_default.value());
           else task_default_.reset();
-          if(task_notice_) hooks_->task.load(module);
-          if(sleep_notice_) hooks_->notice.load(module);
+          if(supports(capabilities_, ChannelCapabilities::task_notice)) hooks_->task.load(module);
+          if(supports(capabilities_, ChannelCapabilities::sleep_notice)) hooks_->notice.load(module);
           return fd_ >= 0;
         },
         transfer::move(root), transfer::move(value));
   }
   bool tool_activity() const noexcept override { return activity_; }
   int echo_fd() const noexcept override { return echo_fd_; }
-  bool interaction_capable() const noexcept override { return interactive_; }
-  bool model_confirmation_capable() const noexcept override { return model_confirmation_; }
-  bool reset_confirmation_capable() const noexcept override { return reset_confirmation_; }
-  bool model_menu_capable() const noexcept override { return model_menu_; }
-  bool control_panel_capable() const noexcept override { return control_panel_; }
-  bool sleep_notice_capable() const noexcept override { return sleep_notice_; }
-  bool cache_notice_capable() const noexcept override { return cache_notice_; }
-  bool cache_hot_result_capable() const noexcept override { return cache_hot_result_; }
+  ChannelCapabilities capabilities() const noexcept override { return capabilities_; }
   LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept override {
-    if(!cache_notice_) return LocalDeliveryCode::wrong_route;
+    if(!supports(capabilities_, ChannelCapabilities::cache_notice)) return LocalDeliveryCode::wrong_route;
     auto result = checked(-2, [this](auto value) { return hooks_->cache(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : result == -1 ? LocalDeliveryCode::wrong_route : LocalDeliveryCode::io;
   }
   LocalDeliveryCode submit_task_notice(QueuedTaskNotice value) noexcept override {
-    if(!task_notice_) return LocalDeliveryCode::wrong_route;
+    if(!supports(capabilities_, ChannelCapabilities::task_notice)) return LocalDeliveryCode::wrong_route;
     auto result = checked(-2, [this](auto value) { return hooks_->task(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0    ? LocalDeliveryCode::ok
            : result == 1  ? LocalDeliveryCode::busy
@@ -1147,7 +1099,7 @@ public:
                           : LocalDeliveryCode::cleanup;
   }
   LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
-    if(!sleep_notice_) return LocalDeliveryCode::wrong_route;
+    if(!supports(capabilities_, ChannelCapabilities::sleep_notice)) return LocalDeliveryCode::wrong_route;
     auto result = checked(-1, [this](auto value) { return hooks_->notice(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
   }
@@ -1174,7 +1126,7 @@ public:
     return checked(QueuedHumanIngress{QueueRead::failed}, [this] { return hooks_->input(ticket_); });
   }
   std::optional<HumanRouteFacts> task_default() const noexcept override {
-    if(fd_ < 0 || !task_notice_) return {};
+    if(fd_ < 0 || !supports(capabilities_, ChannelCapabilities::task_notice)) return {};
     return task_default_;
   }
   QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept override {
@@ -1191,16 +1143,8 @@ public:
     return checked(QueuedHumanDelivery{QueueRead::failed}, [this] { return hooks_->receipt(ticket_); });
   }
   bool close() noexcept override {
-    interactive_ = false;
-    sleep_notice_ = false;
-    task_notice_ = false;
+    capabilities_ = ChannelCapabilities::none;
     task_default_.reset();
-    model_confirmation_ = false;
-    cache_notice_ = false;
-    cache_hot_result_ = false;
-    reset_confirmation_ = false;
-    model_menu_ = false;
-    control_panel_ = false;
     bool clean = true;
     if(attempted_) {
       attempted_ = false;

@@ -198,13 +198,19 @@ class QueuedTransport final : public HumanPhysicalTransport {
         break;
       }
       last_route_token_ = message.route_token;
+      const auto offered = message.interaction ? port_->capabilities() : ChannelCapabilities::none;
       if(message.interaction &&
-         (!port_->interaction_capable() ||
-          (message.interaction->kind == HumanInteractionKind::model_menu && (!port_->model_menu_capable() || message.interaction->input)) ||
-          (message.interaction->kind == HumanInteractionKind::control_panel && (!port_->control_panel_capable() || message.interaction->input)) ||
-          (message.interaction->kind == HumanInteractionKind::reset_confirmation && (!port_->reset_confirmation_capable() || message.interaction->input)) ||
-          (message.interaction->kind == HumanInteractionKind::model_confirmation && (!port_->model_confirmation_capable() || message.interaction->input)) ||
-          (message.interaction->kind == HumanInteractionKind::cache_notice && (!port_->cache_notice_capable() || message.interaction->input)) ||
+         (!supports(offered, ChannelCapabilities::interaction) ||
+          (message.interaction->kind == HumanInteractionKind::model_menu &&
+           (!supports(offered, ChannelCapabilities::model_menu) || message.interaction->input)) ||
+          (message.interaction->kind == HumanInteractionKind::control_panel &&
+           (!supports(offered, ChannelCapabilities::control_panel) || message.interaction->input)) ||
+          (message.interaction->kind == HumanInteractionKind::reset_confirmation &&
+           (!supports(offered, ChannelCapabilities::reset_confirmation) || message.interaction->input)) ||
+          (message.interaction->kind == HumanInteractionKind::model_confirmation &&
+           (!supports(offered, ChannelCapabilities::model_confirmation) || message.interaction->input)) ||
+          (message.interaction->kind == HumanInteractionKind::cache_notice &&
+           (!supports(offered, ChannelCapabilities::cache_notice) || message.interaction->input)) ||
           !std::holds_alternative<std::string>(message.body) || !std::get<std::string>(message.body).empty() || !field(message.interaction->id) ||
           !field(message.interaction->token) || message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
           (message.interaction->input &&
@@ -293,7 +299,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
       return {LocalDeliveryCode::wrong_route, route, 0, kind};
     auto* value = &found->second;
     if(value->terminal || (kind == LocalDeliveryKind::preview && value->preview) || pending_.size() >= limit) return {LocalDeliveryCode::busy, route, 0, kind};
-    if(!port_->interaction_capable())
+    if(!supports(port_->capabilities(), ChannelCapabilities::interaction))
       for(auto frame = frames.cbegin(); frame != frames.cend(); ++frame)
         if(std::holds_alternative<channel::InteractiveCard>(*frame)) return {LocalDeliveryCode::invalid_frame, route, 0, kind};
     auto size = extent(frames);
@@ -357,13 +363,7 @@ public:
     pump(); // preloaded values are valid even before the first wake
     return true;
   }
-  bool interaction_capable() const noexcept override { return opened_ && !closing_ && port_->interaction_capable(); }
-  bool model_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->model_confirmation_capable(); }
-  bool reset_confirmation_capable() const noexcept override { return opened_ && !closing_ && port_->reset_confirmation_capable(); }
-  bool model_menu_capable() const noexcept override { return opened_ && !closing_ && port_->model_menu_capable(); }
-  bool control_panel_capable() const noexcept override { return opened_ && !closing_ && port_->control_panel_capable(); }
-  bool cache_notice_capable() const noexcept override { return opened_ && !closing_ && port_->cache_notice_capable(); }
-  bool cache_hot_result_capable() const noexcept override { return opened_ && !closing_ && port_->cache_hot_result_capable(); }
+  ChannelCapabilities capabilities() const noexcept override { return opened_ && !closing_ ? port_->capabilities() : ChannelCapabilities::none; }
   bool ready() const noexcept override { return opened_ && !closing_ && (failure_ ? !listener_error_reported_ : !input_.empty()); }
   std::string auth_fields() noexcept override {
     if(!opened_ || closing_ || failure_ || reserved() || !input_.empty() || output_pending() || !cache_routes_.empty()) return {};
@@ -488,10 +488,11 @@ public:
   std::optional<HumanRouteFacts> route_facts(HumanReplyRoute route, std::string endpoint, std::string request, std::string, bool remember) noexcept override {
     auto found = active_.find(route.request);
     if(found == active_.end() || found->second.route != route || found->second.request != request || found->second.terminal) return {};
-    auto snapshot = port_->route_snapshot({request, found->second.token, remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())});
+    auto snapshot = port_->route_snapshot(
+        {request, found->second.token, remember && supports(port_->capabilities(), ChannelCapabilities::sleep_notice | ChannelCapabilities::cache_notice)});
     if(!snapshot.reply_target || !field(*snapshot.reply_target)) return {};
     auto scope = endpoint + ":" + found->second.actor;
-    if(remember && (port_->sleep_notice_capable() || port_->cache_notice_capable())) {
+    if(remember && supports(port_->capabilities(), ChannelCapabilities::sleep_notice | ChannelCapabilities::cache_notice)) {
       auto next = channel::UserRoute{endpoint, declaration_.kind, *snapshot.reply_target, scope, transfer::move(request)};
       if(!observed_ || *observed_ != next) hot_result_admitted_ = false;
       observed_.emplace(transfer::move(next));
@@ -523,7 +524,8 @@ public:
     return {code, address, 1, LocalDeliveryKind::terminal};
   }
   LocalDeliveryCode maintenance_notice(channel::UserRoute route, MaintenanceNoticeDone done) noexcept override {
-    if(!opened_ || closing_ || failure_ || !done || !port_->sleep_notice_capable() || !observed_ || *observed_ != route || !route.correlation)
+    if(!opened_ || closing_ || failure_ || !done || !supports(port_->capabilities(), ChannelCapabilities::sleep_notice) || !observed_ || *observed_ != route ||
+       !route.correlation)
       return LocalDeliveryCode::wrong_route;
     if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
     auto ticket = next_ticket_;
@@ -537,10 +539,12 @@ public:
     return code;
   }
   LocalDeliveryCode cache_notice(channel::UserRoute route, CacheNoticeProjection value, CacheNoticeDone done) noexcept override {
-    if(!opened_ || closing_ || failure_ || !done || !port_->cache_notice_capable() || !route.correlation) return LocalDeliveryCode::wrong_route;
+    if(!opened_ || closing_ || failure_ || !done || !supports(port_->capabilities(), ChannelCapabilities::cache_notice) || !route.correlation)
+      return LocalDeliveryCode::wrong_route;
     if(pending_.size() >= limit || !next_ticket_) return LocalDeliveryCode::busy;
     if(auto* result = std::get_if<CacheHotResult>(&value)) {
-      if(!cache_hot_result_capable() || !observed_ || *observed_ != route || hot_result_admitted_) return LocalDeliveryCode::wrong_route;
+      if(!supports(capabilities(), ChannelCapabilities::cache_hot_result) || !observed_ || *observed_ != route || hot_result_admitted_)
+        return LocalDeliveryCode::wrong_route;
       if(!result->identity.starts_with("cache_warm_") || result->identity.size() > 256 || !field(result->identity) ||
          cache_hot_outcome(result->outcome).empty() || ((result->proposal || result->proposal_unconfirmed) && result->outcome != CacheHotOutcome::compacted) ||
          (result->proposal && (result->proposal_unconfirmed || result->proposal->empty() || result->proposal->size() > 1024 * 1024 ||

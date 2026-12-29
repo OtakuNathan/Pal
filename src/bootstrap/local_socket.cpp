@@ -1283,11 +1283,9 @@ public:
   channel::SocketObservation observe() const { return transport_.observe(); }
   SocketHumanTransport(uv_loop_t* loop, std::size_t index) : transport_(loop, SocketProfile::human, index) {}
   bool start(std::string root, std::optional<std::string> binding) noexcept override { return transport_.start(transfer::move(root), transfer::move(binding)); }
-  bool interaction_capable() const noexcept override { return true; }
-  bool control_panel_capable() const noexcept override { return transport_.control_cards(); }
-  bool model_menu_capable() const noexcept override { return transport_.control_cards(); }
-  bool model_confirmation_capable() const noexcept override { return transport_.control_cards(); }
-  bool reset_confirmation_capable() const noexcept override { return transport_.control_cards(); }
+  ChannelCapabilities capabilities() const noexcept override {
+    return transport_.control_cards() ? ChannelCapabilities::interaction | control_cards : ChannelCapabilities::interaction;
+  }
   bool ready() const noexcept override { return transport_.ready(); }
   IngressFence fence(bool pause) noexcept override { return transport_.fence(pause); }
   bool reserved() const noexcept override { return transport_.reserved(); }
@@ -2054,33 +2052,9 @@ std::optional<std::string> LocalHumanSocket::endpoint(HumanReplyRoute route) con
   if(!slot) return {};
   return slot->hub.endpoint();
 }
-bool LocalHumanSocket::interaction_capable(HumanReplyRoute route) const noexcept {
+ChannelCapabilities LocalHumanSocket::capabilities(HumanReplyRoute route) const noexcept {
   auto* slot = impl_->select(route);
-  return slot && slot->transport->interaction_capable();
-}
-bool LocalHumanSocket::model_confirmation_capable(HumanReplyRoute route) const noexcept {
-  auto* slot = impl_->select(route);
-  return slot && slot->transport->model_confirmation_capable();
-}
-bool LocalHumanSocket::reset_confirmation_capable(HumanReplyRoute route) const noexcept {
-  auto* slot = impl_->select(route);
-  return slot && slot->transport->reset_confirmation_capable();
-}
-bool LocalHumanSocket::control_panel_capable(HumanReplyRoute route) const noexcept {
-  auto* slot = impl_->select(route);
-  return slot && slot->transport->control_panel_capable();
-}
-bool LocalHumanSocket::model_menu_capable(HumanReplyRoute route) const noexcept {
-  auto* slot = impl_->select(route);
-  return slot && slot->transport->model_menu_capable();
-}
-bool LocalHumanSocket::cache_notice_capable(HumanReplyRoute route) const noexcept {
-  auto* slot = impl_->select(route);
-  return slot && slot->transport->cache_notice_capable();
-}
-bool LocalHumanSocket::cache_hot_result_capable(HumanReplyRoute route) const noexcept {
-  auto* slot = impl_->select(route);
-  return slot && slot->transport->cache_hot_result_capable();
+  return slot ? slot->transport->capabilities() : ChannelCapabilities::none;
 }
 std::optional<channel::UserRoute> LocalHumanSocket::user_route(HumanReplyRoute route, std::string request, std::string session, bool remember) {
   auto* slot = impl_->select(route);

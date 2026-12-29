@@ -2,6 +2,7 @@
 #include "../include/pal_native/transfer.hpp"
 #include "../include/pal_native/resident_slot.hpp"
 #include "plugin_control.hpp"
+#include "channel_capabilities.hpp"
 #include "configuration_directory_values.hpp"
 #include "../history/l3_inventory_values.hpp"
 #include "dialogue.hpp"
@@ -30,15 +31,12 @@ struct HumanMenuChoice {
   HumanMenuKind kind = HumanMenuKind::model;
 };
 using HumanChoice = std::variant<std::monostate, HumanModelChoice, HumanResetChoice, HumanMenuChoice>;
-struct HumanControlCapabilities {
-  bool model_confirmation = false, reset_confirmation = false, model_menu = false, control_panel = false;
-};
 struct HumanLine {
   std::string text;
   // Opaque adapter-assigned authority scope, not model metadata.
   std::uint64_t scope = 0;
   HumanChoice choice{};
-  HumanControlCapabilities capabilities{};
+  ChannelCapabilities capabilities{};
 };
 struct HumanMenuButton {
   std::string label, token;

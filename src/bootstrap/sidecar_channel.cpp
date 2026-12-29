@@ -186,24 +186,25 @@ class Queue final : public HumanQueuePort {
     activity_ = info["activity"].get<bool>();
     auth_.assign(info["auth"].get<std::string>());
     auto const* flags = &info["flags"];
-    if(!flags->is_array() || flags->size() > 10) return false;
-    bool* fields[] = {&opened_.interactive,        &opened_.sleep_notice, &opened_.model_confirmation, &opened_.cache_notice, &opened_.cache_hot_result,
-                      &opened_.reset_confirmation, &opened_.model_menu,   &opened_.control_panel,      &opened_.task_notice};
-    for(std::size_t i = 0; i < std::min(flags->size(), std::size(fields)); ++i) {
+    if(!flags->is_array() || flags->size() > queue_flag_order.size() + 1) return false;
+    ChannelCapabilities advertised{};
+    for(std::size_t i = 0; i < std::min(flags->size(), queue_flag_order.size()); ++i) {
       if(!(*flags)[i].is_boolean()) return false;
-      *fields[i] = (*flags)[i].get<bool>();
+      if((*flags)[i].get<bool>()) advertised = advertised | queue_flag_order[i];
     }
-    if(flags->size() == 10) {
+    if(!valid_queue_capabilities(advertised)) return false;
+    if(flags->size() == queue_flag_order.size() + 1) {
       auto const* d = &flags->back();
-      if(!opened_.task_notice || !d->is_array() || d->size() != 2 || !(*d)[0].is_string() || !(*d)[1].is_string()) return false;
+      if(!supports(advertised, ChannelCapabilities::task_notice) || !d->is_array() || d->size() != 2 || !(*d)[0].is_string() || !(*d)[1].is_string())
+        return false;
       auto scope = (*d)[0].get<std::string>(), target = (*d)[1].get<std::string>();
       if(scope.empty() || target.empty() || scope.size() > 65536 || target.size() > 65536 || scope.find('\0') != scope.npos || target.find('\0') != target.npos)
         return false;
       opened_.task_default.emplace(HumanRouteFacts{transfer::move(target), transfer::move(scope)});
     }
-    return (!opened_.cache_hot_result || opened_.cache_notice) &&
-           (opened_.interactive || (!opened_.model_menu && !opened_.reset_confirmation && !opened_.control_panel && !opened_.model_confirmation)) &&
-           (!activity_ || echo_);
+    if(activity_ && !echo_) return false;
+    opened_.capabilities = advertised;
+    return true;
   }
 
 public:
@@ -268,14 +269,7 @@ public:
     return true;
   }
   std::string auth_fields() noexcept override { return auth_; }
-  bool interaction_capable() const noexcept override { return opened_.interactive; }
-  bool model_confirmation_capable() const noexcept override { return opened_.model_confirmation; }
-  bool reset_confirmation_capable() const noexcept override { return opened_.reset_confirmation; }
-  bool model_menu_capable() const noexcept override { return opened_.model_menu; }
-  bool control_panel_capable() const noexcept override { return opened_.control_panel; }
-  bool sleep_notice_capable() const noexcept override { return opened_.sleep_notice; }
-  bool cache_notice_capable() const noexcept override { return opened_.cache_notice; }
-  bool cache_hot_result_capable() const noexcept override { return opened_.cache_hot_result; }
+  ChannelCapabilities capabilities() const noexcept override { return opened_.capabilities; }
   bool tool_activity() const noexcept override { return activity_; }
   int echo_fd() const noexcept override { return echo_ ? *echo_ : -1; }
   int wake_fd() noexcept override { return stream_ ? *stream_ : -1; }

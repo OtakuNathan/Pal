@@ -889,7 +889,8 @@ class LocalResidentTextChannel::Impl {
     auto authority = socket_->user_route(route, control_route_->external, session_);
     if(!authority) return catalogue_reply(route, std::exchange(response.frames, {}), {proposal_warning("human route unavailable")});
     catalogue_stage_.emplace(std::exchange(response.frames, {}));
-    ReviewRequest work{response.proposal->batch, {}, socket_->interaction_capable(route), transfer::move(response).proposal};
+    ReviewRequest work{
+        response.proposal->batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), transfer::move(response).proposal};
     auto admitted = controls_.review(transfer::move(work), *transfer::move(authority), [this, route](ReviewResponse staged) {
       if(!catalogue_stage_ || !control_route_ || control_route_->route != route) return;
       auto frames = std::exchange(catalogue_stage_, {});
@@ -917,7 +918,7 @@ class LocalResidentTextChannel::Impl {
       admission(socket_->deliver(route, std::exchange(value.external, {}), error_reply("Native memory review route unavailable.")));
       return;
     }
-    request.interactive = socket_->interaction_capable(route);
+    request.interactive = supports(socket_->capabilities(route), ChannelCapabilities::interaction);
     control_route_.emplace(transfer::move(value));
     auto admitted = controls_.review(transfer::move(request), *transfer::move(authority),
                                      [this, route](ReviewResponse result) { review_reply(route, transfer::move(result)); });
@@ -979,18 +980,15 @@ class LocalResidentTextChannel::Impl {
       if(command.plugin) return begin_plugin_control(transfer::move(value), std::exchange(command.plugin, {}).value(), std::exchange(command.text, {}));
       return control_response(transfer::move(value), error_reply("Plugin control unavailable."));
     } else if(command.route == HumanControlRoute::catalogue) {
-      return begin_catalogue(transfer::move(value), HumanLine{transfer::move(command).text,
-                                                              route.scope,
-                                                              {},
-                                                              {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route),
-                                                               socket_->model_menu_capable(route), socket_->control_panel_capable(route)}});
+      return begin_catalogue(transfer::move(value), HumanLine{transfer::move(command).text, route.scope, {}, socket_->capabilities(route)});
     } else return control_response(transfer::move(value), error_reply("Native human control boundary refused."));
   }
   void select_interaction(LocalSocketMessage value) {
     auto route = value.envelope.route;
+    const auto available = socket_->capabilities(route);
     if(value.interaction->kind == HumanInteractionKind::control_panel) {
       auto selection = std::exchange(value.interaction, {}).value();
-      if(!controls_.panel || !socket_->control_panel_capable(route) || selection.input) {
+      if(!controls_.panel || !supports(available, ChannelCapabilities::control_panel) || selection.input) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native control panel selection is invalid.")));
         return;
       }
@@ -1003,43 +1001,34 @@ class LocalResidentTextChannel::Impl {
     }
     if(value.interaction->kind == HumanInteractionKind::model_confirmation) {
       auto selection = std::exchange(value.interaction, {}).value();
-      if(!socket_->model_confirmation_capable(route) || selection.input) {
+      if(!supports(available, ChannelCapabilities::model_confirmation) || selection.input) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native model confirmation selection is invalid.")));
         return;
       }
-      return begin_catalogue(transfer::move(value), HumanLine{"",
-                                                              route.scope,
-                                                              HumanModelChoice{std::exchange(selection.id, {}), std::exchange(selection.token, {})},
-                                                              {true, socket_->reset_confirmation_capable(route), socket_->model_menu_capable(route),
-                                                               socket_->control_panel_capable(route)}});
+      return begin_catalogue(transfer::move(value),
+                             HumanLine{"", route.scope, HumanModelChoice{std::exchange(selection.id, {}), std::exchange(selection.token, {})}, available});
     }
     if(value.interaction->kind == HumanInteractionKind::reset_confirmation) {
       auto selection = std::exchange(value.interaction, {}).value();
-      if(!socket_->reset_confirmation_capable(route) || selection.input) {
+      if(!supports(available, ChannelCapabilities::reset_confirmation) || selection.input) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native reset confirmation selection is invalid.")));
         return;
       }
-      return begin_catalogue(transfer::move(value), HumanLine{"",
-                                                              route.scope,
-                                                              HumanResetChoice{std::exchange(selection.id, {}), std::exchange(selection.token, {})},
-                                                              {socket_->model_confirmation_capable(route), true, socket_->model_menu_capable(route),
-                                                               socket_->control_panel_capable(route)}});
+      return begin_catalogue(transfer::move(value),
+                             HumanLine{"", route.scope, HumanResetChoice{std::exchange(selection.id, {}), std::exchange(selection.token, {})}, available});
     }
     if(value.interaction->kind == HumanInteractionKind::model_menu) {
       auto selection = std::exchange(value.interaction, {}).value();
-      if(!socket_->model_menu_capable(route) || selection.input) {
+      if(!supports(available, ChannelCapabilities::model_menu) || selection.input) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native model menu selection is invalid.")));
         return;
       }
-      return begin_catalogue(transfer::move(value), HumanLine{"",
-                                                              route.scope,
-                                                              HumanMenuChoice{std::exchange(selection.id, {}), std::exchange(selection.token, {})},
-                                                              {socket_->model_confirmation_capable(route), socket_->reset_confirmation_capable(route), true,
-                                                               socket_->control_panel_capable(route)}});
+      return begin_catalogue(transfer::move(value),
+                             HumanLine{"", route.scope, HumanMenuChoice{std::exchange(selection.id, {}), std::exchange(selection.token, {})}, available});
     }
     if(value.interaction->kind == HumanInteractionKind::cache_notice) {
       auto authority = socket_->user_route(route, value.request_id, session_);
-      if(!cache_.select || !socket_->cache_notice_capable(route) || !authority || value.interaction->input) {
+      if(!cache_.select || !supports(available, ChannelCapabilities::cache_notice) || !authority || value.interaction->input) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Native cache reminder selection is unavailable.")));
         return;
       }
@@ -1051,7 +1040,7 @@ class LocalResidentTextChannel::Impl {
     }
     if(value.interaction->id.starts_with("task_card_")) {
       auto authority = socket_->user_route(route, value.request_id, session_);
-      if(!authority || !socket_->interaction_capable(route) || !event_watch_ || task_selection_) {
+      if(!authority || !supports(available, ChannelCapabilities::interaction) || !event_watch_ || task_selection_) {
         admission(socket_->deliver(route, std::exchange(value.request_id, {}), error_reply("Task selection unavailable.")));
         return;
       }
@@ -1077,7 +1066,7 @@ class LocalResidentTextChannel::Impl {
           return actual && entry->task_route->endpoint == actual->endpoint && entry->task_route->channel == actual->channel &&
                  entry->task_route->scope == actual->scope;
         });
-    if(socket_->interaction_capable(route) && found != review_bindings_.end()) {
+    if(supports(socket_->capabilities(route), ChannelCapabilities::interaction) && found != review_bindings_.end()) {
       auto action = read_range::first(found->binding.actions.begin(), found->binding.actions.end(),
                                       [token = &selection.token](auto const* entry) { return entry->first == *token; });
       if(action != found->binding.actions.end() && action->second.input_required == selection.input.has_value()) {
@@ -1098,14 +1087,16 @@ class LocalResidentTextChannel::Impl {
     }
     auto message = identity(route);
     auto binding = "binding:" + message;
-    auto cache_route = cache_.settled && socket_->cache_notice_capable(route) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
+    const auto available = socket_->capabilities(route);
+    auto cache_route =
+        cache_.settled && supports(available, ChannelCapabilities::cache_notice) ? socket_->user_route(route, value.request_id, session_) : std::nullopt;
     auto origin = value.opening_route;
     pending_.emplace(Pending{.route = route,
                              .external = std::exchange(value.request_id, {}),
                              .message = message,
                              .binding = binding,
                              .cache_route = transfer::move(cache_route),
-                             .cache_hot_capable = socket_->cache_hot_result_capable(route),
+                             .cache_hot_capable = supports(available, ChannelCapabilities::cache_hot_result),
                              .opening = {std::exchange(value.opening_route, {}), std::exchange(value.handoffs, {})},
                              .observation_origin = transfer::move(origin)});
     auto offered = ingress_->offer({transfer::move(message), std::nullopt, transfer::move(binding), {}, transfer::move(body)});
@@ -1811,7 +1802,7 @@ public:
       record_stage(transfer::move(proposal), proposal_warning("human route unavailable"));
       return Enqueue::invalid;
     }
-    ReviewRequest work{proposal.batch, {}, socket_->interaction_capable(route), proposal};
+    ReviewRequest work{proposal.batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), proposal};
     auto admitted = controls_.review(transfer::move(work), *transfer::move(authority),
                                      [this, route, staged_draft = ff_static::pending(proposal), done = transfer::move(done)](ReviewResponse staged) mutable {
                                        auto proposal = staged_draft.steal();
@@ -1830,7 +1821,7 @@ public:
       ++report_.proposal_stage_retried;
       auto authority = socket_->user_route(route, pending_->external, session_);
       if(authority) {
-        ReviewRequest work{failed.draft.batch, {}, socket_->interaction_capable(route), std::exchange(failed.draft, {})};
+        ReviewRequest work{failed.draft.batch, {}, supports(socket_->capabilities(route), ChannelCapabilities::interaction), std::exchange(failed.draft, {})};
         auto admitted = controls_.review(transfer::move(work), *transfer::move(authority),
                                          [this, route, continuation = ff_static::pending(done)](ReviewResponse staged) mutable {
                                            auto done = continuation.steal();

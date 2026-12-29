@@ -749,7 +749,7 @@ void human_session(std::string directory, m::MountInput config) {
     auto all = take<b::HumanCommandCatalog>(std::move(terminal.reply));
     check(!terminal.menu && !all.commands.empty() && all.commands.back().name == "hidden" && !all.commands.back().public_menu);
     auto panel = [&] {
-      auto reply = take<b::HumanResidentReply>(session.begin_resident_control({"/control", 1, {}, {false, false, false, true}}));
+      auto reply = take<b::HumanResidentReply>(session.begin_resident_control({"/control", 1, {}, b::ChannelCapabilities::control_panel}));
       auto catalogue = take<b::HumanCommandCatalog>(std::move(reply.reply));
       check(!catalogue.commands.empty() && catalogue.commands.back().name == "demo" &&
             std::ranges::all_of(catalogue.commands, [](auto const& entry) { return entry.public_menu && entry.name != "hidden"; }));
