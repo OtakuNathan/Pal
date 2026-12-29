@@ -61,6 +61,13 @@ python3 scripts/native/check_parameter_limit.py build/strict -j 4
 python3 scripts/native/check_parameter_limit.py build/ordinary --targets all
 ```
 
+The strict audit accepts the same `--targets` option to compile additional
+fixture units and their dependencies with the bundle checks. The audit checks
+the reviewed ABI header inventory under each effective `TRUSTED` directory.
+A new file in those directories needs an explicit review. Keep policy and
+validation in the checked caller and restore types before returning from the
+adapter. The plugin trusts every sibling in a granted directory.
+
 For migration comparisons, add `--reference-build build/ordinary` to the
 audit command. Point it at a normal Ninja bundle configured with the same
 options, even in another checkout. The audit compares translation units,
@@ -79,12 +86,12 @@ including nested void pointers and dependent overload resolution. Use an SDK
 with the dependent member-call fix. The audit checks the expanded flags
 from the SDK's `cmake/warnings.rsp` against the minimum policy.
 
-The first command compiles each production translation unit in the bundle
+The Limited C++ audit compiles each production translation unit in the bundle
 graph even if one of its link dependencies fails. It requires a freshly
 configured Ninja build tree and runs the generated header commands from
 that tree. Do not build in that directory concurrently. Objects and
 diagnostics go under `limited-audit/`. A failed check exits nonzero. The
-second command is the actual bundle build. A successful audit alone does
+`cmake --build` command is the actual bundle build. A successful audit alone does
 not cover linking, behavior, or runtime activation.
 
 With `PAL_NATIVE_BUILD_TESTS=ON`, the strict build also exposes the two
