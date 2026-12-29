@@ -44,7 +44,7 @@ Registry ── bound generation ──┬── Model assembly image (.so)
 | 路径 | 用途 |
 |---|---|
 | `include/pal_native/model_service.def` | **唯一** model RPC 方法定义，第四项 start/settle 是 admission 分类 |
-| `include/pal_native/model_service.hpp` / `model_import.inc` | Portal import 投影、Service 虚接口、ServiceAdapter、shape descriptor、module ABI |
+| `include/pal_native/model_service.hpp` / `model_import.inc` | Typed service operations, Portal import projection, `ServiceAdapter`, shape descriptor and module ABI |
 | `include/pal_native/model_types.hpp` | 命令、EndpointConfig、IO ports、Observation、Failure、hook/恢复契约 |
 | `include/pal_native/model_assembly.hpp`、`model_strategy.hpp` | ShapeFactory、ModelAssemblyV1、CommonStrategy、StrategyAccess 和 image descriptor |
 | `include/pal_native/model_registry.hpp` / `model/model_registry.cpp` | 装载、绑定、代际准入、退役、reclamation |
@@ -71,7 +71,7 @@ Python 的冷绑定入口为 [`python/pal/llm/endpoint_spec.py`](../python/pal/l
 ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected` 接收经过校验的 Endpoint Descriptor（不含已解析密钥），由 `ModelAssemblyV1::on_user_selected` 返回 `not_applicable` / `no_change` / `rearmed` 或 typed failure。选择不构建请求、不挂载 Shape、不刷新 OAuth Token；订阅模型自身可通过原 SecretIo 事务解除 usage pause。常规 `activate_endpoint` 仍仅处理 transport 退役，不调用访问选择。旧 `ResumeAccess` 已从 Shape Service 删除。异步冷访问调用的 image pin 由 Model Registry 保留至回调返回和 owner-lane collection；生成关系与 `ModelColdAccessSafety` 验证独立的回收义务。
 
 - `model_import.inc` 是 Portal 投影，不是重复定义。
-- `Service` 的虚方法由同一个 `.def` 生成；每个方法的参数、结果仍有静态类型。
+- The same `.def` generates the typed `Service` calls and operation table. `Service::create<Impl>` builds one owning box. Its table checks the concrete method signatures at compilation and keeps destruction in the owning image. Add an operation to the contract before implementing it in the adapters. Keep a generation pin through the final callback and destruction.
 - `ServiceAdapter<Backend>` 在镜像内实例化。Portal 负责按契约捕获命令和检查签名，`lane::Invocation<R>` 持有擦除后的调用，FF 通过 Portal 的 awaitable 接收结果。提交和完成都在同一条 owner lane 上执行。
 - host 的 `BoundInvocation<R>` 只添加 generation pin 与准入/回调生命周期保护。FF 消费这一 invocation，不再套一层等价的擦除或分配第二份 operation state。
 - ABI 110（Model Host 178，IR 38）要求同时重建程序集、策略、Shape 和宿主。注册表先校验函数表的版本、大小、身份和四个必选入口。普通密钥模型可显式绑定 `key_or_local_selection`。
@@ -136,7 +136,7 @@ provenance，不授予工具权限。所有 image 必须与新 ABI 一起重建�
 
 | 机制 | 当前实现 | 验证对象 |
 |---|---|---|
-| JSON scanner/grammar | `ir/json_scanner.cpp`、`JsonTokenSink` | 字符/token、escape、UTF-8、数字、嵌套结构、边界和资源限额 |
+| JSON scanner/grammar | `ir/json_scanner.cpp`, `include/pal_native/json_tokens.hpp` | Shared lexical operations, sink concept, bounded grammar and resource limits |
 | Shape field/event DFA | `wire_dfa::NameDfa` + 各 `*_event_parser.hpp` | 有限的字段/事件名语言，typed slots、必填与允许的组合 |
 | 协议/owner 状态机 | `model/*_phase.inc` → Jacquard machine 和 TLA+ | 跨 event 顺序、item/step/block closure、terminal、admission、join/retire |
 
@@ -144,9 +144,9 @@ provenance，不授予工具权限。所有 image 必须与新 ABI 一起重建�
 
 ### 6.1 Scanner：一次行走、同一 grammar
 
-`JsonTokenSink` 是同步 SAX consumer。Scanner 发 primitive、key、start/end array/object，string token 是可移动的 owning string；禁止返回 scanner 内部 view 或异步保存 callback。词法错误、sink refusal 使用不同 typed ErrorKind，不能转成空 JSON。
+`JsonTokenSink` is a C++20 concept for synchronous SAX consumers. Pass an exclusive Lease to `scan_json`. String tokens transfer ownership. Keep borrowed views and callbacks inside the scan. Preserve the sink's typed failure and distinguish it from a grammar error. The scanner dispatches to the concrete consumer at compile time. Escape decoding, UTF-8 checks, number parsing and vector classifiers live in shared functions.
 
-`JsonScanMode` 包括 reference、scalar、scalar_batch、avx2、avx512、automatic。Scalar 与 SIMD 共用一套 bounded grammar；SIMD 只分类 whitespace、quote、backslash/control 等 lexical landmarks，用 64 byte batch mask，末尾 bounded scalar；自动模式按 CPU 能力选择，不允许越界 padded read。非 x86 仍有 scalar path，尚不能宣称已实现 ARM NEON acceleration。必须通过同一语料 differential（reference/scalar/batch/available SIMD/auto）。
+Use the two-argument `scan_json` or explicit `reference` mode for the SAX reference path. The other modes share a bounded grammar. Automatic selection uses scalar scanning below 64 bytes and otherwise chooses an available NEON, AVX-512, AVX2 or scalar implementation. The vector path classifies 64-byte batches with a bounded tail. Explicit unavailable modes return an error. Compare reference, scalar, scalar batch, every available vector mode and automatic selection on the same corpus.
 
 ### 6.2 编译时字段名 DFA
 
