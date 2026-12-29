@@ -23,7 +23,15 @@ namespace pal::native_v1::model {
 // authority for the converter binding. No provider-specific strategy is
 // inferred here. A conflicting authored policy is an explicit refusal.
 inline bool bind_catalogue_replay(ir::Json* options, replay::Policy const* policy) {
-  if(!options->is_object()) return false;
+  if(!options->is_object() || options->contains("verified_replay")) return false;
+  if(!policy->edges.empty()) {
+    auto grants = ir::Json::array();
+    for(auto it = policy->edges.cbegin(); it != policy->edges.cend(); ++it) {
+      if(it->source.shape != policy->target.shape || it->source.endpoint == policy->target.endpoint) return false;
+      grants.push_back(ir::Json::array({it->source.endpoint, it->source.model, it->origin, it->history, it->reasoning, it->compaction}));
+    }
+    wire_json::put(options, "verified_replay", transfer::move(grants));
+  }
   std::set<replay::Binding> expected;
   std::set<std::string, std::less<>> aliases;
   for(auto binding = policy->accepted.cbegin(); binding != policy->accepted.cend(); ++binding) {

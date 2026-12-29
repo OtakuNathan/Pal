@@ -1,7 +1,7 @@
 # Responses replay observations · 2026-12-29 UTC
 
 Synthetic HTTP Responses probes on one installation, using API keys and low
-reasoning effort. These observations do not grant replay permission. Other
+reasoning effort. This table alone grants no replay permission. Other
 credentials, routing, model revisions and histories require independent checks.
 OpenRouter's upstream provider was unconfirmed. No ChatGPT WebSocket route
 was tested.
@@ -52,3 +52,29 @@ lifetime or cross-provider sharing. The operator CLI displays local evidence
 with `pal llm probe-compatibility --from SOURCE --to TARGET --runtime-root ROOT`.
 Preview is free. Live replay checks with `--accept-cost` incur charges and do
 not repeat this cache experiment.
+
+## Switch policy
+
+The model catalogue reads the selected runtime's `data/llm/compatibility.sqlite3`
+on startup and refresh. Both endpoint fingerprints and the direction must
+match. Preview leaves the database untouched. A paid check or an explicit
+operator declaration replaces that capability's previous receipt. Only a
+successful target ticket check or an explicit supported declaration grants
+the corresponding capability. Cache observations only inform cost warnings.
+
+The common strategy image publishes a value table. Model applies it after
+checking the fixed prompt, actual replay items, target budget and bindings.
+
+| Current history fits and can replay | Source can produce a verified transferable window | Advice |
+|---|---|---|
+| Yes | Either | Direct switch |
+| No | Yes | Native compact on source, then reassess |
+| No | No | Semantic compact on source, then reassess |
+
+If the fixed prompt alone cannot fit, no compact can help. Ordinary replay
+and encrypted reasoning are separate checks. A native window needs its
+source origin and compaction grant, plus reasoning permission for any
+retained reasoning. No grant transfers to another source in a mixed history.
+The resident keeps the existing confirmation and settings comparison. A
+failed reassessment leaves the selected endpoint unchanged and may leave
+a new source checkpoint. It never retries with a second paid strategy.

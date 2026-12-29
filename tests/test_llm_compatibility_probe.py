@@ -43,10 +43,12 @@ def test_preview_and_declarations(runtime, capsys):
     assert cli(runtime) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["mode"] == "preview" and "9 requests" in report["warning"]
+    assert not report["changes_switch_policy"] and report["effective_on"] is None
     assert not (runtime / "data").exists()
     assert cli(runtime, "--declare", "supported", "--evidence", "user") == 2
     assert cli(runtime, "--capability", "history", "--declare", "supported", "--evidence", "provider") == 0
-    capsys.readouterr()
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["changes_switch_policy"] and saved["effective_on"] == "next_catalogue_publication"
 
     def history(**kwargs):
         assert cli(runtime, **kwargs) == 0

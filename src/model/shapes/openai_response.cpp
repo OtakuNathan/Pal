@@ -56,6 +56,14 @@ struct ResponsesConverter {
     return config->model_options.contains("compact_cache_marker_policy") ? ProjectionPurpose::compact_markers : count_projection_purpose(config);
   }
   static bool validate_model_option(std::string_view key, ir::Json const* value) {
+    if(key == "verified_replay") {
+      if(!value->is_array()) return false;
+      for(auto it = value->cbegin(); it != value->cend(); ++it)
+        if(!it->is_array() || it->size() != 6 || !(*it)[0].is_string() || !(*it)[1].is_string() || !(*it)[2].is_string() || !(*it)[3].is_boolean() ||
+           !(*it)[4].is_boolean() || !(*it)[5].is_boolean())
+          return false;
+      return true;
+    }
     if(key == "response_keepalive") return value->is_boolean();
     if(key == "cache_affinity") return cache_affinity_option(value);
     if(key == "cache_marker_policy") return parse_marker_policy(value).has_value();
@@ -277,13 +285,14 @@ struct ResponsesConverter {
   static ShapeStatus update(EndpointConfig const* config, ProjectionState* state, ir::Json effort) {
     return push(config, state, {{"type", "configuration_update"}, {"reasoning", {{"effort", transfer::move(effort)}}}}, {}, nullptr);
   }
-  static ShapeResult<bool> append_native_window(EndpointConfig const* config, ProjectionState* state, ir::Json const* payload) {
+  static ShapeResult<bool> append_native_window(EndpointConfig const* config, ProjectionState* state, ir::Replay const* item) {
+    auto payload = &item->payload;
     bool preserves_spans = true;
     auto marker = payload->find("_pal_compaction"), output = payload->find("output");
     auto origin = config->model_options.find("native_origin");
     if(marker == payload->end() || !marker->is_object() || output == payload->end() || !opaque_output(&*output) || !marker->contains("version") ||
        !marker->at("version").is_number_integer() || marker->at("version") != 1 || origin == config->model_options.end() || !marker->contains("origin") ||
-       marker->at("origin") != *origin)
+       (marker->at("origin") != *origin && !verified_replay(item, config)))
       return unsupported_request("responses native window lineage or schema");
     auto prefix = marker->find("covered_prefix");
     if(prefix != marker->end()) {
@@ -433,7 +442,7 @@ struct ResponsesConverter {
              if(payload->is_object() && payload->contains("_pal_compaction")) {
                state->transferable = false;
                if(state->lineage) return unsupported_request("socket continuation requires semantic checkpoint history");
-               auto window = append_native_window(config, state, payload);
+               auto window = append_native_window(config, state, wire_replay);
                if(std::holds_alternative<Failure>(window)) return std::get<Failure>(transfer::move(window));
                bool preserves_spans = std::get<bool>(window);
                if(state->markers) {

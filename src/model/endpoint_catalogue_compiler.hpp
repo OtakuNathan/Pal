@@ -4,6 +4,7 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "endpoint_policy_inventory.hpp"
+#include "switch_evidence.hpp"
 #include "replay_catalogue.hpp"
 #include "catalogue_facts.hpp"
 #include <set>
@@ -28,6 +29,7 @@ inline std::optional<std::string> digest(std::string policy, std::vector<replay:
 }
 struct BoundRecord {
   HostEndpointPolicyRecord record;
+  std::vector<replay::ReplayEdge> edges{};
   std::variant<HostEndpointFacts, HostEndpointPolicyInventory> compile(replay_catalogue::Selection selected) const {
     auto const* declaration = &record.declaration;
     auto const* row = &declaration->persisted;
@@ -42,6 +44,15 @@ struct BoundRecord {
     }
     auto aliases = transfer::move(selected).aliases;
     auto stamp = digest(record.configuration_digest, &ordered, &aliases);
+    if(stamp && !edges.empty()) {
+      auto changes = ir::Json::array({*stamp});
+      for(auto it = edges.cbegin(); it != edges.cend(); ++it)
+        changes.push_back(ir::Json::array(
+            {it->source.endpoint, it->source.model, it->origin, it->history, it->reasoning, it->compaction, it->native_source, it->cold_cache}));
+      auto updated = endpoint_policy::sha256(changes.dump());
+      if(!updated) return endpoint_policy::refuse(HostEndpointPolicyCode::digest, row->endpoint_id, "switch policy stamp unavailable");
+      stamp.emplace(*transfer::move(updated));
+    }
     auto document = presentation_document(row->capabilities_blob);
     if(!stamp || !document) return endpoint_policy::refuse(HostEndpointPolicyCode::digest, row->endpoint_id, "native catalogue source stamp unavailable");
     auto cache = caps->value("prompt_cache", ir::Json::object());
@@ -79,6 +90,8 @@ struct BoundRecord {
     if(compiled.code != catalogue_facts::Code::ok || !compiled.facts)
       return endpoint_policy::refuse(HostEndpointPolicyCode::policy, row->endpoint_id, "native catalogue facts refused");
     auto facts = *transfer::move(compiled).facts;
+    std::copy(policy->switches.choices.begin(), policy->switches.choices.end(), facts.replay_policy->switches.choices.begin());
+    facts.replay_policy->edges.assign(edges.cbegin(), edges.cend());
     // Detached display facts only. Preserve the model image's decision even
     // for implicit and disabled modes, which both emit no explicit markers.
     if(facts.public_declaration && facts.public_declaration->presentation) {
@@ -91,7 +104,7 @@ struct BoundRecord {
                       row->model_id,
                       cold->base_url,
                       row->wire_shape,
-                      "pal:model:" + record.configuration_digest,
+                      "pal:model:" + (edges.empty() ? record.configuration_digest : facts.digest),
                       cold->mount_options.dump(),
                       record.ca,
                       {},
@@ -106,7 +119,8 @@ struct BoundRecord {
   }
 };
 }
-inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_bound_catalogue(HostEndpointPolicyInventory inventory, std::uint64_t expected) {
+inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_bound_catalogue(HostEndpointPolicyInventory inventory, std::uint64_t expected,
+                                                                                            switch_evidence::Edges edges) {
   using namespace endpoint_catalogue;
   if(!inventory) return inventory;
   HostCatalogUpdate result{expected, {}, true};
@@ -138,7 +152,9 @@ inline std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_boun
     return endpoint_policy::refuse(HostEndpointPolicyCode::policy, {}, "incomplete native replay catalogue");
   std::size_t i = 0;
   for(auto owned : transfer::Drain{transfer::move(inventory).rows}) {
-    auto built = BoundRecord{transfer::move(owned)}.compile(std::exchange(replay_view.selections[i++], {}));
+    auto allowed = edges.extract(owned.declaration.persisted.endpoint_id);
+    auto built = BoundRecord{transfer::move(owned), allowed.empty() ? std::vector<replay::ReplayEdge>{} : std::exchange(allowed.mapped(), {})}.compile(
+        std::exchange(replay_view.selections[i++], {}));
     if(std::holds_alternative<HostEndpointPolicyInventory>(built)) return std::get<HostEndpointPolicyInventory>(transfer::move(built));
     result.endpoints.push_back(std::get<HostEndpointFacts>(transfer::move(built)));
   }

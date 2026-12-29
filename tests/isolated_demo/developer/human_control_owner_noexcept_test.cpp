@@ -138,5 +138,16 @@ int main() {
   CHECK(failure.code == SelectionCode::ok && failure.access_rearmed && failure.transport_retired && !failure.settings_committed);
   auto advice = switch_advice({"old", "new", true, true, false, false, 100, 20, 10});
   CHECK(advice.fixed_fits && advice.compact_required && advice.history_budget == 80);
+  namespace policy_model = pal::native_v1::model;
+  using S = policy_model::SwitchStrategy;
+  constexpr policy_model::SwitchTable switch_routes{{S::semantic_compact, S::native_compact, S::direct, S::direct}};
+  CHECK(policy_model::plan_switch({"old", "new", true, true, false, false, 100, 20, 10}, switch_routes, true, true).strategy == S::direct);
+  CHECK(policy_model::plan_switch({"old", "new", true, true, false, true, 100, 20, 10}, switch_routes, true, true).strategy == S::native_compact);
+  CHECK(policy_model::plan_switch({"old", "new", true, true, false, true, 100, 20, 10}, switch_routes, true, false).strategy == S::semantic_compact);
+  CHECK(!policy_model::plan_switch({"old", "new", true, true, false, false, 100, 100, 10}, switch_routes, true, true).fixed_fits);
+  // A strategy image can restrict a route but cannot grant missing capabilities.
+  constexpr policy_model::SwitchTable invalid_routes{{S::native_compact, S::direct, S::direct, S::direct}};
+  CHECK(invalid_routes.select(false, false) == S::semantic_compact);
+  CHECK(invalid_routes.select(false, true) == S::semantic_compact);
   std::cout << "native human control grammar, ingress, route and commit ownership passed with exceptions disabled\n";
 }

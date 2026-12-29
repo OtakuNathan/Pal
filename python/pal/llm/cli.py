@@ -94,7 +94,7 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
     probe = commands.add_parser(
         "probe-compatibility", allow_abbrev=False,
         help="Preview directional replay checks (live checks cost money)",
-        description="Inspect saved evidence for one direction. No requests unless --accept-cost is set.",
+        description="Inspect saved evidence for one direction. No requests unless --accept-cost is set. Saved checks and declarations inform switching at the next catalogue publication.",
     )
     probe.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
     probe.add_argument("--from", dest="source", required=True, help="Exact source endpoint ID")

@@ -1564,6 +1564,12 @@ public:
                                                   std::exchange(strategy.identity, {}), transfer::move(facts));
         });
   }
+  std::variant<HostCatalogUpdate, HostEndpointPolicyInventory> compile_persisted(HostEndpointPolicyQuery query, std::uint64_t expected) {
+    auto inventory = read_endpoint_policies(transfer::move(query));
+    switch_evidence::Edges grants;
+    if(!settings_.switch_edges(&inventory, &grants)) return endpoint_policy::refuse(HostEndpointPolicyCode::storage, {}, "model replay evidence could not be read");
+    return compile_bound_catalogue(transfer::move(inventory), expected, transfer::move(grants));
+  }
   HostTypedBindingPolicyReply typed_binding_policy(HostBindingPolicyQuery value) noexcept {
     auto shape = value.query.shape;
     return validate_binding_descriptor(binding_policy(transfer::move(value)), transfer::move(shape));
@@ -1766,6 +1772,9 @@ public:
       return {Code::invalid, "invalid switch advice measurement scope"};
     input.history.key.scope.assign("pal:control:model-switch:history");
     input.fixed.key.scope.assign("pal:control:model-switch:fixed");
+    std::optional<replay::PolicyPin> bound;
+    if(auto guard = std::get_if<replay::GuardUse>(&input.history.replay_policy); guard && guard->pin.valid() && guard->pin.policy()->catalog)
+      bound.emplace(guard->pin);
     auto history = measure_request(std::exchange(input.history, {}), false, transfer::move(retained_history), false).reply;
     if(!history) {
       if(history.code != Code::effort_binding && history.code != Code::window_origin && history.code != Code::opaque_binding &&
@@ -1776,7 +1785,14 @@ public:
     auto fixed = measure_request(std::exchange(input.fixed, {}), false, transfer::move(retained_fixed), false).reply;
     if(!fixed) return {fixed.code, fixed.diagnostic, SwitchStage::fixed};
     input.facts.fixed_tokens = fixed.estimate;
-    return {Code::ok, {}, SwitchStage::none, switch_advice(transfer::move(input).facts), history.prepared_stable, fixed.prepared_stable};
+    auto active = selection_.active();
+    auto edge = active && bound ? bound->policy()->edge(*active) : nullptr;
+    auto table = bound ? bound->policy()->switches : SwitchTable{};
+    bool native = edge && edge->native_source && edge->compaction;
+    bool verified = edge && (edge->history || (history.native_window && edge->compaction));
+    auto advice = plan_switch(transfer::move(input).facts, table, verified, native);
+    advice.cold_cache_possible = edge && edge->cold_cache;
+    return {Code::ok, {}, SwitchStage::none, advice, history.prepared_stable, fixed.prepared_stable};
   }
   budget::MeasuredRequest measure_request(budget::Input input, bool retain_usage, ir::RequestRef retained, bool retain_recovery) {
     std::optional<replay::CatalogBinding> catalogue;
@@ -3958,7 +3974,7 @@ public:
       done(HostPersistedCatalogueReceipt(HostCatalogReceipt{HostCatalogCode::invalid, endpoint_configuration_.generation()}));
       return;
     }
-    auto compiled = compile_bound_catalogue(read_endpoint_policies(std::exchange(value.policy, {})), value.expected_generation);
+    auto compiled = compile_persisted(std::exchange(value.policy, {}), value.expected_generation);
     if(std::holds_alternative<HostEndpointPolicyInventory>(compiled)) {
       done(HostPersistedCatalogueReceipt(std::get<HostEndpointPolicyInventory>(transfer::move(compiled))));
       return;
@@ -4028,7 +4044,7 @@ public:
       if(out.ready) out.selection.emplace(*selected);
       return out;
     };
-    auto compiled = compile_bound_catalogue(read_endpoint_policies(std::exchange(input.candidate.policy, {})), generation);
+    auto compiled = compile_persisted(std::exchange(input.candidate.policy, {}), generation);
     if(std::holds_alternative<HostEndpointPolicyInventory>(compiled)) {
       done(refusal(Code::policy, HostPersistedCatalogueReceipt(std::get<HostEndpointPolicyInventory>(transfer::move(compiled)))));
       return;

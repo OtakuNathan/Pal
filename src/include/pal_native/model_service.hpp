@@ -89,7 +89,7 @@ public:
 
 // Invocation::Completion can cross the image boundary. Changing its shared
 // delivery slot layout requires a new module ABI even if the .def is stable.
-inline constexpr std::uint32_t module_revision = 110;
+inline constexpr std::uint32_t module_revision = 111;
 // JSON/Portal exception policy is part of the dynamic-image contract.
 #if defined(JSON_NOEXCEPTION)
 inline constexpr std::uint32_t module_abi = module_revision | (1u << 16) | (LSE_ACCESS_CHECKING ? (1u << 17) : 0u);

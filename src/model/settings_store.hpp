@@ -2,6 +2,7 @@
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/model_settings_values.hpp"
 #include "endpoint_catalog.hpp"
+#include "switch_evidence.hpp"
 #include "pal_native/sqlite_helpers.hpp"
 #include "pal_native/text_trim.hpp"
 #include "pal_native/utf8_validate.hpp"
@@ -118,6 +119,12 @@ public:
   }
   [[nodiscard]] Reply configure(Configure value) { return configure(transfer::move(value), false); }
 
+  [[nodiscard]] bool switch_edges(HostEndpointPolicyInventory const* input, switch_evidence::Edges* output) const {
+    auto loaded = switch_evidence::load(database_.get(), input);
+    if(!loaded) return false;
+    output->merge(*loaded);
+    return loaded->empty();
+  }
   [[nodiscard]] endpoints::Inventory catalog(endpoints::Query query) { return endpoints::read_catalog(database_.get(), query); }
   [[nodiscard]] endpoints::RevisionInventory catalog_revision(endpoints::RevisionQuery query) {
     return catalog_revisions_.read(database_.get(), transfer::move(query));

@@ -337,8 +337,13 @@ Never label a guess as evidence. Check the recorded date and revalidate after
 credential rotation or routing changes. Do not infer reverse or transitive
 compatibility, cache sharing, or use of hidden reasoning from acceptance.
 This diagnostic covers public OpenAI and OpenRouter HTTP Responses API-key
-routes. It does not modify live admission. Respect `/model` and its compact
-requirement even when a sample succeeds.
+routes. Preview is read-only. Saved checks and explicit declarations affect
+the next published catalogue (authorized `/refresh_llm_endpoint` or startup).
+Use `/model` for the actual history and budget decision. A verified compact
+block can allow source-native compaction even when raw reasoning cannot
+transfer. Confirm the proposed route and cost before changing history.
+If the post-compact check fails, inspect the active endpoint and checkpoint
+before retrying. The compacted source history may already be installed.
 
 ### Compose and refresh a native endpoint
 

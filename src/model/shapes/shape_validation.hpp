@@ -1,6 +1,7 @@
 #pragma once
 #include "../../include/pal_native/transfer.hpp"
 #include "model_failure.hpp"
+#include "../replay_guard.hpp"
 #include <limits>
 #include <set>
 namespace pal::native_v1::model::shapes {
@@ -32,9 +33,23 @@ inline bool replay_binding(EndpointConfig const* config, std::string_view shape,
     if(item->is_array() && item->size() == 3 && (*item)[0] == shape && (*item)[1] == endpoint && (*item)[2] == model) return true;
   return false;
 }
+inline bool verified_replay(ir::Replay const* item, EndpointConfig const* config) {
+  auto rows = config->model_options.find("verified_replay");
+  if(rows == config->model_options.end() || config->shape.value != item->shape.value) return false;
+  for(auto row = rows->cbegin(); row != rows->cend(); ++row) {
+    if((*row)[0] != item->endpoint_id || (*row)[1] != item->model_id) continue;
+    auto need = replay::requirement(item);
+    replay::ReplayEdge edge{need.binding, (*row)[2].get<std::string>(), (*row)[3].get<bool>(), (*row)[4].get<bool>(), (*row)[5].get<bool>()};
+    return replay::permits(&need, &edge);
+  }
+  return false;
+}
 inline bool replay_identity(ir::Replay const* replay, EndpointConfig const* config) {
   // source_payload is diagnostic only. The accepted payload still undergoes
   // the converter's structural and ordered semantic replay validation.
+  if(auto grants = config->model_options.find("verified_replay"); grants != config->model_options.end())
+    for(auto it = grants->cbegin(); it != grants->cend(); ++it)
+      if((*it)[0] == replay->endpoint_id) return verified_replay(replay, config);
   return replay_binding(config, replay->shape.value, replay->endpoint_id, replay->model_id);
 }
 inline bool effort_binding(EndpointConfig const* config, ir::EffortUpdate const* marker) {

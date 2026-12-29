@@ -1,4 +1,4 @@
-"""Offline operator evidence for one ordered endpoint pair. Never changes resident admission."""
+"""Directional replay evidence for the next published model catalogue."""
 from __future__ import annotations
 
 import argparse
@@ -214,7 +214,8 @@ def run_probe(root: Path, args: argparse.Namespace) -> int:
         "from": args.source, "to": args.target,
         "mode": "probe" if args.accept_cost else "declare" if args.declare else "preview",
         "warning": warning, "updated": list(changes), "skipped": skipped,
-        "results": results, "changes_switch_policy": False,
+        "results": results, "changes_switch_policy": bool(changes),
+        "effective_on": "next_catalogue_publication" if changes else None,
     }
     # Historical cache measurements are independent of paid replay checks.
     if "cache_observation" in current:

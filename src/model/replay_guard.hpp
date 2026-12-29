@@ -244,10 +244,33 @@ template <class Equal> bool payload_valid(ir::MessageView message, Equal equal) 
     return !calls.next();
   });
 }
+struct ReplayNeed {
+  Binding binding;
+  bool window, reasoning;
+  std::string origin;
+  friend auto operator<=>(ReplayNeed, ReplayNeed) = default;
+};
+inline ReplayNeed requirement(ir::Replay const* item) {
+  auto marker = item->payload.find("_pal_compaction");
+  bool window = marker != item->payload.end();
+  bool reasoning = false;
+  if(!window) reasoning = contains_opaque(&item->payload);
+  else if(auto output = item->payload.find("output"); output != item->payload.end() && output->is_array())
+    for(auto it = output->cbegin(); it != output->cend(); ++it)
+      if(text(&*it, "type") != "compaction" && contains_opaque(&*it)) reasoning = true;
+  return {{item->shape.value, item->endpoint_id, item->model_id}, window, reasoning, window ? text(&*marker, "origin") : std::string{}};
+}
+inline bool permits(ReplayNeed const* need, ReplayEdge const* edge) noexcept {
+  if(!edge || edge->source != need->binding) return false;
+  if(need->reasoning && !edge->reasoning) return false;
+  if(need->window) return edge->compaction && !need->origin.empty() && need->origin == edge->origin;
+  return edge->history;
+}
 struct HistoryFacts {
   bool incomplete = false, invalid_context = false, scoped = false, invalid_part = false, image = false, unbound_reasoning = false;
   bool effort = false, invalid_private_recovery = false, private_recovery = false;
-  std::set<Binding> bindings, private_bindings;
+  std::set<ReplayNeed> bindings;
+  std::set<Binding> private_bindings;
 
   void add(ir::MessageView message) {
     incomplete |= message.state != ir::State::complete;
@@ -265,9 +288,9 @@ struct HistoryFacts {
     }
     if(message.replay) {
       message.read_replay([this, recover](ir::Replay const* replay) {
-        Binding binding{replay->shape.value, replay->endpoint_id, replay->model_id};
-        bindings.insert(binding);
-        if(recover) private_bindings.insert(transfer::move(binding));
+        auto need = requirement(replay);
+        if(recover) private_bindings.insert(need.binding);
+        bindings.insert(transfer::move(need));
       });
     }
     for(auto part = message.parts.begin(); part != message.parts.end(); ++part) {
@@ -303,8 +326,11 @@ struct HistoryFacts {
     if(invalid_private_recovery || (private_recovery && !admission.private_recovery)) return "invalid private recovery replay";
     for(auto binding = private_bindings.cbegin(); binding != private_bindings.cend(); ++binding)
       if(*binding != policy->target) return "private recovery binding mismatch";
-    for(auto binding = bindings.cbegin(); binding != bindings.cend(); ++binding)
-      if(*binding != policy->target && !policy->accepted.contains(*binding)) return "history replay binding mismatch";
+    for(auto need = bindings.cbegin(); need != bindings.cend(); ++need) {
+      if(need->binding == policy->target) continue;
+      auto edge = policy->edge(need->binding.endpoint);
+      if(edge ? !permits(&*need, edge) : !policy->accepted.contains(need->binding)) return "history replay binding mismatch";
+    }
     return {};
   }
 };
@@ -355,6 +381,14 @@ struct Summary {
   }
   Issue route_issue(Policy const* policy) const {
     for(auto fact = routes.cbegin(); fact != routes.cend(); ++fact) {
+      auto edge = policy->edge(fact->binding.endpoint);
+      if(edge && edge->source == fact->binding) {
+        if(fact->window) {
+          if(!fact->valid_window) return Issue::window_schema;
+          if(!edge->compaction || edge->origin != fact->window_origin) return Issue::window_origin;
+        } else if(!edge->history || !edge->reasoning) return Issue::opaque_binding;
+        continue;
+      }
       if(fact->window) {
         if(!fact->valid_window) return Issue::window_schema;
         if(fact->window_origin != policy->origin) return Issue::window_origin;

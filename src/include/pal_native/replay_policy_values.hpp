@@ -1,5 +1,7 @@
 #pragma once
 #include "host_pin.hpp"
+#include "switch_advice.hpp"
+#include <vector>
 #include <memory>
 #include <cstdint>
 #include <optional>
@@ -24,6 +26,11 @@ struct HistoryAdmission {
   bool vision, scoped, effort, unbound_reasoning, private_recovery;
   bool root_instructions, manual_budget, reasoning_context;
 };
+struct ReplayEdge {
+  Binding source;
+  std::string origin;
+  bool history = false, reasoning = false, compaction = false, native_source = false, cold_cache = false;
+};
 struct Policy {
   Binding target;
   std::string origin;
@@ -32,6 +39,13 @@ struct Policy {
   bool updates = false;
   std::optional<CatalogBinding> catalog{};
   std::optional<HistoryAdmission> history{};
+  SwitchTable switches{};
+  std::vector<ReplayEdge> edges{};
+  [[nodiscard]] ReplayEdge const* edge(std::string_view endpoint) const noexcept {
+    for(auto it = edges.cbegin(); it != edges.cend(); ++it)
+      if(it->source.endpoint == endpoint) return &*it;
+    return nullptr;
+  }
 };
 // Immutable detached route facts; copies retain the same configuration, not history authority.
 class PolicyPin {
