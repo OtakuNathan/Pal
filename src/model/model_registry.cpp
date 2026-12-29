@@ -122,31 +122,10 @@ void leave(Generation* generation) noexcept { generation->leave(); }
 }
 namespace {
 using Pin = LanePin<Generation>;
-// The assembly instance lives for one call. Only complete value receipts
-// cross the image boundary. No method returns a view of its assembler.
-class Assembler {
-  std::unique_ptr<ModelAssembler, void (*)(ModelAssembler*) noexcept> owner_;
-
-public:
-  explicit Assembler(ModelAssemblyV1 descriptor) : owner_(descriptor.create(), descriptor.destroy) {}
-  explicit operator bool() const noexcept { return bool(owner_); }
-  template <class Method, class... Args> auto invoke(Method method, Args... args) && noexcept {
-    using Result = std::invoke_result_t<Method, ModelAssembler*, Args...>;
-    static_assert(!std::is_reference_v<Result> && !std::is_pointer_v<Result>);
-    return std::invoke(method, owner_.get(), transfer::move(args)...);
-  }
-};
-class LoadedShapeFactory final : public ShapeFactory {
-  ModuleV1 const* descriptor_; // borrowed only inside the pinned generation's assembly call
-public:
-  explicit LoadedShapeFactory(ModuleV1 const* descriptor) noexcept : descriptor_(descriptor) {}
-  ServiceBinding bind(EndpointConfig config, IoPorts ports) noexcept override {
-    if(config.shape.value != descriptor_->shape_id) return {{RegistryCode::abi_mismatch}};
-    auto* service = descriptor_->create(transfer::move(config), transfer::move(ports));
-    if(!service) return {{RegistryCode::bind_refused}};
-    return {{}, OwnedService(service, ServiceDestroy{descriptor_->destroy})};
-  }
-};
+bool valid_assembly(ModelAssemblyV1 const* image) noexcept {
+  return image && image->version == module_abi && image->size == sizeof(ModelAssemblyV1) && image->identity && *image->identity && image->bind &&
+         image->describe_cache && image->describe_binding && image->on_user_selected;
+}
 RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path path, std::filesystem::path strategy, EndpointConfig config,
                         IoPorts ports) noexcept {
   std::error_code error;
@@ -161,12 +140,12 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
   if(!descriptor || descriptor->version != module_abi || descriptor->size != sizeof(ModuleV1) || !descriptor->shape_id || !descriptor->create ||
      !descriptor->destroy)
     return {{RegistryCode::abi_mismatch}};
-  auto factory = std::make_unique<LoadedShapeFactory>(descriptor);
+  ShapeFactory factory(descriptor);
   std::optional<ServiceBinding> result;
   if(assembly.empty()) {
     // Explicit lower-level shape tests only. Production mounts require a
     // model image and cannot select this entry after a failed assembly.
-    result.emplace(factory->bind(transfer::move(config), transfer::move(ports)));
+    result.emplace(transfer::move(factory).bind(transfer::move(config), transfer::move(ports)));
   } else {
     if(!assembly.is_absolute() || !std::filesystem::is_regular_file(assembly, error)) return {{RegistryCode::invalid_path, error}};
     generation->assembly_library = ::dlopen(assembly.c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -175,11 +154,7 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
     auto assemble = interop::symbol<AssemblyEntry>(generation->assembly_library, "pal_model_assembly_v1");
     if(::dlerror() || !assemble) return {{RegistryCode::entry_missing}};
     auto* model = assemble();
-    if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
-       !model->destroy)
-      return {{RegistryCode::abi_mismatch}};
-    auto owner = Assembler(*model);
-    if(!owner) return {{RegistryCode::bind_refused}};
+    if(!valid_assembly(model)) return {{RegistryCode::abi_mismatch}};
     if(!strategy.is_absolute() || !std::filesystem::is_regular_file(strategy, error)) return {{RegistryCode::invalid_path, error}};
     generation->strategy_library = ::dlopen(strategy.c_str(), RTLD_NOW | RTLD_LOCAL);
     if(!generation->strategy_library) return {{RegistryCode::open_failed}};
@@ -192,8 +167,7 @@ RegistryValue<Pin> load(std::filesystem::path assembly, std::filesystem::path pa
       return {{RegistryCode::abi_mismatch}};
     auto policy = common->policy();
     if(!policy) return {{RegistryCode::bind_refused}};
-    result.emplace(
-        transfer::move(owner).invoke(&ModelAssembler::bind, transfer::move(config), transfer::move(ports), transfer::move(factory), transfer::move(policy)));
+    result.emplace(model->bind(transfer::move(config), transfer::move(ports), transfer::move(factory), transfer::move(policy)));
   }
   auto binding = *transfer::move(result);
   // A broken trusted image must not make the registry call a null
@@ -424,13 +398,9 @@ RegistryValue<Result> describe_loaded_assembly(void* library, Query query, Descr
   auto entry = interop::symbol<AssemblyEntry>(library, "pal_model_assembly_v1");
   if(::dlerror() || !entry) return {{RegistryCode::entry_missing}};
   auto* model = entry();
-  if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
-     !model->destroy)
-    return {{RegistryCode::abi_mismatch}};
+  if(!valid_assembly(model)) return {{RegistryCode::abi_mismatch}};
   if(!expected_identity.empty() && expected_identity != model->identity) return {{RegistryCode::invalid_identity}};
-  auto owner = Assembler(*model);
-  if(!owner) return {{RegistryCode::bind_refused}};
-  return {{}, transfer::move(owner).invoke(describe, transfer::move(query))};
+  return {{}, (model->*describe)(transfer::move(query))};
 }
 template <class Result, class Query, class Describe>
 RegistryValue<Result> describe_assembly(std::filesystem::path image, Query query, Describe describe, std::string expected_identity = {}) noexcept {
@@ -462,12 +432,8 @@ Registry::AccessSelection Registry::on_user_selected(std::filesystem::path image
   auto entry = interop::symbol<AssemblyEntry>(generation->assembly_library, "pal_model_assembly_v1");
   if(::dlerror() || !entry) return fail(FailureKind::unsupported, "model access image entry missing");
   auto* model = entry();
-  if(!model || model->version != module_abi || model->size != sizeof(ModelAssemblyV1) || !model->identity || !*model->identity || !model->create ||
-     !model->destroy)
-    return fail(FailureKind::unsupported, "model access image ABI mismatch");
-  auto owner = Assembler(*model);
-  if(!owner) return fail(FailureKind::unavailable, "model access image construction refused");
-  auto prepared = transfer::move(owner).invoke(&ModelAssembler::on_user_selected, transfer::move(input), transfer::move(ports));
+  if(!valid_assembly(model)) return fail(FailureKind::unsupported, "model access image ABI mismatch");
+  auto prepared = model->on_user_selected(transfer::move(input), transfer::move(ports));
   if(std::holds_alternative<AccessSelectionResult>(prepared)) return std::get<AccessSelectionResult>(transfer::move(prepared));
   // An access-only operation has no active generation mapping. Anchor its
   // image as retired for the same joined collection boundary as stream work.
@@ -493,7 +459,7 @@ RegistryValue<CacheLifetime> validate_cache_descriptor(RegistryValue<CacheLifeti
 RegistryValue<CacheLifetime> Registry::describe_cache(std::filesystem::path image, CacheLifetimeQuery query) const noexcept {
   if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
   if(!state_->data.borrow_ro()->open()) return {{RegistryCode::closed}};
-  return validate_cache_descriptor(describe_assembly<CacheLifetime>(transfer::move(image), transfer::move(query), &ModelAssembler::describe_cache));
+  return validate_cache_descriptor(describe_assembly<CacheLifetime>(transfer::move(image), transfer::move(query), &ModelAssemblyV1::describe_cache));
 }
 RegistryValue<CacheLifetime> BoundService::describe_cache_descriptor(CacheLifetimeQuery value) const noexcept {
   if(!generation_) return {status()};
@@ -504,8 +470,8 @@ RegistryValue<CacheLifetime> BoundService::describe_cache_descriptor(CacheLifeti
   auto* cached = &generation_->cache_lifetimes;
   if(auto found = cached->find(key); found != cached->end()) return {{}, found->second};
   detail::CallGuard guard(generation_.get());
-  auto result =
-      validate_cache_descriptor(describe_loaded_assembly<CacheLifetime>(generation_->assembly_library, transfer::move(value), &ModelAssembler::describe_cache));
+  auto result = validate_cache_descriptor(
+      describe_loaded_assembly<CacheLifetime>(generation_->assembly_library, transfer::move(value), &ModelAssemblyV1::describe_cache));
   if(result) {
     if(cached->size() >= 256) cached->clear();
     cached->emplace(transfer::move(key), result.value);
@@ -542,7 +508,7 @@ RegistryValue<BindingPolicy> Registry::describe_binding(std::filesystem::path im
   if(!state_->on_owner()) return {{RegistryCode::wrong_owner}};
   if(!state_->data.borrow_ro()->open()) return {{RegistryCode::closed}};
   auto result =
-      describe_assembly<BindingPolicy>(transfer::move(image), transfer::move(query), &ModelAssembler::describe_binding, transfer::move(expected_identity));
+      describe_assembly<BindingPolicy>(transfer::move(image), transfer::move(query), &ModelAssemblyV1::describe_binding, transfer::move(expected_identity));
   if(result && result.value.valid && (!result.value.wire_options.is_object() || result.value.mode.empty() || result.value.dialect.empty()))
     return {{RegistryCode::bind_refused}};
   return result;

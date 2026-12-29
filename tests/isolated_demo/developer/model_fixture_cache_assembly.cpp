@@ -2,15 +2,14 @@
 #include <limits>
 namespace pal::native_v1::model {
 namespace {
-class Fixture final : public ModelAssembler {
-public:
-  CacheLifetime describe_cache(CacheLifetimeQuery value) const noexcept override {
+struct Fixture final {
+  static CacheLifetime describe_cache(CacheLifetimeQuery value) noexcept {
     // Private short lifetime for the real due-time heartbeat fixture.
     const bool hot_compact = value.reminder_ttl == 11;
     auto ttl = value.reminder_ttl == 10 || hot_compact ? std::uint64_t(10) : std::uint64_t(77);
     return {ttl, CacheLifetimeSource::model, keepalive::Terms{.125, hot_compact ? .5 : 2., 3., 1.5, ttl, 4}};
   }
-  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
+  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept {
     BindingPolicy result;
     result.valid = true;
     result.mode = "disabled";
@@ -48,22 +47,22 @@ public:
       cold.recovery_enabled = true;
       cold.recovery_upper = 8192;
       cold.recovery_attempts = 2;
-      result.cold = std::move(cold);
+      result.cold = transfer::move(cold);
     }
     return result;
   }
-  ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
+  static ServiceBinding bind(EndpointConfig config, IoPorts io, ShapeFactory shape, StrategyAccess strategy) noexcept {
     if(!shape) return {{RegistryCode::bind_refused}};
-    config.strategy.emplace(std::move(strategy));
-    return shape->bind(std::move(config), std::move(io));
+    config.strategy.emplace(transfer::move(strategy));
+    return transfer::move(shape).bind(transfer::move(config), transfer::move(io));
   }
 };
-ModelAssembler* create() noexcept { return new Fixture; }
-void destroy(ModelAssembler* value) noexcept { delete value; }
+
 }
 }
 extern "C" [[gnu::visibility("default")]] pal::native_v1::model::ModelAssemblyV1 const* pal_model_assembly_v1() noexcept {
   using namespace pal::native_v1::model;
-  static constexpr ModelAssemblyV1 descriptor{module_abi, sizeof(ModelAssemblyV1), "fixture_cache_assembly", create, destroy};
+  static constexpr ModelAssemblyV1 descriptor{
+      module_abi, sizeof(ModelAssemblyV1), "fixture_cache_assembly", Fixture::bind, Fixture::describe_cache, Fixture::describe_binding, key_or_local_selection};
   return &descriptor;
 }

@@ -43,13 +43,12 @@ public:
 bool stale(ParentRejection failure) noexcept {
   return failure.status == 0 && !failure.parent_id.empty() && failure.error_status == "previous_response_not_found";
 }
-class SubscriptionAssembler final : public ModelAssembler {
-public:
-  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override { return assembly::binding::compile(transfer::move(query), true, false); }
-  CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(transfer::move(query)); }
+struct SubscriptionAssembler final {
+  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept { return assembly::binding::compile(transfer::move(query), true, false); }
+  static CacheLifetime describe_cache(CacheLifetimeQuery query) noexcept { return assembly::builtin_cache_lifetime(transfer::move(query)); }
 
-  PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts io) noexcept override {
-    if(input.auth != "oauth") return ModelAssembler::on_user_selected(transfer::move(input), transfer::move(io));
+  static PreparedAccessSelection on_user_selected(ColdAccessSelection input, IoPorts io) noexcept {
+    if(input.auth != "oauth") return key_or_local_selection(transfer::move(input), transfer::move(io));
     constexpr std::string_view prefix = "pal.chatgpt:";
     while(input.url.ends_with('/')) input.url.pop_back();
     if(input.shape != "openai_response" || input.transport != "websocket" || input.url != subscription::api_url || input.profile != subscription::profile ||
@@ -62,7 +61,7 @@ public:
     auto access = flux_foundry::make_lite_ptr<subscription::SubscriptionAccess>(transfer::move(io).secrets, IoPort<HttpIo>{}, transfer::move(account));
     return access->user_selected();
   }
-  ServiceBinding bind(EndpointConfig config, IoPorts io, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
+  static ServiceBinding bind(EndpointConfig config, IoPorts io, ShapeFactory shape, StrategyAccess strategy) noexcept {
     if(!shape || config.shape.value != "openai_response" || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::bind_refused}};
     // Subscription's public profile has semantic checkpoint only and no
     // explicit provider marker/count/compact operation. Do not silently
@@ -102,19 +101,24 @@ public:
     static const auto policy_root = lease::access::make_ro(*policy_view);
     config.strategy.emplace(transfer::move(strategy));
     config.wire_policy.emplace(policy_root);
-    auto bound = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(io));
+    auto bound = transfer::move(shape).bind(transfer::move(config), transfer::move(io));
     if(!bound || !access) return bound;
     auto instance = Service::create<subscription::AccessService>(transfer::move(bound).value, *transfer::move(access));
     if(!instance) return {{RegistryCode::capacity}};
     return {{}, OwnedService(instance, ServiceDestroy{subscription::destroy_access_service})};
   }
 };
-ModelAssembler* create() noexcept { return storage::try_owner<SubscriptionAssembler>().release(); }
-void destroy(ModelAssembler* value) noexcept { std::unique_ptr<ModelAssembler> retired(value); }
+
 }
 }
 extern "C" [[gnu::visibility("default")]] pal::native_v1::model::ModelAssemblyV1 const* pal_model_assembly_v1() noexcept {
   using namespace pal::native_v1::model;
-  static constexpr ModelAssemblyV1 descriptor{module_abi, sizeof(ModelAssemblyV1), "chatgpt_assembly", create, destroy};
+  static constexpr ModelAssemblyV1 descriptor{module_abi,
+                                              sizeof(ModelAssemblyV1),
+                                              "chatgpt_assembly",
+                                              SubscriptionAssembler::bind,
+                                              SubscriptionAssembler::describe_cache,
+                                              SubscriptionAssembler::describe_binding,
+                                              SubscriptionAssembler::on_user_selected};
   return &descriptor;
 }

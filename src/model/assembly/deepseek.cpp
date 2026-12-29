@@ -557,14 +557,11 @@ public:
     return std::unique_ptr<ResponseHook>(std::make_unique<DeepSeekStream>(thinking, std::get<0>(transfer::move(prefix))));
   }
 };
-class DeepSeekAssembler final : public ModelAssembler {
-public:
-  BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override {
-    return assembly::binding::compile(transfer::move(query), false, false, true);
-  }
-  CacheLifetime describe_cache(CacheLifetimeQuery query) const noexcept override { return assembly::builtin_cache_lifetime(transfer::move(query)); }
+struct DeepSeekAssembler final {
+  static BindingPolicy describe_binding(BindingPolicyQuery query) noexcept { return assembly::binding::compile(transfer::move(query), false, false, true); }
+  static CacheLifetime describe_cache(CacheLifetimeQuery query) noexcept { return assembly::builtin_cache_lifetime(transfer::move(query)); }
 
-  ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape, StrategyAccess strategy) noexcept override {
+  static ServiceBinding bind(EndpointConfig config, IoPorts ports, ShapeFactory shape, StrategyAccess strategy) noexcept {
     if(!shape || config.model_id.empty() || config.base_url.empty()) return {{RegistryCode::invalid_identity}};
     // This model image currently certifies the Messages raw tool grammar.
     if(config.shape.value != "anthropic_messages") return {{RegistryCode::bind_refused}};
@@ -576,12 +573,17 @@ public:
     return api_key::bind(transfer::move(config), transfer::move(ports), transfer::move(shape));
   }
 };
-ModelAssembler* create() noexcept { return storage::try_owner<DeepSeekAssembler>().release(); }
-void destroy(ModelAssembler* value) noexcept { std::unique_ptr<ModelAssembler> retired(value); }
+
 }
 }
 extern "C" [[gnu::visibility("default")]] pal::native_v1::model::ModelAssemblyV1 const* pal_model_assembly_v1() noexcept {
   using namespace pal::native_v1::model;
-  static constexpr ModelAssemblyV1 descriptor{module_abi, sizeof(ModelAssemblyV1), "deepseek_assembly", create, destroy};
+  static constexpr ModelAssemblyV1 descriptor{module_abi,
+                                              sizeof(ModelAssemblyV1),
+                                              "deepseek_assembly",
+                                              DeepSeekAssembler::bind,
+                                              DeepSeekAssembler::describe_cache,
+                                              DeepSeekAssembler::describe_binding,
+                                              key_or_local_selection};
   return &descriptor;
 }

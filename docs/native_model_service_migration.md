@@ -71,8 +71,8 @@ replay selected direct Native without any external provider submission.
 
 Model assembly milestone: production native mounts now require an explicit
 model assembly image, independently loaded from the shape image. A value-
-owned erased ShapeFactory capability is passed to the ModelAssembler;
-a single existing registry generation owns both image lifetimes and the
+owned ShapeFactory capability is passed to ModelAssemblyV1::bind.
+A single existing registry generation owns both image lifetimes and the
 returned service. Failed model binding cannot retry direct shape creation
 or retire the published binding. This is the first assembly seam, not yet
 the independent common-strategy binding or the final native-only ingress.

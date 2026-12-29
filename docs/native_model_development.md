@@ -46,7 +46,7 @@ Registry ── bound generation ──┬── Model assembly image (.so)
 | `include/pal_native/model_service.def` | **唯一** model RPC 方法定义，第四项 start/settle 是 admission 分类 |
 | `include/pal_native/model_service.hpp` / `model_import.inc` | Portal import 投影、Service 虚接口、ServiceAdapter、shape descriptor、module ABI |
 | `include/pal_native/model_types.hpp` | 命令、EndpointConfig、IO ports、Observation、Failure、hook/恢复契约 |
-| `include/pal_native/model_assembly.hpp`、`model_strategy.hpp` | ShapeFactory、ModelAssembler、CommonStrategy、StrategyAccess 和 image descriptor |
+| `include/pal_native/model_assembly.hpp`、`model_strategy.hpp` | ShapeFactory、ModelAssemblyV1、CommonStrategy、StrategyAccess 和 image descriptor |
 | `include/pal_native/model_registry.hpp` / `model/model_registry.cpp` | 装载、绑定、代际准入、退役、reclamation |
 | `model/host_lane.hpp`、`model/model_host_port.cpp` | resident → owner lane、FF invocation、stream ticket、transport/storage owner |
 | `model/assembly/` | default / chatgpt / gemini / deepseek 实际模型实现，及共享的 binding/cache helpers |
@@ -68,18 +68,19 @@ Python 的冷绑定入口为 [`python/pal/llm/endpoint_spec.py`](../python/pal/l
 
 唯一 `.def` 使用 `PAL_MODEL_RPC(name, Result, Argument, start_or_settle)`。当前包括 generate、prepare_aux、recover_transform、next、cancel、close、deactivate_transport、retire_cache_turn、prepare/drop_keepalive、compact、count。
 
-ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected` 接收经过校验的 Endpoint Descriptor（不含已解析密钥），由 `ModelAssembler::on_user_selected` 返回 `not_applicable` / `no_change` / `rearmed` 或 typed failure。选择不构建请求、不挂载 Shape、不刷新 OAuth Token；订阅模型自身可通过原 SecretIo 事务解除 usage pause。常规 `activate_endpoint` 仍仅处理 transport 退役，不调用访问选择。旧 `ResumeAccess` 已从 Shape Service 删除。异步冷访问调用的 image pin 由 Model Registry 保留至回调返回和 owner-lane collection；生成关系与 `ModelColdAccessSafety` 验证独立的回收义务。
+ABI 80 增加模型 assembly 的冷访问选择契约：ModelHost `user_selected` 接收经过校验的 Endpoint Descriptor（不含已解析密钥），由 `ModelAssemblyV1::on_user_selected` 返回 `not_applicable` / `no_change` / `rearmed` 或 typed failure。选择不构建请求、不挂载 Shape、不刷新 OAuth Token；订阅模型自身可通过原 SecretIo 事务解除 usage pause。常规 `activate_endpoint` 仍仅处理 transport 退役，不调用访问选择。旧 `ResumeAccess` 已从 Shape Service 删除。异步冷访问调用的 image pin 由 Model Registry 保留至回调返回和 owner-lane collection；生成关系与 `ModelColdAccessSafety` 验证独立的回收义务。
 
 - `model_import.inc` 是 Portal 投影，不是重复定义。
 - `Service` 的虚方法由同一个 `.def` 生成；每个方法的参数、结果仍有静态类型。
 - `ServiceAdapter<Backend>` 在镜像内实例化。Portal 负责按契约捕获命令和检查签名，`lane::Invocation<R>` 持有擦除后的调用，FF 通过 Portal 的 awaitable 接收结果。提交和完成都在同一条 owner lane 上执行。
 - host 的 `BoundInvocation<R>` 只添加 generation pin 与准入/回调生命周期保护。FF 消费这一 invocation，不再套一层等价的擦除或分配第二份 operation state。
-- `ModelAssembler::bind(EndpointConfig, IoPorts, unique_ptr<ShapeFactory>, StrategyAccess)` 消费配置并组合 shape；返回 `ServiceBinding`，成功是带正确 image destroy 函数的 owning Service，失败为 typed registry status。
-- `CommonStrategy` 用纯虚接口处理 typed facts；固定能力可在通用 image 实现，模型通过只读 `StrategyAccess` 复用。新的特化 policy 不需要重编 resident。
+- ABI 110（Model Host 178，IR 38）要求同时重建程序集、策略、Shape 和宿主。注册表先校验函数表的版本、大小、身份和四个必选入口。普通密钥模型可显式绑定 `key_or_local_selection`。
+- `ModelAssemblyV1::bind(EndpointConfig, IoPorts, ShapeFactory, StrategyAccess)` 消费配置并组合 shape；返回 `ServiceBinding`，成功是带正确 image destroy 函数的 owning Service，失败为 typed registry status。
+- `CommonStrategy` 通过编译期检查的函数指针处理 typed facts；固定能力可在通用 image 实现，模型通过只读 `StrategyAccess` 复用。新的特化 policy 不需要重编 resident。
 
 若改成 `Host<Shape, Model, Strategy, Hook>`，每增加一个组合都必须重新实例化和链接内核，热加载便失去意义。相反，**在边界使用窄类型擦除，在 image 内使用 TMP/constexpr**：shape 知道自己的 grammar，就可以生成最高效的 parser/encoder；resident 只需要认识统一服务契约。
 
-也不要把 C++ 虚接口误认为稳定跨语言 C ABI。三个 image 通过 `extern "C"` entry 导出 version/size/identity/create/destroy 或 policy descriptor，实际对象及 Portal values 仍有 C++ ABI 要求；必须匹配头文件、Lease/Portal/FF/Jacquard、编译器/STL、exception mode 和 Lease checking mode。
+也不要把 C++ 函数表误认为稳定跨语言 C ABI。三个 image 通过 `extern "C"` entry 导出 带版本和大小的函数表，实际对象及 Portal values 仍有 C++ ABI 要求；必须匹配头文件、Lease/Portal/FF/Jacquard、编译器/STL、exception mode 和 Lease checking mode。
 
 ## 4. Ownership 与异步原则
 
@@ -347,7 +348,7 @@ schema。用原版本在隔离副本上确认模块可恢复、最近对话可�
 - 策略通过已定义的 typed mechanism 决定 cache marker、warm、reminder、count、compact、retry/recovery 等；若通用机制尚缺，先定义/验收契约，不在 shape 中硬编码模型名称。
 - 模型 hook 实现 `ModelResponseHooks`，start 产生 request-local unique ResponseHook。输出 `HookBatch` 是有序 typed observations；hook 可标准化工具参数/语义、认证 accepted replay 或做模型私有修复，但不能自行执行工具、安装 history、伪造 provider identity。
 - 如果模型转换了 replay，保留 raw source evidence，验证其与 effective payload/accepted semantics 的关系；不要声称所有原始字符串相等就足够。
-- image 导出 `pal_model_assembly_v1`，实现 descriptor identity/version/size/create/destroy，使用 CMake 现有 assembly target 模式。普通规则可另建 strategy image，导出 `pal_model_strategy_v1`。
+- image 导出 `pal_model_assembly_v1`，声明版本、大小和身份，提供 bind、describe_cache、describe_binding 和 on_user_selected 四个函数，使用 CMake 现有 assembly target 模式。普通规则可另建 strategy image，导出 `pal_model_strategy_v1`。
 
 ### B. 真正的新 wire shape
 

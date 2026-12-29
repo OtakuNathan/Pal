@@ -271,9 +271,9 @@ public:
   bool quiescent() const noexcept { return context_->drained(); }
 };
 inline void destroy(Service* service) noexcept { Service::destroy(service); }
-inline ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape) noexcept {
+inline ServiceBinding bind(EndpointConfig config, IoPorts ports, ShapeFactory shape) noexcept {
   auto option = config.model_options.find("api_key_access");
-  if(option == config.model_options.end()) return std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(ports));
+  if(option == config.model_options.end()) return transfer::move(shape).bind(transfer::move(config), transfer::move(ports));
   if(!ports.secrets || !ports.http || config.generation_transport != GenerationTransport::http || !config.headers.empty() || !option->is_object() ||
      option->size() != 5)
     return {{RegistryCode::bind_refused}};
@@ -291,7 +291,7 @@ inline ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr
   auto authorized = flux_foundry::make_lite_ptr<AuthorizedHttp>(std::exchange(ports.http, {}));
   IoPorts guarded{IoPort<HttpIo>(authorized), std::exchange(ports.websocket, {}), std::exchange(ports.wire_storage, {}), ports.secrets};
   auto store = ports.secrets;
-  auto binding = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(guarded));
+  auto binding = transfer::move(shape).bind(transfer::move(config), transfer::move(guarded));
   if(!binding || !binding.value) return binding;
   auto instance = Service::create<AccessService>(transfer::move(binding).value, transfer::move(store), transfer::move(authorized), transfer::move(access));
   if(!instance) return {{RegistryCode::capacity}};
