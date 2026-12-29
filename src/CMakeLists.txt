@@ -170,8 +170,12 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 # Fixed open/openat and close-on-exec operations. Callers still select all flags,
                 # paths, modes and ownership under the full business rules.
                 set(abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/open")
+                # dlopen credits and typed function lookup only. Lifetime,
+                # provenance, ABI and quarantine decisions remain checked.
+                list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/loader")
                 if(target STREQUAL "pal_native_resident_owner" OR target STREQUAL "native_resident_noexcept_driver"
-                   OR target STREQUAL "native_http_bridge_driver" OR target STREQUAL "native_ws_bridge_driver")
+                   OR target STREQUAL "native_http_bridge_driver" OR target STREQUAL "native_ws_bridge_driver"
+                   OR target STREQUAL "native_model_registry_noexcept_driver")
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
                 if(target STREQUAL "native_resident_noexcept_driver")
@@ -184,7 +188,7 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/transport/abi/curl")
                 endif()
                 if(target STREQUAL "native_responses_pipeline_benchmark")
-                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi/pipeline")
                 endif()
                 limited_cpp_enable("${target}" ROOTS ${pal_checked_roots}
                     TRUSTED ${abi_headers}

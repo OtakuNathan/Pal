@@ -1,5 +1,6 @@
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/interop/posix/loader/credit.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "mounted_review.hpp"
@@ -144,7 +145,7 @@ std::optional<Registry> parse_registry(std::string text) {
 class DynamicLanguagePorts final : public LanguagePortFactory {
   std::string image_;
   LanguageRuntimeOptions options_;
-  void* library_ = nullptr; // OS dynamic loader ABI handle
+  interop::Library library_;
   std::unique_ptr<LanguagePortFactory> ports_;
   bool failed_ = false;
   bool initialize() noexcept {
@@ -156,24 +157,24 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
     if(!pinned.valid() || ::fstat(pinned.get(), &before) || !S_ISREG(before.st_mode) || before.st_size <= 0) return refuse("image missing or not regular");
     // CPython extension modules resolve libpython symbols through the
     // process namespace; only this fixed bundle image is promoted.
-    library_ = ::dlopen(image_.c_str(), RTLD_NOW | RTLD_GLOBAL);
-    if(!library_) return refuse("image load refused");
+    if(!library_.open(image_.c_str(), RTLD_NOW | RTLD_GLOBAL)) return refuse("image load refused");
     // libpython may register thread-specific destructors at dlopen, even
     // before make or interpreter initialization. Keep only the runtime code
     // mapped through thread exit. The adapter still follows ordinary dlclose.
     // Resolve the actual dependency, never a guessed Python path or version.
-    if(auto* symbol = ::dlsym(library_, "Py_IsInitialized")) {
+    if(auto symbol = library_.entry<int (*)()>("Py_IsInitialized")) {
       Dl_info python{};
-      void* runtime = nullptr;
-      if(::dladdr(symbol, &python) && python.dli_fname) runtime = ::dlopen(python.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE);
-      if(!runtime || ::dlclose(runtime)) {
+      interop::Library runtime;
+      if(!interop::image_location(symbol, &python) || !python.dli_fname || !runtime.open(python.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) ||
+         !runtime.close()) {
+        library_.quarantine();
         // Unloading now could invalidate a destructor. Refuse startup and
         // retain this handle until process exit just as for an unjoined port.
         std::fputs("Native physical language: runtime lifetime unconfirmed, retaining image at shutdown\n", stderr);
         return false;
       }
     }
-    auto entry = interop::symbol<PhysicalLanguageEntry>(library_, physical_language_symbol);
+    auto entry = library_.entry<PhysicalLanguageEntry>(physical_language_symbol);
     if(!entry) return refuse("entry symbol absent");
     Dl_info loaded{};
     struct stat after{}, named{};
@@ -192,7 +193,7 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
   }
   bool refuse(char const* reason) noexcept {
     std::fprintf(stderr, "Native physical language: %s\n", reason);
-    if(library_ && ::dlclose(std::exchange(library_, nullptr))) std::fputs("Native physical language: image cleanup refused\n", stderr);
+    if(!library_.close()) std::fputs("Native physical language: image cleanup refused\n", stderr);
     return false;
   }
 
@@ -242,13 +243,15 @@ public:
       return false;
     }
     ports_.reset();
-    if(library_ && ::dlclose(std::exchange(library_, nullptr))) {
+    if(!library_.close()) {
       std::fputs("Native physical language: image retirement refused\n", stderr);
       return false;
     }
     return true;
   }
-  ~DynamicLanguagePorts() override = default;
+  ~DynamicLanguagePorts() override {
+    if(library_) library_.quarantine();
+  }
 };
 }
 LanguageLoad load_physical_language_registry(std::string descriptor) noexcept {

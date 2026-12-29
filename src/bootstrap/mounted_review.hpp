@@ -1,6 +1,7 @@
 #pragma once
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/interop/posix/loader/credit.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -26,21 +27,7 @@ inline bool same_image(struct stat before, struct stat after) noexcept {
 class ImageBinding final : public ReviewBindingOperation, public RefreshImage {
   // A dlopen pin is a loader credit, not an owned allocation. RTLD_NOLOAD
   // adds one credit to precisely the same image for every admitted operation.
-  class ImagePin {
-    void* image_;
-
-  public:
-    explicit ImagePin(std::string path, int flags) noexcept : image_(::dlopen(path.c_str(), flags)) {}
-    ImagePin(ImagePin const&) = delete;
-    ImagePin& operator=(ImagePin const&) = delete;
-    ImagePin(ImagePin&& other) noexcept : image_(std::exchange(other.image_, nullptr)) {}
-    ImagePin& operator=(ImagePin&&) = delete;
-    ~ImagePin() noexcept {
-      if(image_ && ::dlclose(image_)) std::fputs("Memory image cleanup refused\n", stderr);
-    }
-    void* get() const noexcept { return image_; }
-    explicit operator bool() const noexcept { return image_ != nullptr; }
-  };
+  using ImagePin = interop::Library;
   ImagePin pin_;
   ReviewImageV1 api_;
   ReviewProviderSelection selection_;
@@ -53,13 +40,13 @@ public:
     persistence::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat initial{}, after{}, named{};
     if(!file.valid() || ::fstat(file.get(), &initial) || !S_ISREG(initial.st_mode)) return {};
-    ImagePin pin(path, RTLD_NOW | RTLD_LOCAL);
+    ImagePin pin(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if(!pin) return {};
     Dl_info loaded{};
-    auto entry = interop::symbol<ReviewImageEntry>(pin.get(), "pal_review_image_v1", &loaded);
+    auto entry = pin.entry<ReviewImageEntry>("pal_review_image_v1");
     std::error_code error;
-    if(!entry || !loaded.dli_fname || fs::canonical(loaded.dli_fname, error) != fs::path(path) || error || ::fstat(file.get(), &after) ||
-       ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
+    if(!entry || !interop::image_location(entry, &loaded) || !loaded.dli_fname || fs::canonical(loaded.dli_fname, error) != fs::path(path) || error ||
+       ::fstat(file.get(), &after) || ::lstat(path.c_str(), &named) || !same_image(initial, after) || !same_image(initial, named) || file.close())
       return {};
     auto* api = entry();
     if(!api || api->size != sizeof(ReviewImageV1) || !api->private_identity || !api->private_prepare || !api->private_check || !api->private_merge ||
@@ -106,8 +93,8 @@ public:
   memory::recall::FacetReply exact(memory::recall::Query query) noexcept { return api_.exact(std::exchange(selection_, {}), transfer::move(query)); }
   std::unique_ptr<ImageBinding> operation(std::string path) const noexcept {
     // Never substitute a freshly installed generation for this mount.
-    ImagePin pin(transfer::move(path), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
-    if(!pin || pin.get() != pin_.get()) return {};
+    ImagePin pin(path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+    if(!pin.same_image(&pin_)) return {};
     return storage::try_owner<ImageBinding>(transfer::move(pin), api_, selection_);
   }
 };

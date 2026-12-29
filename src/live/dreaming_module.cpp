@@ -3,6 +3,7 @@
 #include "../plugins/dreaming_image.hpp"
 #include "python_object.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/interop/posix/loader/credit.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <optional>
 #include <memory>
@@ -21,17 +22,18 @@ PyObject* reply_text(std::string_view text) noexcept {
   return PyUnicode_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size()));
 }
 struct Mount {
-  void* handle{};
+  pal::native_v1::interop::Library handle;
   std::optional<Contract> contract;
   // The bound capsule pins Mount. Count physical calls under the GIL so a
   // concurrent release cannot unload the code while SQLite runs without it.
   std::size_t calls{};
-  explicit Mount(std::string path) : handle(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {}
+  explicit Mount(std::string path) : handle(path.c_str(), RTLD_NOW | RTLD_LOCAL) {}
   Mount(Mount const&) = delete;
   Mount& operator=(Mount const&) = delete;
   bool close() noexcept {
-    if(handle && dlclose(handle)) return false;
-    handle = nullptr;
+    // A consumed loader credit with a surviving contract records a failed release.
+    if(!handle) return !contract;
+    if(!handle.close()) return false;
     contract.reset();
     return true;
   }
@@ -202,8 +204,8 @@ PyObject* open_image(PyObject*, PyObject*) noexcept {
     return nullptr;
   }
   Dl_info loaded{};
-  auto entry = pal::native_v1::interop::symbol<Entry>(owner->handle, "pal_dreaming_v4", &loaded);
-  auto* table = entry && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
+  auto entry = owner->handle.entry<Entry>("pal_dreaming_v4");
+  auto* table = entry && pal::native_v1::interop::image_location(entry, &loaded) && loaded.dli_fname && path == loaded.dli_fname ? entry() : nullptr;
   if(!table || table->version != 4 || table->size != sizeof(Contract) || !table->invoke || !table->plan || !table->pin) {
     PyErr_SetString(PyExc_ImportError, "Incompatible Dreaming image");
     return nullptr;

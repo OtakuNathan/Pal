@@ -1,5 +1,5 @@
 #pragma once
-#include "../include/pal_native/interop/posix/symbol.hpp"
+#include "../include/pal_native/interop/posix/loader/credit.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/replay_repair.hpp"
 #include <dlfcn.h>
@@ -31,11 +31,11 @@ inline bool valid_shape(std::string_view shape) noexcept {
   auto image = std::filesystem::canonical(directory / ("pal_model_" + source.shape.value + ".so"), error);
   if(error || image.parent_path() != directory || !std::filesystem::is_regular_file(image, error) || error)
     return Failure{Code::image, "replay repair image unavailable"};
-  auto* library = ::dlopen(image.c_str(), RTLD_NOW | RTLD_LOCAL);
+  interop::Library library(image.c_str(), RTLD_NOW | RTLD_LOCAL);
   if(!library) return Failure{Code::image, "replay repair image load failed"};
-  auto invoke = [library](ir::Replay source, std::vector<std::string> ids) -> Result {
+  auto invoke = [pin = &library](ir::Replay source, std::vector<std::string> ids) -> Result {
     ::dlerror();
-    auto entry = interop::symbol<model::ReplayRepairEntry>(library, "pal_model_replay_repair_v1");
+    auto entry = pin->entry<model::ReplayRepairEntry>("pal_model_replay_repair_v1");
     if(::dlerror() || !entry) return Failure{Code::abi, "replay repair entry unavailable"};
     auto const* descriptor = entry();
     if(!descriptor || descriptor->version != model::replay_repair_abi || descriptor->size != sizeof(model::ReplayRepairV1) || !descriptor->shape_id ||
@@ -47,7 +47,7 @@ inline bool valid_shape(std::string_view shape) noexcept {
     return *transfer::move(result).replay;
   };
   auto result = invoke(transfer::move(source), transfer::move(ids));
-  if(::dlclose(library) != 0) return Failure{Code::close, "replay repair image release failed"};
+  if(!library.close()) return Failure{Code::close, "replay repair image release failed"};
   return result;
 }
 }

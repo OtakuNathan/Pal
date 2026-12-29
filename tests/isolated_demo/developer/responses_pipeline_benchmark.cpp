@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include "abi/pipeline_thread.hpp"
+#include "abi/pipeline/pipeline_thread.hpp"
 #include <iostream>
 #include <iomanip>
 namespace transfer = pal::native_v1::transfer;
