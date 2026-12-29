@@ -556,12 +556,16 @@ public:
     return !::close(fd_[0]) && !::close(fd_[1]);
   }
 };
-class AckFactory final : public b::ExternalChannelFactoryPort {
+class AckFactory final {
   AckCase mode_;
 
 public:
+  std::optional<b::ChannelGeneration> generation(std::string) const noexcept { return {}; }
+  bool refresh_menu(c::CommandMenu) noexcept { return false; }
+  b::ChannelRelease release(std::string, b::ChannelGeneration) noexcept { return b::ChannelRelease::unsupported; }
+  bool retire(bool joined) noexcept { return joined; }
   explicit AckFactory(AckCase mode) : mode_(mode) {}
-  std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s* loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept override {
+  pal::native_v1::port::Owner<b::HumanPhysicalTransport> create(uv_loop_s* loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept {
     return b::make_queued_human_transport(loop, std::move(d), prefix, pal::native_v1::port::make<b::HumanQueuePort, AckPort>(mode_));
   }
 };
@@ -572,7 +576,8 @@ void receipt_order(AckCase mode) {
   c::ConfiguredChannelPlan plan;
   plan.sockets.push_back({root.path(), "recovery", root.socket()});
   plan.external.push_back({"external", "fixture", "provider", "1"});
-  assert(!owner.start_provider_group(root.path(), std::move(plan), {{{"fixture", "provider", "1"}}, std::make_unique<AckFactory>(mode)}));
+  assert(!owner.start_provider_group(root.path(), std::move(plan),
+                                     {{{"fixture", "provider", "1"}}, pal::native_v1::port::make<b::ExternalChannelFactoryPort, AckFactory>(mode)}));
   auto request = opening(&loop.loop, owner);
   auto route = request.envelope.route;
   auto task = owner.task_notice({"external", "fixture", "{}", "actor", {}}, "task", "hello");

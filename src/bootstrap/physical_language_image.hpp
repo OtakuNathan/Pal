@@ -84,6 +84,6 @@ LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegis
 }
 
 using LanguageHostAccess = lease::access::exclusive_access<LanguagePortFactory>;
-std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess,
-                                                                            channel::CommandMenu) noexcept;
+port::Owner<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess,
+                                                                        channel::CommandMenu) noexcept;
 }
