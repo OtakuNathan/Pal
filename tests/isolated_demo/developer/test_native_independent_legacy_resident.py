@@ -579,11 +579,14 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                 else:
                     other = first if mode == "same_socket" else await connect()
                     followups = [await other.send("ORACLE_LATE"), await other.send("ORACLE_EXTRA")]
-                    queued = 2
                     if mode == "same_socket":
-                        barrier = await other.send("/status")
-                        after = await other.send("ORACLE_AFTER")
-                        queued += 1
+                        # A read-only control can overtake the in-flight request.
+                        # It does not divide pending interjections into two turns.
+                        status_id = await other.send("/status")
+                        followups.append(await other.send("ORACLE_AFTER"))
+                        status = await receive(other, status_id)
+                        assert "queued_messages" in str(status) and status[-1]["type"] == "done", status
+                    queued = len(followups)
                     # Join actual ingress on both implementations before releasing the model.
                     while True:
                         status = await receive(observer, await observer.send("/status"))
@@ -607,10 +610,6 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                         else:
                             assert "active conversation" in str(ack), ack
                         assert "fixture reply" not in str(ack)
-                    if mode == "same_socket":
-                        status = await receive(other, barrier)
-                        assert "queued_messages" in str(status) and status[-1]["type"] == "done", status
-                        assert "fixture reply 3" in str(await receive(other, after))
         finally:
             release.set()
             for peer in sessions:
@@ -631,7 +630,7 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     declare(root, "proactive")
                 run_host(args, env, root, (), native=native, tag=mode, session=exercise)
                 restored, = run_host(args, env, root, ["ORACLE_RESTART"], native=native, tag="restart")
-                count = {"interrupt": 2, "interject": 3, "same_socket": 4}[mode]
+                count = 2 if mode == "interrupt" else 3
                 assert len(fixture.requests) == count and f"fixture reply {count}" in restored
                 for index, (path, body) in enumerate(fixture.requests):
                     assert path.endswith("/responses")
@@ -641,7 +640,7 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     assert ("ORACLE_RESTART" in wire) == (index == count - 1)
                     if not index or mode == "interrupt":
                         assert "call_inventory" not in wire and "opaque-fixture-1" not in wire
-                        assert "ORACLE_LATE" not in wire
+                        assert not any(text in wire for text in ("ORACLE_LATE", "ORACLE_EXTRA", "ORACLE_AFTER"))
                         continue
                     assert wire.count("ORACLE_LATE") == wire.count("ORACLE_EXTRA") == 1
                     merged, = [item for item in items if "ORACLE_LATE" in json.dumps(item)]
@@ -649,7 +648,10 @@ def test_independent_installed_tool_round_boundary(legacy_root, mode):
                     assert wire.index("function_call_output") < wire.index("ORACLE_LATE") < wire.index("ORACLE_EXTRA")
                     assert "Message added to the active conversation" not in wire
                     assert "-interject-" not in wire and "/status" not in wire
-                    assert wire.count("ORACLE_AFTER") == int(mode == "same_socket" and index >= 2)
+                    assert wire.count("ORACLE_AFTER") == int(mode == "same_socket")
+                    if mode == "same_socket":
+                        merged_text = json.dumps(merged)
+                        assert merged_text.index("ORACLE_EXTRA") < merged_text.index("ORACLE_AFTER")
                 if native and mode == "interject":
                     run_host(args, env, root, ["/compact"], native=True, tag="archive")
                     rows = [
