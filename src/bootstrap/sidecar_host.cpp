@@ -1229,7 +1229,7 @@ public:
     return {Code::unavailable, "Memory proposal producer verification unavailable."};
   }
 };
-class Ports final : public LanguagePortFactory {
+class Ports final {
   LanguageRuntimeOptions runtime_;
   std::unique_ptr<Directory> directory_;
   // The physical memory image can be opened before tool declarations are
@@ -1261,7 +1261,7 @@ class Ports final : public LanguagePortFactory {
 
 public:
   explicit Ports(LanguageRuntimeOptions runtime, std::string root) : runtime_(transfer::move(runtime)), root_(transfer::move(root)) {}
-  ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
+  ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept {
     if(directory_) return {};
     auto found = discover(transfer::move(root), runtime_, transfer::move(mount));
     if(auto* error = std::get_if<std::string>(&found)) {
@@ -1278,12 +1278,12 @@ public:
     return {port::make<ToolFacet, Tools>(directory_->port(), std::get<ToolFacetManifest>(transfer::move(result))),
             port::make<ToolFacetRetirement, Retirement>(directory_->port()), directory_->take_events(), directory_->take_observations()};
   }
-  bool retire(bool all_joined) noexcept override {
+  bool retire(bool all_joined) noexcept {
     if(!all_joined) return false;
     bool clean = !directory_ || directory_->close();
     return (!lexical_ || lexical_->close()) && clean;
   }
-  std::function<bool(std::string)> observation_port(std::string) noexcept override {
+  std::function<bool(std::string)> observation_port(std::string) noexcept {
     if(!ensure()) return {};
     return [bus = directory_->port()](std::string wire) {
       return bus->post([bus, pending_data = ff_static::pending(transfer::move(wire))]() mutable noexcept {
@@ -1292,19 +1292,19 @@ public:
       });
     };
   }
-  bool observes() const noexcept override { return true; }
-  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
+  bool observes() const noexcept { return true; }
+  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept {
     if(module != "pal.channel.native_installed_provider" || !ensure()) return {};
     return channel_port(device(), runtime_, transfer::move(ticket), transfer::move(menu), transfer::move(generation));
   }
-  bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept override {
+  bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
     return directory_ && channel_menu(device(), transfer::move(generation), transfer::move(menu));
   }
-  ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
+  ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
     if(!directory_ || module != "pal.channel.native_installed_provider") return ChannelRelease::unsupported;
     return channel_release(device(), transfer::move(generation));
   }
-  ArchiveTokenizer archive_tokenizer() noexcept override {
+  ArchiveTokenizer archive_tokenizer() noexcept {
     if(root_.empty()) return {};
     if(!lexical_) {
       auto command = tokenizer_launch(root_, runtime_);
@@ -1333,24 +1333,24 @@ public:
       return reply ? std::exchange(*reply, {}) : std::string{};
     };
   }
-  port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool refresh) noexcept override {
+  port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool refresh) noexcept {
     if(!has_native_review_image(module, selection.provider) || (!root_.empty() && root_ != selection.root)) return {};
     if(root_.empty()) root_.assign(selection.root);
     auto tokens = archive_tokenizer();
     if(!tokens) return {};
     return mounted_review::mount(transfer::move(selection), refresh, transfer::move(tokens));
   }
-  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
+  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
     if(!directory_ || root != root_) return {};
     return port::make<ReviewSourceOperation, ProducerProof>(device());
   }
-  port::Owner<PluginTextPort> create_text(std::string token) noexcept override {
+  port::Owner<PluginTextPort> create_text(std::string token) noexcept {
     if(!directory_ || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != token.npos) return {};
     return port::make<PluginTextPort, TextPort>(device(), transfer::move(token));
   }
 };
 }
-std::unique_ptr<LanguagePortFactory> make_sidecar_ports(LanguageRuntimeOptions runtime, std::string root) noexcept {
-  return std::make_unique<sidecar_host::Ports>(transfer::move(runtime), transfer::move(root));
+port::Owner<LanguagePortFactory> make_sidecar_ports(LanguageRuntimeOptions runtime, std::string root) noexcept {
+  return port::create<LanguagePortFactory, sidecar_host::Ports>(transfer::move(runtime), transfer::move(root));
 }
 }

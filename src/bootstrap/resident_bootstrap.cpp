@@ -329,7 +329,7 @@ class CommonTextService final {
   ExternalChannelFactory external_factory_;
   std::optional<LanguageComposition> language_;
   std::optional<InstalledComposition> installed_;
-  std::unique_ptr<LanguagePortFactory> tool_language_ports_;
+  port::Owner<LanguagePortFactory> tool_language_ports_;
   port::Owner<ToolFacetRetirement> tool_retirement_;
   bool enable_tools_ = false;
   std::vector<ReviewProviderRegistration> review_lineages_;

@@ -90,7 +90,7 @@ public:
 };
 bool field(std::string_view value) noexcept { return !value.empty() && value.size() <= 4096 && value.find('\0') == value.npos; }
 }
-LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration> registrations, std::unique_ptr<LanguagePortFactory> ports,
+LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration> registrations, port::Owner<LanguagePortFactory> ports,
                                                  std::vector<ReviewProviderRegistration> reviews) noexcept {
   std::set<std::string> kinds, providers;
   std::vector<channel::ExternalChannelKind> declarations;

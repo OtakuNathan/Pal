@@ -12,7 +12,7 @@ enum class ResidentBootstrapCode { clean, startup_failed, close_failed, output_f
 // consequence of supplying a Python language image. The optional physical
 // factory may be absent on a Native-only installation.
 struct InstalledComposition {
-  std::unique_ptr<LanguagePortFactory> ports{};
+  port::Owner<LanguagePortFactory> ports{};
   std::string python, source_root;
 };
 // Exactly one declaration authority supplies the resident's physical providers.

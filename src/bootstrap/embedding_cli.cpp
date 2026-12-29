@@ -26,7 +26,7 @@ using Json = ir::Json;
 class EmbeddingPhysicalOwner {
   std::string root_;
   std::optional<LanguageRuntimeOptions> options_;
-  std::unique_ptr<LanguagePortFactory> ports_;
+  port::Owner<LanguagePortFactory> ports_;
   std::optional<offline_embedding::Provider> provider_;
 
 public:

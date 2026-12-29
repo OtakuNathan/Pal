@@ -1621,7 +1621,7 @@ bool publish_image_location() noexcept {
   portal::image::Object value(PyUnicode_DecodeFSDefault(image.dli_fname));
   return value && PySys_SetObject("_pal_language_image", value.get()) == 0;
 }
-class PythonLanguagePorts final : public LanguagePortFactory {
+class PythonLanguagePorts final {
   std::optional<LanguageRuntimeOptions> options_;
   PyThreadState* saved_ = nullptr; // CPython ABI token, restored exactly once
   std::optional<ThreadAffinity> owner_;
@@ -1663,12 +1663,13 @@ class PythonLanguagePorts final : public LanguagePortFactory {
   }
 
 public:
+  bool observes() const noexcept { return true; }
   explicit PythonLanguagePorts(std::optional<LanguageRuntimeOptions> options) : options_(transfer::move(options)) {}
-  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
+  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept {
     if(!initialize()) return {};
     return port::create<HumanQueuePort, PythonPort>(transfer::move(module), transfer::move(ticket), transfer::move(menu), transfer::move(generation));
   }
-  bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept override {
+  bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept {
     if(generation.first_ticket.empty() || !Py_IsInitialized()) return false;
     return checked(
         false,
@@ -1679,7 +1680,7 @@ public:
         },
         transfer::move(generation), transfer::move(menu));
   }
-  ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept override {
+  ChannelRelease release_channel(std::string module, ChannelGeneration generation) noexcept {
     if(module != installed_channel_adapter) return ChannelRelease::unsupported;
     if(generation.first_ticket.empty() || !Py_IsInitialized()) return ChannelRelease::failed;
     return checked(
@@ -1691,7 +1692,7 @@ public:
         },
         transfer::move(generation));
   }
-  std::function<bool(std::string)> observation_port(std::string root) noexcept override {
+  std::function<bool(std::string)> observation_port(std::string root) noexcept {
     if(!initialize()) return {};
     return [root = transfer::move(root)](std::string frame) {
       return checked(
@@ -1703,11 +1704,11 @@ public:
                  transfer::move(frame)) == 1;
     };
   }
-  ArchiveTokenizer archive_tokenizer() noexcept override {
+  ArchiveTokenizer archive_tokenizer() noexcept {
     if(!initialize()) return {};
     return archive_terms_port();
   }
-  port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept override {
+  port::Owner<ReviewProviderFactory> create_review(std::string module, ReviewProviderSelection selection, bool index_refresh) noexcept {
     if(has_native_review_image(module, selection.provider) || !initialize()) return {};
     if(!checked(false, [name = module.c_str(), index_refresh] {
          {
@@ -1720,11 +1721,11 @@ public:
       return {};
     return port::create<ReviewProviderFactory, PythonReviewFactory>(transfer::move(module), transfer::move(selection), index_refresh);
   }
-  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept override {
+  port::Owner<ReviewSourceOperation> create_bunshin_review_source(std::string root) noexcept {
     if(!initialize()) return {};
     return port::create<ReviewSourceOperation, PythonReviewSource>(transfer::move(root));
   }
-  ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept override {
+  ToolFacetScope create_tool_facet(std::string root, ToolFacetMount mount) noexcept {
     if(!initialize()) return {};
     auto facet = port::create<ToolFacet, PythonToolFacet>(root, mount.owned_provider);
     auto retirement = port::create<ToolFacetRetirement, PythonToolRetirement>(root);
@@ -1779,11 +1780,11 @@ public:
     }
     return {transfer::move(facet), transfer::move(retirement), transfer::move(events), transfer::move(observations)};
   }
-  port::Owner<PluginTextPort> create_text(std::string token) noexcept override {
+  port::Owner<PluginTextPort> create_text(std::string token) noexcept {
     if(!Py_IsInitialized() || token.size() != 32 || token.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
     return port::create<PluginTextPort, PythonTextPort>(transfer::move(token));
   }
-  bool retire(bool all_joined) noexcept override {
+  bool retire(bool all_joined) noexcept {
     if(!options_) return all_joined;
     if(!all_joined || !cleanup_ok_) return false;
     if(!saved_) return true;
@@ -1794,10 +1795,10 @@ public:
   }
   // An unresolved physical receipt forbids finalization. The host retains
   // the loaded image through process exit instead of unloading live code.
-  ~PythonLanguagePorts() override = default;
+  ~PythonLanguagePorts() = default;
 };
 }
-std::unique_ptr<LanguagePortFactory> make_python_language_ports(std::optional<LanguageRuntimeOptions> options) noexcept {
-  return storage::try_owner<PythonLanguagePorts>(transfer::move(options));
+port::Owner<LanguagePortFactory> make_python_language_ports(std::optional<LanguageRuntimeOptions> options) noexcept {
+  return port::create<LanguagePortFactory, PythonLanguagePorts>(transfer::move(options));
 }
 }

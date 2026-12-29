@@ -291,7 +291,7 @@ int queue_receipts(std::string root) {
   require(PyRun_SimpleString("from tests.isolated_demo.developer import python_queue_receipt_fixture as fixture\nfixture.install()") == 0);
   auto ports = b::make_python_language_ports({});
   require(bool(ports));
-  auto detached = ports->create("fixture", "detached");
+  auto detached = ports->create("fixture", "detached", {}, {});
   require(detached && std::get<b::QueueRead>(detached->take_input()) == b::QueueRead::failed &&
           std::get<b::QueueRead>(detached->take_receipt()) == b::QueueRead::failed && detached->submit({}) == b::LocalDeliveryCode::io && detached->close());
   b::ToolFacetMount mount;
@@ -453,7 +453,7 @@ int cache_notice_port(std::string root, std::string module) {
   uv_loop_t loop{};
   require(uv_loop_init(&loop) == 0);
   auto transport = b::make_queued_human_transport(&loop, {"fixture-external", "fixture_provider", "fixture-provider", "1.0.0"},
-                                                  std::uint64_t{1} << b::human_scope_bits, ports->create(std::move(module), "physical-1"));
+                                                  std::uint64_t{1} << b::human_scope_bits, ports->create(std::move(module), "physical-1", {}, {}));
   require(bool(transport));
   auto* thread = PyEval_SaveThread();
   require(transport->start(root, {}) && b::supports(transport->capabilities(), b::ChannelCapabilities::cache_notice));
