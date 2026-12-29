@@ -257,10 +257,12 @@ public:
     return submit(history_work(history_write(transfer::move(shell), transfer::move(history), {}, rebase), false, nullptr));
   }
   using InboxCommit = InboxAck;
-  // Admit one intermediate round capture into the storage-lane FIFO. Returns
-  // busy when the bounded queue is full, faulted or closed so the caller can
-  // fall back to the ordinary joined save as backpressure.
-  [[nodiscard]] Failure submit_round_queued(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata) noexcept {
+
+private:
+  // The executor may start immediately after admission. Only owned inputs
+  // cross the handoff. A failed preparation poisons the same FIFO as a
+  // failed physical write, including the next flush or terminal barrier.
+  template <class Capture> [[nodiscard]] Failure enqueue_round(HistoryShellValue shell, Capture capture, memory_metadata::WriteQuery metadata) noexcept {
     if(!init_->ok() || !async_ || !archive_async_ || !round_queue_) return {Code::unavailable};
     auto* query = std::get_if<SnapshotShellQuery>(&shell);
     if(!query || !query->identity.sequence) return {Code::invalid};
@@ -277,17 +279,45 @@ public:
       return {Code::busy};
     }
     Task task{ff_static::bind_once(
-        [this](auto command) noexcept {
-          (void)persist(transfer::move(command), true, nullptr);
+        [this](HistoryShellValue envelope, Capture pending, memory_metadata::WriteQuery facts) noexcept {
+          if(!round_queue_->first_error) {
+            if constexpr(std::same_as<Capture, PackedValue>) {
+              (void)persist(history_write(transfer::move(envelope), transfer::move(pending), transfer::move(facts), false), true, nullptr);
+            } else {
+              auto bytes = pending.pack();
+              if(!bytes.failure.ok()) {
+                round_queue_->first_error.emplace(bytes.failure);
+                round_queue_->failed.notify();
+              } else
+                (void)persist(history_write(transfer::move(envelope), PackedValue{transfer::move(bytes).value}, transfer::move(facts), false), true, nullptr);
+            }
+          }
           round_queue_->slots.release();
         },
-        history_write(transfer::move(shell), transfer::move(history), transfer::move(metadata), false))};
+        transfer::move(shell), transfer::move(capture), transfer::move(metadata))};
     if(executor_->try_dispatch_batch(&task, 1) != 1) {
       round_queue_->slots.release();
       if(first) round_queue_->active.reset();
       return {Code::busy};
     }
     return {};
+  }
+
+public:
+  // Admit one intermediate round capture into the storage-lane FIFO. Returns
+  // busy when the bounded queue is full, faulted or closed so the caller can
+  // fall back to the ordinary joined save as backpressure.
+  [[nodiscard]] Failure submit_round_queued(HistoryShellValue shell, PackedValue history, memory_metadata::WriteQuery metadata) noexcept {
+    return enqueue_round(transfer::move(shell), transfer::move(history), transfer::move(metadata));
+  }
+  // A detached capture may pin sealed data but cannot call into the shape
+  // image, history owner or resident on the storage lane.
+  template <class Capture>
+    requires requires(Capture value) {
+      { value.pack() } noexcept -> std::same_as<Outcome<Bytes>>;
+    }
+  [[nodiscard]] Failure submit_round_capture(HistoryShellValue shell, Capture capture, memory_metadata::WriteQuery metadata) noexcept {
+    return enqueue_round(transfer::move(shell), transfer::move(capture), transfer::move(metadata));
   }
   // Join every previously queued round write without appending a new delta.
   // The task is ordered after them on the same single-producer FF executor.
