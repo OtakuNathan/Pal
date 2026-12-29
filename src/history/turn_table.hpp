@@ -51,6 +51,31 @@ struct TableCheckpoint {
     std::vector<std::uint8_t> payload{};
     std::string references{};
 };
+// Immutable canonical message runs. The queue gets only byte pins. The
+// series identity stays on the history owner and is never a durable cursor.
+struct PackedRound {
+    using Bytes = std::vector<std::uint8_t>;
+    using Run = flux_foundry::lite_ptr<Bytes const>;
+    Bytes header;
+    std::vector<Run> runs;
+    std::size_t body_size{};
+    Bytes flatten() {
+        header.reserve(header.size() + body_size);
+        for (auto run = runs.cbegin(); run != runs.cend(); ++run)
+            header.insert(header.end(), (*run)->begin(), (*run)->end());
+        return std::exchange(header, {});
+    }
+};
+struct RoundPrefix {
+    MessageSeries source;
+    std::vector<PackedRound::Run> runs;
+    std::size_t body_size{};
+};
+struct RoundCapture {
+    RoundPrefix prefix;
+    std::optional<PackedRound> pending;
+    std::size_t reused{};
+};
 struct TableArchiveCheckpoint {
     TableCheckpoint checkpoint;
     TableOutcome archive_outcome;
@@ -4643,6 +4668,13 @@ class TurnTable final {
     // The table owner exclusively refreshes derived reference caches. Only
     // detached values survive this call; no borrowed record crosses the lane.
     [[nodiscard]] TableCheckpoint checkpoint(CheckpointCursor prior) {
+        return checkpoint(transfer::move(prior), nullptr);
+    }
+    [[nodiscard]] TableCheckpoint checkpoint(CheckpointCursor prior, RoundCapture* round) {
+        if (round) {
+            round->pending.reset();
+            round->reused = 0;
+        }
         if (!on_owner())
             return {{TableCode::wrong_owner, "foreign turn owner"}};
         if (!table_id_)
@@ -4672,6 +4704,70 @@ class TurnTable final {
                          ? TableCode::limit
                          : TableCode::invalid,
                      "checkpoint envelope refused"}};
+        // Only a single changed row can own the final array in this delta.
+        // Keep the conventional encoder for every other layout.
+        if (round && changed_count == 1) {
+            auto i = std::size_t{};
+            Record* changed = nullptr;
+            bool eligible = true;
+            for (auto row = current_->records.begin(); row != current_->records.end(); ++row) {
+                if (changes[i++])
+                    changed = &*row;
+                else if (row->refs_token != row->token || !row->references.empty()) {
+                    eligible = false;
+                    break;
+                }
+            }
+            if (eligible && changed) {
+                auto visible = visible_series(changed);
+                if (std::holds_alternative<TableOutcome>(visible))
+                    return {std::get<TableOutcome>(transfer::move(visible))};
+                auto messages = std::get<MessageSeries>(transfer::move(visible));
+                auto* previous = &round->prefix;
+                auto n = previous->source ? previous->source->size() : 0;
+                if (!n || messages.shared_prefix(previous->source, n) != n)
+                    n = 0;
+                auto bytes = n ? previous->body_size : 0;
+                CheckpointBufferSink tail(max_checkpoint_capture_bytes - bytes);
+                for (auto item = messages->from(n); item != messages->end(); ++item) {
+                    auto encoded = ir::encode_message(*item);
+                    if (std::holds_alternative<ir::Error>(encoded))
+                        return {table_error(std::get<ir::Error>(transfer::move(encoded)))};
+                    auto const* message = &std::get<ir::Json>(encoded);
+                    // Any reference goes through the ordinary inventory and custody proof.
+                    if (message->at("metadata").contains("result_snapshots") ||
+                        read_range::any(message->at("parts").cbegin(), message->at("parts").cend(),
+                                        [](auto const* part) {
+                                            return part->contains("snapshot_refs") &&
+                                                   !part->at("snapshot_refs").empty();
+                                        })) {
+                        eligible = false;
+                        break;
+                    }
+                    if (!tail.append(message))
+                        return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+                }
+                if (eligible) {
+                    auto header = encode_turn_fields(&changed->turn,
+                                                     changed->draft ? changed->draft->revision
+                                                                    : changed->turn.revision,
+                                                     ir::Json::array());
+                    bytes += tail.size();
+                    if (!packed.begin_messages(&header, messages->size()) ||
+                        bytes > max_checkpoint_capture_bytes - packed.size())
+                        return {{TableCode::limit, "checkpoint capture exceeds transfer bound"}};
+                    auto runs = n ? previous->runs : std::vector<PackedRound::Run>{};
+                    if (tail.size())
+                        runs.emplace_back(flux_foundry::in_place, tail.finish());
+                    round->pending.emplace(PackedRound{packed.finish(), runs, bytes});
+                    round->reused = n;
+                    round->prefix.source.publish(transfer::move(messages));
+                    lease::access::make_rw(round->prefix.runs).assign(transfer::move(runs));
+                    round->prefix.body_size = bytes;
+                    return {{}, transfer::move(cursor), {}, "[]"};
+                }
+            }
+        }
         auto refs = ir::Json::array();
         std::size_t position = 0;
         for (auto record = current_->records.begin(); record != current_->records.end(); ++record) {

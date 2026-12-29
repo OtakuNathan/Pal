@@ -713,3 +713,31 @@ cannot recover omitted fields. Semantic compaction also needs a readable
 source when the destination has no decoder for the old wire contract.
 Do not retire an old decoder while checkpoints still depend on it. Keep
 open turns in typed form until both rails can publish the new cut together.
+
+### Resident round checkpoint pins
+
+The queued round path in MemoryCheckpoint captures canonical MessagePack
+message runs separately from the changing cursor, turn header and array
+length. History can reuse a run only when MessageSeries proves that the
+whole previous prefix still consists of the same immutable leaves. A
+matching turn ID, message ID, length or token alone grants no reuse.
+The FF storage task owns the detached header and immutable byte pins. It
+assembles the ordinary bounded delta on the storage lane. The joined save
+can use the same prefix before discarding it. A flush also releases the
+owner cache. Only the existing queue and barrier receipts advance durable
+state.
+
+Multiple changed turns, missing reference inventories on unchanged rows,
+and reference-bearing messages retain the original inventory and capture
+path. Snapshot proofs, rebase and background acknowledgements retain
+their ordinary join requirements. No provider-specific payload is needed
+for recovery. This preserves the authenticated journal format, including
+fields omitted by model projections. The model wire receipt experiment
+remains separate.
+
+Set PAL_TRACE_ROUND_PINS=1 for capture counts only. The queued_path flag
+reports the capture path before admission. A trace line is not a write
+receipt. Set PAL_DISABLE_ROUND_PINS=1 to use the conventional encoder
+throughout a process. The native_round_pin_test fixture checks detached
+pin lifetime, exact bytes across the 16-message array header change,
+replaced leaves under identical IDs, and retained references.

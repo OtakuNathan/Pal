@@ -218,6 +218,23 @@ template <bool Capture> class CheckpointPacker final {
                (same ? keys(&prior->keys) : array(0)) && string("keys") && keys(&current->keys) &&
                string("changed") && array(count);
     }
+    // Encode the existing ordered turn object up to its final messages array.
+    // The payload that follows consists of complete MessagePack objects.
+    bool begin_messages(ir::Json const* header, std::size_t count) {
+        if (!header->is_object() || header->empty() || !header->contains("messages") ||
+            !map(header->size()))
+            return false;
+        for (auto field = header->cbegin(); field != header->cend(); ++field) {
+            if (!string(field.key()))
+                return false;
+            if (field.key() == "messages")
+                return std::next(field) == header->cend() && field->is_array() && field->empty() &&
+                       array(count);
+            if (!append(&*field))
+                return false;
+        }
+        return false;
+    }
     bool exceeded() const noexcept {
         return exceeded_;
     }

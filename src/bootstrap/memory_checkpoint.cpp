@@ -5,6 +5,8 @@
 #include "../persistence/lane.hpp"
 #include "../history/frozen_archive.hpp"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include "pal_native/variant_access.hpp"
 
@@ -15,6 +17,14 @@
 namespace pal::native_v1::bootstrap {
 using namespace persistence;
 using namespace history;
+namespace {
+struct FrozenRoundWrite {
+    PackedRound bytes;
+    Outcome<Bytes> pack() noexcept {
+        return {{}, bytes.flatten()};
+    }
+};
+}
 namespace {
 MemoryCheckpointAdmission storage_failure(Failure failure) noexcept {
     return {MemoryCheckpointCode::storage, failure};
@@ -170,6 +180,7 @@ void MemoryCheckpoint::invalidate() noexcept {
         (void)lane_->finish_round_queue();
     round_queue_active_ = false;
     capture_cursor_.reset();
+    round_capture_.reset();
     queued_cursor_.reset();
     queued_cut_.reset();
     if (round_phase_.state() == RoundQueuePhaseMachine::State::Faulted)
@@ -390,9 +401,23 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(
                                 : metadata.code;
         return admitted;
     }
-    auto capture = memory->records->checkpoint(capture_cursor_ ? *capture_cursor_ : *cursor_);
+    if (!stored_spec_.empty() && stored_spec_ != manifest_.digest)
+        rebase = true;
+    if (allow_queue && !proof && !rebase && metadata.value->background_ids.empty() &&
+        !round_capture_ && !std::getenv("PAL_DISABLE_ROUND_PINS"))
+        round_capture_.emplace();
+    auto* frozen = round_capture_ && !proof && !rebase ? &*round_capture_ : nullptr;
+    auto capture =
+        memory->records->checkpoint(capture_cursor_ ? *capture_cursor_ : *cursor_, frozen);
     if (!capture.outcome) {
         return {MemoryCheckpointCode::history, {}, capture.outcome};
+    }
+    if (frozen && frozen->pending && std::getenv("PAL_TRACE_ROUND_PINS")) {
+        auto line = std::string("checkpoint-pins queued_path=") + (allow_queue ? "1" : "0") +
+                    " reused=" + std::to_string(frozen->reused) +
+                    " messages=" + std::to_string(frozen->prefix.source->size()) +
+                    " bytes=" + std::to_string(frozen->pending->body_size) + "\n";
+        std::fputs(line.c_str(), stderr);
     }
     auto references = ir::parse_json(capture.references);
     auto* rows = std::get_if<ir::Json>(&references);
@@ -408,8 +433,6 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(
         if (!proof ||
             !proof->matches(&*rows, &contributions, capture.cursor.table, &capture.cursor.keys))
             return {MemoryCheckpointCode::reference_owner};
-    if (!stored_spec_.empty() && stored_spec_ != manifest_.digest)
-        rebase = true;
     if (allow_queue) {
         // Snapshot custody, background acknowledgements, journal rebase and a
         // faulted queue need the exact joined barrier path; no silent fallback
@@ -428,9 +451,15 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(
                                          transfer::move(stage), *sequence_ + 1, 1,
                                          manifest_.digest},
                                         transfer::move(contributions)};
-        auto queued = lane_->submit_round_queued(HistoryShellValue(transfer::move(queued_shell)),
-                                                 {std::exchange(capture.payload, {})},
-                                                 *std::exchange(metadata.value, std::nullopt));
+        auto queued =
+            frozen && frozen->pending
+                ? lane_->submit_round_capture(
+                      HistoryShellValue(transfer::move(queued_shell)),
+                      FrozenRoundWrite{*std::exchange(frozen->pending, std::nullopt)},
+                      *std::exchange(metadata.value, std::nullopt))
+                : lane_->submit_round_queued(HistoryShellValue(transfer::move(queued_shell)),
+                                             {std::exchange(capture.payload, {})},
+                                             *std::exchange(metadata.value, std::nullopt));
         if (!queued.ok()) {
             // The caller owns the ordinary joined fallback when the bounded/lane
             // admission cannot accept this round; no write or partial receipt exists.
@@ -455,6 +484,11 @@ MemoryCheckpointAdmission MemoryCheckpoint::begin_save_prepared(
     SnapshotShellQuery shell{{restore_.descriptors.host, restore_.descriptors.host,
                               transfer::move(stage), *sequence_ + 1, 1, manifest_.digest},
                              transfer::move(contributions)};
+    if (frozen && frozen->pending) {
+        auto full = frozen->pending->flatten();
+        lease::access::make_rw(capture.payload).assign(transfer::move(full));
+    }
+    round_capture_.reset();
     auto receipt = lane_->submit_history_metadata(
         HistoryShellValue(transfer::move(shell)), {std::exchange(capture.payload, {})},
         *std::exchange(metadata.value, std::nullopt), rebase, background::acknowledge);
@@ -487,6 +521,7 @@ MemorySaveJoin MemoryCheckpoint::take_save(std::uint64_t ticket) noexcept {
         (void)lane_->finish_round_queue();
         round_queue_active_ = false;
         capture_cursor_.reset();
+        round_capture_.reset();
         queued_cursor_.reset();
         queued_cut_.reset();
     }
@@ -559,6 +594,7 @@ MemorySaveJoin MemoryCheckpoint::take_round_flush(std::uint64_t ticket) noexcept
     auto cursor = std::exchange(queued_cursor_, {});
     auto cut = std::exchange(queued_cut_, {});
     capture_cursor_.reset();
+    round_capture_.reset();
     queued_cursor_.reset();
     queued_cut_.reset();
     if (!ok) {
