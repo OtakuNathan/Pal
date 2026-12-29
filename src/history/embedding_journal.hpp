@@ -186,8 +186,10 @@ inline p::Failure write_file(int directory, std::string name, std::string_view b
   if(::fsync(directory) != 0) return {p::Code::uncertain, errno, p::Extent::unknown};
   return {p::Code::ok, 0, p::Extent::committed};
 }
-inline Receipt failed(Stage stage, p::Failure error, p::Extent extent = p::Extent::not_applied) { return {stage, error.system, error.cleanup, extent}; }
-inline bool current_is(std::string root, int memory_dir, std::string expected, std::optional<std::string> unpublished = {}) {
+inline Receipt failed(Stage stage, p::Failure error, p::Extent extent) { return {stage, error.system, error.cleanup, extent}; }
+inline Receipt failed(Stage stage, p::Failure error) { return failed(transfer::move(stage), transfer::move(error), p::Extent::not_applied); }
+
+inline bool current_is(std::string root, int memory_dir, std::string expected, std::optional<std::string> unpublished) {
   auto file = l3_inventory::detail::regular(memory_dir, "archive.sqlite3");
   if(!file.valid()) return false;
   auto opened = l3_inventory::detail::open_read(root + "/memory/archive.sqlite3", l3_inventory::Stage::catalogue);
@@ -280,7 +282,7 @@ inline Receipt run(std::string root, Operation op, std::string expected, std::st
        next->value.contains("model_digest") || next->value.contains("inventory") || next->value.contains("verification") ||
        next->value.contains("config_after_digest"))
       return {Stage::transition};
-    if(!current_is(root, memory.value.get(), next->source)) return {Stage::evidence};
+    if(!current_is(root, memory.value.get(), next->source, {})) return {Stage::evidence};
     auto source = cfg::read(directory.get());
     auto* config = std::get_if<cfg::Source>(&source);
     if(!config) return {Stage::backup};

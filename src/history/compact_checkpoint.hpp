@@ -23,7 +23,9 @@ struct Validated {
   Code code = Code::ok;
   std::string diagnostic, summary, payload, rendered;
 };
-inline Validated refused(std::string diagnostic, Code code = Code::validation) { return {code, transfer::move(diagnostic), {}, {}, {}}; }
+inline Validated refused(std::string diagnostic, Code code) { return {code, transfer::move(diagnostic), {}, {}, {}}; }
+inline Validated refused(std::string diagnostic) { return refused(transfer::move(diagnostic), Code::validation); }
+
 inline std::string_view trim(std::string_view value) noexcept {
   auto [start, length] = prompt_context::trim_extent(value);
   return value.substr(start, length);
@@ -163,8 +165,7 @@ inline std::string render(Host host, std::string_view summary, ir::Json const* c
   result += "\n</compact_context>";
   return result;
 }
-inline Validated validate(std::string raw, std::string policy, std::string kind, bool accepts_candidates, std::string available_payload,
-                          bool handles_only = false) {
+inline Validated validate(std::string raw, std::string policy, std::string kind, bool accepts_candidates, std::string available_payload, bool handles_only) {
   if(policy != schema || (kind != "pal" && kind != "bunshin")) return refused("unsupported checkpoint contract", Code::capture);
   auto host = kind == "pal" ? Host::pal : Host::bunshin;
   auto parsed = extract(raw);
@@ -219,4 +220,8 @@ inline Validated validate(std::string raw, std::string policy, std::string kind,
   if(!refs.empty()) wire_json::put(&payload, "result_snapshots", transfer::move(refs));
   return {Code::ok, {}, transfer::move(summary), payload.dump(), transfer::move(rendered)};
 }
+inline Validated validate(std::string raw, std::string policy, std::string kind, bool accepts_candidates, std::string available_payload) {
+  return validate(transfer::move(raw), transfer::move(policy), transfer::move(kind), accepts_candidates, transfer::move(available_payload), false);
+}
+
 }

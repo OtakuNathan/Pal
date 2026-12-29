@@ -63,7 +63,7 @@ struct Publication {
   generation::detail::Candidate target;
   metadata::detail::Connection catalogue;
   bool mutating = false, committing = false, held = false;
-  Receipt finish(Stage stage, int system = 0, int code = 0) {
+  Receipt finish(Stage stage, int system, int code) {
     result.stage = stage;
     result.system = system;
     result.sqlite = code;
@@ -95,12 +95,12 @@ struct Publication {
     result.generation.assign(candidate);
     if(root.empty() || !metadata::detail::text(root) || !catalogue::detail::identifier(source) || !catalogue::detail::identifier(candidate) ||
        source == candidate || stamp.empty() || !metadata::detail::text(stamp) || profile.empty())
-      return finish(Stage::input, EINVAL);
+      return finish(Stage::input, EINVAL, 0);
     result.acquired.emplace(fence.acquire(root, source));
-    if(result.acquired->stage != active_fence::Stage::complete || !result.acquired->held) return finish(Stage::fence);
+    if(result.acquired->stage != active_fence::Stage::complete || !result.acquired->held) return finish(Stage::fence, 0, 0);
     held = true;
-    if(auto error = target.open(root, candidate)) return finish(Stage::open, error);
-    if(auto error = target.lock()) return finish(Stage::lease, error);
+    if(auto error = target.open(root, candidate)) return finish(Stage::open, error, 0);
+    if(auto error = target.lock()) return finish(Stage::lease, error, 0);
     if(!catalogue.open(root, true)) return finish(Stage::open, catalogue.system, catalogue.code);
     auto db = catalogue.db.get();
     auto code = retention::detail::begin(db, true);
@@ -154,13 +154,17 @@ struct Publication {
     if((code = exec(db, "COMMIT")) != SQLITE_OK) return finish(Stage::commit, 0, code);
     result.catalogue = Extent::committed;
     committing = false;
-    return finish(Stage::complete);
+    return finish(Stage::complete, 0, 0);
   }
 };
 }
-inline Receipt publish(std::string root, std::string source, std::string candidate, std::string profile, std::string stamp,
-                       Verification verification = Verification::content_only) {
+inline Receipt publish(std::string root, std::string source, std::string candidate, std::string profile, std::string stamp, Verification verification) {
   return detail::Publication{}.run(transfer::move(root), transfer::move(source), transfer::move(candidate), transfer::move(profile), transfer::move(stamp),
                                    verification);
 }
+inline Receipt publish(std::string root, std::string source, std::string candidate, std::string profile, std::string stamp) {
+  return publish(transfer::move(root), transfer::move(source), transfer::move(candidate), transfer::move(profile), transfer::move(stamp),
+                 Verification::content_only);
+}
+
 }

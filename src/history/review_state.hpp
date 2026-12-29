@@ -218,12 +218,14 @@ inline std::optional<State> decode(std::string raw) {
   auto revision = rev->get<std::uint64_t>();
   return State{*transfer::move(data), *state, revision, *transfer::move(source_json), transfer::move(provider_result_json)};
 }
-inline bool advance(State* state, std::uint64_t count = 1) {
+inline bool advance(State* state, std::uint64_t count) {
   if(state->revision > std::numeric_limits<std::uint64_t>::max() - count) return false;
   state->revision += count;
   wire_json::put(&state->value, "revision", state->revision);
   return true;
 }
+inline bool advance(State* state) { return advance(state, 1); }
+
 inline bool transition(State* state, E event) {
   auto next = target(state->phase, event);
   if(!next) return false;
@@ -231,7 +233,7 @@ inline bool transition(State* state, E event) {
   wire_json::put(&state->value, "status", spelling(*next));
   return true;
 }
-inline Reply output(State state, bool submit = false) {
+inline Reply output(State state, bool submit) {
   ir::JsonObjectMembers members;
   members.push_back({"source", std::exchange(state.source_json, {})});
   if(state.provider_result_json) {
@@ -240,6 +242,8 @@ inline Reply output(State state, bool submit = false) {
   }
   return {Code::ok, {}, with_raw_members(transfer::move(state).value, transfer::move(members)), submit};
 }
+inline Reply output(State state) { return output(transfer::move(state), false); }
+
 inline Reply check_owner(OwnerCheck value) {
   if(!value.saved.present || !value.incoming.present || value.saved.endpoint != value.incoming.endpoint)
     return refused("This review belongs to a different endpoint.");
@@ -448,7 +452,7 @@ inline Reply apply(std::string raw, Action action) {
   if(!advance(&*state)) return refused("Memory review revision exhausted.");
   return output(*transfer::move(state));
 }
-inline bool complete(State* state, E event, Json refs, std::optional<std::string> provider, std::uint64_t increments = 1) {
+inline bool complete(State* state, E event, Json refs, std::optional<std::string> provider, std::uint64_t increments) {
   if(!transition(state, event) || !advance(state, increments)) return false;
   Json result{{"references", transfer::move(refs)}, {"accepted", count(state, "accepted")}, {"skipped", count(state, "skipped")}};
   if(provider) wire_json::put(&result, "provider_result", nullptr);
@@ -504,7 +508,7 @@ inline Reply finish(std::string raw, std::string refs_raw, std::string provider_
     if(!absent || !absent->is_null()) return malformed();
   }
   if(!state || !refs || !strings(&*refs) || !digest_string(state->value.at("authorization").get<std::string>())) return malformed();
-  if(!complete(&*state, E::CompleteReceipt, *transfer::move(refs), transfer::move(provider))) return malformed();
+  if(!complete(&*state, E::CompleteReceipt, *transfer::move(refs), transfer::move(provider), 1)) return malformed();
   return output(*transfer::move(state));
 }
 inline Reply reconcile(std::string raw, std::string digest, std::string receipt_digest, std::string refs) {

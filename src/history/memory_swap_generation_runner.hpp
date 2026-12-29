@@ -92,7 +92,7 @@ inline bool refresh(Prepared* job, Result* result) {
   result->physical.emplace(job->facet->invoke({swap_facet::Kind::replay, job->candidate, transfer::move(documents)}));
   return profile_ok(&*result->physical, job, job->candidate);
 }
-inline swap::Receipt record_failure(Prepared const* job, std::string diagnostic, std::string stamp, bool published = false) {
+inline swap::Receipt record_failure(Prepared const* job, std::string diagnostic, std::string stamp, bool published) {
   using namespace precommit::detail;
   return transaction(
       job->root, true, [job, published, diagnostic = transfer::move(diagnostic), stamp = transfer::move(stamp)](sqlite3* db) -> precommit::detail::Result {
@@ -126,7 +126,7 @@ inline Result fail(Result value, Stage stage, std::string diagnostic) {
 }
 inline Result fail_claimed(Prepared job, Result value, Stage stage, std::string diagnostic, std::string stamp) {
   if(!value.data || (value.data->admission.extent != swap::Extent::unknown && value.data->settlement.extent != swap::Extent::unknown))
-    value.failure.emplace(record_failure(&job, diagnostic, stamp));
+    value.failure.emplace(record_failure(&job, diagnostic, stamp, false));
   if(value.failure && precommit::detail::ok(&*value.failure, true)) value.job.assign(value.failure->jobs.front());
   return fail(transfer::move(value), stage, transfer::move(diagnostic));
 }
@@ -134,8 +134,8 @@ inline Result fail_claimed(Prepared job, Result value, Stage stage, std::string 
 }
 // Launch and copy while ordinary turns still run. The returned owning
 // continuation has no live fence, repository or interpreter borrow.
-inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true,
-                    std::optional<swap_facet::Reply> physical = {}, std::optional<swap::RecoverySelection> recovery = {}, std::string unavailable = {}) {
+inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume,
+                    std::optional<swap_facet::Reply> physical, std::optional<swap::RecoverySelection> recovery, std::string unavailable) {
   using namespace detail;
   using swap_runner::detail::transact;
   using swap_runner::detail::one;
@@ -185,7 +185,7 @@ inline Result admit(std::string root, std::string id, std::unique_ptr<swap_facet
   claimed.admitted.emplace(Admitted{transfer::move(work)});
   return claimed;
 }
-inline Result copy(Admitted input, std::string stamp, swap::Receipt storage = {}, std::optional<swap::Receipt> creation = {}) {
+inline Result copy(Admitted input, std::string stamp, swap::Receipt storage, std::optional<swap::Receipt> creation) {
   using namespace detail;
   auto work = transfer::move(input).work;
   Result result{.storage = transfer::move(storage), .creation = transfer::move(creation)};
@@ -204,8 +204,8 @@ inline Result copy(Admitted input, std::string stamp, swap::Receipt storage = {}
   result.next.emplace(transfer::move(work));
   return result;
 }
-inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume = true) {
-  auto result = admit(transfer::move(root), transfer::move(id), transfer::move(facet), stamp, resume);
+inline Result prepare(std::string root, std::string id, std::unique_ptr<swap_facet::Operation> facet, std::string stamp, bool resume) {
+  auto result = admit(transfer::move(root), transfer::move(id), transfer::move(facet), stamp, resume, {}, {}, {});
   if(!result.admitted) return result;
   auto admitted = *std::exchange(result.admitted, {});
   auto storage = std::exchange(result.storage, {});
@@ -253,8 +253,8 @@ inline Result admit_create(std::string root, std::string source, std::string sou
     return fail(transfer::move(created_job), Stage::claim, "Native migration job creation refused");
   // Return the durable identity even if subsequent preparation refuses.
   auto created = created_job.storage.jobs.front();
-  auto work =
-      admit(transfer::move(root), *transfer::move(identity), transfer::move(facet), transfer::move(stamp), false, std::exchange(created_job.physical, {}));
+  auto work = admit(transfer::move(root), *transfer::move(identity), transfer::move(facet), transfer::move(stamp), false,
+                    std::exchange(created_job.physical, {}), {}, {});
   if(work.job.empty()) work.job.assign(transfer::move(created));
   work.creation.emplace(transfer::move(created_job).storage);
   return work;

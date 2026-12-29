@@ -33,7 +33,9 @@ inline bool component(std::string_view id) noexcept {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
   });
 }
-inline Receipt io(Stage stage, int system = errno, p::Extent extent = p::Extent::not_applied) noexcept { return {Code::io, stage, system, extent}; }
+inline Receipt io(Stage stage, int system, p::Extent extent) noexcept { return {Code::io, stage, system, extent}; }
+inline Receipt io(Stage stage, int system) noexcept { return io(stage, system, p::Extent::not_applied); }
+inline Receipt io(Stage stage) noexcept { return io(stage, errno); }
 using Directory = std::variant<Receipt, p::Descriptor>;
 inline Directory checkpoint_directory(std::string root, bool create) {
   if(root.empty() || root.find('\0') != root.npos) return Receipt{Code::invalid_path};

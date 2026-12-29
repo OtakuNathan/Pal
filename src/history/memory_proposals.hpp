@@ -98,7 +98,7 @@ inline Candidate normalize_candidate(Json raw) {
   }
   return item;
 }
-inline Normalized normalize(Json value, std::optional<std::size_t> limit = default_limit) {
+inline Normalized normalize(Json value, std::optional<std::size_t> limit) {
   Normalized result;
   if(value.is_null()) return result;
   if(!value.is_array()) {
@@ -126,6 +126,8 @@ inline Normalized normalize(Json value, std::optional<std::size_t> limit = defau
   }
   return result;
 }
+inline Normalized normalize(Json value) { return normalize(transfer::move(value), default_limit); }
+
 enum class Code { ok, malformed, invalid_version };
 struct Receipt {
   Code code = Code::ok;

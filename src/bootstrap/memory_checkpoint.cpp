@@ -215,7 +215,7 @@ std::variant<MemoryCheckpoint::PreparedModules, MemoryCheckpointAdmission> Memor
   // decoding and aggregate packed bounds remain with the journal lane.
   // Neither owner-local failure nor omitted state produces a submission.
   const auto* descriptors = &restore_.descriptors.current;
-  auto refuse = [](manifest::Code code, std::string module, Failure storage = {}) {
+  auto refuse = [](manifest::Code code, std::string module, Failure storage) {
     MemoryCheckpointAdmission result{MemoryCheckpointCode::manifest, storage};
     result.contribution_failure.emplace(MemoryContributionFailure{code, transfer::move(module)});
     return result;
@@ -225,10 +225,10 @@ std::variant<MemoryCheckpoint::PreparedModules, MemoryCheckpointAdmission> Memor
   seen.reserve(descriptors->size());
   for(auto part = contributions.cbegin(); part != contributions.cend(); ++part) {
     auto declaration = read_range::first(descriptors->begin(), descriptors->end(), [part](auto const* item) { return item->id == part->module_id; });
-    if(part->module_id == "memory" || declaration == descriptors->end()) return refuse(manifest::Code::module_set, part->module_id);
-    if(std::find(seen.begin(), seen.end(), part->module_id) != seen.end()) return refuse(manifest::Code::duplicate_module, part->module_id);
-    if(declaration->schema != part->schema_version) return refuse(manifest::Code::unsupported_schema, part->module_id);
-    if(part->payload.bytes.empty()) return refuse(manifest::Code::invalid_payload, part->module_id);
+    if(part->module_id == "memory" || declaration == descriptors->end()) return refuse(manifest::Code::module_set, part->module_id, {});
+    if(std::find(seen.begin(), seen.end(), part->module_id) != seen.end()) return refuse(manifest::Code::duplicate_module, part->module_id, {});
+    if(declaration->schema != part->schema_version) return refuse(manifest::Code::unsupported_schema, part->module_id, {});
+    if(part->payload.bytes.empty()) return refuse(manifest::Code::invalid_payload, part->module_id, {});
     if(part->payload.bytes.size() > max_record - total) return refuse(manifest::Code::invalid_payload, part->module_id, {Code::overflow});
     total += part->payload.bytes.size();
     if(validate_payloads) {
@@ -240,7 +240,7 @@ std::variant<MemoryCheckpoint::PreparedModules, MemoryCheckpointAdmission> Memor
   }
   for(auto declaration = (*descriptors).cbegin(); declaration != (*descriptors).cend(); ++declaration)
     if(declaration->id != "memory" && std::find(seen.begin(), seen.end(), declaration->id) == seen.end())
-      return refuse(manifest::Code::module_set, declaration->id);
+      return refuse(manifest::Code::module_set, declaration->id, {});
   return PreparedModules{transfer::move(contributions)};
 }
 MemoryCheckpointAdmission MemoryCheckpoint::begin_save(ColdMemory* memory, std::string stage, std::vector<ModuleContribution> contributions, bool rebase,

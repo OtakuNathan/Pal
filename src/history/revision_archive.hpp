@@ -54,7 +54,7 @@ inline std::variant<Strings, int> tombstones(sqlite3* db) {
   if(code != SQLITE_DONE) return code;
   return result;
 }
-inline std::variant<Rows, int> read_rows(sqlite3* db, char const* sql, std::optional<std::string> query = {}, std::int64_t limit = 0) {
+inline std::variant<Rows, int> read_rows(sqlite3* db, char const* sql, std::optional<std::string> query, std::int64_t limit) {
   auto prepared = statement(db, sql, transfer::move(query));
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
@@ -80,11 +80,13 @@ inline std::variant<Rows, int> read_rows(sqlite3* db, char const* sql, std::opti
 }
 inline std::variant<Rows, int> pending(sqlite3* db, bool only_new) {
   if(!db) return Rows{};
-  return read_rows(db, only_new ? "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0"
-                                : "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions");
+  return read_rows(db,
+                   only_new ? "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions WHERE archived=0"
+                            : "SELECT document_id,revision,document_json,successors_json,reason FROM memory_revisions",
+                   {}, 0);
 }
 inline std::variant<Rows, int> archived(sqlite3* db) {
-  return read_rows(db, "SELECT document_id,content_revision,document_json,successors_json,reason FROM archive_records");
+  return read_rows(db, "SELECT document_id,content_revision,document_json,successors_json,reason FROM archive_records", {}, 0);
 }
 inline Json encode_row(Row const* row) {
   auto revision = Json::parse((*row)[1], nullptr, false);
@@ -124,7 +126,7 @@ inline std::variant<Strings, int> closure(std::string ref, Rows const* pending_r
   }
   return refs;
 }
-inline int remove_exact(sqlite3* db, char const* sql, char const* witness, std::string id, bool fts = false) {
+inline int remove_exact(sqlite3* db, char const* sql, char const* witness, std::string id, bool fts) {
   auto prepared = statement(db, sql, id);
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
@@ -167,7 +169,7 @@ inline int forget(sqlite3* db, Strings const* refs, std::string stamp) {
         {std::pair{"DELETE FROM archive_records WHERE document_id=?1", "SELECT 1 FROM archive_records WHERE document_id=?1 LIMIT 1"},
          std::pair{"DELETE FROM dreaming_neighbors WHERE document_id=?1", "SELECT 1 FROM dreaming_neighbors WHERE document_id=?1 LIMIT 1"},
          std::pair{"DELETE FROM dreaming_pairs WHERE left_ref=?1 OR right_ref=?1", "SELECT 1 FROM dreaming_pairs WHERE left_ref=?1 OR right_ref=?1 LIMIT 1"}})
-      if((code = remove_exact(db, sql, witness, *ref)) != SQLITE_OK) return code;
+      if((code = remove_exact(db, sql, witness, *ref, false)) != SQLITE_OK) return code;
     if((code = remove_exact(db, "DELETE FROM archive_fts WHERE document_id=?1", "SELECT 1 FROM archive_fts WHERE document_id=?1 LIMIT 1", *ref, true)) !=
        SQLITE_OK)
       return code;
@@ -178,7 +180,7 @@ inline int forget(sqlite3* db, Strings const* refs, std::string stamp) {
     auto members = string_set(Json::parse(raw, nullptr, false));
     if(!members) return SQLITE_CORRUPT;
     if(intersects(refs, &*members) && (code = remove_exact(db, "DELETE FROM dreaming_batches WHERE fingerprint=?1",
-                                                           "SELECT 1 FROM dreaming_batches WHERE fingerprint=?1 LIMIT 1", fingerprint)) != SQLITE_OK)
+                                                           "SELECT 1 FROM dreaming_batches WHERE fingerprint=?1 LIMIT 1", fingerprint, false)) != SQLITE_OK)
       return code;
   }
   auto reviews = exists(db, "SELECT 1 FROM sqlite_master WHERE name=?1", "memory_reviews");
@@ -246,7 +248,7 @@ inline bool match_rows(Rows const* expected, Json const* supplied) {
 }
 }
 inline Receipt run(std::string root, unsigned kind, std::string generation, std::string payload, std::string stamp,
-                   std::optional<std::string> expected_provider = {}) {
+                   std::optional<std::string> expected_provider) {
   using namespace detail;
   struct Transaction {
     Receipt result;
@@ -254,7 +256,7 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
     data::detail::Files files;
     sqlite::Database source;
     bool committing = false, mutating = false;
-    Receipt finish(Stage stage, int system = 0, int code = 0) {
+    Receipt finish(Stage stage, int system, int code) {
       result.stage = stage;
       result.system = system;
       result.sqlite = code;
@@ -282,8 +284,10 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
       if(result.stage != Stage::complete) result.rows.clear();
       return std::exchange(result, {});
     }
+    Receipt finish(Stage stage, int system) { return finish(transfer::move(stage), system, 0); }
+
     Receipt transact(std::string root, unsigned kind, std::string generation, std::string payload, std::string stamp,
-                    std::optional<std::string> expected_provider) {
+                     std::optional<std::string> expected_provider) {
       if(kind > static_cast<unsigned>(Operation::search) || root.empty() || !metadata::detail::text(root)) return finish(Stage::input, EINVAL);
       auto op = static_cast<Operation>(kind);
       bool write = op == Operation::inherit || op == Operation::forget || op == Operation::flush;
@@ -438,10 +442,14 @@ inline Receipt run(std::string root, unsigned kind, std::string generation, std:
         result.extent = Extent::committed;
         committing = false;
       }
-      return finish(Stage::complete);
+      return finish(Stage::complete, 0, 0);
     }
   };
   return Transaction{}.transact(transfer::move(root), kind, transfer::move(generation), transfer::move(payload), transfer::move(stamp),
-                               transfer::move(expected_provider));
+                                transfer::move(expected_provider));
 }
+inline Receipt run(std::string root, unsigned kind, std::string generation, std::string payload, std::string stamp) {
+  return run(transfer::move(root), kind, transfer::move(generation), transfer::move(payload), transfer::move(stamp), {});
+}
+
 }

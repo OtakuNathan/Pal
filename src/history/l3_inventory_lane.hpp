@@ -181,7 +181,7 @@ public:
     return admission;
   }
   [[nodiscard]] p::TypedTaken<Outcome> take(p::JournalNumber ticket) noexcept { return mailbox_.queue.take(ticket); }
-  [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system, bool mutating = false) noexcept {
+  [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system, bool mutating) noexcept {
     if(!on_consumer()) return {{p::Code::unavailable}};
     auto observed = mailbox_.queue.take(ticket);
     if(!observed.transport.ok() && !observed.ready) {
@@ -197,6 +197,8 @@ public:
                             : taken.transport.system},
             taken.ready ? std::optional<Outcome>(transfer::move(taken).reply) : std::nullopt};
   }
+  [[nodiscard]] InspectionFailure failed_wait(p::JournalNumber ticket, int system) noexcept { return failed_wait(transfer::move(ticket), system, false); }
+
   [[nodiscard]] p::Failure close() noexcept {
     if(!on_consumer()) return {p::Code::unavailable};
     auto idle = mailbox_.queue.can_close();

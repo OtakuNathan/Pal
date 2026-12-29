@@ -45,13 +45,15 @@ std::optional<std::string> stamp() noexcept {
   if(now == std::time_t(-1) || !gmtime_r(&now, &time) || !std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%S+00:00", &time)) return {};
   return std::string(buffer);
 }
-l3::Outcome status(std::string root, std::string id, l3::SwapControl action = l3::SwapControl::inspect, std::string timestamp = {}) {
+l3::Outcome status(std::string root, std::string id, l3::SwapControl action, std::string timestamp) {
   auto directory = persistence::Descriptor(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!directory.valid()) return l3::Fault{l3::Stage::catalogue, 0, errno};
   return l3::swap_status(transfer::move(root), transfer::move(directory), {transfer::move(id), action, transfer::move(timestamp)});
 }
+l3::Outcome status(std::string root, std::string id) { return status(transfer::move(root), transfer::move(id), l3::SwapControl::inspect, {}); }
 bool observed_binding(memory::index_refresh::Binding expected) {
-  auto observed = l3::providers(expected.root, persistence::Descriptor(::pal::native_v1::posix::open_file(expected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+  auto observed = l3::providers(
+      expected.root, persistence::Descriptor(::pal::native_v1::posix::open_file(expected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   auto* binding = std::get_if<l3::ProviderSnapshot>(&observed);
   return binding && binding->provider == expected.provider && binding->generation == expected.generation;
 }
@@ -194,7 +196,7 @@ Receipt execute(Command command, std::unique_ptr<ix::Dispatch>* dispatch) noexce
           return receipt;
         } else if constexpr(std::is_same_v<T, CopyGeneration>) {
           Receipt receipt;
-          receipt.generation.emplace(memory::swap_generation::copy(std::exchange(value.work, {}), *now));
+          receipt.generation.emplace(memory::swap_generation::copy(std::exchange(value.work, {}), *now, {}, {}));
           return receipt;
         } else if constexpr(std::is_same_v<T, AbortGeneration>) {
           Receipt receipt;
@@ -230,7 +232,7 @@ Receipt execute(Command command, std::unique_ptr<ix::Dispatch>* dispatch) noexce
               receipt.generation->diagnostic.assign((value.authority == NoticeAuthority::no_route || value.authority == NoticeAuthority::cold_refused)
                                                         ? "Native cold migration now requires an actual sleep notice route"
                                                         : "Memory sleep notice requires an available external user route delivery");
-              receipt.generation->failure.emplace(memory::swap_generation::detail::record_failure(&value.work, receipt.generation->diagnostic, *now));
+              receipt.generation->failure.emplace(memory::swap_generation::detail::record_failure(&value.work, receipt.generation->diagnostic, *now, false));
               return receipt;
             }
           }

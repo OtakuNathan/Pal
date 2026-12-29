@@ -132,7 +132,7 @@ public:
     return embedding_coverage::verify(db, transfer::move(expected));
   }
 };
-inline Receipt journal_failure(Stage stage, j::Receipt value, EffectEvidence effects = {}) {
+inline Receipt journal_failure(Stage stage, j::Receipt value, EffectEvidence effects) {
   return {stage,
           {},
           "Native embedding journal refused (stage=" + std::to_string(static_cast<int>(value.stage)) +
@@ -144,6 +144,8 @@ inline Receipt journal_failure(Stage stage, j::Receipt value, EffectEvidence eff
           value.extent,
           effects};
 }
+inline Receipt journal_failure(Stage stage, j::Receipt value) { return journal_failure(transfer::move(stage), transfer::move(value), {}); }
+
 struct ResumeOperation {
   std::string root;
   std::unique_ptr<Facet> facet;
@@ -186,7 +188,7 @@ struct ResumeOperation {
     lease::access::make_rw(journal).assign(JournalHead{transfer::move(reply), transfer::move(updated).value()});
     return {};
   }
-  Receipt refuse(Stage stage, std::string error, int native_code = 0, int system = 0, int sqlite = 0, int cleanup = 0) {
+  Receipt refuse(Stage stage, std::string error, int native_code, int system, int sqlite, int cleanup) {
     auto closed = close();
     if(!closed.ok) error += "; provider close failed: " + closed.error;
     // Restore the last acknowledged durable record before recording a
@@ -203,6 +205,8 @@ struct ResumeOperation {
     return Receipt{stage,  std::exchange(journal.committed.record, {}), transfer::move(error), native_code, system, sqlite, cleanup, p::Extent::committed,
                    effects};
   }
+  Receipt refuse(Stage stage, std::string error) { return refuse(transfer::move(stage), transfer::move(error), 0, 0, 0, 0); }
+
   Receipt resume(unsigned batch) {
     if(journal.draft.state == j::State::Completed) return {Stage::complete, std::exchange(journal.committed.record, {})};
     auto fence = fence::recover(root);
@@ -215,7 +219,7 @@ struct ResumeOperation {
       return refuse(Stage::observation, "Current memory generation changed; migration cannot overwrite it");
     auto before = journal.draft.value["config_before_digest"].get<std::string>(), target = journal.draft.value["config_target_digest"].get<std::string>();
     auto directory = p::Descriptor(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-    if(!directory.valid()) return refuse(Stage::observation, "Native runtime configuration unavailable", 0, errno);
+    if(!directory.valid()) return refuse(Stage::observation, "Native runtime configuration unavailable", 0, errno, 0, 0);
     auto config = cfg::read(directory.get());
     auto* configuration = std::get_if<cfg::Source>(&config);
     auto digest = configuration ? cfg::digest(configuration->text) : std::nullopt;
@@ -231,8 +235,8 @@ struct ResumeOperation {
         return refuse(Stage::observation, "Rendered embedding configuration differs from the durable target digest");
       provider_config.emplace(transfer::move(target_config).configuration);
     }
-    if(auto error = configuration->file.close()) return refuse(Stage::observation, "Native configuration close refused", 0, error);
-    if(auto error = directory.close()) return refuse(Stage::observation, "Native runtime directory close refused", 0, error);
+    if(auto error = configuration->file.close()) return refuse(Stage::observation, "Native configuration close refused", 0, error, 0, 0);
+    if(auto error = directory.close()) return refuse(Stage::observation, "Native runtime directory close refused", 0, error, 0, 0);
 
     if(!journal.draft.candidate) {
       auto stamp = timestamp();
@@ -278,7 +282,7 @@ struct ResumeOperation {
       }
       auto matching = GenerationRead(root, *journal.draft.candidate).matching_space(*expected);
       if(matching != SQLITE_OK && matching != SQLITE_NOTFOUND && matching != SQLITE_CONSTRAINT)
-        return refuse(Stage::verification, "Native embedding space observation refused", 0, 0, matching);
+        return refuse(Stage::verification, "Native embedding space observation refused", 0, 0, matching, 0);
       auto rebuild = journal.draft.state == j::State::Preparing || matching != SQLITE_OK;
       Request prepare{Action::prepare};
       prepare.rebuild = rebuild;
@@ -290,7 +294,7 @@ struct ResumeOperation {
       }
       for(;;) {
         auto counts = GenerationRead(root, *journal.draft.candidate).inventory();
-        if(auto* error = std::get_if<int>(&counts)) return refuse(Stage::verification, "Native embedding inventory refused", 0, 0, *error);
+        if(auto* error = std::get_if<int>(&counts)) return refuse(Stage::verification, "Native embedding inventory refused", 0, 0, *error, 0);
         auto pending = std::get<l3::Inventory>(counts).retryable();
         if(pending == 0) break;
         Request step{Action::refresh};
@@ -298,7 +302,7 @@ struct ResumeOperation {
         auto refreshed = facet->invoke(transfer::move(step));
         if(!refreshed.ok) return refuse(Stage::provider, transfer::move(refreshed).error);
         auto after = GenerationRead(root, *journal.draft.candidate).inventory();
-        if(auto* error = std::get_if<int>(&after)) return refuse(Stage::verification, "Native embedding inventory refused", 0, 0, *error);
+        if(auto* error = std::get_if<int>(&after)) return refuse(Stage::verification, "Native embedding inventory refused", 0, 0, *error, 0);
         auto prior = j::count(&journal.draft.value["refreshed"]);
         if(!prior || refreshed.refreshed > UINT64_MAX - *prior) return refuse(Stage::provider, "Embedding refresh count overflow");
         wire_json::put(&journal.draft.value, "refreshed", *prior + refreshed.refreshed);
@@ -310,7 +314,7 @@ struct ResumeOperation {
           return refuse(Stage::provider, refreshed.error.empty() ? "Embedding rebuild made no progress" : transfer::move(refreshed).error);
       }
       auto coverage = GenerationRead(root, *journal.draft.candidate).vectors(*expected);
-      if(auto* error = std::get_if<int>(&coverage)) return refuse(Stage::verification, "Embedding coverage or vector validation failed", 0, 0, *error);
+      if(auto* error = std::get_if<int>(&coverage)) return refuse(Stage::verification, "Embedding coverage or vector validation failed", 0, 0, *error, 0);
       auto sample = std::get<embedding_coverage::Sample>(transfer::move(coverage));
       if(!sample.document.empty() && !sample.text.empty()) {
         auto limit = sample.limit;

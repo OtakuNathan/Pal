@@ -58,9 +58,16 @@ struct MemoryCheckpointAdmission {
 // A compact must join the actual detached reference owners. Read-only
 // check used before a Compact request and again before install.
 [[nodiscard]] std::variant<SnapshotCompactCut, history::TableOutcome> snapshot_compact_cut(ColdMemory const*, std::uint64_t whole);
-[[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const*, std::optional<std::uint64_t> cut = {},
-                                                                       LogicalRetirementProof const* proof = nullptr,
-                                                                       SnapshotCompactProof const* snapshots = nullptr) noexcept;
+[[nodiscard]] MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const*, std::optional<std::uint64_t> cut, LogicalRetirementProof const* proof,
+                                                                       SnapshotCompactProof const* snapshots) noexcept;
+[[nodiscard]] inline MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const* memory) noexcept {
+  return reference_retirement_admission(memory, {}, nullptr, nullptr);
+}
+
+[[nodiscard]] inline MemoryCheckpointAdmission reference_retirement_admission(ColdMemory const* memory, std::optional<std::uint64_t> cut) noexcept {
+  return reference_retirement_admission(memory, transfer::move(cut), nullptr, nullptr);
+}
+
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
   bool ready = false;
@@ -188,8 +195,13 @@ class MemoryCheckpoint final {
   [[nodiscard]] MemoryCheckpointAdmission save_admission() const noexcept;
   [[nodiscard]] std::variant<PreparedModules, MemoryCheckpointAdmission> prepare_modules(std::vector<persistence::ModuleContribution>,
                                                                                          bool validate_payloads) const noexcept;
-  [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory*, std::string stage, PreparedModules, bool rebase,
-                                                              std::optional<SnapshotCustodyProof> = {}, bool allow_queue = false) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory*, std::string stage, PreparedModules, bool rebase, std::optional<SnapshotCustodyProof>,
+                                                              bool allow_queue) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save_prepared(ColdMemory* memory, std::string stage, PreparedModules modules, bool rebase,
+                                                              std::optional<SnapshotCustodyProof> proof) noexcept {
+    return begin_save_prepared(memory, transfer::move(stage), transfer::move(modules), rebase, transfer::move(proof), false);
+  }
+
   using CompactDocument = std::variant<std::string, CompactOpaqueCandidate>;
   [[nodiscard]] MemoryCompactInstall begin_install_compact(ColdMemory*, MemoryArchiveSource, std::string run, std::string candidate, CompactDocument,
                                                            std::string timestamp, std::vector<persistence::ModuleContribution>,
@@ -207,18 +219,37 @@ public:
   [[nodiscard]] MemoryRestoreJoin take_restore(std::uint64_t ticket) noexcept;
   // Synchronous owner-local capture only: the borrowed graph does not escape
   // this call. Its native detached values go to the FF storage lane.
-  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory* memory, std::string stage, bool rebase = false) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory* memory, std::string stage, bool rebase) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory* memory, std::string stage) noexcept {
+    return begin_save(memory, transfer::move(stage), false);
+  }
+
   // The caller's other actual owners must contribute every non-Memory
   // module exactly once at its declared current schema. There is no
   // automatic reuse of recovered opaque values or omission of a module.
   [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory* memory, std::string stage, std::vector<persistence::ModuleContribution> contributions,
-                                                     bool rebase = false, std::optional<SnapshotCustodyProof> = {}) noexcept;
+                                                     bool rebase, std::optional<SnapshotCustodyProof>) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory* memory, std::string stage,
+                                                     std::vector<persistence::ModuleContribution> contributions) noexcept {
+    return begin_save(memory, transfer::move(stage), transfer::move(contributions), false, {});
+  }
+
+  [[nodiscard]] MemoryCheckpointAdmission begin_save(ColdMemory* memory, std::string stage, std::vector<persistence::ModuleContribution> contributions,
+                                                     bool rebase) noexcept {
+    return begin_save(memory, transfer::move(stage), transfer::move(contributions), rebase, {});
+  }
+
   [[nodiscard]] MemorySaveJoin take_save(std::uint64_t ticket) noexcept;
   // Attempt to enqueue one intermediate tool-round capture into the storage
   // FIFO. Returns ok with queued=false when the caller must use the joined path.
   [[nodiscard]] MemoryCheckpointAdmission begin_round_save_queued(ColdMemory* memory, std::string stage,
-                                                                  std::vector<persistence::ModuleContribution> contributions, bool rebase = false,
-                                                                  std::optional<SnapshotCustodyProof> = {}) noexcept;
+                                                                  std::vector<persistence::ModuleContribution> contributions, bool rebase,
+                                                                  std::optional<SnapshotCustodyProof>) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_round_save_queued(ColdMemory* memory, std::string stage,
+                                                                  std::vector<persistence::ModuleContribution> contributions) noexcept {
+    return begin_round_save_queued(memory, transfer::move(stage), transfer::move(contributions), false, {});
+  }
+
   [[nodiscard]] bool round_queue_active() const noexcept { return round_queue_active_; }
   // Join every previously queued round write without appending a checkpoint.
   [[nodiscard]] MemoryCheckpointAdmission begin_round_flush() noexcept;
@@ -227,32 +258,63 @@ public:
   // may use this operation. New module contributions must come from the
   // enclosing graph's prepared fresh owners. The old graph is not mutated.
   [[nodiscard]] MemoryCheckpointAdmission begin_reset(ColdMemory* source, std::string operation, std::string timezone,
-                                                      std::vector<persistence::ModuleContribution> fresh, std::optional<LogicalRetirementProof> proof = {},
-                                                      std::optional<SnapshotResetProof> snapshots = {},
-                                                      std::optional<persistence::snapshot_retirement::Plan> cleanup = {}) noexcept;
+                                                      std::vector<persistence::ModuleContribution> fresh, std::optional<LogicalRetirementProof> proof,
+                                                      std::optional<SnapshotResetProof> snapshots,
+                                                      std::optional<persistence::snapshot_retirement::Plan> cleanup) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_reset(ColdMemory* source, std::string operation, std::string timezone,
+                                                      std::vector<persistence::ModuleContribution> fresh) noexcept {
+    return begin_reset(source, transfer::move(operation), transfer::move(timezone), transfer::move(fresh), {}, {}, {});
+  }
+
   [[nodiscard]] MemoryResetJoin take_reset(std::uint64_t ticket) noexcept;
   // Source is an owner-local immutable observation. A READY run is
   // necessary but not sufficient: the exact captured cut/generation, table,
   // messages, record headers and current candidate are all checked.
   [[nodiscard]] MemoryCheckpointAdmission begin_compact_archive(ColdMemory const*, MemoryArchiveSource, std::string run, std::string candidate,
-                                                                std::string timezone, std::optional<history::FixedPreambleCommit> next_preamble = {}) noexcept;
+                                                                std::string timezone, std::optional<history::FixedPreambleCommit> next_preamble) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_compact_archive(ColdMemory const* memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                std::string timezone) noexcept {
+    return begin_compact_archive(memory, transfer::move(source), transfer::move(run), transfer::move(candidate), transfer::move(timezone), {});
+  }
+
   [[nodiscard]] MemoryArchiveJoin take_compact_archive(std::uint64_t ticket) noexcept;
   // Requires the owner's internally retained successful archive receipt.
   // The candidate document is independently revalidated and identity-
   // checked, not accepted as an arbitrary caller-authored history seed.
   [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory*, MemoryArchiveSource, std::string run, std::string candidate, std::string document,
-                                                                std::string timestamp, std::vector<persistence::ModuleContribution> contributions = {},
-                                                                std::optional<LogicalRetirementProof> proof = {},
-                                                                std::optional<SnapshotCompactProof> snapshots = {}) noexcept;
+                                                                std::string timestamp, std::vector<persistence::ModuleContribution> contributions,
+                                                                std::optional<LogicalRetirementProof> proof,
+                                                                std::optional<SnapshotCompactProof> snapshots) noexcept;
+  [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory* memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                std::string document, std::string timestamp) noexcept {
+    return begin_install_compact_text(memory, transfer::move(source), transfer::move(run), transfer::move(candidate), transfer::move(document),
+                                      transfer::move(timestamp), {}, {}, {});
+  }
+
+  [[nodiscard]] MemoryCompactInstall begin_install_compact_text(ColdMemory* memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                std::string document, std::string timestamp,
+                                                                std::vector<persistence::ModuleContribution> contributions) noexcept {
+    return begin_install_compact_text(memory, transfer::move(source), transfer::move(run), transfer::move(candidate), transfer::move(document),
+                                      transfer::move(timestamp), transfer::move(contributions), {}, {});
+  }
+
   [[nodiscard]] MemoryCompactInstall begin_install_compact_opaque(ColdMemory*, MemoryArchiveSource, std::string run, std::string candidate,
                                                                   CompactOpaqueCandidate, std::string timestamp,
-                                                                  std::vector<persistence::ModuleContribution> contributions = {},
-                                                                  std::optional<LogicalRetirementProof> proof = {},
-                                                                  std::optional<SnapshotCompactProof> snapshots = {}) noexcept;
+                                                                  std::vector<persistence::ModuleContribution> contributions,
+                                                                  std::optional<LogicalRetirementProof> proof,
+                                                                  std::optional<SnapshotCompactProof> snapshots) noexcept;
+  [[nodiscard]] MemoryCompactInstall begin_install_compact_opaque(ColdMemory* memory, MemoryArchiveSource source, std::string run, std::string candidate,
+                                                                  CompactOpaqueCandidate opaque, std::string timestamp) noexcept {
+    return begin_install_compact_opaque(memory, transfer::move(source), transfer::move(run), transfer::move(candidate), transfer::move(opaque),
+                                        transfer::move(timestamp), {}, {}, {});
+  }
+
   // Reconciliation accepts only the current joined checkpoint's exact
   // table/cut and closed identity membership. The storage lane retains
   // the authenticated journal head guard through the archive effect.
-  [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory*, std::optional<persistence::snapshot_retirement::Plan> cleanup = {}) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory*, std::optional<persistence::snapshot_retirement::Plan> cleanup) noexcept;
+  [[nodiscard]] MemoryCheckpointAdmission begin_archive_reconcile(ColdMemory* memory) noexcept { return begin_archive_reconcile(memory, {}); }
+
   [[nodiscard]] MemoryArchiveReconcileJoin take_archive_reconcile(std::uint64_t ticket) noexcept;
   [[nodiscard]] CheckpointObservation observation() const {
     if(!on_owner()) return {MemoryCheckpointCode::wrong_owner, {}, {}};

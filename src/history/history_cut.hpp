@@ -162,8 +162,8 @@ public:
     active_ = nullptr;
     return Status::ok;
   }
-  [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next, std::string_view run_id = {},
-                                       std::string_view candidate_id = {}) noexcept {
+  [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next, std::string_view run_id,
+                                       std::string_view candidate_id) noexcept {
     if(!on_owner()) return {Status::wrong_owner, {}};
     if(!valid(&current_)) return {Status::invalid, {}};
     if(txn_.state() != CutTxn::State::Idle) return {Status::busy, {}};
@@ -191,6 +191,14 @@ public:
     ++next_ticket_;
     return {Status::ok, ticket};
   }
+  [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next) noexcept {
+    return prepare(transfer::move(kind), expected, transfer::move(next), {}, {});
+  }
+
+  [[nodiscard]] PrepareReceipt prepare(Change kind, OwnerStamp const* expected, OwnerStamp next, std::string_view run_id) noexcept {
+    return prepare(transfer::move(kind), expected, transfer::move(next), run_id, {});
+  }
+
   [[nodiscard]] Status check_publish(Ticket ticket) const noexcept {
     if(!on_owner()) return Status::wrong_owner;
     if(!pending_ || pending_->ticket != ticket || txn_.state() != CutTxn::State::Prepared) return Status::wrong_ticket;

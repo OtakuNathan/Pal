@@ -21,7 +21,7 @@ inline std::variant<std::string, Receipt> read_patch(std::string path) {
   if(auto error = file.close()) return Receipt{Stage::input, {}, "Embedding patch close failed", 0, error};
   return text;
 }
-inline std::optional<Json> parse_patch(std::string raw, bool allow_empty = false) {
+inline std::optional<Json> parse_patch(std::string raw, bool allow_empty) {
   if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(raw))) return {};
   auto parsed = ir::parse_json(raw);
   auto* value = std::get_if<Json>(&parsed);
@@ -147,7 +147,7 @@ inline Receipt migrate(std::string root, std::string patch_file, unsigned batch,
   if(!facet || !batch || batch > 10000 || root.empty() || root.find('\0') != root.npos) return {Stage::input, {}, "Invalid embedding migration input"};
   auto loaded = detail::read_patch(transfer::move(patch_file));
   if(std::holds_alternative<Receipt>(loaded)) return std::get<Receipt>(transfer::move(loaded));
-  auto patch = detail::parse_patch(std::get<std::string>(transfer::move(loaded)));
+  auto patch = detail::parse_patch(std::get<std::string>(transfer::move(loaded)), false);
   if(!patch) return {Stage::input, {}, "Supply at least one valid non-null embedding setting"};
   auto current = j::run(root, j::Operation::recover, {}, {});
   if(current.stage != j::Stage::complete) return detail::journal_failure(Stage::recover_journal, transfer::move(current));

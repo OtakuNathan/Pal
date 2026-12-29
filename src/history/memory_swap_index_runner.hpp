@@ -38,7 +38,7 @@ inline std::optional<Json> one(swap::Receipt const* receipt) {
   if(!value.is_object()) return {};
   return value;
 }
-inline Result refused(swap::Receipt receipt, std::string message, index_refresh::Code physical = index_refresh::Code::refused) {
+inline Result refused(swap::Receipt receipt, std::string message, index_refresh::Code physical) {
   return {receipt.extent == swap::Extent::unknown || physical == index_refresh::Code::unconfirmed ? Code::unconfirmed : Code::refused,
           {},
           transfer::move(message),
@@ -46,6 +46,10 @@ inline Result refused(swap::Receipt receipt, std::string message, index_refresh:
           transfer::move(receipt),
           physical};
 }
+inline Result refused(swap::Receipt receipt, std::string message) {
+  return refused(transfer::move(receipt), transfer::move(message), index_refresh::Code::refused);
+}
+
 inline std::optional<Json> parse_profile(std::string text, bool describe) {
   auto value = Json::parse(text, nullptr, false);
   if(!value.is_object() || value.size() != (describe ? 1u : 5u) || !value.contains("profile") || !swap::detail::valid_profile(&value["profile"])) return {};
@@ -85,8 +89,8 @@ inline Result accept(Batch batch, Json report, std::string stamp) {
 // The currently mounted physical factory can only index its already
 // committed generation. Prepublication migration requires a separate
 // scoped source/target facet and cannot silently enter this runner.
-inline Result start(std::string root, std::string id, std::string stamp, std::unique_ptr<index_refresh::Operation> facet, bool resume = true,
-                    std::optional<swap::RecoverySelection> recovery = {}) {
+inline Result start(std::string root, std::string id, std::string stamp, std::unique_ptr<index_refresh::Operation> facet, bool resume,
+                    std::optional<swap::RecoverySelection> recovery) {
   using namespace detail;
   Json preparation{{"job_id", id}, {"resume", resume}};
   if(recovery) {

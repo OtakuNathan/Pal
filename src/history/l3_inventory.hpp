@@ -37,7 +37,7 @@ inline std::optional<std::string> text_column(sqlite3_stmt* stmt, int index) {
   if(!column.valid || !column.value || !ir::valid_utf8(*column.value)) return {};
   return transfer::move(column).value;
 }
-inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage, int busy_ms = 0) {
+inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage, int busy_ms) {
   sqlite3* raw = nullptr;
   auto code = sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr);
   sqlite::Database db(raw);
@@ -47,6 +47,8 @@ inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage s
     return Fault{stage, code};
   return db;
 }
+inline std::variant<sqlite::Database, Fault> open_read(std::string path, Stage stage) { return open_read(transfer::move(path), transfer::move(stage), 0); }
+
 inline std::variant<ProviderSnapshot, Fault> committed_binding(sqlite3* db) {
   sqlite3_stmt* raw = nullptr;
   auto code = sqlite3_prepare_v2(db,
@@ -74,7 +76,7 @@ inline std::variant<std::string, Fault> committed(sqlite3* db) {
 }
 inline constexpr char active_condition[] = "(document_id IN (SELECT 'fact:' || fact_id FROM memory_facts WHERE lifecycle='active') OR "
                                            "document_id IN (SELECT 'case:' || case_id FROM memory_cases WHERE lifecycle='active'))";
-inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true) {
+inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent) {
   auto sql = std::string("WITH active_embeddings AS (SELECT index_status FROM memory_embeddings WHERE ") + active_condition +
              ") SELECT (SELECT count(*) FROM memory_facts WHERE lifecycle='active'),"
              "(SELECT count(*) FROM memory_cases WHERE lifecycle='active'),(SELECT count(*) FROM memory_topics),"
@@ -115,6 +117,8 @@ inline std::variant<Inventory, Fault> inventory(sqlite3* db, bool recent = true)
   if(code != SQLITE_DONE) return Fault{Stage::inventory, sqlite3_extended_errcode(db)};
   return out;
 }
+inline std::variant<Inventory, Fault> inventory(sqlite3* db) { return inventory(db, true); }
+
 inline std::optional<std::string> migration_public(std::string data) {
   auto parsed = ir::split_json_object_strict(data);
   auto* values = std::get_if<ir::JsonObjectMembers>(&parsed);
@@ -183,7 +187,7 @@ inline std::variant<std::string, Fault> migration_status(p::Descriptor directory
 }
 // Provider roster observation does not read generation contents, embedding
 // vectors or migration reports. It needs only the committed binding.
-inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms = 0) {
+inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms) {
   p::Descriptor memory(::pal::native_v1::posix::open_at(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
@@ -202,6 +206,8 @@ inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms 
     if(auto error = fd->close()) return Fault{Stage::close, 0, error};
   return *transfer::move(detached);
 }
+inline Outcome providers(std::string root, p::Descriptor directory) { return providers(transfer::move(root), transfer::move(directory), 0); }
+
 // Predict the provider's empty-space claim without actually claiming it.
 // Unattributed vectors, even retired ones, prevent a first claim.
 inline std::variant<bool, Fault> accepts_profile(sqlite3* db, sqlite3* data, std::string generation, EmbeddingIdentity expected) {

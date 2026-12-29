@@ -43,7 +43,7 @@ inline std::string normalize_url(std::string input) noexcept {
 }
 // Configuration has already passed the embedding URL policy. Do not
 // change provider identity when a role disables its local endpoint.
-inline Result<Routes> routes(config::RuntimeConfig config, bool remote_only = false) noexcept {
+inline Result<Routes> routes(config::RuntimeConfig config, bool remote_only) noexcept {
   auto cooldown = routing::millis(config.embedding_ollama_fallback_cooldown_seconds);
   auto remote = routing::millis(config.embedding_ollama_remote_timeout_seconds);
   auto local = routing::millis(config.embedding_ollama_local_timeout_seconds);
@@ -63,6 +63,8 @@ inline Result<Routes> routes(config::RuntimeConfig config, bool remote_only = fa
   if(remote_only && result.targets.size() == 1) return Failure{Error::invalid_configuration};
   return result;
 }
+inline Result<Routes> routes(config::RuntimeConfig config) noexcept { return routes(transfer::move(config), false); }
+
 struct Attempt {
   std::size_t index;
   std::variant<Failure, http::Failure> error;

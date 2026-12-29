@@ -87,7 +87,7 @@ inline std::variant<std::optional<bool>, int> guard_state(sqlite3* db) {
   return std::optional<bool>{writable != 0};
 }
 inline int execute(sqlite3* db, char const* sql) noexcept { return sqlite3_exec(db, sql, nullptr, nullptr, nullptr); }
-inline void rollback(sqlite3* db, Extent* extent, Receipt* receipt, bool commit_attempted = false) noexcept {
+inline void rollback(sqlite3* db, Extent* extent, Receipt* receipt, bool commit_attempted) noexcept {
   if(!db) return;
   if(sqlite3_get_autocommit(db)) {
     if(commit_attempted) *extent = Extent::unknown;
@@ -109,7 +109,7 @@ inline Receipt recover(std::string root) {
     Receipt result;
     Descriptor base, memory, generations, generation, writer;
     sqlite::Database catalog, guard;
-    Receipt finish(Stage stage, int system = 0, int sqlite_code = 0, bool guard_commit = false, bool catalog_commit = false) {
+    Receipt finish(Stage stage, int system, int sqlite_code, bool guard_commit, bool catalog_commit) {
       result.stage = stage;
       result.system = system;
       result.sqlite = sqlite_code;
@@ -126,6 +126,12 @@ inline Receipt recover(std::string root) {
       if(result.cleanup && result.stage == Stage::complete) result.stage = Stage::cleanup;
       return std::exchange(result, {});
     }
+    Receipt finish(Stage stage) { return finish(transfer::move(stage), 0, 0, false, false); }
+
+    Receipt finish(Stage stage, int system) { return finish(transfer::move(stage), system, 0, false, false); }
+
+    Receipt finish(Stage stage, int system, int sqlite_code) { return finish(transfer::move(stage), system, sqlite_code, false, false); }
+
     Receipt recover_fence(std::string root) {
       if(root.empty() || root.find('\0') != root.npos) return finish(Stage::root, EINVAL);
       base.reset(Descriptor(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
@@ -144,9 +150,11 @@ inline Receipt recover(std::string root) {
       result.generation.assign(initial.generation);
       generations.reset(Descriptor(::pal::native_v1::posix::open_at(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
       if(!generations.valid()) return finish(Stage::generation, errno);
-      generation.reset(Descriptor(::pal::native_v1::posix::open_at(generations.get(), initial.generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+      generation.reset(
+          Descriptor(::pal::native_v1::posix::open_at(generations.get(), initial.generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
       if(!generation.valid()) return finish(Stage::generation, errno);
-      writer.reset(Descriptor(::pal::native_v1::posix::open_at(generation.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+      writer.reset(Descriptor(
+          ::pal::native_v1::posix::open_at(generation.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
       struct stat lock{};
       if(!writer.valid() || ::fstat(writer.get(), &lock) || !S_ISREG(lock.st_mode)) return finish(Stage::writer, errno ? errno : EINVAL);
       int locked;
@@ -182,7 +190,7 @@ inline Receipt recover(std::string root) {
           if(auto* failed = std::get_if<int>(&updated)) return finish(Stage::guard, 0, *failed);
           if(std::get<std::optional<bool>>(updated) != true) return finish(Stage::guard, 0, SQLITE_CORRUPT);
         }
-        if((code = execute(guard.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::guard_commit, 0, code, change);
+        if((code = execute(guard.get(), "COMMIT")) != SQLITE_OK) return finish(Stage::guard_commit, 0, code, change, false);
         if(change) result.guard = Extent::committed;
         guard.reset();
       }

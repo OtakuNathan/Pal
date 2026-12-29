@@ -119,7 +119,7 @@ inline bool stable(Job const* old, Job const* next) {
   return old->id == next->id && old->source_provider == next->source_provider && old->target_provider == next->target_provider && old->source == next->source &&
          old->value["profile"] == next->value["profile"];
 }
-inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string id, bool retain_original = false) {
+inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string id, bool retain_original) {
   auto prepared = statement(db, "SELECT phase,source_generation,candidate_generation,state_json FROM memory_swap_jobs WHERE job_id=?1", id);
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
@@ -136,13 +136,15 @@ inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string i
   if(retain_original) job->original.assign(std::exchange(*json.value, {}));
   return job;
 }
+inline std::variant<std::optional<Job>, int> read_job(sqlite3* db, std::string id) { return read_job(db, transfer::move(id), false); }
+
 inline std::variant<std::string, int> head(sqlite3* db) {
   auto result = catalogue::detail::observed_head(db);
   if(auto* error = std::get_if<int>(&result)) return *error;
   auto value = std::get<std::optional<std::string>>(transfer::move(result));
   return value ? std::variant<std::string, int>(*transfer::move(value)) : std::variant<std::string, int>(SQLITE_NOTFOUND);
 }
-inline int execute(sqlite3* db, char const* sql, std::initializer_list<std::string_view> values, bool zero_ok = false, bool fts = false) {
+inline int execute(sqlite3* db, char const* sql, std::initializer_list<std::string_view> values, bool zero_ok, bool fts) {
   auto prepared = statement(db, sql);
   if(auto* error = std::get_if<int>(&prepared)) return *error;
   auto stmt = std::get<sqlite::Statement>(transfer::move(prepared));
@@ -157,6 +159,10 @@ inline int execute(sqlite3* db, char const* sql, std::initializer_list<std::stri
   if(!fts && sqlite3_total_changes(db) - before != changed) return SQLITE_CORRUPT;
   return SQLITE_OK;
 }
+inline int execute(sqlite3* db, char const* sql, std::initializer_list<std::string_view> values) {
+  return execute(db, sql, transfer::move(values), false, false);
+}
+
 inline int write_job(sqlite3* db, Job job, std::string stamp, bool create) {
   auto json = job.value.dump();
   auto code = execute(db,
@@ -248,8 +254,7 @@ inline std::variant<Job, int> update_launch(sqlite3* db, Job job, State phase, s
   if(!row || row->value != job.value || row->phase != phase) return SQLITE_CORRUPT;
   return *transfer::move(row);
 }
-inline std::variant<LaunchPlan, int> prepare_launch(sqlite3* db, std::string id, bool resume, std::string stamp,
-                                                    std::optional<RecoverySelection> selection = {}) {
+inline std::variant<LaunchPlan, int> prepare_launch(sqlite3* db, std::string id, bool resume, std::string stamp, std::optional<RecoverySelection> selection) {
   auto row = read_job(db, transfer::move(id), true);
   if(auto* error = std::get_if<int>(&row)) return *error;
   auto job = std::get<std::optional<Job>>(transfer::move(row));
@@ -467,7 +472,7 @@ inline std::variant<PausedJob, RecoveryFault> record_recovery_failure(sqlite3* d
 // migration table on an ordinary cold start, nor enter a foreign owner's
 // unpublished candidate. Validate the complete pending set before writes.
 
-inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, std::string stamp, std::optional<RecoveryScope> scope = {}) {
+inline std::variant<RecoveryPlan, RecoveryFault> prepare_recovery(sqlite3* db, std::string stamp, std::optional<RecoveryScope> scope) {
   RecoveryPlan plan;
   bool present = false;
   auto code = exists(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", "memory_swap_jobs", &present);
@@ -582,7 +587,7 @@ inline int archive(sqlite3* db, Json rows, std::string stamp) {
     if(code != SQLITE_OK) return code;
     if(deleted) continue;
     auto revision = (*row)[1].dump(), doc = (*row)[2].get<std::string>(), successors = (*row)[3].get<std::string>(), reason = (*row)[4].get<std::string>();
-    code = execute(db, "INSERT OR IGNORE INTO archive_records VALUES(?1,?2,?3,?4,?5,?6)", {id, revision, doc, successors, reason, stamp}, true);
+    code = execute(db, "INSERT OR IGNORE INTO archive_records VALUES(?1,?2,?3,?4,?5,?6)", {id, revision, doc, successors, reason, stamp}, true, false);
     if(code != SQLITE_OK) return code;
     if(!sqlite3_changes(db)) {
       bool present = false;
@@ -616,7 +621,7 @@ inline std::variant<std::uint64_t, int> source_cursor(std::string root, std::str
   if((code = done(stmt.get())) != SQLITE_OK) return code;
   return static_cast<std::uint64_t>(value);
 }
-inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::string profile, std::string stamp, Facts facts, std::string reviewed_report = {}) {
+inline int publish(sqlite3* db, std::string root, Job job, Json rows, std::string profile, std::string stamp, Facts facts, std::string reviewed_report) {
   if(!can_publish(job.phase, facts) || job.candidate.empty() || job.verified.empty() || job.source_digest.empty()) return SQLITE_CONSTRAINT;
   auto profile_object = Json::parse(profile, nullptr, false);
   if(profile_object != job.value["profile"]) return SQLITE_MISUSE;
@@ -680,7 +685,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
     metadata::detail::Connection connection;
     generation::detail::Candidate private_candidate;
     bool mutation = false, committing = false;
-    Receipt finish(Stage stage, int code = 0) {
+    Receipt finish(Stage stage, int code) {
       receipt.stage = stage;
       receipt.sqlite = code;
       receipt.system = connection.system;
@@ -701,6 +706,8 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
       if(receipt.cleanup && stage == Stage::complete) receipt.stage = Stage::cleanup;
       return std::exchange(receipt, {});
     }
+    Receipt finish(Stage stage) { return finish(transfer::move(stage), 0); }
+
     Receipt commit() {
       committing = true;
       auto code = exec(connection.db.get(), "COMMIT");
@@ -994,7 +1001,7 @@ inline Receipt run(std::string root, unsigned action, std::string payload, std::
         if(old->verified != job->verified || old->source_digest != job->source_digest || old->cursor != job->cursor || old->dreaming != job->dreaming)
           return finish(Stage::stale, SQLITE_CONSTRAINT);
         mutation = true;
-        auto code = publish(db, root, *job, std::exchange(envelope["revisions"], {}), envelope["profile_json"].get<std::string>(), stamp, facts);
+        auto code = publish(db, root, *job, std::exchange(envelope["revisions"], {}), envelope["profile_json"].get<std::string>(), stamp, facts, {});
         if(code != SQLITE_OK) return finish(Stage::write, code);
         auto current = read_job(db, job->id);
         if(auto* error = std::get_if<int>(&current)) return finish(Stage::read, *error);

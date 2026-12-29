@@ -55,7 +55,8 @@ struct Files {
     return 0;
   }
   int lock(Descriptor* value, char const* name, bool exclusive, bool create) {
-    value->reset(Descriptor(::pal::native_v1::posix::open_at(directory.get(), name, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+    value->reset(Descriptor(
+        ::pal::native_v1::posix::open_at(directory.get(), name, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
     if(!value->valid()) return errno;
     struct stat held{}, named{};
     if(::fstat(value->get(), &held) || !S_ISREG(held.st_mode)) return EINVAL;
@@ -398,7 +399,7 @@ inline int replay(sqlite3* source, sqlite3* dest, std::uint64_t after, std::uint
 }
 enum class Workspace { file, private_preview };
 inline Receipt run(std::string root, unsigned action, std::string source_id, std::string candidate_id, std::uint64_t after, std::string stamp,
-                   Workspace layout = Workspace::file) {
+                   Workspace layout) {
   using namespace detail;
   struct Transaction {
     Receipt result;
@@ -406,7 +407,7 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
     Files source_files, candidate_files;
     sqlite::Database source, candidate;
     bool candidate_commit = false, catalogue_commit = false, candidate_mutation = false, catalogue_mutation = false;
-    Receipt finish(Stage stage, int system = 0, int code = 0) {
+    Receipt finish(Stage stage, int system, int code) {
       result.stage = stage;
       result.system = system;
       result.sqlite = code;
@@ -430,6 +431,8 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
       if(result.cleanup && stage == Stage::complete) result.stage = Stage::cleanup;
       return std::exchange(result, {});
     }
+    Receipt finish(Stage stage, int system) { return finish(transfer::move(stage), system, 0); }
+
   } tx;
   if(root.empty() || root.find('\0') != root.npos || !identifier(source_id) || action > static_cast<unsigned>(Operation::workspace_snapshot))
     return tx.finish(Stage::input, EINVAL);
@@ -493,7 +496,7 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
       code = digest(tx.source.get(), &tx.result);
       if(code != SQLITE_OK || tx.result.crypto) return tx.finish(Stage::digest, 0, code);
     }
-    return tx.finish(Stage::complete);
+    return tx.finish(Stage::complete, 0, 0);
   }
   if(snapshot) {
     auto name = workspace && !preview ? "source.sqlite3" : "memory.sqlite3";
@@ -557,6 +560,10 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
   if((code = exec(tx.candidate.get(), "COMMIT")) != SQLITE_OK) return tx.finish(Stage::commit, 0, code);
   tx.result.candidate = Extent::committed;
   tx.candidate_commit = false;
-  return tx.finish(Stage::complete);
+  return tx.finish(Stage::complete, 0, 0);
 }
+inline Receipt run(std::string root, unsigned action, std::string source_id, std::string candidate_id, std::uint64_t after, std::string stamp) {
+  return run(transfer::move(root), action, transfer::move(source_id), transfer::move(candidate_id), after, transfer::move(stamp), Workspace::file);
+}
+
 }

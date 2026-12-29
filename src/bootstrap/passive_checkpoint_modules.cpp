@@ -24,7 +24,7 @@ template <class T> PassiveModuleFault failure(std::string module, PassiveStage s
 PassiveModuleFault transaction_fault(tx::Step step, tx::Code code) { return failure(transfer::move(step).module, PassiveStage::transaction, code); }
 struct ModuleBatch {
   tx::Transaction transaction;
-  std::optional<PassiveModuleFault> settle(tx::Step step, std::optional<PassiveModuleFault> fault = {}) {
+  std::optional<PassiveModuleFault> settle(tx::Step step, std::optional<PassiveModuleFault> fault) {
     auto result = transaction.acknowledge(
         {step.action, step.ticket, step.index, step.module, fault ? tx::Result::failed : tx::Result::success, fault ? "module state refused" : ""});
     if(result.code != tx::Code::ok) return transaction_fault(transfer::move(step), result.code);
@@ -446,7 +446,7 @@ struct PassiveCheckpointPlan::Detached {
     }
   };
   PassiveOutcome<PassiveContributions> defaults() { return modules->capture(); }
-  PassiveOutcome<Sealed> seal(std::optional<std::size_t> pending, std::optional<std::vector<std::string>> retire = {}) {
+  PassiveOutcome<Sealed> seal(std::optional<std::size_t> pending, std::optional<std::vector<std::string>> retire) {
     auto slot = std::ranges::find(modules->impl_->slots, "execution", &Slot::id);
     if(slot == modules->impl_->slots.end() || !slot->owner || (pending && modules->pending_snapshot_retirements() != *pending))
       return failure("execution", PassiveStage::prepare, tx::Code::invalid);
@@ -612,7 +612,7 @@ PassiveOutcome<PassiveSnapshotResetCandidate> PassiveCheckpointPlan::prepare_sna
   if(!shell.failure.ok()) return failure("execution", PassiveStage::prepare, shell.failure);
   auto restored = restore(transfer::move(shell).value, true);
   if(std::holds_alternative<PassiveModuleFault>(restored)) return std::get<PassiveModuleFault>(transfer::move(restored));
-  auto sealed = Detached{std::get<std::unique_ptr<PassiveCheckpointModules>>(transfer::move(restored))}.seal(pending_count);
+  auto sealed = Detached{std::get<std::unique_ptr<PassiveCheckpointModules>>(transfer::move(restored))}.seal(pending_count, {});
   if(std::holds_alternative<PassiveModuleFault>(sealed)) return std::get<PassiveModuleFault>(transfer::move(sealed));
   auto graph = std::get<Detached::Sealed>(transfer::move(sealed));
   auto digest = graph.digest();
@@ -666,7 +666,7 @@ PassiveOutcome<PassiveSnapshotCleanupCandidate> PassiveCheckpointPlan::prepare_s
   if(!shell.failure.ok()) return failure("execution", PassiveStage::prepare, shell.failure);
   auto restored = restore(transfer::move(shell).value, true, {}, transfer::move(history_rows), history.table);
   if(std::holds_alternative<PassiveModuleFault>(restored)) return std::get<PassiveModuleFault>(transfer::move(restored));
-  auto sealed = Detached{std::get<std::unique_ptr<PassiveCheckpointModules>>(transfer::move(restored))}.seal(0);
+  auto sealed = Detached{std::get<std::unique_ptr<PassiveCheckpointModules>>(transfer::move(restored))}.seal(0, {});
   if(std::holds_alternative<PassiveModuleFault>(sealed)) return std::get<PassiveModuleFault>(transfer::move(sealed));
   auto graph = std::get<Detached::Sealed>(transfer::move(sealed));
   auto bytes = std::exchange(graph.values[graph.execution].payload.bytes, {});

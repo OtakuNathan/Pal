@@ -107,7 +107,7 @@ class Owner final {
         result.restored = Extent::committed;
         return exec(cat.db.get(), "ROLLBACK");
       }
-      Receipt settle(Stage stage, int system = 0, int sqlite_code = 0) {
+      Receipt settle(Stage stage, int system, int sqlite_code) {
         result.stage = stage;
         result.system = system;
         result.sqlite = sqlite_code;
@@ -186,7 +186,7 @@ class Owner final {
         catalogue_commit = true;
         if((code = exec(raw, "COMMIT")) != SQLITE_OK) return settle(Stage::catalogue_commit, 0, code);
         result.catalogue = Extent::committed;
-        return settle(Stage::complete);
+        return settle(Stage::complete, 0, 0);
       }
     };
     return Operation{this, freeze}.execute();

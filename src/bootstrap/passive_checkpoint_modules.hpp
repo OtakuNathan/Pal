@@ -97,12 +97,19 @@ public:
   ~PassiveCheckpointPlan();
   PassiveCheckpointPlan(PassiveCheckpointPlan const&) = delete;
   PassiveCheckpointPlan& operator=(PassiveCheckpointPlan const&) = delete;
-  [[nodiscard]] static PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> bind(std::vector<persistence::manifest::Module>, std::string snapshot_root = {});
+  [[nodiscard]] static PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> bind(std::vector<persistence::manifest::Module>, std::string snapshot_root);
+  [[nodiscard]] static PassiveOutcome<std::unique_ptr<PassiveCheckpointPlan>> bind(std::vector<persistence::manifest::Module> modules) {
+    return bind(transfer::move(modules), {});
+  }
+
   // Inputs come from the actual authenticated MemoryCheckpoint admission:
   // its normalized detached shell, or authenticated absence.
-  [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed,
-                                                                                  std::vector<ir::SnapshotRef> original = {},
-                                                                                  std::vector<SnapshotHistoryRecord> history = {}, std::uint64_t table = 0);
+  [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed, std::vector<ir::SnapshotRef> original,
+                                                                                  std::vector<SnapshotHistoryRecord> history, std::uint64_t table);
+  [[nodiscard]] PassiveOutcome<std::unique_ptr<PassiveCheckpointModules>> restore(persistence::Bytes shell, bool existed) {
+    return restore(transfer::move(shell), existed, {}, {}, 0);
+  }
+
   // Bind only receipts from the current tool producer. The checkpoint
   // inventory subsequently proves exact agreement with published L1.
   [[nodiscard]] std::optional<PassiveModuleFault> bind_turn_captures(PassiveCheckpointModules*, std::uint64_t table, SnapshotHistoryRecord);

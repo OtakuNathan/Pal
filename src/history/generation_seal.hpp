@@ -9,7 +9,7 @@ struct SealTransaction {
   Receipt result;
   Candidate candidate;
   metadata::detail::Connection catalogue;
-  Receipt finish(Stage stage, int system = 0, int code = 0) {
+  Receipt finish(Stage stage, int system, int code) {
     result.stage = stage;
     result.system = system;
     result.sqlite = code;
@@ -26,9 +26,9 @@ struct SealTransaction {
   }
   Receipt run(std::string root, std::string id) {
     result.generation.assign(id);
-    if(root.empty() || root.find('\0') != root.npos || !catalogue::detail::identifier(id)) return finish(Stage::input, EINVAL);
-    if(auto error = candidate.open(root, id)) return finish(Stage::candidate, error);
-    if(auto error = candidate.lock()) return finish(Stage::lock, error);
+    if(root.empty() || root.find('\0') != root.npos || !catalogue::detail::identifier(id)) return finish(Stage::input, EINVAL, 0);
+    if(auto error = candidate.open(root, id)) return finish(Stage::candidate, error, 0);
+    if(auto error = candidate.lock()) return finish(Stage::lock, error, 0);
     if(!catalogue.open(root, false)) return finish(Stage::catalogue, catalogue.system, catalogue.code);
     auto raw = catalogue.db.get();
     auto code = exec(raw, "BEGIN");

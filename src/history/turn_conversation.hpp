@@ -24,11 +24,13 @@ inline void export_conversation_flag(ir::Json* fields, char const* key, Conversa
   if(auto* value = std::get_if<bool>(flag)) wire_json::put(fields, key, *value);
   else if(auto* raw = std::get_if<ir::Json>(flag)) wire_json::put(fields, key, *raw);
 }
-inline ir::Json conversation_value(ir::ConversationAnnotation const* annotation, ir::Json fallback = nullptr) {
+inline ir::Json conversation_value(ir::ConversationAnnotation const* annotation, ir::Json fallback) {
   if(auto* value = std::get_if<std::string>(annotation)) return *value;
   if(auto* raw = std::get_if<ir::Json>(annotation)) return *raw;
   return fallback;
 }
+inline ir::Json conversation_value(ir::ConversationAnnotation const* annotation) { return conversation_value(annotation, nullptr); }
+
 struct ConversationReply {
   std::string id, source, text;
   ir::ConversationAnnotation timestamp{};

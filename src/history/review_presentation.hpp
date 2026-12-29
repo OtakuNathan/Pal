@@ -26,10 +26,14 @@ inline std::span<const std::string_view> panel_fields(bool is_case) {
       "title", "summary", "search_text", "topics", proposal::star_fields[0], proposal::star_fields[1], proposal::star_fields[2], proposal::star_fields[3]};
   return std::span{keys}.first(is_case ? std::size(keys) : 4);
 }
-inline Json panel_button(std::string label, std::string decision, std::string candidate = {}, std::string field = {}) {
+inline Json panel_button(std::string label, std::string decision, std::string candidate, std::string field) {
   return Json{
       {"label", transfer::move(label)}, {"decision", transfer::move(decision)}, {"candidate", transfer::move(candidate)}, {"field", transfer::move(field)}};
 }
+inline Json panel_button(std::string label, std::string decision, std::string candidate) {
+  return panel_button(transfer::move(label), transfer::move(decision), transfer::move(candidate), {});
+}
+
 inline std::string join_topics(Json const* values, std::string_view separator) {
   std::string result;
   bool first = true;
@@ -141,11 +145,11 @@ inline Reply project_panel(std::string raw, PanelFacts facts) {
                              {"state", transfer::move(label)},
                              {"buttons", Json::array({Json::array({panel_button("Accept", "accept", cid), panel_button("Reject", "skip", cid),
                                                                    panel_button("Edit", "edit", cid)})})}});
-        if(!pending) rows.push_back(Json::array({panel_button("Back to final review", "overview")}));
+        if(!pending) rows.push_back(Json::array({panel_button("Back to final review", "overview", {}, {})}));
       }
     } else {
       body += "\n\nFinal review — submit the accepted items together, or revisit a candidate.";
-      rows.push_back(Json::array({panel_button(accepted ? "Submit accepted items" : "Finish without saving", "submit")}));
+      rows.push_back(Json::array({panel_button(accepted ? "Submit accepted items" : "Finish without saving", "submit", {}, {})}));
       for(auto draft = (*drafts).cbegin(); draft != (*drafts).cend(); ++draft) {
         auto cid = draft->at("candidate_id").get<std::string>();
         body +=

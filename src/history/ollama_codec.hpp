@@ -112,7 +112,7 @@ inline Result<json::JsonArray> rows(unsigned status, std::string body, std::stri
   return Failure{Error::invalid_rows, status};
 }
 }
-inline Result<Inventory> inventory(unsigned status, std::string body, std::string configured, std::optional<std::string> pin = {}) noexcept {
+inline Result<Inventory> inventory(unsigned status, std::string body, std::string configured, std::optional<std::string> pin) noexcept {
   auto model = codec::normalize(transfer::move(configured));
   if(model.empty() || (pin && pin->empty())) return Failure{Error::invalid_configuration};
   auto parsed = codec::rows(status, transfer::move(body), "models");
@@ -146,8 +146,11 @@ inline Result<Inventory> inventory(unsigned status, std::string body, std::strin
   }
   return result;
 }
+inline Result<Inventory> inventory(unsigned status, std::string body, std::string configured) noexcept {
+  return inventory(status, transfer::move(body), transfer::move(configured), {});
+}
 
-inline Result<Vectors> vectors(unsigned status, std::string body, std::size_t count, std::size_t dimension = 0) noexcept {
+inline Result<Vectors> vectors(unsigned status, std::string body, std::size_t count, std::size_t dimension) noexcept {
   auto parsed = codec::rows(status, transfer::move(body), "embeddings");
   if(auto failure = std::get_if<Failure>(&parsed)) return *failure;
   auto* rows = &std::get<json::JsonArray>(parsed);

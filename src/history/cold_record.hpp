@@ -302,7 +302,7 @@ struct RecoveryReferences {
     return {};
   }
 };
-inline RecoveryReferences recovery_reference_receipt(ir::Json records, bool exact_physical = false) {
+inline RecoveryReferences recovery_reference_receipt(ir::Json records, bool exact_physical) {
   auto scanned = inspect_reference_inventory(transfer::move(records));
   if(std::holds_alternative<TableOutcome>(scanned)) return {std::get<TableOutcome>(transfer::move(scanned))};
   auto inventory = std::get<ReferenceInventory>(transfer::move(scanned));
@@ -310,6 +310,7 @@ inline RecoveryReferences recovery_reference_receipt(ir::Json records, bool exac
   if(auto failure = receipt.collect(transfer::move(inventory), exact_physical); !failure) return {failure};
   return receipt;
 }
+inline RecoveryReferences recovery_reference_receipt(ir::Json records) { return recovery_reference_receipt(transfer::move(records), false); }
 
 inline Result decode(std::string_view payload, std::string repair_root) {
   auto parsed = ir::parse_json(payload);

@@ -65,7 +65,7 @@ inline s::BatchReply batch(std::string raw) {
   if(!task) return {s::Code::malformed, "invalid durable task identity"};
   return s::request_batch(transfer::move(raw), *transfer::move(task));
 }
-inline r::Status checked(r::Reply const reply, std::uint64_t ticket, r::Extent extent = r::Extent::not_applied) {
+inline r::Status checked(r::Reply const reply, std::uint64_t ticket, r::Extent extent) {
   if(!reply.status.ok()) return reply.status;
   if(reply.ticket != ticket || !reply.rows.empty() || reply.status.extent != extent) return {r::Code::invalid};
   return {};
@@ -100,9 +100,9 @@ public:
     if(reply.status.ok() && (reply.ticket != ticket_ || reply.status.extent != r::Extent::not_applied)) return {{r::Code::invalid}};
     return reply;
   }
-  r::Status insert(StorePort* lane, r::Row row) { return checked(lane->apply(r::Insert{ticket_, transfer::move(row)}), ticket_); }
+  r::Status insert(StorePort* lane, r::Row row) { return checked(lane->apply(r::Insert{ticket_, transfer::move(row)}), ticket_, r::Extent::not_applied); }
   r::Status save(StorePort* lane, std::string batch, std::string raw, std::string timestamp) {
-    return checked(lane->apply(r::Save{ticket_, transfer::move(batch), transfer::move(raw), transfer::move(timestamp)}), ticket_);
+    return checked(lane->apply(r::Save{ticket_, transfer::move(batch), transfer::move(raw), transfer::move(timestamp)}), ticket_, r::Extent::not_applied);
   }
   r::Status finish(StorePort* lane, bool commit) {
     if(!ticket_) return {};
@@ -120,7 +120,7 @@ public:
       auto result = checked(lane->apply(r::Finish{seen.ticket, false}), seen.ticket, r::Extent::rolled_back);
       if(!result.ok()) return result;
     }
-    return checked(lane->apply(r::Leave{operation_}), operation_);
+    return checked(lane->apply(r::Leave{operation_}), operation_, r::Extent::not_applied);
   }
 
 private:

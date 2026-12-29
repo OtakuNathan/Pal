@@ -76,11 +76,13 @@ struct ArchiveProjection {
   }
 };
 namespace archive_detail {
-inline ir::Json field(ir::Json const* object, std::string_view key, ir::Json fallback = nullptr) {
+inline ir::Json field(ir::Json const* object, std::string_view key, ir::Json fallback) {
   auto found = object->find(key);
   return found == object->end() ? transfer::move(fallback) : *found;
 }
-inline ir::Json annotation(ir::Message const* message, ir::ConversationAnnotation const* value, std::string_view key, ir::Json fallback = nullptr) {
+inline ir::Json field(ir::Json const* object, std::string_view key) { return field(object, key, nullptr); }
+
+inline ir::Json annotation(ir::Message const* message, ir::ConversationAnnotation const* value, std::string_view key, ir::Json fallback) {
   if(auto* text = std::get_if<std::string>(value)) return *text;
   if(auto* old = std::get_if<ir::Json>(value)) return *old;
   return field(&message->metadata, key, transfer::move(fallback));
@@ -198,7 +200,7 @@ inline TableOutcome ArchiveProjection::append(std::string const* turn_id, TurnCo
       }
       continue;
     }
-    auto timestamp = annotation(message, &message->owner.conversation.timestamp, "conversation_timestamp");
+    auto timestamp = annotation(message, &message->owner.conversation.timestamp, "conversation_timestamp", nullptr);
     if(message->role == ir::Role::user && (message->semantic_kind == "user_request" || message->semantic_kind == "user_interjection")) {
       auto origin = annotation(message, &message->owner.conversation.origin, "conversation_origin", conversation_value(&conversation->input_kind, "unknown"));
       if(origin == "proactive") continue;

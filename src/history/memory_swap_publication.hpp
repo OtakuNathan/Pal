@@ -55,7 +55,7 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
     std::optional<data::Receipt> source, candidate;
     std::optional<generation::Receipt> seal;
     std::string job;
-    Receipt finish(Stage stage, int system = 0, int code = 0) {
+    Receipt finish(Stage stage, int system, int code) {
       if(auto error = generation::detail::close(&db); error && !cleanup) cleanup = error;
       if(auto error = target.close(); error && !cleanup) cleanup = error;
       if(cleanup && stage == Stage::complete) stage = Stage::cleanup;
@@ -70,6 +70,8 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
               std::exchange(seal, {}),
               std::exchange(job, {})};
     }
+    Receipt finish(Stage stage) { return finish(transfer::move(stage), 0, 0); }
+
   } result;
   if(root.empty() || !text(root) || !identifier(id) || !identifier(source) || !identifier(candidate) || source == candidate || stamp.empty() || !text(stamp))
     return result.finish(Stage::input);
@@ -88,8 +90,8 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
   if(!ok(&*result.admission, false)) return result.finish(Stage::admission);
   auto job = observed(&*result.admission);
   if(!job || job->verified.empty() || (!review && job->verified != job->source_digest)) return result.finish(Stage::admission);
-  if(auto error = result.target.open(root, candidate)) return result.finish(Stage::candidate, error);
-  if(auto error = result.target.lock()) return result.finish(Stage::candidate, error);
+  if(auto error = result.target.open(root, candidate)) return result.finish(Stage::candidate, error, 0);
+  if(auto error = result.target.lock()) return result.finish(Stage::candidate, error, 0);
   auto opened = generation::detail::open(result.target.path, true);
   if(auto* error = std::get_if<int>(&opened)) return result.finish(Stage::candidate, 0, *error);
   {
@@ -149,13 +151,25 @@ inline Receipt publish_verified(std::string root, std::string id, std::string so
 }
 }
 inline Receipt run(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
-                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}, std::string expected = {}) {
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access, std::string expected) {
   return detail::publish_verified(transfer::move(root), transfer::move(id), transfer::move(source), transfer::move(candidate), transfer::move(lexical_rows),
                                   transfer::move(stamp), transfer::move(fence_access), transfer::move(expected), {});
 }
+inline Receipt run(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access) {
+  return run(transfer::move(root), transfer::move(id), transfer::move(source), transfer::move(candidate), transfer::move(lexical_rows), transfer::move(stamp),
+             transfer::move(fence_access), {});
+}
+
 inline Receipt publish_reviewed(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
-                                lease::access::shared_access<active_fence::Owner const> fence_access, ReviewedCandidate approval, std::string expected = {}) {
+                                lease::access::shared_access<active_fence::Owner const> fence_access, ReviewedCandidate approval, std::string expected) {
   return detail::publish_verified(transfer::move(root), transfer::move(id), transfer::move(source), transfer::move(candidate), transfer::move(lexical_rows),
                                   transfer::move(stamp), transfer::move(fence_access), transfer::move(expected), transfer::move(approval));
 }
+inline Receipt publish_reviewed(std::string root, std::string id, std::string source, std::string candidate, std::string lexical_rows, std::string stamp,
+                                lease::access::shared_access<active_fence::Owner const> fence_access, ReviewedCandidate approval) {
+  return publish_reviewed(transfer::move(root), transfer::move(id), transfer::move(source), transfer::move(candidate), transfer::move(lexical_rows),
+                          transfer::move(stamp), transfer::move(fence_access), transfer::move(approval), {});
+}
+
 }

@@ -42,7 +42,7 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
     swap::Receipt receipt{};
     metadata::detail::Connection connection{};
     bool committing = false;
-    swap::Receipt finish(swap::Stage stage, int code = 0) {
+    swap::Receipt finish(swap::Stage stage, int code) {
       receipt.stage = stage;
       receipt.sqlite = code;
       receipt.system = connection.system;
@@ -75,7 +75,7 @@ template <class Fn> inline swap::Receipt transaction(std::string root, bool writ
         if((code = exec(db, "COMMIT")) != SQLITE_OK) return finish(swap::Stage::commit, code);
         receipt.extent = swap::Extent::committed;
       }
-      return finish(swap::Stage::complete);
+      return finish(swap::Stage::complete, 0);
     }
   };
   return Transaction{writing}.execute(transfer::move(root), transfer::move(fn));
@@ -90,7 +90,7 @@ inline std::optional<Job> observed(swap::Receipt const* receipt) {
   if(job) job->original.assign(receipt->jobs[0]);
   return job;
 }
-inline Result admit(sqlite3* db, Action action, std::string id, std::string source, std::string candidate, std::string expected = {}) {
+inline Result admit(sqlite3* db, Action action, std::string id, std::string source, std::string candidate, std::string expected) {
   auto loaded = read_job(db, transfer::move(id), true);
   if(auto* error = std::get_if<int>(&loaded)) return fault(swap::Stage::read, *error);
   auto job = std::get<std::optional<Job>>(transfer::move(loaded));
@@ -205,7 +205,7 @@ inline int profile(sqlite3* db, Json expected) {
 // The generic entry admits capture/copy/replay only. Verify is called by
 // the actual still-held native fence member, never a caller's boolean.
 inline Receipt run(std::string root, Action action, std::string id, std::string source, std::string candidate, std::string stamp,
-                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access = {}, std::string expected = {}) {
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access, std::string expected) {
   using namespace detail;
   struct Progress {
     data::detail::Files target;
@@ -213,7 +213,7 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
     std::optional<swap::Receipt> admission, settlement;
     std::optional<data::Receipt> effect, source, candidate;
     std::string job;
-    Receipt finish(Stage stage, int system = 0, int code = 0) {
+    Receipt finish(Stage stage, int system, int code) {
       if(auto error = target.close()) {
         cleanup = error;
         if(stage == Stage::complete) stage = Stage::cleanup;
@@ -229,6 +229,8 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
               std::exchange(candidate, {}),
               std::exchange(job, {})};
     }
+    Receipt finish(Stage stage) { return finish(transfer::move(stage), 0, 0); }
+
   } result;
   if(static_cast<unsigned>(action) > static_cast<unsigned>(Action::verify) || root.empty() || !text(root) || !identifier(id) || !identifier(source) ||
      stamp.empty() || !text(stamp) || (action == Action::capture ? !candidate.empty() : (!identifier(candidate) || candidate == source)))
@@ -265,8 +267,8 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
   } else {
     // An actual target writer lease covers the provider profile check and
     // the subsequent exact durable phase settlement.
-    if(auto error = result.target.open(root, candidate, false)) return result.finish(Stage::profile, error);
-    if(auto error = result.target.target_lock(false)) return result.finish(Stage::profile, error);
+    if(auto error = result.target.open(root, candidate, false)) return result.finish(Stage::profile, error, 0);
+    if(auto error = result.target.target_lock(false)) return result.finish(Stage::profile, error, 0);
     auto opened = data::detail::open(result.target.path, true);
     if(auto* error = std::get_if<int>(&opened)) return result.finish(Stage::profile, 0, *error);
     auto db = std::get<sqlite::Database>(transfer::move(opened));
@@ -315,4 +317,15 @@ inline Receipt run(std::string root, Action action, std::string id, std::string 
   result.job.assign(result.settlement->jobs.front());
   return result.finish(Stage::complete);
 }
+inline Receipt run(std::string root, Action action, std::string id, std::string source, std::string candidate, std::string stamp) {
+  return run(transfer::move(root), transfer::move(action), transfer::move(id), transfer::move(source), transfer::move(candidate), transfer::move(stamp), {},
+             {});
+}
+
+inline Receipt run(std::string root, Action action, std::string id, std::string source, std::string candidate, std::string stamp,
+                   std::optional<lease::access::shared_access<active_fence::Owner const>> fence_access) {
+  return run(transfer::move(root), transfer::move(action), transfer::move(id), transfer::move(source), transfer::move(candidate), transfer::move(stamp),
+             transfer::move(fence_access), {});
+}
+
 }

@@ -207,8 +207,11 @@ struct ConversationStampRead {
   std::optional<ir::ConversationAnnotation> payload{};
 };
 struct ProjectionFacts {
-  [[nodiscard]] std::variant<ir::Message, TableOutcome> project(ir::Message const* message, ir::Region region, bool active_generation = false,
-                                                                HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse);
+  [[nodiscard]] std::variant<ir::Message, TableOutcome> project(ir::Message const* message, ir::Region region, bool active_generation,
+                                                                HistoricalArtifactProjection artifacts);
+  [[nodiscard]] std::variant<ir::Message, TableOutcome> project(ir::Message const* message, ir::Region region) {
+    return project(message, transfer::move(region), false, HistoricalArtifactProjection::refuse);
+  }
 
   bool image = false, native_window = false, unbound_reasoning = false, effort_update = false, scoped_instruction = false;
   // Control capture includes otherwise-expired next-user instructions.
@@ -949,7 +952,9 @@ protected:
   }
 
 public:
-  explicit CheckpointBufferSink(std::size_t limit, std::size_t initial = 0) : limit_(limit) { packed_.reserve(std::min(limit, initial)); }
+  explicit CheckpointBufferSink(std::size_t limit, std::size_t initial) : limit_(limit) { packed_.reserve(std::min(limit, initial)); }
+  explicit CheckpointBufferSink(std::size_t limit) : CheckpointBufferSink(limit, 0) {}
+
   bool append(ir::Json const* value) {
     std::ostream stream(this);
     ir::Json::to_msgpack(*value, stream);
@@ -1394,7 +1399,7 @@ class TurnTable final {
     auto complete = std::min(base, record->protocol.complete_extent);
     return complete + (complete == base && record->draft && record->draft->message.state == ir::State::complete);
   }
-  static std::size_t closed_response_prefix(Record const* record, std::size_t floor = 0) noexcept {
+  static std::size_t closed_response_prefix(Record const* record, std::size_t floor) noexcept {
     auto end = complete_extent(record);
     while(end > floor && !closed_at(record, end)) --end;
     while(end > floor && visible_at(record, end - 1)->role == ir::Role::user) --end;
@@ -1685,8 +1690,12 @@ class TurnTable final {
   }
 
 public:
-  explicit TurnTable(TableNumber initial = {}, HistoricalArtifactProjection artifact_projection = HistoricalArtifactProjection::refuse) noexcept
+  explicit TurnTable(TableNumber initial, HistoricalArtifactProjection artifact_projection) noexcept
       : artifact_projection_(artifact_projection), epoch_(initial.value) {}
+  TurnTable() noexcept : TurnTable({}, HistoricalArtifactProjection::refuse) {}
+
+  explicit TurnTable(TableNumber initial) noexcept : TurnTable(transfer::move(initial), HistoricalArtifactProjection::refuse) {}
+
   [[nodiscard]] HistoricalArtifactProjection artifact_projection() const noexcept { return artifact_projection_; }
   TurnTable(TurnTable const&) = delete;
   TurnTable& operator=(TurnTable const&) = delete;
@@ -1971,7 +1980,7 @@ public:
     if(epoch_ != expected.value) return {TableCode::stale, "history changed while binding snapshot references"};
     return {};
   }
-  template <class Part> [[nodiscard]] CompactReferences compact_references(std::size_t first = 0) const {
+  template <class Part> [[nodiscard]] CompactReferences compact_references(std::size_t first) const {
     static_assert(std::is_same_v<Part, ir::ToolResult> || std::is_same_v<Part, ir::ArtifactRef>);
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(first > current_->records.size()) return {{TableCode::invalid, "logical reference range outside history"}};
@@ -2015,7 +2024,9 @@ public:
     }
     return result;
   }
-  [[nodiscard]] std::variant<LogicalResultCut, TableOutcome> logical_result_cut(std::optional<std::uint64_t> whole = {}) const {
+  template <class Part> [[nodiscard]] CompactReferences compact_references() const { return compact_references<Part>(0); }
+
+  [[nodiscard]] std::variant<LogicalResultCut, TableOutcome> logical_result_cut(std::optional<std::uint64_t> whole) const {
     if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
     if(whole && *whole > current_->records.size()) return TableOutcome{TableCode::invalid, "logical retirement cut outside history"};
     auto before = compact_references<ir::ToolResult>();
@@ -2034,6 +2045,8 @@ public:
       if(!kept.contains(*it)) removed.push_back(*it);
     return LogicalResultCut{table_id_, epoch_, whole, transfer::move(before).ids, transfer::move(removed)};
   }
+  [[nodiscard]] std::variant<LogicalResultCut, TableOutcome> logical_result_cut() const { return logical_result_cut({}); }
+
   [[nodiscard]] ConversationStampRead conversation_stamp(std::string id, std::string message, ir::ConversationAnnotation offered) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}, {}};
     auto record = current_->index.find(id);
@@ -2116,8 +2129,8 @@ public:
     if(r->draft) return VisibleMessages{r->turn.messages, r->draft->prefix_count, r->draft->message, r->draft->revision};
     return VisibleMessages{r->turn.messages, r->turn.messages->size(), {}, r->turn.revision};
   }
-  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const* message, ProjectionFacts* facts, bool active_generation = false,
-                                                                   HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const* message, ProjectionFacts* facts, bool active_generation,
+                                                                   HistoricalArtifactProjection artifacts) {
     if(message->state != ir::State::complete) return TableOutcome{TableCode::unsupported, "unclosed projection message"};
     // Active requests preserve authored control text. The compact/source
     // path still refuses developer context whose lifetime cannot be proved.
@@ -2149,6 +2162,10 @@ public:
       return TableOutcome{TableCode::unsupported, "invalid private recovery replay"};
     return unavailable || detached_model_copy_needed(message);
   }
+  static std::variant<bool, TableOutcome> wire_needs_normalization(ir::Message const* message, ProjectionFacts* facts) {
+    return wire_needs_normalization(message, facts, false, HistoricalArtifactProjection::refuse);
+  }
+
   static ir::Message normalized_message(ir::Message const* source) {
     auto view = ir::MetadataView(lease::access::make_ro(std::as_const(*source)), ir::MetadataSelection::model);
     auto metadata = view.materialize();
@@ -2164,9 +2181,8 @@ public:
             ir::projected_context_owner(source),
             source->controls};
   }
-  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const* message, ir::Region region, ProjectionFacts* facts,
-                                                                 bool active_generation = false,
-                                                                 HistoricalArtifactProjection artifacts = HistoricalArtifactProjection::refuse) {
+  static std::variant<ir::Message, TableOutcome> wire_projection(ir::Message const* message, ir::Region region, ProjectionFacts* facts, bool active_generation,
+                                                                 HistoricalArtifactProjection artifacts) {
     auto normalization = wire_needs_normalization(message, facts, active_generation, artifacts);
     if(std::holds_alternative<TableOutcome>(normalization)) return std::get<TableOutcome>(transfer::move(normalization));
     auto value = std::get<bool>(normalization) ? normalized_message(message) : *message;
@@ -2180,8 +2196,7 @@ public:
   // Python never has to serialize this stable batch into the model lane.
   // Warm reads borrow only the immutable published cache. A cache miss
   // needs a new write lease and revalidates the record token before building.
-  [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string_view id, TableNumber token,
-                                                                      ProjectionScope scope = ProjectionScope::ordinary) const {
+  [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string_view id, TableNumber token, ProjectionScope scope) const {
     auto key = lookup(id);
     if(!key.outcome) return TableProjectionBatch{key.outcome};
     if(key.token.value != token.value) return TableProjectionBatch{{TableCode::stale, "turn record changed"}};
@@ -2192,6 +2207,10 @@ public:
     if(cache->token == record->token && cache->projection) return TableProjectionBatch{{}, table_id_, token, cache->ids, cache->projection, cache->facts};
     return {};
   }
+  [[nodiscard]] std::optional<TableProjectionBatch> cached_projection(std::string_view id, TableNumber token) const {
+    return cached_projection(id, transfer::move(token), ProjectionScope::ordinary);
+  }
+
   [[nodiscard]] std::optional<TableSeedProjection> cached_request_seed(std::string_view id, TableNumber token, ProjectionHead head) const {
     auto key = lookup(id);
     if(!key.outcome) return TableSeedProjection{{key.outcome}};
@@ -2310,7 +2329,7 @@ public:
                                             : ProjectionHead(facts->empty_head);
     return project_request_seed(identity->turn_id, {identity->token}, transfer::move(head), transfer::move(project));
   }
-  [[nodiscard]] TableProjectionBatch project_settled(std::string_view id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary) {
+  [[nodiscard]] TableProjectionBatch project_settled(std::string_view id, TableNumber token, ProjectionScope scope) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
@@ -2369,6 +2388,10 @@ public:
         ProjectionCache{record->token, std::get<ir::MessageBatch>(transfer::move(sealed)), transfer::move(ids), transfer::move(facts)});
     return {{}, table_id_, token, published->ids, published->projection, published->facts};
   }
+  [[nodiscard]] TableProjectionBatch project_settled(std::string_view id, TableNumber token) {
+    return project_settled(id, transfer::move(token), ProjectionScope::ordinary);
+  }
+
   [[nodiscard]] TableOutcome pin_active_record(Record* record) {
     if(record->selected_token == record->token && record->selected_raw && record->selected_raw->value) return {};
     auto raw = visible_series(record);
@@ -2388,7 +2411,7 @@ public:
       record->prompt_index.reset();
     }
   }
-  [[nodiscard]] TableActiveRecord active_record(std::string_view id, TableNumber token, bool metadata_facts = false) {
+  [[nodiscard]] TableActiveRecord active_record(std::string_view id, TableNumber token, bool metadata_facts) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     if(key.token.value != token.value) return {{TableCode::stale, "turn record changed"}};
@@ -2429,8 +2452,10 @@ public:
     });
     return facts;
   }
-  [[nodiscard]] std::optional<TableActiveProjection>
-  cached_active_projection(std::string_view id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary, std::string_view dynamic_id = {}) const {
+  [[nodiscard]] TableActiveRecord active_record(std::string_view id, TableNumber token) { return active_record(id, transfer::move(token), false); }
+
+  [[nodiscard]] std::optional<TableActiveProjection> cached_active_projection(std::string_view id, TableNumber token, ProjectionScope scope,
+                                                                              std::string_view dynamic_id) const {
     auto key = lookup(id);
     if(!key.outcome) return TableActiveProjection{{key.outcome}};
     if(key.token.value != token.value) return TableActiveProjection{{{TableCode::stale, "turn record changed"}}};
@@ -2442,8 +2467,11 @@ public:
       return TableActiveProjection{{{}, table_id_, token, cache->ids, {}, cache->facts}, *record->selected_raw, cache->active};
     return {};
   }
-  [[nodiscard]] TableActiveProjection project_active(std::string_view id, TableNumber token, ProjectionScope scope = ProjectionScope::ordinary,
-                                                     std::string_view dynamic_id = {}) {
+  [[nodiscard]] std::optional<TableActiveProjection> cached_active_projection(std::string_view id, TableNumber token) const {
+    return cached_active_projection(id, transfer::move(token), ProjectionScope::ordinary, {});
+  }
+
+  [[nodiscard]] TableActiveProjection project_active(std::string_view id, TableNumber token, ProjectionScope scope, std::string_view dynamic_id) {
     auto cached = cached_active_projection(id, token, scope, dynamic_id);
     if(cached) return *transfer::move(cached);
     auto* record = &*current_->index.find(id)->second;
@@ -2537,6 +2565,9 @@ public:
                                                                                             std::string(dynamic_id)});
     return {{{}, table_id_, token, published->ids, {}, published->facts}, *record->selected_raw, published->active};
   }
+  [[nodiscard]] TableActiveProjection project_active(std::string_view id, TableNumber token) {
+    return project_active(id, transfer::move(token), ProjectionScope::ordinary, {});
+  }
 
   // The selected projection and compatibility pin are issued by the same
   // native record authority; no Python L1 view is required as evidence.
@@ -2555,13 +2586,16 @@ public:
     if(begin == id->npos) return true;
     return std::string_view(*id).substr(begin, id->find_last_not_of(" \t\n\r\v\f") - begin + 1) != input;
   }
-  [[nodiscard]] std::optional<TableSelection> cached_selection(std::string_view input, TableNumber known,
-                                                               ProjectionScope scope = ProjectionScope::ordinary) const {
+  [[nodiscard]] std::optional<TableSelection> cached_selection(std::string_view input, TableNumber known, ProjectionScope scope) const {
     if(!on_owner()) return TableSelection{{TableCode::wrong_owner, "foreign turn owner"}};
     auto const* cache = &*selections_[projection_index(scope)];
     if(known.value && known.value == cache->token && cache->epoch == settled_epoch_ && cache->input == input) return TableSelection{{}, known, true, {}};
     return {};
   }
+  [[nodiscard]] std::optional<TableSelection> cached_selection(std::string_view input, TableNumber known) const {
+    return cached_selection(input, transfer::move(known), ProjectionScope::ordinary);
+  }
+
   [[nodiscard]] std::optional<SelectedSeedFacts> selected_seed_facts(TableNumber token, ProjectionScope scope) const {
     if(!on_owner() || !token.value) return {};
     auto const* cache = &*selections_[projection_index(scope)];
@@ -2577,7 +2611,7 @@ public:
                              cache->seed_head,
                              cache->series && cache->series.size() ? cache->series.local(0) : ir::MessageBatch{}};
   }
-  [[nodiscard]] TableSelection select_history(std::string_view input, ProjectionScope scope = ProjectionScope::ordinary) {
+  [[nodiscard]] TableSelection select_history(std::string_view input, ProjectionScope scope) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(!next_selection_) return {{TableCode::exhausted, "selection identity exhausted"}};
     TableSelection result;
@@ -2680,6 +2714,8 @@ public:
                                                                 .control_count = inspect_control ? result.message_count : 0});
     return {{}, {ticket}, false, std::exchange(result.records, {}), transfer::move(series), std::exchange(result.summary, {}), result.message_count};
   }
+  [[nodiscard]] TableSelection select_history(std::string_view input) { return select_history(input, ProjectionScope::ordinary); }
+
   [[nodiscard]] std::variant<std::vector<TableSelectionPin>, TableOutcome> ordinary_checklist_evidence() {
     if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign turn owner"};
     auto const* cache = &*selections_[projection_index(ProjectionScope::ordinary)];
@@ -2691,8 +2727,11 @@ public:
   }
   // The stable preamble is obtained from the active record's committed
   // epoch, never reconstructed from a caller's request description.
-  [[nodiscard]] TableModelProjection model_projection(std::string_view input, std::string_view id, TableNumber token,
-                                                      ProjectionScope scope = ProjectionScope::ordinary, std::string_view dynamic_id = {}) {
+  [[nodiscard]] TableModelProjection model_projection(std::string_view input, std::string_view id, TableNumber token) {
+    return model_projection(input, id, token, ProjectionScope::ordinary, {});
+  }
+  [[nodiscard]] TableModelProjection model_projection(std::string_view input, std::string_view id, TableNumber token, ProjectionScope scope,
+                                                      std::string_view dynamic_id) {
     auto projected = project_active(id, token, scope, dynamic_id);
     if(!projected.batch.outcome) return {projected.batch.outcome};
     if(!projected.active) return {{TableCode::schema, "missing native active projection"}};
@@ -2937,7 +2976,7 @@ public:
     if(!cache->series) return {{TableCode::schema, "missing borrowed history projection"}};
     return {{}, {cache->token}, cache->series, cache->control_handoff, cache->control_unbound};
   }
-  [[nodiscard]] TableIdleProjection idle_model_projection(ProjectionScope scope = ProjectionScope::preserve) {
+  [[nodiscard]] TableIdleProjection idle_model_projection(ProjectionScope scope) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     auto const* cache = &*selections_[projection_index(scope)];
     if(!cache->token || cache->epoch != settled_epoch_ || !cache->input.empty() || !cache->series) {
@@ -2948,7 +2987,9 @@ public:
     if(!cache->series) return {{TableCode::schema, "missing idle history projection"}};
     return {{}, {cache->token}, cache->series, cache->control_handoff, cache->control_unbound};
   }
-  [[nodiscard]] TableControlSelection control_selection(TableNumber token, ProjectionScope scope = ProjectionScope::ordinary) const noexcept {
+  [[nodiscard]] TableIdleProjection idle_model_projection() { return idle_model_projection(ProjectionScope::preserve); }
+
+  [[nodiscard]] TableControlSelection control_selection(TableNumber token, ProjectionScope scope) const noexcept {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     auto const* cache = &*selections_[projection_index(scope)];
     if(!token.value || token.value != cache->token || cache->epoch != settled_epoch_ || !cache->input.empty())
@@ -2957,6 +2998,10 @@ public:
       return {{TableCode::unsupported, "control history differs from settled projection"}};
     return {{}, cache->control_handoff, cache->control_unbound};
   }
+  [[nodiscard]] TableControlSelection control_selection(TableNumber token) const noexcept {
+    return control_selection(transfer::move(token), ProjectionScope::ordinary);
+  }
+
   // Preserve the canonical standalone seal on the common path. A
   // legacy anchored or leading-header placement adjusts only one batch
   // on a cold selection and retains that detached series for warm advice.
@@ -3122,7 +3167,7 @@ public:
     if(start.intra && it->turn.state == TurnState::active) { return {{}, {index, include_active ? closed_response_prefix(&*it, start.intra) : start.intra}}; }
     // A previously partial but now closed boundary becomes wholly L.
     for(; it != current_->records.end(); ++it, ++index) {
-      if(it->turn.state == TurnState::active) return {{}, {index, include_active ? closed_response_prefix(&*it) : 0}};
+      if(it->turn.state == TurnState::active) return {{}, {index, include_active ? closed_response_prefix(&*it, 0) : 0}};
     }
     return {{}, {index, 0}};
   }
@@ -3146,7 +3191,7 @@ public:
     }
     return result;
   }
-  [[nodiscard]] TableSubmission prepare_submission(SubmissionFence fence, SubmissionIds available, std::optional<std::uint64_t> expected = {}) const {
+  [[nodiscard]] TableSubmission prepare_submission(SubmissionFence fence, SubmissionIds available, std::optional<std::uint64_t> expected) const {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign turn owner"}};
     if(!table_id_) return {{TableCode::exhausted, "turn table identity exhausted"}};
     if(expected && *expected != epoch_) return {{TableCode::stale, "submission candidate extent changed"}};
@@ -3182,6 +3227,10 @@ public:
     }
     return {{}, {flux_foundry::make_lite_ptr<SubmissionProof const>(transfer::move(proof)), owner_}};
   }
+  [[nodiscard]] TableSubmission prepare_submission(SubmissionFence fence, SubmissionIds available) const {
+    return prepare_submission(transfer::move(fence), transfer::move(available), {});
+  }
+
   [[nodiscard]] TableSuccess validate_submission(SubmissionPin pin, SubmissionFence fence, SubmissionPosition target, SubmissionIds accepted) const {
     if(!on_owner() || pin.owner != owner_) return {{TableCode::wrong_owner, "foreign submission owner"}};
     if(!pin.value || pin.value->table != table_id_ || pin.value->fence != fence || pin.value->target != target || !pin.value->count) return {{}, false};
@@ -3215,7 +3264,7 @@ public:
 private:
   using FrozenCapture = std::variant<TableOutcome, FrozenSpanProof>;
   [[nodiscard]] FrozenCapture freeze_prefix(SubmissionPosition cut, std::string_view stamp, std::optional<BorrowedTurnTokens> borrowed,
-                                            bool keep_borrows = false) const {
+                                            bool keep_borrows) const {
     if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign frozen span owner"};
     if(!table_id_) return TableOutcome{TableCode::exhausted, "history table identity exhausted"};
     if(cut.whole > current_->records.size() || (cut.intra && cut.whole == current_->records.size()))
@@ -3291,7 +3340,7 @@ public:
     return {{}, {flux_foundry::make_lite_ptr<DiagnosticRight const>(transfer::move(snapshot))}};
   }
   [[nodiscard]] TableFrozenSpan capture_frozen_span(SubmissionPosition cut, std::string stamp) const {
-    auto captured = freeze_prefix(cut, stamp, std::nullopt);
+    auto captured = freeze_prefix(cut, stamp, std::nullopt, false);
     if(std::holds_alternative<TableOutcome>(captured)) return {std::get<TableOutcome>(transfer::move(captured))};
     return {{}, {flux_foundry::make_lite_ptr<FrozenSpanProof const>(std::get<FrozenSpanProof>(transfer::move(captured))), owner_, transfer::move(stamp)}};
   }
@@ -3301,7 +3350,7 @@ public:
   [[nodiscard]] TableFrozenSource capture_owned_compact_source(OwnerStamp stamp) const {
     if(stamp.incarnation.empty() || stamp.cut_id.empty()) return {{TableCode::invalid, "compact cut identity missing"}};
     const auto key = "native-cut:" + stamp.incarnation + ":" + std::to_string(stamp.generation) + ":" + std::to_string(stamp.revision) + ":" + stamp.cut_id;
-    auto captured = freeze_prefix({stamp.whole, stamp.intra}, key, BorrowedTurnTokens{});
+    auto captured = freeze_prefix({stamp.whole, stamp.intra}, key, BorrowedTurnTokens{}, false);
     if(std::holds_alternative<TableOutcome>(captured)) return {std::get<TableOutcome>(transfer::move(captured))};
     auto proof = std::get<FrozenSpanProof>(transfer::move(captured));
     auto* references = &proof.compact_reference_messages.emplace();
@@ -3838,7 +3887,7 @@ public:
       return {TableCode::stale, "compact active tail changed or has an open round"};
     return {};
   }
-  [[nodiscard]] TableOutcome validate_owned_compact_boundary(OwnerStamp stamp, std::optional<TurnKey> active = {}) const {
+  [[nodiscard]] TableOutcome validate_owned_compact_boundary(OwnerStamp stamp, std::optional<TurnKey> active) const {
     if(!stamp.whole || stamp.intra) return {TableCode::invalid, "compact requires nonempty closed left"};
     auto extent = restored_cut_extent({stamp.whole}, false);
     auto closed = promotable({0, 0}, false);
@@ -3853,7 +3902,7 @@ public:
   // pinned source and its successor use this prospective round boundary.
   [[nodiscard]] std::variant<OwnerStamp, TableOutcome> compact_extent(OwnerStamp stamp, std::optional<TurnKey> active) const {
     if(!active) {
-      if(auto valid = validate_owned_compact_boundary(stamp); !valid) return valid;
+      if(auto valid = validate_owned_compact_boundary(stamp, {}); !valid) return valid;
       return stamp;
     }
     if(!on_owner()) return TableOutcome{TableCode::wrong_owner, "foreign compact extent owner"};
@@ -3886,7 +3935,7 @@ public:
     stamp.intra = end;
     return stamp;
   }
-  [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const* observed, std::optional<TurnKey> active = {}) {
+  [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const* observed, std::optional<TurnKey> active) {
     if(!on_owner()) return {{TableCode::wrong_owner, "foreign archive membership owner"}};
     if(!observed->table || observed->table != table_id_) return {{TableCode::stale, "foreign archive checkpoint table"}};
     auto keys = index();
@@ -3909,6 +3958,8 @@ public:
     result.compact_ids.assign(value.value.compact_ids->begin(), value.value.compact_ids->end());
     return result;
   }
+  [[nodiscard]] TableArchiveMembership archive_membership(CheckpointCursor const* observed) { return archive_membership(observed, {}); }
+
   [[nodiscard]] TableArchiveCheckpoint checkpoint_archive(CheckpointCursor prior, bool identities_only) {
     auto captured = checkpoint(transfer::move(prior));
     if(!captured.outcome) return {transfer::move(captured), {TableCode::invalid, "checkpoint capture refused"}, {}};
@@ -4234,7 +4285,7 @@ private:
     return {{}, {ticket}, transfer::move(tokens)};
   }
 
-  [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback, bool include_refs, TableChange change = TableChange::replace) {
+  [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback, bool include_refs, TableChange change) {
     std::optional<ToolReferencePin> references;
     if(include_refs) {
       auto refs = tool_reference_facts(next.id, *next.messages);
@@ -4244,6 +4295,9 @@ private:
     auto prepared = prepare_values(change, 1, [next = transfer::move(next)](std::size_t) mutable { return validate_turn(std::exchange(next, {})); });
     if(!prepared.outcome) return {prepared.outcome};
     return {{}, prepared.ticket, {prepared.tokens.front()}, transfer::move(rollback), transfer::move(references).value_or(ToolReferencePin{})};
+  }
+  [[nodiscard]] TableToolPrepared prepare_owned_value(Turn next, ToolRollbackPin rollback, bool include_refs) {
+    return prepare_owned_value(transfer::move(next), transfer::move(rollback), include_refs, TableChange::replace);
   }
 
 public:
@@ -4420,7 +4474,7 @@ private:
   [[nodiscard]] TableContextPrepared prepare_context_values(std::string_view id, ContextAppendKind kind, std::size_t authored_count,
                                                             std::optional<std::uint64_t> expected_revision, std::string_view coverage_namespace,
                                                             std::string_view timestamp, bool include_refs, ReadMetadata read_metadata, ReadMessage read_message,
-                                                            bool replay_interjection = false) {
+                                                            bool replay_interjection) {
     auto key = lookup(id);
     if(!key.outcome) return {key.outcome};
     auto const* record = &*current_->index.find(id)->second;
@@ -4563,7 +4617,8 @@ public:
           auto decoded = ir::decode_message(std::get<ir::Json>(transfer::move(parsed)));
           if(std::holds_alternative<ir::Error>(decoded)) return table_error(std::get<ir::Error>(transfer::move(decoded)));
           return std::get<ir::Message>(transfer::move(decoded));
-        });
+        },
+        false);
   }
   [[nodiscard]] TableContextPrepared prepare_interjection(std::string_view id, InterjectionAppend input, bool include_refs) {
     if(input.opening_turn && *input.opening_turn != id) return {{TableCode::stale, "interjection belongs to another turn"}};
@@ -4657,7 +4712,8 @@ public:
           for(auto artifact = body->artifacts.begin(); artifact != body->artifacts.end(); ++artifact)
             message.parts.emplace_back(ir::ArtifactRef{std::exchange(*artifact, {}), {}, {}, {}, {}, {}});
           return message;
-        });
+        },
+        false);
   }
   [[nodiscard]] TablePromptPlanPrepared prepare_prompt_plan(std::string_view id, PromptPlanInput input, bool include_refs) {
     auto key = lookup(id);
@@ -4760,7 +4816,7 @@ public:
     auto mutation = prepare_context_values(
         id, ContextAppendKind::prompt, count, revision, {}, {}, include_refs,
         [state = std::exchange(plan.state, {})]() mutable -> ContextMetadataResult { return std::exchange(state, {}); },
-        [additions = transfer::move(additions)](std::size_t i) mutable -> ContextMessageResult { return std::exchange(additions[i], {}); });
+        [additions = transfer::move(additions)](std::size_t i) mutable -> ContextMessageResult { return std::exchange(additions[i], {}); }, false);
     if(!mutation.outcome) return {mutation.outcome};
     return {{}, transfer::move(mutation), transfer::move(frozen)};
   }
@@ -5183,11 +5239,16 @@ private:
 
 public:
   [[nodiscard]] TableToolPrepared prepare_tool_result(std::string_view id, std::string message_id, std::string_view payload, std::string timestamp,
-                                                      bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint = {}) {
+                                                      bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint) {
     return prepare_tool_value(id, transfer::move(message_id), payload, transfer::move(timestamp), capture_rollback, include_refs, transfer::move(hint));
   }
+  [[nodiscard]] TableToolPrepared prepare_tool_result(std::string_view id, std::string message_id, std::string_view payload, std::string timestamp,
+                                                      bool capture_rollback, bool include_refs) {
+    return prepare_tool_result(id, transfer::move(message_id), payload, transfer::move(timestamp), capture_rollback, include_refs, {});
+  }
+
   [[nodiscard]] TableToolPrepared prepare_typed_tool_result(std::string_view id, std::string message_id, ir::AuthoredToolResult input, std::string timestamp,
-                                                            bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint = {}) {
+                                                            bool capture_rollback, bool include_refs, std::optional<ToolSuccessHint> hint) {
     return prepare_tool_value(id, transfer::move(message_id), transfer::move(input), transfer::move(timestamp), capture_rollback, include_refs,
                               transfer::move(hint));
   }
@@ -5207,7 +5268,7 @@ public:
   }
   template <class Decode = decltype(&decode_turn)>
   [[nodiscard]] TableCompactPrepared prepare_compact_install(FrozenSpanPin pin, SubmissionPosition cut, std::string stamp, std::string seed_payload,
-                                                             bool include_refs, Decode decode = decode_turn) {
+                                                             bool include_refs, Decode decode) {
     auto fence = validate_frozen_span(transfer::move(pin), cut, stamp);
     if(!fence.outcome) return {fence.outcome};
     if(!fence.seen) return {{TableCode::stale, "frozen compact span changed"}};
@@ -5215,8 +5276,13 @@ public:
     if(std::holds_alternative<TableOutcome>(decoded)) return {std::get<TableOutcome>(transfer::move(decoded))};
     return prepare_compact_install_decoded(cut, std::get<DecodedTurn>(transfer::move(decoded)), include_refs);
   }
+  [[nodiscard]] TableCompactPrepared prepare_compact_install(FrozenSpanPin pin, SubmissionPosition cut, std::string stamp, std::string seed_payload,
+                                                             bool include_refs) {
+    return prepare_compact_install(transfer::move(pin), transfer::move(cut), transfer::move(stamp), transfer::move(seed_payload), include_refs, decode_turn);
+  }
+
   [[nodiscard]] TableCompactPrepared prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs,
-                                                                   std::optional<FixedPreambleCommit> next_preamble = {}) {
+                                                                   std::optional<FixedPreambleCommit> next_preamble) {
     auto fence = validate_owned_compact_span(transfer::move(pin), stamp);
     if(!fence.outcome) return {fence.outcome};
     if(!fence.seen) return {{TableCode::stale, "native frozen compact source changed"}};
@@ -5248,6 +5314,9 @@ public:
     auto decoded = validate_turn(transfer::move(seed));
     if(std::holds_alternative<TableOutcome>(decoded)) return {std::get<TableOutcome>(transfer::move(decoded))};
     return prepare_compact_install_decoded({stamp.whole, stamp.intra}, std::get<DecodedTurn>(transfer::move(decoded)), include_refs);
+  }
+  [[nodiscard]] TableCompactPrepared prepare_owned_compact_install(FrozenSpanPin pin, OwnerStamp stamp, Turn seed, bool include_refs) {
+    return prepare_owned_compact_install(transfer::move(pin), transfer::move(stamp), transfer::move(seed), include_refs, {});
   }
 
 private:
