@@ -1,3 +1,4 @@
+#include "pal_native/loop_commands.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -94,15 +95,15 @@ public:
 // uv_close. Only one read or settlement is in flight. A stopped poll is
 // rearmed after the exact ticket has returned to the facet.
 struct Exchange {
-  mutable uv_poll_t watch{};
+  uv_poll_t watch{};
   persistence::Descriptor descriptor;
-  mutable port::Owner<PluginTextPort> port;
-  mutable lease::access::exclusive_access<DialogueTextEffects> effects;
+  port::Owner<PluginTextPort> port;
+  lease::access::exclusive_access<DialogueTextEffects> effects;
   std::vector<PluginTextGrant> grants;
   TextExchangeDone done;
-  mutable TextExchangeJoin receipt{TextExchangeCode::joined};
-  mutable Phase phase{};
-  lease::access::shared_access<Exchange const> continuation = lease::access::make_ro(std::as_const(*this));
+  TextExchangeJoin receipt{TextExchangeCode::joined};
+  Phase phase{};
+  LoopCommands<Exchange> continuation{lease::access::make_rw(*this)};
   Exchange(persistence::Descriptor fd, port::Owner<PluginTextPort> language_port, lease::access::exclusive_access<DialogueTextEffects> target,
            std::vector<PluginTextGrant> authorized, TextExchangeDone complete) noexcept
       : descriptor(transfer::move(fd)), port(transfer::move(language_port)), effects(transfer::move(target)), grants(transfer::move(authorized)),
@@ -116,7 +117,7 @@ struct Exchange {
     receipt.cleanup = descriptor.close();
     return {std::exchange(done, {}), std::exchange(receipt, TextExchangeJoin{TextExchangeCode::joined})};
   }
-  void finish(TextExchangeCode code, int system) const noexcept {
+  void finish(TextExchangeCode code, int system) noexcept {
     if(!(code == TextExchangeCode::joined ? phase.dispatch<E::End>() : phase.dispatch<E::Fail>())) {
       code = TextExchangeCode::worker;
       system = UV_EPROTO;
@@ -134,26 +135,26 @@ struct Exchange {
   }
   struct Receiver {
     using value_type = Transfer::async_result_type;
-    lease::access::shared_access<Exchange const> sink;
+    LoopCommands<Exchange>::Route sink;
     void emplace(value_type reply) noexcept {
-      if(!reply.has_value()) return sink->finish(TextExchangeCode::worker, reply.error().system);
-      sink->consume(transfer::move(reply).value());
+      if(!reply.has_value()) return sink->call<&Exchange::finish>(TextExchangeCode::worker, reply.error().system);
+      sink->call<&Exchange::consume>(transfer::move(reply).value());
     }
   };
-  void transfer(std::optional<Settle> settlement) const noexcept {
+  void transfer(std::optional<Settle> settlement) noexcept {
     static const auto bp = flux_foundry::make_blueprint<Job, TextWorkFailure>() | ff_static::await_inline<Transfer>() | flux_foundry::end();
-    auto runner = flux_foundry::make_runner_view(bp, Receiver{continuation});
+    auto runner = flux_foundry::make_runner_view(bp, Receiver{continuation.port()});
     if(!runner(Job{watch.loop, std::exchange(port, {}), transfer::move(settlement)})) finish(TextExchangeCode::worker, UV_ENOMEM);
   }
-  void settle(TextRunResult result) const noexcept {
+  void settle(TextRunResult result) noexcept {
     if(!phase.dispatch<E::Reply>()) return finish(TextExchangeCode::worker, UV_EPROTO);
     transfer(Settle{receipt.outstanding, transfer::move(result)});
   }
-  void refuse(FaultKind kind, std::string reason) const noexcept {
+  void refuse(FaultKind kind, std::string reason) noexcept {
     if(!phase.dispatch<E::Refuse>()) return finish(TextExchangeCode::worker, UV_EPROTO);
     transfer(Settle{receipt.outstanding, Fault{kind, Extent::not_applied, transfer::move(reason)}});
   }
-  void consume(Reply reply) const noexcept {
+  void consume(Reply reply) noexcept {
     lease::access::make_rw(port).assign(std::exchange(reply.port, {}));
     if(auto* sent = std::get_if<bool>(&reply.value)) {
       if(!*sent) return finish(TextExchangeCode::settle, 0);
@@ -175,7 +176,7 @@ struct Exchange {
     if(!work) return refuse(FaultKind::schema, "invalid text grant");
     if(!phase.dispatch<E::Admit>()) return finish(TextExchangeCode::worker, UV_EPROTO);
     auto admitted = effects->isolated_text(std::exchange(work->first, {}), work->second,
-                                           [target = continuation](TextRunResult result) { target->settle(transfer::move(result)); });
+                                           [target = continuation.port()](TextRunResult result) { target->call<&Exchange::settle>(transfer::move(result)); });
     if(admitted != Enqueue::queued)
       settle(Fault{FaultKind::unavailable, Extent::not_applied, "text admission refused " + std::to_string(static_cast<int>(admitted))});
   }
