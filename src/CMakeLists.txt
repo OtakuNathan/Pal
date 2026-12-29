@@ -1303,8 +1303,10 @@ if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
     target_include_directories(native_ws_phase_driver PRIVATE
         ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/transport)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(native_ws_phase_driver PRIVATE -fno-exceptions)
-        target_compile_definitions(native_ws_phase_driver PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        foreach(target IN ITEMS native_http_port_driver native_ws_port_driver native_ws_phase_driver)
+            target_compile_options(${target} PRIVATE -fno-exceptions)
+            target_compile_definitions(${target} PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+        endforeach()
     endif()
     add_test(NAME native_ws_phase_test COMMAND native_ws_phase_driver)
 endif()
@@ -1696,6 +1698,10 @@ if(PAL_NATIVE_BUILD_IR)
             target_include_directories(native_round_benchmark PRIVATE
                 ${PAL_NATIVE_JACQUARD_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/history)
             target_link_libraries(native_round_benchmark PRIVATE pal_native_ir pal_native_archive_redaction pal_native_libuv pthread)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+                target_compile_options(native_round_benchmark PRIVATE -fno-exceptions)
+                target_compile_definitions(native_round_benchmark PRIVATE PAL_NATIVE_REQUIRE_NO_EXCEPTIONS=1)
+            endif()
         endif()
         # Separate all-no-exceptions IR evidence target. Do not mix nlohmann
         # inline exception modes across the existing shape image ABI.
