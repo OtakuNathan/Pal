@@ -288,6 +288,17 @@ struct MarkerRun {
     return {};
   }
 };
+// Digest checkpoints are constructible but never assigned. Keep the common
+// unchanged and suffix-only cases in place. Only a hole needs new storage.
+template <class Row, class Keep> void retain_markers(std::vector<Row>* rows, Keep keep) {
+  static_assert(std::is_nothrow_move_constructible_v<Row>);
+  while(!rows->empty() && !keep(rows->back().path)) rows->pop_back();
+  if(std::ranges::all_of(*rows, keep, &Row::path)) return;
+  auto source = std::exchange(*rows, {});
+  rows->reserve(source.size());
+  for(std::size_t i = 0; i < source.size(); ++i)
+    if(keep(source[i].path)) rows->push_back(std::ranges::iter_move(source.begin() + static_cast<std::ptrdiff_t>(i)));
+}
 struct FrozenMarkerSite {
   MarkerPath path;
   std::size_t chunk_index, offset;
@@ -309,8 +320,7 @@ class MarkerProjection {
   };
   std::vector<DigestCheckpoint> rollback_;
   void prune(std::span<MarkerPath const> possible) {
-    auto obsolete = std::ranges::remove_if(sites_, [possible](MarkerPath p) { return !std::ranges::binary_search(possible, p); }, &FrozenMarkerSite::path);
-    sites_.erase(obsolete.begin(), obsolete.end());
+    retain_markers(&sites_, [possible](MarkerPath p) { return std::ranges::binary_search(possible, p); });
   }
   static ir::Json* target(ir::Json* items, std::size_t frozen, MarkerPath path) {
     if(path.item < frozen || path.item - frozen >= items->size() || !items->is_array()) return nullptr;
@@ -343,8 +353,7 @@ public:
     return begun_ ? ShapeStatus{} : ShapeStatus(cache_digest_refused());
   }
   ShapeStatus discard_from(std::size_t first, std::size_t frozen) {
-    auto obsolete = std::ranges::remove_if(sites_, [first](MarkerPath p) { return p.item >= first; }, &FrozenMarkerSite::path);
-    sites_.erase(obsolete.begin(), obsolete.end());
+    retain_markers(&sites_, [first](MarkerPath p) { return p.item < first; });
     if(frozen == digest_items_) return {};
     if(!track_digest_) {
       if(frozen > digest_items_) return invalid_shape_request("cache marker rollback extent");
@@ -355,7 +364,8 @@ public:
     if(frozen > digest_items_ || found == rollback_.end()) return invalid_shape_request("cache digest rollback coordinate missing");
     frozen_digest_.restore(&found->state);
     digest_items_ = frozen;
-    rollback_.erase(found, rollback_.end());
+    auto retained = static_cast<std::size_t>(found - rollback_.begin());
+    while(rollback_.size() > retained) rollback_.pop_back();
     return {};
   }
   // Readdress the exact old sources before replacing their local inventory.

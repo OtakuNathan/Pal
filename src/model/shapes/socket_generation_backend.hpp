@@ -21,7 +21,7 @@ struct PreparedParentWire {
   std::uint64_t bytes;
 };
 struct SocketParentAttempt {
-  std::optional<CacheDigest> input;
+  std::optional<CacheDigest::Checkpoint> input;
   std::size_t items = 0;
   std::string scope, root;
   bool remember = true;

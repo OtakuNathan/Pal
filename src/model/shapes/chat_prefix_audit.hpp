@@ -329,9 +329,7 @@ public:
   void freeze() {
     if(!index_) return;
     auto candidates = index_->possible_paths();
-    auto obsolete = std::ranges::remove_if(
-        points_, [allowed = std::span(candidates)](MarkerPath path) { return !std::ranges::binary_search(allowed, path); }, &MarkerDigestPoint::path);
-    points_.erase(obsolete.begin(), obsolete.end());
+    retain_markers(&points_, [allowed = std::span(candidates)](MarkerPath path) { return std::ranges::binary_search(allowed, path); });
   }
   ShapeStatus freeze_units() { return diagnostics_.freeze(); }
   ShapeResult<GenerationEvidence> finish(ir::Json const* body) {

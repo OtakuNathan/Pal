@@ -980,7 +980,9 @@ struct ResponsesConverter {
                           .digest();
         if(std::holds_alternative<Failure>(digest)) return std::get<Failure>(transfer::move(digest));
         attempt.emplace();
-        attempt->input.emplace(lineage->input);
+        auto checkpoint = lineage->input.checkpoint();
+        if(!checkpoint) return cache_digest_refused();
+        attempt->input.emplace(*transfer::move(checkpoint));
         attempt->items = lineage->items;
         attempt->scope.assign(request->logical_scope_id.empty() ? std::exchange(context.legacy_scope, {}) : request->logical_scope_id);
         attempt->remember = context.purpose == GenerationPurpose::conversation;
@@ -1025,8 +1027,8 @@ struct ResponsesConverter {
       connection.url.assign(url);
       connection.headers.assign(config->headers.begin(), config->headers.end());
       connection.timeout_ms = std::min<std::uint32_t>(timeout_ms, 10000);
-      return PreparedSocketGeneration{transfer::move(connection), std::exchange(full_wire.first, {}), full_wire.second, evidence.finish(),
-                                      transfer::move(attempt)};
+      return PreparedSocketGeneration{
+          transfer::move(connection), std::exchange(full_wire.first, {}), full_wire.second, evidence.finish(), transfer::move(attempt), {}};
     }
   };
   static ShapeResult<PreparedSocketGeneration> prepare_socket(EndpointConfig const* config, ir::Request const* request, std::uint32_t timeout_ms,
@@ -1090,7 +1092,7 @@ struct ResponsesConverter {
     auto output = (*replay)->payload.find("output");
     if(output == (*replay)->payload.end() || !output->is_array() || output->empty()) return {};
     if(output->size() > std::numeric_limits<std::size_t>::max() - attempt.items) return invalid_shape_request("socket accepted parent extent");
-    WireInputLineage accepted{*attempt.input, attempt.items, {}, {}};
+    WireInputLineage accepted{CacheDigest(*std::exchange(attempt.input, {})), attempt.items, {}, {}};
     for(auto item = (*output).cbegin(); item != (*output).cend(); ++item)
       if(auto error = accepted.step(&*item)) return error;
     auto hex = accepted.input.hex();
