@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -47,15 +46,15 @@ std::optional<std::string> numeric_string(std::string raw) {
   return result;
 }
 std::optional<std::int64_t> integer(toml::node const* node) {
-  if(auto value = node->as_integer()) return value->get();
-  if(auto value = node->as_boolean()) return value->get() ? 1 : 0;
-  if(auto value = node->as_floating_point()) {
+  if(auto value = node->as<std::int64_t>()) return value->get();
+  if(auto value = node->as<bool>()) return value->get() ? 1 : 0;
+  if(auto value = node->as<double>()) {
     auto number = value->get();
     // The upper bound is exclusive: int64 max rounds to 2^63 in double.
     if(!std::isfinite(number) || number < -9223372036854775808.0 || number >= 9223372036854775808.0) return {};
     return static_cast<std::int64_t>(number);
   }
-  if(auto value = node->as_string()) {
+  if(auto value = node->as<std::string>()) {
     auto raw = numeric_string(value->get());
     if(!raw) return {};
     std::int64_t number{};
@@ -67,10 +66,10 @@ std::optional<std::int64_t> integer(toml::node const* node) {
 }
 std::optional<double> number(toml::node const* node) {
   double result;
-  if(auto value = node->as_floating_point()) result = value->get();
-  else if(auto value = node->as_integer()) result = static_cast<double>(value->get());
-  else if(auto value = node->as_boolean()) result = value->get() ? 1.0 : 0.0;
-  else if(auto value = node->as_string()) {
+  if(auto value = node->as<double>()) result = value->get();
+  else if(auto value = node->as<std::int64_t>()) result = static_cast<double>(value->get());
+  else if(auto value = node->as<bool>()) result = value->get() ? 1.0 : 0.0;
+  else if(auto value = node->as<std::string>()) {
     auto raw = numeric_string(value->get());
     if(!raw) return {};
     auto end = raw->data() + raw->size();
@@ -91,48 +90,45 @@ std::string float_text(double value) {
   if(result.find_first_of(".e") == std::string::npos) result += ".0";
   return result;
 }
-std::string date_text(toml::date value) {
-  char buffer[16];
-  std::snprintf(buffer, sizeof(buffer), "%04u-%02u-%02u", static_cast<unsigned>(value.year), static_cast<unsigned>(value.month),
-                static_cast<unsigned>(value.day));
-  return buffer;
+std::string padded(unsigned value, std::size_t width) {
+  auto digits = std::to_string(value);
+  if(digits.size() < width) digits.insert(0, width - digits.size(), '0');
+  return digits;
 }
+std::string date_text(toml::date value) { return padded(value.year, 4) + "-" + padded(value.month, 2) + "-" + padded(value.day, 2); }
 std::string time_text(toml::time value) {
-  char buffer[32];
-  auto count = std::snprintf(buffer, sizeof(buffer), "%02u:%02u:%02u", static_cast<unsigned>(value.hour), static_cast<unsigned>(value.minute),
-                             static_cast<unsigned>(value.second));
+  auto text = padded(value.hour, 2) + ":" + padded(value.minute, 2) + ":" + padded(value.second, 2);
   auto microseconds = value.nanosecond / 1000;
-  if(count > 0 && microseconds) std::snprintf(buffer + count, sizeof(buffer) - static_cast<std::size_t>(count), ".%06u", microseconds);
-  return buffer;
+  if(microseconds) text += "." + padded(microseconds, 6);
+  return text;
 }
 std::optional<std::string> scalar_text(toml::node const* node) {
-  if(auto value = node->as_string()) return value->get();
-  if(auto value = node->as_integer()) return std::to_string(value->get());
-  if(auto value = node->as_boolean()) return value->get() ? "True" : "False";
-  if(auto value = node->as_floating_point()) return float_text(value->get());
-  if(auto value = node->as_date()) return date_text(value->get());
-  if(auto value = node->as_time()) return time_text(value->get());
-  if(auto value = node->as_date_time()) {
+  if(auto value = node->as<std::string>()) return value->get();
+  if(auto value = node->as<std::int64_t>()) return std::to_string(value->get());
+  if(auto value = node->as<bool>()) return value->get() ? "True" : "False";
+  if(auto value = node->as<double>()) return float_text(value->get());
+  if(auto value = node->as<toml::date>()) return date_text(value->get());
+  if(auto value = node->as<toml::time>()) return time_text(value->get());
+  if(auto value = node->as<toml::date_time>()) {
     auto date = value->get();
     auto result = date_text(date.date) + " " + time_text(date.time);
     if(date.offset) {
       int minutes = date.offset->minutes;
-      char buffer[16];
-      auto absolute = std::abs(minutes);
-      std::snprintf(buffer, sizeof(buffer), "%c%02d:%02d", minutes < 0 ? '-' : '+', absolute / 60, absolute % 60);
-      result += buffer;
+      auto absolute = static_cast<unsigned>(std::abs(minutes));
+      result += minutes < 0 ? '-' : '+';
+      result += padded(absolute / 60, 2) + ":" + padded(absolute % 60, 2);
     }
     return result;
   }
   return {};
 }
 bool falsey(toml::node const* node) {
-  if(auto value = node->as_boolean()) return !value->get();
-  if(auto value = node->as_integer()) return !value->get();
-  if(auto value = node->as_floating_point()) return value->get() == 0.0;
-  if(auto value = node->as_string()) return value->get().empty();
-  if(auto value = node->as_array()) return value->empty();
-  if(auto value = node->as_table()) return value->empty();
+  if(auto value = node->as<bool>()) return !value->get();
+  if(auto value = node->as<std::int64_t>()) return !value->get();
+  if(auto value = node->as<double>()) return value->get() == 0.0;
+  if(auto value = node->as<std::string>()) return value->get().empty();
+  if(auto value = node->as<toml::array>()) return value->empty();
+  if(auto value = node->as<toml::table>()) return value->empty();
   return false;
 }
 class Loader {
@@ -142,7 +138,7 @@ class Loader {
   void diagnostic(std::string field, FieldCode code) { diagnostics_.push_back({transfer::move(field), code}); }
   toml::node const* field(std::string_view section, std::string_view key) const {
     auto node = input_.get(section);
-    auto table = node ? node->as_table() : nullptr;
+    auto table = node ? node->as<toml::table>() : nullptr;
     return table ? table->get(key) : nullptr;
   }
   template <class T, class Parse> void scalar(std::string_view section, std::string_view key, T* field_value, Parse parse) {
@@ -157,7 +153,7 @@ class Loader {
   void schedule(std::string_view section, std::string_view key, std::vector<double>* field_value) {
     auto node = field(section, key);
     if(!node) return;
-    auto array = node->as_array();
+    auto array = node->as<toml::array>();
     auto label = std::string(section) + "." + std::string(key);
     if(!array) {
       diagnostic(transfer::move(label), FieldCode::invalid_value);
@@ -185,7 +181,7 @@ class Loader {
       auto value = text::strip(transfer::move(raw));
       if(!value.empty() && std::find(field_value->begin(), field_value->end(), value) == field_value->end()) field_value->push_back(transfer::move(value));
     };
-    if(auto input = node->as_string()) {
+    if(auto input = node->as<std::string>()) {
       std::string_view remaining = input->get();
       for(;;) {
         auto end = remaining.find_first_of(",\n");
@@ -193,7 +189,7 @@ class Loader {
         if(end == std::string_view::npos) break;
         remaining.remove_prefix(end + 1);
       }
-    } else if(auto array = node->as_array()) {
+    } else if(auto array = node->as<toml::array>()) {
       for(auto item = array->cbegin(); item != array->cend(); ++item) {
         if(falsey(&*item)) continue;
         auto parsed = scalar_text(&*item);
@@ -209,7 +205,7 @@ public:
     RuntimeConfig config;
     for(auto section : {"read", "budget", "stagnation", "llm", "memory"}) {
       auto node = input_.get(section);
-      if(node && !node->is_table()) diagnostic(section, FieldCode::invalid_section);
+      if(node && !node->as<toml::table>()) diagnostic(section, FieldCode::invalid_section);
     }
 #define PAL_CONFIG_INT(section, key, field, initial) scalar(#section, #key, &config.field, integer);
 #define PAL_CONFIG_FLOAT(section, key, field, initial) scalar(#section, #key, &config.field, number);
@@ -229,24 +225,24 @@ public:
 
 LoadReceipt load_runtime_config(std::string path) noexcept {
   if(path.empty()) return {};
-  if(path.find('\0') != std::string::npos) return {LoadCode::unreadable};
+  if(path.find('\0') != std::string::npos) return {LoadCode::unreadable, 0, 0, {}, {}};
   std::error_code error;
   auto status = std::filesystem::status(path, error);
   if(error == std::errc::no_such_file_or_directory || (!error && !std::filesystem::exists(status))) return {};
-  if(error || !std::filesystem::is_regular_file(status)) return {LoadCode::unreadable};
+  if(error || !std::filesystem::is_regular_file(status)) return {LoadCode::unreadable, 0, 0, {}, {}};
   std::ifstream input(path, std::ios::binary);
-  if(!input) return {LoadCode::unreadable};
+  if(!input) return {LoadCode::unreadable, 0, 0, {}, {}};
   std::string contents;
   char buffer[16 * 1024];
   while(input.read(buffer, sizeof(buffer)) || input.gcount()) contents.append(buffer, static_cast<std::size_t>(input.gcount()));
-  if(input.bad() || !input.eof()) return {LoadCode::unreadable};
+  if(input.bad() || !input.eof()) return {LoadCode::unreadable, 0, 0, {}, {}};
   return parse_runtime_config(transfer::move(contents));
 }
 LoadReceipt parse_runtime_config(std::string contents) noexcept {
   auto parsed = toml::parse(std::string_view(contents));
   if(!parsed) {
     auto where = parsed.error().source().begin;
-    return {LoadCode::malformed, static_cast<std::uint32_t>(where.line), static_cast<std::uint32_t>(where.column)};
+    return {LoadCode::malformed, static_cast<std::uint32_t>(where.line), static_cast<std::uint32_t>(where.column), {}, {}};
   }
   return Loader(transfer::move(parsed).table()).load();
 }
