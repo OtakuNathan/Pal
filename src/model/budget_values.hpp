@@ -118,22 +118,24 @@ inline ir::Result<Size> measure_message(ir::MessageView message) noexcept {
   Size result;
   result.image = std::ranges::find(message.parts, ir::Part{ir::Image{}}.index(), &ir::Part::index) != message.parts.end();
   if(message.replay)
-    return message.read_replay([result](ir::Replay const* replay) mutable -> ir::Result<Size> {
+    return message.read_replay([has_image = result.image](ir::Replay const* replay) -> ir::Result<Size> {
+      Size measured;
+      measured.image = has_image;
       auto const* payload = &replay->payload;
       if(auto marker = payload->find("_pal_compaction"); marker != payload->end()) {
-        result.native_window = true;
+        measured.native_window = true;
         if(!marker->is_object()) return schema("invalid budget compact marker");
         auto bound = marker->find("input_token_upper_bound");
-        if(bound == marker->end()) return result;
-        if(bound->is_number_unsigned()) result.native_tokens = bound->get<std::uint64_t>();
-        else if(bound->is_number_integer() && bound->get<std::int64_t>() >= 0) result.native_tokens = static_cast<std::uint64_t>(bound->get<std::int64_t>());
+        if(bound == marker->end()) return measured;
+        if(bound->is_number_unsigned()) measured.native_tokens = bound->get<std::uint64_t>();
+        else if(bound->is_number_integer() && bound->get<std::int64_t>() >= 0) measured.native_tokens = static_cast<std::uint64_t>(bound->get<std::int64_t>());
         else return schema("invalid compact input token bound");
-        return result;
+        return measured;
       }
       auto chars = json_bytes(payload);
       if(std::holds_alternative<ir::Error>(chars)) return std::get<ir::Error>(transfer::move(chars));
-      result.chars = std::get<0>(chars);
-      return result;
+      measured.chars = std::get<0>(chars);
+      return measured;
     });
   result.chars = 16;
   for(auto part = message.parts.begin(); part != message.parts.end(); ++part) {
