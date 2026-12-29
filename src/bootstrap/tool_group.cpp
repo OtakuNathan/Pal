@@ -60,8 +60,8 @@ struct Join {
 };
 }
 bool run_tool_group(std::vector<GroupJob> jobs, std::function<void(bool)> joined) {
-  static auto parent = ff::make_blueprint<ff::dynamic_batch<BP>, E>() | ff::await<Group>() | ff::end();
-  static auto child = ff::make_lite_ptr<BP>(ff::make_blueprint<GroupJob, E>() | ff::await<Call>() | ff::end());
+  static const auto parent = ff::make_blueprint<ff::dynamic_batch<BP>, E>() | ff::await<Group>() | ff::end();
+  static const auto child = ff::make_lite_ptr<BP>(ff::make_blueprint<GroupJob, E>() | ff::await<Call>() | ff::end());
   if(!child) return false;
   auto port = ff::make_lite_ptr<std::function<void(bool)>>(transfer::move(joined));
   if(!port) return false;
