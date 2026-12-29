@@ -199,14 +199,13 @@ std::optional<Failure> write_private(int parent, std::string name, std::string_v
   if(auto rc = output.close()) return Failure{"Package workspace file close failed", rc};
   return {};
 }
-using Work = std::function<Outcome(std::string)>;
-Outcome workspace(Work work) {
+template <class Work, class... Args> Outcome workspace(Work work, Args... inputs) {
   std::error_code ec;
   auto base = fs::temp_directory_path(ec);
   if(ec || !base.is_absolute()) return Failure{"Temporary directory unavailable", ec.value()};
   auto path = (base / "pal-install-hook-XXXXXX").string();
   if(!::mkdtemp(path.data())) return Failure{"Hook workspace unavailable", errno};
-  auto result = work(path);
+  auto result = work(path, transfer::move(inputs)...);
   fs::remove_all(path, ec);
   if(ec) {
     if(auto* failure = std::get_if<Failure>(&result)) return Failure{failure->diagnostic + "; hook cleanup failed", ec.value()};
@@ -217,34 +216,36 @@ Outcome workspace(Work work) {
 Outcome run_hook(Distribution distribution, std::variant<HookRequest, FileHook> operation, std::stop_token stop) {
   if(stop.stop_requested()) return Failure{"Package preparation cancelled", ECANCELED};
   if(!absolute(distribution.python) || !absolute(distribution.source_root)) return Failure{"Invalid hook distribution", EINVAL};
-  return workspace([host = transfer::move(distribution), op = transfer::move(operation), stop](std::string path) mutable -> Outcome {
-    Descriptor dir(::pal::native_v1::posix::open_file(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
-    if(!dir.valid()) return Failure{"Hook workspace unavailable", errno};
-    Json context;
-    Child child;
-    child.hook = true;
-    if(auto* builtin = std::get_if<HookRequest>(&op)) {
-      if(!absolute(builtin->root) || builtin->module.empty() || builtin->module.find('\0') != std::string::npos)
-        return Failure{"Invalid installation hook parameters", EINVAL};
-      wire_json::replace(&context, {{"runtime_root", builtin->root}});
-      child.stage.assign(builtin->stage);
-    } else {
-      auto* file = &std::get<FileHook>(op);
-      if(!leaf(file->filename) || !file->context.is_object() || ir::validate_wire_json(&file->context)) return Failure{"Invalid file hook", EINVAL};
-      if(auto error = write_private(dir.get(), file->filename, file->bytes)) return *transfer::move(error);
-      wire_json::replace(&context, std::exchange(file->context, {}));
-      child.stage.assign(std::exchange(file->stage, {}));
-      if(file->environment) child.environment.emplace(*std::exchange(file->environment, std::nullopt));
-    }
-    if(child.stage != "check" && child.stage != "prepare" && child.stage != "verify") return Failure{"Invalid hook stage", EINVAL};
-    if(auto failed = storage::publish(dir.get(), "context.json", context.dump(), true)) return failed->failure;
-    child.arguments.assign({child.environment ? child.environment->python() : host.python, "-I", "-B", host.source_root + "/pal/packages/hook_runner.py",
-                            "--stage", child.stage, "--context", path + "/context.json", "--result", path + "/result.json"});
-    if(auto* builtin = std::get_if<HookRequest>(&op))
-      child.arguments.insert(child.arguments.end(), {"--module", builtin->module, "--source-root", host.source_root});
-    else child.arguments.insert(child.arguments.end(), {"--file", path + "/" + std::get<FileHook>(op).filename});
-    return invoke(transfer::move(child), transfer::move(path), stop, host.timeout_ms);
-  });
+  return workspace(
+      [host = transfer::move(distribution), stop](std::string path, std::variant<HookRequest, FileHook> op) -> Outcome {
+        Descriptor dir(::pal::native_v1::posix::open_file(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+        if(!dir.valid()) return Failure{"Hook workspace unavailable", errno};
+        Json context;
+        Child child;
+        child.hook = true;
+        if(auto* builtin = std::get_if<HookRequest>(&op)) {
+          if(!absolute(builtin->root) || builtin->module.empty() || builtin->module.find('\0') != std::string::npos)
+            return Failure{"Invalid installation hook parameters", EINVAL};
+          wire_json::replace(&context, {{"runtime_root", builtin->root}});
+          child.stage.assign(builtin->stage);
+        } else {
+          auto* file = &std::get<FileHook>(op);
+          if(!leaf(file->filename) || !file->context.is_object() || ir::validate_wire_json(&file->context)) return Failure{"Invalid file hook", EINVAL};
+          if(auto error = write_private(dir.get(), file->filename, file->bytes)) return *transfer::move(error);
+          wire_json::replace(&context, std::exchange(file->context, {}));
+          child.stage.assign(std::exchange(file->stage, {}));
+          if(file->environment) child.environment.emplace(*std::exchange(file->environment, std::nullopt));
+        }
+        if(child.stage != "check" && child.stage != "prepare" && child.stage != "verify") return Failure{"Invalid hook stage", EINVAL};
+        if(auto failed = storage::publish(dir.get(), "context.json", context.dump(), true)) return failed->failure;
+        child.arguments.assign({child.environment ? child.environment->python() : host.python, "-I", "-B", host.source_root + "/pal/packages/hook_runner.py",
+                                "--stage", child.stage, "--context", path + "/context.json", "--result", path + "/result.json"});
+        if(auto* builtin = std::get_if<HookRequest>(&op))
+          child.arguments.insert(child.arguments.end(), {"--module", builtin->module, "--source-root", host.source_root});
+        else child.arguments.insert(child.arguments.end(), {"--file", path + "/" + std::get<FileHook>(op).filename});
+        return invoke(transfer::move(child), transfer::move(path), stop, host.timeout_ms);
+      },
+      transfer::move(operation));
 }
 }
 Outcome file_hook(Distribution distribution, FileHook file, std::stop_token stop) { return run_hook(transfer::move(distribution), transfer::move(file), stop); }

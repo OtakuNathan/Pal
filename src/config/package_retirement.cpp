@@ -328,7 +328,7 @@ Error Transaction::purge(std::stop_token stop) {
 Receipt Transaction::perform(Ticket ticket, std::optional<Failure> cause, std::stop_token stop) {
   if(ticket.job != job) return {ticket, Failure{"Stale removal job", ESTALE}};
   auto effect = ticket.effect;
-  auto apply = [this, effect, stop, cause = transfer::move(cause)]() mutable -> Error {
+  auto apply = [this, effect, stop](std::optional<Failure> cause) -> Error {
     if(effect == Effect::Recover) {
       wire_json::put(&record, "status", "cleanup_failed");
       if(!cause) return Failure{"Missing cleanup failure", EPROTO};
@@ -404,7 +404,7 @@ Receipt Transaction::perform(Ticket ticket, std::optional<Failure> cause, std::s
     wire_json::put(&record, "data_retained", record["purge_data"] != true);
     return save("complete");
   };
-  if(auto error = apply()) return {ticket, *transfer::move(error)};
+  if(auto error = apply(transfer::move(cause))) return {ticket, *transfer::move(error)};
   return {ticket, Success{}};
 }
 }

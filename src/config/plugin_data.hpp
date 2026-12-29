@@ -193,10 +193,10 @@ class Owner final {
     }
     return result;
   }
-  template <class Work> static Reply transaction(sqlite3* db, Work work) {
+  template <class Work, class... Args> static Reply transaction(sqlite3* db, Work work, Args... args) {
     auto code = sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return {failure(code)};
-    auto result = work();
+    auto result = work(transfer::move(args)...);
     if(!result.status.ok()) return rollback(db, transfer::move(result), false);
     code = sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr);
     if(code != SQLITE_OK) return rollback(db, Reply{failure(code)}, true);
@@ -204,10 +204,13 @@ class Owner final {
     return result;
   }
   static Reply update(sqlite3* db, std::string id, std::string sql, Params values) {
-    return transaction(db, [db, id = transfer::move(id), sql = transfer::move(sql), values = transfer::move(values)]() mutable -> Reply {
-      if(auto status = execute(db, std::exchange(sql, {}), std::exchange(values, {})); !status.ok()) return {status};
-      return query(db, "WHERE plugin_id=?1", {id});
-    });
+    return transaction(
+        db,
+        [db, id = transfer::move(id)](std::string sql, Params values) -> Reply {
+          if(auto status = execute(db, transfer::move(sql), transfer::move(values)); !status.ok()) return {status};
+          return query(db, "WHERE plugin_id=?1", {id});
+        },
+        transfer::move(sql), transfer::move(values));
   }
 
 public:
