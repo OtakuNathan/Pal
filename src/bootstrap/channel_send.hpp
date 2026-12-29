@@ -30,11 +30,11 @@ inline std::string message_id() {
 struct MessageReply {
   BuiltinToolReply output;
   std::string name;
-  [[nodiscard]] ToolCallOutcome finish(Json payload, InvocationReceipt receipt, std::optional<BuiltinToolReply::Advice> advice = {}) const {
+  [[nodiscard]] ToolCallOutcome finish(Json payload, InvocationReceipt receipt, std::optional<BuiltinToolReply::Advice> advice) const {
     if(!name.empty()) wire_json::put(&payload, "channel_id", name);
     return output.structured(receipt, payload.dump(), {}, transfer::move(advice));
   }
-  ToolCallOutcome reject(std::string code, std::string_view detail = {}) const {
+  ToolCallOutcome reject(std::string code, std::string_view detail) const {
     auto advice = ToolCallResult::FailureAdvice{code, code == "peer_reply_must_use_final" ? "Reply to the current conversation using the normal final response."
                                                       : code == "channel_disabled"
                                                           ? "Use inspect_channel_endpoint to check the endpoint. Ask the user before enabling it."
@@ -44,8 +44,10 @@ struct MessageReply {
     return finish({{"error_code", code}, {"reason", detail.empty() ? std::string_view(code) : detail}, {"kind", "rejected"}, {"retry", "correct_input"}},
                   {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input}, transfer::move(advice));
   }
+  ToolCallOutcome reject(std::string code) const { return reject(transfer::move(code), {}); }
+
   ToolCallOutcome failed(std::string code) const {
-    return finish({{"error_code", code}, {"kind", "failed"}, {"retry", "safe"}}, {InvocationKind::failed, ir::Effect::not_started, execution::Retry::safe});
+    return finish({{"error_code", code}, {"kind", "failed"}, {"retry", "safe"}}, {InvocationKind::failed, ir::Effect::not_started, execution::Retry::safe}, {});
   }
 };
 inline NativeToolSpec declaration(Send send) {
@@ -79,7 +81,7 @@ inline NativeToolSpec declaration(Send send) {
     using A = channel::MessageAdmission;
     switch(send({transfer::move(req).turn_id, reply.name, id, transfer::move(body)})) {
     case A::accepted:
-      return reply.finish({{"message_id", id}, {"status", "accepted"}}, {InvocationKind::complete, ir::Effect::applied});
+      return reply.finish({{"message_id", id}, {"status", "accepted"}}, {InvocationKind::complete, ir::Effect::applied}, {});
     case A::missing:
       return reply.reject("channel_not_found");
     case A::disabled:

@@ -21,12 +21,14 @@ namespace fs = std::filesystem;
 constexpr std::string_view protocol = "pal.sidecar.v1";
 constexpr std::size_t bound = 1048576;
 
-bool text(Json const* object, std::string_view key, std::size_t limit = 16384) noexcept {
+bool text(Json const* object, std::string_view key, std::size_t limit) noexcept {
   auto field = object->find(key);
   if(field == object->end() || !field->is_string()) return false;
   auto const* name = &field->get_ref<std::string const&>();
   return name->size() <= limit && name->find('\0') == std::string::npos && name->find_first_not_of(" \t\r\n") != std::string::npos;
 }
+bool text(Json const* object, std::string_view key) noexcept { return text(object, key, 16384); }
+
 bool one_of(Json const* object, std::string_view key, std::initializer_list<std::string_view> allowed) noexcept {
   auto it = object->find(key);
   return it != object->end() && it->is_string() && std::ranges::find(allowed, it->get_ref<std::string const&>()) != allowed.end();
@@ -106,7 +108,7 @@ bool authorized(Json const* row, std::string_view id, bool trusted) noexcept {
 }
 struct LaunchPaths {
   std::string root, site, python;
-  Plan prepare(ToolServiceProviders::Candidate installed, Json settings, bool physical = false) const {
+  Plan prepare(ToolServiceProviders::Candidate installed, Json settings, bool physical) const {
     auto const* id = &installed.id;
     auto third = installed.community_observer || installed.execution_extension;
     auto directory = physical ? root + "/channel/providers/" + *id : third ? root + "/plugins/community/" + *id : site + "/pal/plugins_builtin/" + *id;
@@ -322,7 +324,7 @@ Plan recheck(Installation const* state, ToolServiceProviders::Candidate const* o
     auto* row = std::get_if<config::packages::BuiltinManifest>(&manifest);
     if(!row || row->version != owner->version) return "installed service version mismatch: " + *id;
   }
-  auto candidate = LaunchPaths{state->root, state->site, state->runtime.python_executable}.prepare(*owner, (*config)["providers"][*id]);
+  auto candidate = LaunchPaths{state->root, state->site, state->runtime.python_executable}.prepare(*owner, (*config)["providers"][*id], false);
   if(*id == state->tasks && state->model_access && std::holds_alternative<Provider>(candidate)) {
     auto* spec = &std::get<Provider>(candidate).spec;
     auto models = state->root + "/sidecars/.models";
@@ -362,7 +364,7 @@ std::variant<Declaration, std::string> tokenizer_launch(std::string root, Langua
     if(config->contains("tokenizer")) wire_json::replace(&policy, (*config)["tokenizer"]);
   }
   ToolServiceProviders::Candidate tokenizer{"archive_terms", "1"};
-  auto plan = LaunchPaths{transfer::move(root), *site, runtime.python_executable}.prepare(transfer::move(tokenizer), transfer::move(policy));
+  auto plan = LaunchPaths{transfer::move(root), *site, runtime.python_executable}.prepare(transfer::move(tokenizer), transfer::move(policy), false);
   if(std::holds_alternative<std::string>(plan)) return std::get<std::string>(transfer::move(plan));
   auto spec = std::get<Provider>(transfer::move(plan)).spec;
   if(spec.contract.size() != 3 || !spec.contract["tools"].empty()) return "tokenizer cannot declare unrelated capabilities";
@@ -539,7 +541,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
       continue;
     }
     if(id == "execution") return "reserved provider identity";
-    auto value = paths.prepare(*entry, grant);
+    auto value = paths.prepare(*entry, grant, false);
     if(std::holds_alternative<std::string>(value)) return std::get<std::string>(transfer::move(value));
     auto candidate = std::get<Provider>(transfer::move(value));
     if(entry->execution_extension) {

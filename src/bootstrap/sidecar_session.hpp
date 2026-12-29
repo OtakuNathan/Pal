@@ -247,7 +247,7 @@ class Session final {
   }
 
 public:
-  Session(Loop owner, Declaration spec, std::function<void()> revoke = {})
+  Session(Loop owner, Declaration spec, std::function<void()> revoke)
       : owner_(transfer::move(owner)), spec_(transfer::move(spec)), revoke_(transfer::move(revoke)) {
     if(spec_.contract.contains("tool_observations") || spec_.contract.contains("tasks")) {
       auto pair = transport::open_pair(SOCK_DGRAM);
@@ -257,6 +257,8 @@ public:
       }
     }
   }
+  Session(Loop owner, Declaration spec) : Session(transfer::move(owner), transfer::move(spec), {}) {}
+
   bool replace(Declaration spec) const noexcept {
     if(!dormant() || !opening_.empty() || !closing_.empty() || holds_ || !deliveries_.empty() || spec.id != spec_.id) return false;
     lease::access::make_rw(spec_).assign(transfer::move(spec));
@@ -300,7 +302,7 @@ public:
     if(dormant()) spawn(child_.launch());
   }
   Json admitted() const { return spec_.contract; }
-  void retire(Notify done, bool idle = false) const noexcept {
+  void retire(Notify done, bool idle) const noexcept {
     if(dormant()) return done(0);
     closing_.push_back(transfer::move(done));
     if(child_.state() == S::Stopping) {
@@ -320,6 +322,8 @@ public:
     if(!graceful) return terminate();
     channel_.exchange<sidecar::Drain>({}, 1500, transport::ResponsePort{[self = access_](auto reply) { self->shutdown(transfer::move(reply)); }});
   }
+  void retire(Notify done) const noexcept { return retire(transfer::move(done), false); }
+
   void begin_sweep() const noexcept {
     ++sweeps_;
     ++sweep_serial_;
@@ -337,7 +341,7 @@ public:
       probe(transfer::move(done), false, probe_until_);
     }
   }
-  void probe(Notify done, bool eviction = false, Id until = 0) const noexcept {
+  void probe(Notify done, bool eviction, Id until) const noexcept {
     if(dormant() || child_.state() == S::Failed || child_.state() == S::Waiting) return done(0);
     if(!active() || holds_ || !deliveries_.empty()) return done(UV_EBUSY);
     if(!until) until = owner_->now() + 1200;
@@ -362,7 +366,9 @@ public:
                                                      : UV_EBUSY);
                                           }});
   }
-  void tick(bool serving = false) const noexcept {
+  void probe(Notify done) const noexcept { return probe(transfer::move(done), false, 0); }
+
+  void tick(bool serving) const noexcept {
     Id now = owner_->now();
     if(after_sweep_ && now >= probe_until_) take_probe()(UV_EBUSY);
     if(kill_by_ && now >= kill_by_) {
@@ -389,9 +395,11 @@ public:
                            true);
             else if(rc != UV_EBUSY) self->trace("idle probe failed", rc);
           }},
-          true);
+          true, 0);
   }
-  bool transfer(int descriptor, Id link, bool staging = false) const noexcept {
+  void tick() const noexcept { return tick(false); }
+
+  bool transfer(int descriptor, Id link, bool staging) const noexcept {
     if((!active() && !(staging && child_.state() == S::Starting)) || !transfer_ || descriptor < 0 || !link || channel_.pending() >= 32) return false;
     // The private datagram carries exactly one descriptor and one correlation
     // number. All capability facts travel on the authenticated Portal stream.
@@ -422,6 +430,8 @@ public:
     } while(n < 0 && errno == EINTR);
     return n == static_cast<ssize_t>(label.size());
   }
+  bool transfer(int descriptor, Id link) const noexcept { return transfer(descriptor, transfer::move(link), false); }
+
   void hold() const noexcept { ++holds_; }
   void release() const noexcept {
     if(!holds_) return trace("unmatched release", UV_EINVAL);

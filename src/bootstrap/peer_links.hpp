@@ -48,13 +48,13 @@ class Connections final {
   }
 
 public:
-  void pair(Grant key, Endpoint client, Endpoint server, Notify result, bool fresh = false) const noexcept {
+  void pair(Grant key, Endpoint client, Endpoint server, Notify result, bool fresh) const noexcept {
     if(!client->active() || !server->active()) return result(UV_ECANCELED);
     auto prev = links_.find(key.lookup());
     if(prev != links_.end() &&
        ((fresh && prev->second.waiters.empty()) || prev->second.consumer != client->attachment() || prev->second.provider != server->attachment())) {
       settle(key.lookup(), prev->second.id, UV_ECANCELED);
-      return pair(transfer::move(key), client, server, transfer::move(result));
+      return pair(transfer::move(key), client, server, transfer::move(result), false);
     }
     auto [entry, created] = links_.try_emplace(key.key());
     auto* current = &entry->second;
@@ -134,7 +134,8 @@ private:
           self->pair(std::exchange(key, {}), client, server, Notify{[self, client, todo = std::exchange(todo, {}), done = done.take()](int error) mutable {
                        if(error) return done(error);
                        self->next(client, std::exchange(todo, {}), done.take());
-                     }});
+                     }},
+                     false);
         }});
   }
 };

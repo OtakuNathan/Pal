@@ -48,7 +48,7 @@ struct Origins {
     return at->second;
   }
 };
-inline TaskResponse read_event(Json value, bool selection, Origins const* origins, bool background = false) {
+inline TaskResponse read_event(Json value, bool selection, Origins const* origins, bool background) {
   if(value.is_number_unsigned()) {
     auto code = value.get<Id>();
     if(selection) return {TaskPoll::advanced, code > 0 && code <= 3 ? static_cast<TaskDecision>(code) : TaskDecision::uncertain};
@@ -96,6 +96,8 @@ inline TaskResponse read_event(Json value, bool selection, Origins const* origin
   }
   return {transfer::move(notice), {}};
 }
+inline TaskResponse read_event(Json value, bool selection, Origins const* origins) { return read_event(transfer::move(value), selection, origins, false); }
+
 struct EventTransfer {
   Endpoint port;
   Id attachment;

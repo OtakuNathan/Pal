@@ -106,7 +106,7 @@ struct Watch final : uv_poll_t {
   Bytes inbound;
   std::size_t received{};
   static void dispose(uv_handle_t* handle) noexcept { std::unique_ptr<Watch> reclaim(static_cast<Watch*>(uv_handle_get_data(handle))); }
-  void fail(int code, wire::errc protocol = wire::errc::transport_failed) noexcept {
+  void fail(int code, wire::errc protocol) noexcept {
     disconnect_code = code;
     uv_poll_stop(this);
     uv_timer_stop(alarm.get());
@@ -114,6 +114,8 @@ struct Watch final : uv_poll_t {
     auto batch = std::exchange(pending, {});
     for(auto call = batch.begin(); call != batch.end(); ++call) call->fail(Trouble{code, protocol, call->sent != 0});
   }
+  void fail(int code) noexcept { return fail(code, wire::errc::transport_failed); }
+
   static void timeout(uv_timer_t* handle) noexcept {
     auto* self = static_cast<Watch*>(handle->data);
     // Untyped single-flight transports cannot correlate a late reply.
@@ -241,7 +243,7 @@ class Channel final {
     }
   };
   std::unique_ptr<Watch, Close> watch_;
-  int enqueue(Bytes frame, std::uint64_t serial, Deadline deadline_ms, Done done, ResponsePort* typed = nullptr) noexcept {
+  int enqueue(Bytes frame, std::uint64_t serial, Deadline deadline_ms, Done done, ResponsePort* typed) noexcept {
     if(!watch_ || !watch_->socket) return UV_ENOTCONN;
     if((!done && !typed) || deadline_ms == 0) return UV_EINVAL;
     rpc::envelope e;
@@ -262,7 +264,7 @@ class Channel final {
   }
 
 public:
-  [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment = 0, Demand demand = {}) noexcept {
+  [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment, Demand demand) noexcept {
     if(!loop || !socket || watch_) return UV_EINVAL;
     auto watch = storage::try_owner<Watch>(transfer::move(socket), transfer::move(demand));
     auto alarm = storage::try_owner<Watch::Alarm>();
@@ -276,11 +278,13 @@ public:
     watch_->alarm->data = watch_.get();
     return 0;
   }
+  [[nodiscard]] int bind(uv_loop_t* loop, Socket socket, std::uint64_t attachment) noexcept { return bind(loop, transfer::move(socket), attachment, {}); }
+  [[nodiscard]] int bind(uv_loop_t* loop, Socket socket) noexcept { return bind(loop, transfer::move(socket), 0, {}); }
   void close() noexcept { watch_.reset(); }
   [[nodiscard]] int send(Bytes frame, std::uint64_t deadline_ms, Done done) noexcept {
     if(!watch_ || !watch_->socket) return UV_ENOTCONN;
     if(watch_->attachment || !watch_->pending.empty()) return UV_EBUSY;
-    return enqueue(transfer::move(frame), 0, deadline_ms, transfer::move(done));
+    return enqueue(transfer::move(frame), 0, deadline_ms, transfer::move(done), nullptr);
   }
   bool connected() const noexcept { return watch_ && watch_->socket; }
   int disconnect_code() const noexcept { return watch_ ? watch_->disconnect_code : UV_ENOTCONN; }
@@ -293,7 +297,10 @@ public:
     }
     return watch_->last;
   }
-  template <class M> [[nodiscard]] int request(std::string body, Deadline deadline_ms, Done done, ResponsePort* typed = nullptr) noexcept {
+  template <class M> [[nodiscard]] int request(std::string body, Deadline deadline_ms, Done done) noexcept {
+    return request<M>(transfer::move(body), deadline_ms, transfer::move(done), nullptr);
+  }
+  template <class M> [[nodiscard]] int request(std::string body, Deadline deadline_ms, Done done, ResponsePort* typed) noexcept {
     if(!watch_ || !watch_->socket) return UV_ENOTCONN;
     if(!watch_->attachment) return UV_EINVAL;
     if(watch_->last == UINT64_MAX) return UV_EOVERFLOW;

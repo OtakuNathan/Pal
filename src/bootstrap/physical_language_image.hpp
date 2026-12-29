@@ -76,7 +76,12 @@ struct LanguageComposition {
 enum class LanguageRegistryCode { invalid, conflicting, allocation };
 using LanguageFactory = std::variant<LanguageComposition, LanguageRegistryCode>;
 LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration>, std::unique_ptr<LanguagePortFactory>,
-                                                 std::vector<ReviewProviderRegistration> = {}) noexcept;
+                                                 std::vector<ReviewProviderRegistration>) noexcept;
+[[nodiscard]] inline LanguageFactory make_registered_language_factory(std::vector<PythonProviderRegistration> providers,
+                                                                      std::unique_ptr<LanguagePortFactory> base) noexcept {
+  return make_registered_language_factory(transfer::move(providers), transfer::move(base), {});
+}
+
 using LanguageHostAccess = lease::access::exclusive_access<LanguagePortFactory>;
 std::unique_ptr<ExternalChannelFactoryPort> make_registered_channel_factory(std::vector<PythonProviderRegistration>, LanguageHostAccess,
                                                                             channel::CommandMenu) noexcept;

@@ -16,7 +16,7 @@ struct EndpointCall {
   std::string call, name, kind;
   NativeToolDone done;
   std::string alias;
-  void finish(Json payload, InvocationReceipt receipt, std::string prefix = {}) const {
+  void finish(Json payload, InvocationReceipt receipt, std::string prefix) const {
     if(!name.empty()) wire_json::put(&payload, "endpoint_id", name);
     if(receipt.kind != InvocationKind::complete) {
       wire_json::put(&payload, "kind", receipt.kind == InvocationKind::rejected ? "rejected" : "failed");
@@ -27,20 +27,23 @@ struct EndpointCall {
     if(!prefix.empty()) display.emplace(transfer::move(prefix) + document);
     done(BuiltinToolReply{"builtin:channel", call, alias}.structured(receipt, transfer::move(document), transfer::move(display)));
   }
-  void reject(std::string code, std::string_view detail = {}) const {
+  void reject(std::string code, std::string_view detail) const {
     finish({{"reason", detail.empty() ? std::string_view(code) : detail}, {"error_code", code}},
-           {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input});
+           {InvocationKind::rejected, ir::Effect::not_started, execution::Retry::correct_input}, {});
   }
-  void failure(std::string code, std::string reason, bool uncertain, int system = 0) const {
+  void reject(std::string code) const { return reject(transfer::move(code), {}); }
+
+  void failure(std::string code, std::string reason, bool uncertain, int system) const {
     finish({{"error_code", code}, {"diagnostic", reason}, {"system", system}},
-           {InvocationKind::failed, uncertain ? ir::Effect::unknown : ir::Effect::not_started, execution::Retry::reconcile_first});
+           {InvocationKind::failed, uncertain ? ir::Effect::unknown : ir::Effect::not_started, execution::Retry::reconcile_first}, {});
   }
+  void failure(std::string code, std::string reason, bool uncertain) const { return failure(transfer::move(code), transfer::move(reason), uncertain, 0); }
 };
 struct Operation : EndpointCall {
   A action;
   void success(ToolPluginReceipt result) const {
     finish({{"attached", result.attached}, {"enabled", result.enabled}, {"changed", result.changed}, {"endpoint_type", kind}},
-           {InvocationKind::complete, ir::Effect::applied});
+           {InvocationKind::complete, ir::Effect::applied}, {});
   }
   // Installed adapters read enabled and detached_at at open. Commit first
   // and compensate only if this call changed the durable preference.

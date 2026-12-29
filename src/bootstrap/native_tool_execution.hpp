@@ -161,14 +161,25 @@ public:
   // Owner loop only. The caller stages physical callbacks by generation first.
   // A refusal leaves the current routes untouched. Retirement can run inline.
   [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate, std::function<void(std::uint64_t)> retired,
-                                                            std::optional<std::unique_ptr<TaskEventSource>> events = {}) noexcept;
+                                                            std::optional<std::unique_ptr<TaskEventSource>> events) noexcept;
+  [[nodiscard]] std::optional<ToolHostError> publish_routes(std::uint64_t expected, ToolFacetManifest candidate,
+                                                            std::function<void(std::uint64_t)> retired) noexcept {
+    return publish_routes(expected, transfer::move(candidate), transfer::move(retired), {});
+  }
+
   [[nodiscard]] std::uint64_t generation() const noexcept;
   [[nodiscard]] bool has_tools() const noexcept;
   [[nodiscard]] std::size_t direct_tool_count() const noexcept;
   [[nodiscard]] std::size_t indirect_tool_count() const noexcept;
   [[nodiscard]] prompt::ToolGuidance guidance() const override;
   [[nodiscard]] ir::ToolBatch frozen_tools() const noexcept override;
-  [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute> = {}, channel::TaskDestinations = {}) noexcept override;
+  [[nodiscard]] bool begin_turn(std::string, std::optional<channel::UserRoute>, channel::TaskDestinations) noexcept override;
+  [[nodiscard]] bool begin_turn(std::string turn) noexcept { return begin_turn(transfer::move(turn), {}, {}); }
+
+  [[nodiscard]] bool begin_turn(std::string turn, std::optional<channel::UserRoute> route) noexcept {
+    return begin_turn(transfer::move(turn), transfer::move(route), {});
+  }
+
   void seal_batch(std::string turn_id) noexcept override;
   void interrupt_turn(std::string turn_id) noexcept override;
   void end_turn(std::string turn_id) noexcept override;

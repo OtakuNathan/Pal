@@ -281,7 +281,7 @@ bool prompt_fits(std::span<history::ToolContextBody const> contexts) noexcept {
 
 // Charge body and attached output to one invocation. Snapshot
 // references, recovery guidance and delivery metadata sit outside the budget.
-void budget_receipt(ToolCallResult* out, std::size_t limit, std::string_view root, ContentPurpose purpose = ContentPurpose::tool_output) {
+void budget_receipt(ToolCallResult* out, std::size_t limit, std::string_view root, ContentPurpose purpose) {
   if(!limit) return;
   auto publish = [out, root, remaining = limit](std::string* text) mutable {
     if(text->empty()) return;
@@ -309,7 +309,7 @@ std::string make_signature(ir::ToolDefinition const* def) {
 
 // Only local schema facts belong in a suggestion. Never copy defaults,
 // enumerated values, examples or a provider's pre-rendered signature.
-std::string hint_type(ir::Json const* schema, unsigned depth = 0) {
+std::string hint_type(ir::Json const* schema, unsigned depth) {
   if(!schema->is_object() || depth >= 8) return "value";
   std::vector<std::string> kinds;
   auto add = [kinds = &kinds](std::string kind) {
@@ -343,7 +343,7 @@ std::string hint_type(ir::Json const* schema, unsigned depth = 0) {
 std::string hint_signature(execution::AliasEntry const* target, ir::Json const* schema) {
   const bool direct = target->mode == execution::Mode::direct;
   std::string out = direct ? target->alias + "(" : "call_tool(name=" + ir::Json(target->alias).dump() + ", args={";
-  if(schema->contains("type") && (*schema)["type"] != "object") out += hint_type(schema);
+  if(schema->contains("type") && (*schema)["type"] != "object") out += hint_type(schema, 0);
   else if(auto fields = schema->find("properties"); fields != schema->end() && fields->is_object()) {
     auto required = schema->find("required");
     std::vector<std::pair<bool, std::string>> keys;
@@ -361,7 +361,7 @@ std::string hint_signature(execution::AliasEntry const* target, ir::Json const* 
       }
       out += name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos ? name : ir::Json(name).dump();
       out += optional ? "?: " : ": ";
-      out += hint_type(&((*fields)[name]));
+      out += hint_type(&((*fields)[name]), 0);
     }
   }
   return out + (direct ? ")" : "})");
@@ -435,7 +435,7 @@ std::string_view failure_instruction(ir::Effect effect, execution::Retry retry) 
   return "Check the reported condition first. Retry only once it has cleared.";
 }
 
-void append_model_metadata(ToolCallResult* out, std::string_view metadata_json = {}) {
+void append_model_metadata(ToolCallResult* out, std::string_view metadata_json) {
   const auto receipt = out->receipt;
   const bool failure = !out->result.value.ok && receipt.has_value();
   if(metadata_json.empty() && !failure) return;
@@ -495,8 +495,7 @@ std::string snapshot_io_reason(std::string_view operation, int error) {
 struct ResultLabel {
   std::string call_id, tool_name;
 };
-ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message, std::string retry = "correct_input",
-                                 std::string provider_id = "native.execution", ir::Effect effect = ir::Effect::none) {
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message, std::string retry, std::string provider_id, ir::Effect effect) {
   using Retry = execution::Retry;
   if(retry == "correct_input" && (code == "unavailable" || code == "catalog_error" || code == "invalid_contract")) retry.assign("do_not_retry");
   const auto directive = retry == "correct_input"     ? Retry::correct_input
@@ -527,8 +526,20 @@ ToolCallResult make_error_result(ResultLabel req, std::string code, std::string 
   out.provider_id.assign(transfer::move(provider_id));
   return out;
 }
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message) {
+  return make_error_result(transfer::move(req), transfer::move(code), transfer::move(message), "correct_input", "native.execution", ir::Effect::none);
+}
 
-ToolCallResult make_ok_result(ResultLabel req, ir::Json structured, std::string provider_id = "native.execution") {
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message, std::string retry) {
+  return make_error_result(transfer::move(req), transfer::move(code), transfer::move(message), transfer::move(retry), "native.execution", ir::Effect::none);
+}
+
+ToolCallResult make_error_result(ResultLabel req, std::string code, std::string message, std::string retry, std::string provider_id) {
+  return make_error_result(transfer::move(req), transfer::move(code), transfer::move(message), transfer::move(retry), transfer::move(provider_id),
+                           ir::Effect::none);
+}
+
+ToolCallResult make_ok_result(ResultLabel req, ir::Json structured, std::string provider_id) {
   auto dumped = structured.dump();
   ToolCallResult out;
   out.result.value.call_id.assign(std::exchange(req.call_id, {}));
@@ -541,6 +552,9 @@ ToolCallResult make_ok_result(ResultLabel req, ir::Json structured, std::string 
   out.result.structured_json.emplace(transfer::move(dumped));
   out.provider_id.assign(transfer::move(provider_id));
   return out;
+}
+ToolCallResult make_ok_result(ResultLabel req, ir::Json structured) {
+  return make_ok_result(transfer::move(req), transfer::move(structured), "native.execution");
 }
 
 // A stable FF worker lane for the optional physical language facet.
@@ -720,7 +734,7 @@ struct InvocationPin {
   InvocationPin(FacetAccess value, std::uint64_t id) : state(transfer::move(value)), generation(id) { ++state->pins[generation].count; }
   InvocationPin(InvocationPin const&) = delete;
   InvocationPin& operator=(InvocationPin const&) = delete;
-  [[nodiscard]] DeliveryPin delivery(std::string token, std::function<bool()> check = {}, std::function<bool()> remove = {}) const noexcept;
+  [[nodiscard]] DeliveryPin delivery(std::string token, std::function<bool()> check, std::function<bool()> remove) const noexcept;
   ~InvocationPin() {
     state->release_generation(generation);
     state->complete();
@@ -1025,7 +1039,7 @@ struct NativeToolExecutionHost::Impl {
       // Local failures are metadata. Snapshot pages have already been
       // bounded before encoding, and must never spill into another snapshot.
       if(auto* result = std::get_if<ToolCallResult>(&outcome); result && result->result.value.ok && result->result.value.name != "read_result_snapshot")
-        budget_receipt(result, limit, root);
+        budget_receipt(result, limit, root, ContentPurpose::tool_output);
       if(finish) finish(std::exchange(outcome, {}));
     });
   }
@@ -1456,7 +1470,7 @@ struct NativeToolExecutionHost::Impl {
 
   Enqueue dispatch_facet_call(ToolCallRequest req, std::string alias, std::string canonical, std::string args_json, std::string mode,
                               std::function<void(ToolCallOutcome)> finish, std::optional<lease::access::shared_access<Management const>> management,
-                              std::uint64_t resumed_generation = 0) noexcept {
+                              std::uint64_t resumed_generation) noexcept {
     if(!facet_owner_ || !facet_owner_->facet) {
       return schedule_deferred(transfer::move(finish),
                                make_error_result({req.call_id, req.tool_name}, "unavailable", "no tool facet attached for alias: " + alias));
@@ -1545,7 +1559,7 @@ struct NativeToolExecutionHost::Impl {
          // its consumer retired or its transport receipt failed. No L1
          // publication happened, so release that reservation on the owner.
          auto abort_unpublished = [self, handle, finish_port = &cb, token = &reply.delivery_token](Fault failure,
-                                                                                                   std::optional<ToolCallResult> rejection = {}) noexcept {
+                                                                                                   std::optional<ToolCallResult> rejection) noexcept {
            bool live = self->admission.state->alive();
            auto finish = [done = live ? std::exchange(*finish_port, {}) : NativeToolDone{}, failure_slot = ff_static::pending(transfer::move(failure)),
                           rejection = transfer::move(rejection)](bool released) mutable {
@@ -1558,17 +1572,19 @@ struct NativeToolExecutionHost::Impl {
            if(!*token || (*token)->empty()) return finish(true);
            auto state = self->admission.state;
            if(!state->asynchronous_delivery()) return finish(state->settle_delivery(**token, ToolFacetDeliveryAction::abort));
-           DeliveryJob::submit(handle->loop, self->admission.delivery(std::exchange(**token, {})), ToolFacetDeliveryAction::abort, transfer::move(finish));
+           DeliveryJob::submit(handle->loop, self->admission.delivery(std::exchange(**token, {}), {}, {}), ToolFacetDeliveryAction::abort,
+                               transfer::move(finish));
          };
-         if(!self->admission.state->alive() || !cb) return abort_unpublished({FaultKind::stale, Extent::uncertain, "tool consumer retired"});
+         if(!self->admission.state->alive() || !cb) return abort_unpublished({FaultKind::stale, Extent::uncertain, "tool consumer retired"}, {});
          if(!reply.transport_ok)
            return abort_unpublished({FaultKind::transport, Extent::uncertain,
-                                     reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::exchange(reply.diagnostic, {})});
+                                     reply.diagnostic.empty() ? std::string("tool facet transport failure") : std::exchange(reply.diagnostic, {})},
+                                    {});
          if(reply.transform) {
            if(!self->transform_policy || self->input.request.transform || reply.delivery_token || reply.receipt || !reply.captures.empty() || reply.ok ||
               !reply.contexts.empty() || !reply.content.empty() || !reply.structured_json.empty() || !reply.model_metadata_json.empty() ||
               reply.finalization_required || reply.stop_after_batch) {
-             return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool transform"});
+             return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool transform"}, {});
            }
            auto key = FacetState::TransformKey{self->input.request.turn_id, self->input.request.call_id};
            if(self->admission.state->calls.closing() ||
@@ -1581,7 +1597,7 @@ struct NativeToolExecutionHost::Impl {
            cb(ToolTransform{std::exchange(transform.instruction, {}), transfer::move(transform).source, *self->transform_policy});
            return;
          }
-         if(reply.receipt && !reply.receipt->valid(reply.ok)) { return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool receipt"}); }
+         if(reply.receipt && !reply.receipt->valid(reply.ok)) { return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid tool receipt"}, {}); }
          ToolCallResult out;
          if(reply.receipt) out.receipt.emplace(*reply.receipt);
          if(!reply.ok && !out.receipt) out.receipt.emplace(InvocationReceipt{InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first});
@@ -1594,7 +1610,7 @@ struct NativeToolExecutionHost::Impl {
               capture->digest.find_first_not_of(hex) != std::string::npos || !reply.delivery_token || reply.delivery_token->empty() ||
               read_range::any(out.result.value.snapshot_refs.cbegin(), out.result.value.snapshot_refs.cend(),
                               [capture](auto const* prior) { return prior->snapshot_id == capture->id; })) {
-             return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid capture receipt"});
+             return abort_unpublished({FaultKind::schema, Extent::uncertain, "invalid capture receipt"}, {});
            }
            auto path = (std::filesystem::path(snap_root) / (capture->id + ".txt")).string();
            out.result.value.snapshot_refs.push_back({std::exchange(capture->id, {}), transfer::move(path), std::exchange(capture->digest, {}), capture->bytes,
@@ -1705,8 +1721,8 @@ struct NativeToolExecutionHost::Impl {
           ok->receipt.emplace(InvocationReceipt{InvocationKind::failed, ir::Effect::unknown, execution::Retry::reconcile_first});
           ok->result.value.effect.emplace(ir::Effect::unknown);
         }
-        budget_receipt(ok, limit, root);
-        append_model_metadata(ok);
+        budget_receipt(ok, limit, root, ContentPurpose::tool_output);
+        append_model_metadata(ok, {});
       }
       return result;
     }
@@ -1913,7 +1929,7 @@ struct NativeToolExecutionHost::Impl {
               }
               if(receipt.changed) out.result.value.effect.emplace(out.receipt->effect = ir::Effect::applied);
               else if(receipt.preference_unknown && !receipt.reconciliation_only) out.result.value.effect.emplace(out.receipt->effect = ir::Effect::unknown);
-              budget_receipt(&out, limit, root);
+              budget_receipt(&out, limit, root, ContentPurpose::tool_output);
               if(!receipt.ok) {
                 out.failure_advice.emplace(ToolCallResult::FailureAdvice{
                     "plugin_management_failed",
@@ -1921,7 +1937,7 @@ struct NativeToolExecutionHost::Impl {
                         ? "Logical unload already committed. Check the saved enablement and current attachment before any further change. Do not repeat the unload."
                     : receipt.preference_unknown ? "Verify saved enablement and current attachment before retrying. The saved preference is unconfirmed."
                                                  : "Check the reported attachment and enablement, then resolve the reported blocker before retrying."});
-                append_model_metadata(&out);
+                append_model_metadata(&out, {});
               }
               finish(transfer::move(out));
             });
@@ -1937,7 +1953,7 @@ struct NativeToolExecutionHost::Impl {
           return invoke_native(&found->second, transfer::move(req), transfer::move(outer), transfer::move(finish));
         }
         return dispatch_facet_call(transfer::move(req), transfer::move(alias), transfer::move(canonical).canonical, inner_args.dump(), "indirect",
-                                   transfer::move(finish), transfer::move(management));
+                                   transfer::move(finish), transfer::move(management), 0);
       }
     }
 
@@ -1980,7 +1996,7 @@ struct NativeToolExecutionHost::Impl {
     }
     auto arguments = req.arguments.dump();
     return dispatch_facet_call(transfer::move(req), transfer::move(normalized), transfer::move(canonical).canonical, transfer::move(arguments), "direct",
-                               transfer::move(finish), transfer::move(management));
+                               transfer::move(finish), transfer::move(management), 0);
   }
 };
 
@@ -2295,7 +2311,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
   impl->snapshot_reader_builtin_ = options.expose_snapshot_reader || !impl->snapshot_root_.empty();
   auto const registered_direct = merged.provider_tools.size();
   using discovery_controls::Control;
-  auto add_if_absent = [manifest = &merged, ranked = &impl->ranked_](ir::ToolDefinition def, std::optional<Control> control = {}) {
+  auto add_if_absent = [manifest = &merged, ranked = &impl->ranked_](ir::ToolDefinition def, std::optional<Control> control) {
     if(std::ranges::find(manifest->provider_tools, def.name, &ir::ToolDefinition::name) != manifest->provider_tools.end()) return;
     if(control && manifest->search_rank) {
       auto entry = discovery_controls::describe(*control, def, make_signature(&def));
@@ -2310,7 +2326,7 @@ NativeToolExecutionHost::Impl::assemble(ToolFacetManifest merged, NativeToolHost
     add_if_absent(builtin_man_tool_def(), Control::manual);
     add_if_absent(builtin_call_tool_def(), Control::call);
   }
-  if(impl->snapshot_reader_builtin_) add_if_absent(builtin_read_snapshot_def());
+  if(impl->snapshot_reader_builtin_) add_if_absent(builtin_read_snapshot_def(), {});
 
   if(merged.search_rank) {
     execution::search::normalize(&impl->ranked_);

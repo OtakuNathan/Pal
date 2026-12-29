@@ -1261,8 +1261,11 @@ class PythonRefreshOperation final : public memory::index_refresh::Operation {
   const bool swap_;
 
 public:
-  PythonRefreshOperation(std::string module, ReviewProviderSelection selection, bool swap = false)
+  PythonRefreshOperation(std::string module, ReviewProviderSelection selection, bool swap)
       : module_(transfer::move(module)), selection_(transfer::move(selection)), swap_(swap) {}
+  PythonRefreshOperation(std::string module, ReviewProviderSelection selection)
+      : PythonRefreshOperation(transfer::move(module), transfer::move(selection), false) {}
+
   memory::index_refresh::Binding binding() const noexcept override { return {selection_.root, selection_.provider, selection_.generation}; }
   memory::index_refresh::Receipt invoke(memory::index_refresh::Request request) noexcept override {
     using memory::index_refresh::Receipt;

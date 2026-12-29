@@ -20,12 +20,19 @@ struct BuiltinToolReply {
     out.receipt.emplace(receipt);
     return out;
   }
-  [[nodiscard]] ToolCallResult structured(InvocationReceipt receipt, std::string document, std::optional<std::string> display = {},
-                                          std::optional<Advice> advice = {}) const {
+  [[nodiscard]] ToolCallResult structured(InvocationReceipt receipt, std::string document, std::optional<std::string> display,
+                                          std::optional<Advice> advice) const {
     auto out = text(receipt, display ? transfer::move(display).value() : document);
     out.result.structured_json.emplace(transfer::move(document));
     if(advice) out.failure_advice.emplace(transfer::move(advice).value());
     return out;
+  }
+  [[nodiscard]] ToolCallResult structured(InvocationReceipt receipt, std::string document) const {
+    return structured(transfer::move(receipt), transfer::move(document), {}, {});
+  }
+
+  [[nodiscard]] ToolCallResult structured(InvocationReceipt receipt, std::string document, std::optional<std::string> display) const {
+    return structured(transfer::move(receipt), transfer::move(document), transfer::move(display), {});
   }
 };
 }

@@ -802,7 +802,7 @@ public:
     flux_foundry::task_wrapper_sbo task{transfer::move(job)};
     return executor_ && executor_->try_dispatch_batch(&task, 1) == 1;
   }
-  void remove_presenters(std::string_view key, std::optional<std::string_view> ticket = {}) const {
+  void remove_presenters(std::string_view key, std::optional<std::string_view> ticket) const {
     for(auto it = presenters_.begin(); it != presenters_.end();) {
       if(it->second.session != key || (ticket && it->second.ticket != *ticket)) ++it;
       else presenters_.erase(it++);
@@ -848,7 +848,7 @@ public:
     if(!call.method) {
       auto key = std::exchange(call.key, {});
       observing_.erase(key);
-      remove_presenters(key);
+      remove_presenters(key, {});
       overflow_.erase(key);
       links_.revoke(key);
       port->retire(Notify{[self = access_, key, done = transfer::move(done)](int rc) mutable {
@@ -971,7 +971,7 @@ public:
                           }});
     }});
   }
-  void deadline(Id generation, std::string wire, DeadlineReplyOwner reply, size_t next = 0, int earliest = 0) const noexcept {
+  void deadline(Id generation, std::string wire, DeadlineReplyOwner reply, size_t next, int earliest) const noexcept {
     auto current = generations_.find(generation);
     if(current == generations_.end()) return reply->finish(-1);
     auto const* schedule = &current->second.deadlines;
@@ -1010,7 +1010,7 @@ public:
                   }});
   }
   void start_deadline(Id generation, channel::TaskDestinations defaults, DeadlineReplyOwner reply) const noexcept {
-    deadline(generation, routes(&defaults).dump(), transfer::move(reply));
+    deadline(generation, routes(&defaults).dump(), transfer::move(reply), 0, 0);
   }
   void control(Id generation, std::string wire, ControlReplyOwner reply) const noexcept {
     auto it = generations_.find(generation);

@@ -399,7 +399,7 @@ struct NativeToolExecutionHost::Management {
     lease::access::make_rw(loan->reply).assign(transfer::move(reply));
     join_control<Join::Event::Action>();
   }
-  void parsed_control(PluginCommandCall call, std::string wire, bool confirmed = false) const {
+  void parsed_control(PluginCommandCall call, std::string wire, bool confirmed) const {
     auto action = ir::Json::parse(wire, nullptr, false);
     if(!action.is_object() || !action.contains("kind") || !action["kind"].is_string() || !action.contains("scope") || !action["scope"].is_string() ||
        !action.contains("args") || !action["args"].is_object() || !action.contains("confirm") || !action["confirm"].is_boolean())
@@ -415,6 +415,8 @@ struct NativeToolExecutionHost::Management {
         {"operation", "execute"}, {"owner", call.owner}, {"binding", call.binding_generation}, {"slot", grant->slot}, {"action", transfer::move(action)}};
     resolve_endpoints(transfer::move(request));
   }
+  void parsed_control(PluginCommandCall call, std::string wire) const { return parsed_control(transfer::move(call), transfer::move(wire), false); }
+
   void resolve_endpoints(ir::Json request) const {
     auto* payload = &request["action"];
     if(!payload->contains("text_endpoints")) return execute_control(transfer::move(request));
@@ -1094,7 +1096,7 @@ struct NativeToolExecutionHost::Management {
   }
   bool manages(std::string id) const { return state->entries.contains(id); }
   void settle_channel(Finish done, ToolPluginReceipt receipt) const { state->host->settle_channel_change(transfer::move(done), transfer::move(receipt)); }
-  Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job = {}, bool recovering = false) const {
+  Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job, bool recovering) const {
     if(job != state->replacement_job || (!job.empty() && id != state->replacement_id)) return Enqueue::full;
     auto found = state->entries.find(id);
     if(!done || static_cast<unsigned>(action) > 4) return Enqueue::invalid;
@@ -1134,6 +1136,13 @@ struct NativeToolExecutionHost::Management {
            tx->id,
            {entry->source, false, entry->enabled, entry->attached, entry->attached, false, !entry->enabled, channel || !entry->community_version.empty()}}));
     return Enqueue::queued;
+  }
+  Enqueue begin(std::string id, ToolPluginAction action, Finish done) const {
+    return begin(transfer::move(id), transfer::move(action), transfer::move(done), {}, false);
+  }
+
+  Enqueue begin(std::string id, ToolPluginAction action, Finish done, std::string job) const {
+    return begin(transfer::move(id), transfer::move(action), transfer::move(done), transfer::move(job), false);
   }
 };
 }

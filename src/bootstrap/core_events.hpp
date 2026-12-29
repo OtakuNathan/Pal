@@ -45,7 +45,7 @@ public:
     if(state_.contains("model") && state_.at("model") == model) return;
     fire("model.changed", Json::object(), transfer::move(model));
   }
-  void fire(std::string topic, Json event, Json model = nullptr) {
+  void fire(std::string topic, Json event, Json model) {
     const auto has_id = [value = &event](const char* key) {
       auto item = value->find(key);
       return item != value->end() && item->is_string() && *item != "";
@@ -94,5 +94,6 @@ public:
     for(auto entry = ports_.cbegin(); entry != ports_.cend(); ++entry)
       if(!entry->second(wire)) std::fputs("core observation enqueue failed\n", stderr);
   }
+  void fire(std::string topic, Json event) { return fire(transfer::move(topic), transfer::move(event), nullptr); }
 };
 }
