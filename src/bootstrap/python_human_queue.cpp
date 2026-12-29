@@ -1003,7 +1003,7 @@ public:
   }
 };
 inline constexpr std::string_view installed_channel_adapter = "pal.channel.native_installed_provider";
-class PythonPort final : public HumanQueuePort {
+class PythonPort final {
   ChannelGeneration generation_;
   bool activity_ = false;
   int echo_fd_ = -1;
@@ -1028,12 +1028,14 @@ class PythonPort final : public HumanQueuePort {
   std::optional<HumanRouteFacts> task_default_;
 
 public:
+  bool framed_ingress() const noexcept { return false; }
+  bool receive_ready() noexcept { return false; }
   explicit PythonPort(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation)
       : generation_(transfer::move(generation)), menu_(transfer::move(menu)), module_(transfer::move(module)), ticket_(transfer::move(ticket)) {}
-  ~PythonPort() override {
+  ~PythonPort() {
     if(attempted_ || hooks_) (void)close();
   }
-  bool open(std::string root, channel::ExternalChannelDeclaration value) noexcept override {
+  bool open(std::string root, channel::ExternalChannelDeclaration value) noexcept {
     return checked(
         false,
         [this](auto root, auto value) {
@@ -1082,15 +1084,15 @@ public:
         },
         transfer::move(root), transfer::move(value));
   }
-  bool tool_activity() const noexcept override { return activity_; }
-  int echo_fd() const noexcept override { return echo_fd_; }
-  ChannelCapabilities capabilities() const noexcept override { return capabilities_; }
-  LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept override {
+  bool tool_activity() const noexcept { return activity_; }
+  int echo_fd() const noexcept { return echo_fd_; }
+  ChannelCapabilities capabilities() const noexcept { return capabilities_; }
+  LocalDeliveryCode submit_cache_notice(QueuedCacheNotice value) noexcept {
     if(!supports(capabilities_, ChannelCapabilities::cache_notice)) return LocalDeliveryCode::wrong_route;
     auto result = checked(-2, [this](auto value) { return hooks_->cache(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : result == -1 ? LocalDeliveryCode::wrong_route : LocalDeliveryCode::io;
   }
-  LocalDeliveryCode submit_task_notice(QueuedTaskNotice value) noexcept override {
+  LocalDeliveryCode submit_task_notice(QueuedTaskNotice value) noexcept {
     if(!supports(capabilities_, ChannelCapabilities::task_notice)) return LocalDeliveryCode::wrong_route;
     auto result = checked(-2, [this](auto value) { return hooks_->task(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0    ? LocalDeliveryCode::ok
@@ -1098,12 +1100,12 @@ public:
            : result == -1 ? LocalDeliveryCode::wrong_route
                           : LocalDeliveryCode::cleanup;
   }
-  LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept override {
+  LocalDeliveryCode submit_sleep_notice(QueuedSleepNotice value) noexcept {
     if(!supports(capabilities_, ChannelCapabilities::sleep_notice)) return LocalDeliveryCode::wrong_route;
     auto result = checked(-1, [this](auto value) { return hooks_->notice(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
   }
-  std::string auth_fields() noexcept override {
+  std::string auth_fields() noexcept {
     if(module_ != installed_channel_adapter) return {};
     return checked(std::string{}, [this] {
       auto name = module_.c_str();
@@ -1111,7 +1113,7 @@ public:
       return port(ticket_);
     });
   }
-  IngressFence fence(bool pause) noexcept override {
+  IngressFence fence(bool pause) noexcept {
     if(module_ != installed_channel_adapter) return IngressFence::unsupported;
     return checked(IngressFence::failed, [this, pause] {
       auto name = module_.c_str();
@@ -1120,29 +1122,29 @@ public:
       return code == 0 ? IngressFence::ready : code == 1 ? IngressFence::busy : IngressFence::failed;
     });
   }
-  int wake_fd() noexcept override { return fd_; }
-  QueuedHumanIngress take_input() noexcept override {
+  int wake_fd() noexcept { return fd_; }
+  QueuedHumanIngress take_input() noexcept {
     if(!hooks_) return QueueRead::failed;
     return checked(QueuedHumanIngress{QueueRead::failed}, [this] { return hooks_->input(ticket_); });
   }
-  std::optional<HumanRouteFacts> task_default() const noexcept override {
+  std::optional<HumanRouteFacts> task_default() const noexcept {
     if(fd_ < 0 || !supports(capabilities_, ChannelCapabilities::task_notice)) return {};
     return task_default_;
   }
-  QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept override {
+  QueueRouteSnapshot route_snapshot(QueueRouteKey key) noexcept {
     if(!hooks_) return {};
     return checked(QueueRouteSnapshot{}, [this](auto key) { return hooks_->snapshot(ticket_, transfer::move(key)); }, transfer::move(key));
   }
-  LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept override {
+  LocalDeliveryCode submit(QueuedHumanPresentation value) noexcept {
     if(!hooks_) return LocalDeliveryCode::io;
     auto result = checked(-1, [this](auto value) { return hooks_->submit(ticket_, transfer::move(value)); }, transfer::move(value));
     return result == 0 ? LocalDeliveryCode::ok : result == 1 ? LocalDeliveryCode::busy : LocalDeliveryCode::io;
   }
-  QueuedHumanDelivery take_receipt() noexcept override {
+  QueuedHumanDelivery take_receipt() noexcept {
     if(!hooks_) return QueueRead::failed;
     return checked(QueuedHumanDelivery{QueueRead::failed}, [this] { return hooks_->receipt(ticket_); });
   }
-  bool close() noexcept override {
+  bool close() noexcept {
     capabilities_ = ChannelCapabilities::none;
     task_default_.reset();
     bool clean = true;
@@ -1662,9 +1664,9 @@ class PythonLanguagePorts final : public LanguagePortFactory {
 
 public:
   explicit PythonLanguagePorts(std::optional<LanguageRuntimeOptions> options) : options_(transfer::move(options)) {}
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
+  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
     if(!initialize()) return {};
-    return storage::try_owner<PythonPort>(transfer::move(module), transfer::move(ticket), transfer::move(menu), transfer::move(generation));
+    return port::create<HumanQueuePort, PythonPort>(transfer::move(module), transfer::move(ticket), transfer::move(menu), transfer::move(generation));
   }
   bool refresh_channel_menu(ChannelGeneration generation, channel::CommandMenu menu) noexcept override {
     if(generation.first_ticket.empty() || !Py_IsInitialized()) return false;

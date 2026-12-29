@@ -200,7 +200,7 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
 
 public:
   DynamicLanguagePorts(std::string image, LanguageRuntimeOptions options) : image_(transfer::move(image)), options_(transfer::move(options)) {}
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
+  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
     if(!initialize()) return {};
     return ports_->create(transfer::move(module), transfer::move(ticket), transfer::move(menu), transfer::move(generation));
   }

@@ -75,7 +75,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
   uv_loop_s* loop_;
   channel::ExternalChannelDeclaration declaration_;
   std::uint64_t prefix_, next_scope_ = 1, next_request_ = 1, next_ticket_ = 1, last_route_token_ = 0;
-  std::unique_ptr<HumanQueuePort> port_;
+  port::Owner<HumanQueuePort> port_;
   std::deque<QueuedHumanInput> input_;
   std::map<std::string, std::uint64_t, std::less<>> actors_;
   std::map<std::uint64_t, Active> active_;
@@ -321,7 +321,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
   }
 
 public:
-  QueuedTransport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix, std::unique_ptr<HumanQueuePort> port)
+  QueuedTransport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix, port::Owner<HumanQueuePort> port)
       : loop_(loop), declaration_(transfer::move(declaration)), prefix_(prefix), port_(transfer::move(port)) {}
   ~QueuedTransport() override {
     if((poll_initialized_ || deadline_initialized_) && !joined_) std::terminate();
@@ -655,7 +655,7 @@ public:
 };
 }
 std::unique_ptr<HumanPhysicalTransport> make_queued_human_transport(uv_loop_s* loop, channel::ExternalChannelDeclaration declaration, std::uint64_t prefix,
-                                                                    std::unique_ptr<HumanQueuePort> port) noexcept {
+                                                                    port::Owner<HumanQueuePort> port) noexcept {
   if(!loop || !port) return {};
   return storage::try_owner<QueuedTransport>(loop, transfer::move(declaration), prefix, transfer::move(port));
 }

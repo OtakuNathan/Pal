@@ -1293,7 +1293,7 @@ public:
     };
   }
   bool observes() const noexcept override { return true; }
-  std::unique_ptr<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
+  port::Owner<HumanQueuePort> create(std::string module, std::string ticket, channel::CommandMenu menu, ChannelGeneration generation) noexcept override {
     if(module != "pal.channel.native_installed_provider" || !ensure()) return {};
     return channel_port(device(), runtime_, transfer::move(ticket), transfer::move(menu), transfer::move(generation));
   }

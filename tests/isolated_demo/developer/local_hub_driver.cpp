@@ -163,21 +163,21 @@ void attachment_receipts() {
   using b::attachment_file::prepare;
   const auto file = root.path() + "/readme.MD";
   const auto link = root.path() + "/file";
-  assert(std::get<AttachmentFailure>(prepare({file})) == AttachmentFailure::missing);
-  assert(std::get<AttachmentFailure>(prepare({root.path()})) == AttachmentFailure::missing);
+  assert(std::get<AttachmentFailure>(prepare({file, {}, {}, {}, {}})) == AttachmentFailure::missing);
+  assert(std::get<AttachmentFailure>(prepare({root.path(), {}, {}, {}, {}})) == AttachmentFailure::missing);
   auto fd = ::open(file.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0600);
   assert(fd >= 0);
   assert(::write(fd, "abc", 3) == 3 && !::close(fd));
   assert(::symlink(file.c_str(), link.c_str()) == 0);
-  const auto delivered = std::get<TaskAttachment>(prepare({link}));
+  const auto delivered = std::get<TaskAttachment>(prepare({link, {}, {}, {}, {}}));
   assert(std::filesystem::equivalent(delivered.path, file));
   assert(delivered.name == "readme.MD" && delivered.mime == "text/markdown");
   assert(delivered.sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-  const auto explicit_fields = std::get<TaskAttachment>(prepare({file, "manual.txt", "text/plain", "caption"}));
+  const auto explicit_fields = std::get<TaskAttachment>(prepare({file, "manual.txt", "text/plain", "caption", {}}));
   assert(explicit_fields.name == "manual.txt" && explicit_fields.mime == "text/plain" && explicit_fields.caption == "caption");
   assert(explicit_fields.sha256 == delivered.sha256);
   assert(!::unlink(file.c_str()));
-  assert(std::get<AttachmentFailure>(prepare({link})) == AttachmentFailure::missing);
+  assert(std::get<AttachmentFailure>(prepare({link, {}, {}, {}, {}})) == AttachmentFailure::missing);
 }
 
 void observation_routing() {
@@ -192,7 +192,14 @@ void observation_routing() {
                                 user.emplace(std::move(input));
                                 return n::Enqueue::queued;
                               },
-                              [] { return std::optional<n::Lease>{}; }, [](auto) { return n::Enqueue::closed; }, [&] { return view; }, [] { std::abort(); }};
+                              [] { return std::optional<n::Lease>{}; },
+                              [](auto) { return n::Enqueue::closed; },
+                              [&] { return view; },
+                              [] { std::abort(); },
+                              {},
+                              {},
+                              {},
+                              {}};
   auto refuse = [](auto...) { return n::Enqueue::closed; };
   auto frames = [](auto...) { return c::HumanFrames{}; };
   b::LocalResidentTextChannel::ControlPorts controls{.catalogue = refuse,
@@ -205,7 +212,7 @@ void observation_routing() {
                                                      .terminal_render = frames,
                                                      .panel = {},
                                                      .panel_view = {}};
-  assert(channel.start(&loop.loop, root.path(), {{{root.path(), "first", root.socket()}}}, lease::access::make_rw(directory), n::transfer::move(ingress),
+  assert(channel.start(&loop.loop, root.path(), {{{root.path(), "first", root.socket()}}, {}}, lease::access::make_rw(directory), n::transfer::move(ingress),
                        n::transfer::move(controls), {}, {}));
   auto until = [&](auto ready) {
     for(unsigned i = 0; i < 3000 && !ready(); ++i) {
@@ -245,7 +252,7 @@ void observation_routing() {
     until([&] { return completed == 3; });
     auto before = channel.report().delivered;
     assert(std::holds_alternative<n::OutboxAccepted>(channel.enqueue({user->binding, user->message_id, "hello"})));
-    channel.settled({user->binding, user->message_id, n::ExitKind::completed, n::MemoryStatus::closed, n::ClosePoint::saved});
+    channel.settled({user->binding, user->message_id, n::ExitKind::completed, n::MemoryStatus::closed, n::ClosePoint::saved, {}, {}});
     user.reset();
     until([&] { return channel.report().delivered > before; });
     char data[4096];
@@ -294,7 +301,7 @@ void observation_routing() {
   until([&] { return channel.report().delivered == 3 && channel.report().observation_completed == 1; });
   char data[4096];
   auto size = ::recv(first.first, data, sizeof(data), MSG_DONTWAIT);
-  assert(size > 0 && std::string_view(data, size).find("only-first") != std::string_view::npos);
+  assert(size > 0 && std::string_view(data, static_cast<std::size_t>(size)).find("only-first") != std::string_view::npos);
   assert(::recv(other.first, data, sizeof(data), MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
   assert(!::close(first.first) && !::close(other.first));
   channel.begin_shutdown();
@@ -345,7 +352,7 @@ void task_notices() {
     std::size_t size = 0;
     for(int n = 0; n < 4; ++n) size = size * 256 + bytes[pos++];
     assert(size <= bytes.size() - pos);
-    auto packet = ir::Json::from_msgpack(bytes.begin() + pos, bytes.begin() + pos + size, true, false);
+    auto packet = ir::Json::from_msgpack(bytes.data() + pos, bytes.data() + pos + size, true, false);
     assert(packet.is_object() && packet["type"] == kind && packet["request_id"] == "task-notification:d1");
     if(packet["type"] == "text_delta") assert(packet["text"] == "task done");
     pos += size;
@@ -490,7 +497,7 @@ void stable_resident_directory() {
   assert(next.row->pin.mount == pin.mount + 3);
 }
 enum class AckCase { reorder, duplicate, unknown, extent, held_duplicate };
-class AckPort final : public b::HumanQueuePort {
+class AckPort final {
   int fd_[2]{-1, -1};
   bool initial_ = true;
   AckCase mode_;
@@ -498,19 +505,29 @@ class AckPort final : public b::HumanQueuePort {
   b::QueuedHumanReceipt preview_{};
 
 public:
+  std::string auth_fields() noexcept { return {}; }
+  b::IngressFence fence(bool) noexcept { return b::IngressFence::unsupported; }
+  b::ChannelCapabilities capabilities() const noexcept { return b::ChannelCapabilities::none; }
+  b::LocalDeliveryCode submit_cache_notice(b::QueuedCacheNotice) noexcept { return b::LocalDeliveryCode::wrong_route; }
+  std::optional<b::HumanRouteFacts> task_default() const noexcept { return {}; }
+  b::LocalDeliveryCode submit_sleep_notice(b::QueuedSleepNotice) noexcept { return b::LocalDeliveryCode::wrong_route; }
+  bool tool_activity() const noexcept { return false; }
+  int echo_fd() const noexcept { return -1; }
+  bool framed_ingress() const noexcept { return false; }
+  bool receive_ready() noexcept { return false; }
   explicit AckPort(AckCase mode) : mode_(mode) {}
-  bool open(std::string, c::ExternalChannelDeclaration) noexcept override { return ::pipe(fd_) == 0 && !::fcntl(fd_[0], F_SETFL, O_NONBLOCK); }
-  int wake_fd() noexcept override { return fd_[0]; }
-  b::QueuedHumanIngress take_input() noexcept override {
+  bool open(std::string, c::ExternalChannelDeclaration) noexcept { return ::pipe(fd_) == 0 && !::fcntl(fd_[0], F_SETFL, O_NONBLOCK); }
+  int wake_fd() noexcept { return fd_[0]; }
+  b::QueuedHumanIngress take_input() noexcept {
     if(!std::exchange(initial_, false)) return b::QueueRead::empty;
     return b::QueuedHumanInput{"actor", "human", 1, std::string("hello")};
   }
-  b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey) noexcept override { return {}; }
-  b::LocalDeliveryCode submit_task_notice(b::QueuedTaskNotice notice) noexcept override {
+  b::QueueRouteSnapshot route_snapshot(b::QueueRouteKey) noexcept { return {}; }
+  b::LocalDeliveryCode submit_task_notice(b::QueuedTaskNotice notice) noexcept {
     assert(notice.ticket == 1);
     return b::LocalDeliveryCode::ok;
   }
-  b::LocalDeliveryCode submit(b::QueuedHumanPresentation p) noexcept override {
+  b::LocalDeliveryCode submit(b::QueuedHumanPresentation p) noexcept {
     using Code = b::LocalDeliveryCode;
     if(p.kind == b::LocalDeliveryKind::preview) {
       assert(p.ticket == 2);
@@ -528,13 +545,13 @@ public:
     }
     return Code::ok;
   }
-  b::QueuedHumanDelivery take_receipt() noexcept override {
+  b::QueuedHumanDelivery take_receipt() noexcept {
     if(replies_.empty()) return b::QueueRead::empty;
     auto item = replies_.front();
     replies_.pop_front();
     return item;
   }
-  bool close() noexcept override {
+  bool close() noexcept {
     assert(replies_.empty());
     return !::close(fd_[0]) && !::close(fd_[1]);
   }
@@ -545,7 +562,7 @@ class AckFactory final : public b::ExternalChannelFactoryPort {
 public:
   explicit AckFactory(AckCase mode) : mode_(mode) {}
   std::unique_ptr<b::HumanPhysicalTransport> create(uv_loop_s* loop, c::ExternalChannelDeclaration d, std::uint64_t prefix) noexcept override {
-    return b::make_queued_human_transport(loop, std::move(d), prefix, std::make_unique<AckPort>(mode_));
+    return b::make_queued_human_transport(loop, std::move(d), prefix, pal::native_v1::port::make<b::HumanQueuePort, AckPort>(mode_));
   }
 };
 void receipt_order(AckCase mode) {
@@ -558,7 +575,7 @@ void receipt_order(AckCase mode) {
   assert(!owner.start_provider_group(root.path(), std::move(plan), {{{"fixture", "provider", "1"}}, std::make_unique<AckFactory>(mode)}));
   auto request = opening(&loop.loop, owner);
   auto route = request.envelope.route;
-  auto task = owner.task_notice({"external", "fixture", "{}", "actor"}, "task", "hello");
+  auto task = owner.task_notice({"external", "fixture", "{}", "actor", {}}, "task", "hello");
   assert(task.accepted());
   assert(owner.present_delta(route, "partial").accepted());
   assert(owner.deliver(route, request.request_id, {c::MessageEnd{}}).accepted());
