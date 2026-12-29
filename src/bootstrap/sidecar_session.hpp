@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "plugin_loop.hpp"
@@ -64,7 +65,7 @@ class Session final {
   mutable std::set<std::string> deliveries_;
   lease::access::shared_access<Session const> access_ = lease::access::make_ro(std::as_const(*this));
   void trace(char const* stage, int error) const noexcept {
-    std::fprintf(stderr, "plugin %s attachment %llu %s (%d)\n", spec_.id.c_str(), static_cast<unsigned long long>(attachment_), stage, error);
+    stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment ", std::to_string(attachment_), " ", stage, " (", std::to_string(error), ")"});
   }
   static void complete(std::vector<Notify> pending, int code) noexcept {
     for(auto cb = pending.begin(); cb != pending.end(); ++cb) (*cb)(code);
@@ -93,7 +94,7 @@ class Session final {
     channel_.close();
     if(!settling.empty()) trace("unsettled deliveries", static_cast<int>(settling.size()));
     if(step.action == Action::delay) {
-      std::fprintf(stderr, "plugin %s attachment exited, retry delay %llu ms\n", spec_.id.c_str(), static_cast<unsigned long long>(step.delay_ms));
+      stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment exited, retry delay ", std::to_string(step.delay_ms), " ms"});
       auto retry = [self = access_](Id id) {
         auto next = self->child_.retry(id, self->owner_->now());
         if(next.action == Action::spawn) {
@@ -183,7 +184,7 @@ class Session final {
     touched_ = owner_->now();
     if(child_.authenticate(child_.generation(), touched_).action != Action::available) return broken(UV_EINVAL);
     if(recovering()) {
-      std::fprintf(stderr, "plugin %s attachment restored\n", spec_.id.c_str());
+      stdio::line(stderr, {"plugin ", spec_.id.c_str(), " attachment restored"});
       recovering_ = 0;
     }
     wake(0);

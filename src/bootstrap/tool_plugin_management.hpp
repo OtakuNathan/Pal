@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/posix/process/child.hpp"
 #include <pal_native/interop/uv/handle.hpp>
 #include <pal_native/storage/owner.hpp>
@@ -249,15 +250,15 @@ struct NativeToolExecutionHost::Management {
     if(receipt.ok && receipt.attached && found != state->managers.end()) {
       watch->pid = found->second;
       if(life->authenticated(life->generation(), now).action != service::Action::available)
-        std::fprintf(stderr, "plugin %s recovery confirmation refused\n", id.c_str());
+        stdio::line(stderr, {"plugin ", id.c_str(), " recovery confirmation refused"});
       else {
         watch->blocked.clear();
-        std::fprintf(stderr, "plugin %s Manager attachment restored\n", id.c_str());
+        stdio::line(stderr, {"plugin ", id.c_str(), " Manager attachment restored"});
       }
       return;
     }
     auto next = life->exited(life->generation(), now);
-    std::fprintf(stderr, "plugin %s Manager recovery failed, retry delay %llu ms\n", id.c_str(), static_cast<unsigned long long>(next.delay_ms));
+    stdio::line(stderr, {"plugin ", id.c_str(), " Manager recovery failed, retry delay ", std::to_string(next.delay_ms), " ms"});
   }
   void observe_children() const {
     namespace service = config::plugin_service;
@@ -273,7 +274,7 @@ struct NativeToolExecutionHost::Management {
       watch->pid = pid;
       auto started = watch->lifetime.launch();
       if(watch->lifetime.authenticated(started.generation, now).action != service::Action::available)
-        std::fprintf(stderr, "plugin %s Manager watch failed\n", item->first.c_str());
+        stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager watch failed"});
     }
     for(auto item = state->watches.begin(); item != state->watches.end(); ++item) {
       auto* watch = &item->second;
@@ -286,19 +287,19 @@ struct NativeToolExecutionHost::Management {
         if(!entry->attached || !state->managers.contains(item->first)) continue;
         auto rc = interop::observe_exit(watch->pid);
         if(rc < 0 && errno != ECHILD) {
-          if(errno != EINTR) std::fprintf(stderr, "plugin %s Manager observation failed (%d)\n", item->first.c_str(), errno);
+          if(errno != EINTR) stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager observation failed (", std::to_string(errno), ")"});
           continue;
         }
         if(rc == 0) continue;
         if(auto routes = manager_routes(item->first)) lease::access::make_rw(watch->blocked).assign(transfer::move(routes).value());
         auto next = life->exited(life->generation(), now);
-        std::fprintf(stderr, "plugin %s Manager exited, retry delay %llu ms\n", item->first.c_str(), static_cast<unsigned long long>(next.delay_ms));
+        stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager exited, retry delay ", std::to_string(next.delay_ms), " ms"});
       }
       if(life->state() != service::S::Waiting) continue;
       auto step = life->retry(life->generation(), now);
       if(step.code == service::Code::early) continue;
       if(step.action != service::Action::spawn || !state->host->reserve_continuation()) {
-        std::fprintf(stderr, "plugin %s Manager recovery admission refused\n", item->first.c_str());
+        stdio::line(stderr, {"plugin ", item->first.c_str(), " Manager recovery admission refused"});
         return;
       }
       auto done = [port = continuation, id = item->first](ToolPluginReceipt receipt) {

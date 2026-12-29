@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -27,8 +28,8 @@ int failure(bool json, std::string_view stage, int code, int system, int sqlite,
                      {"package_cleanup", lease.package},
                      {"root_cleanup", lease.root}}
                     .dump();
-  if(json) std::fprintf(stdout, "%s\n", report.c_str());
-  else std::fprintf(stderr, "pal-native memory: %s\n", report.c_str());
+  if(json) stdio::line(stdout, {report.c_str()});
+  else stdio::line(stderr, {"pal-native memory: ", report.c_str()});
   return 2;
 }
 
@@ -96,7 +97,7 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
                         {"directory_cleanup", directory_cleanup},
                         {"outcome", "not_applied"}}
                        .dump();
-    std::fprintf(json ? stdout : stderr, "%s\n", message.c_str());
+    stdio::line(json ? stdout : stderr, {message.c_str()});
     return 2;
   };
   std::error_code ec;

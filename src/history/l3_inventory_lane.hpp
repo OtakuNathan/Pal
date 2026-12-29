@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "memory_swap_status_reader.hpp"
@@ -135,7 +136,7 @@ class Lane final {
     if(started_) {
       if(executor_) executor_->close();
       if(auto error = uv_thread_join(&thread_); error != 0) {
-        std::fprintf(stderr, "native L3 inventory FF thread join failed (%d)\n", error);
+        stdio::line(stderr, {"native L3 inventory FF thread join failed (", std::to_string(error), ")"});
         std::terminate();
       }
       started_ = false;

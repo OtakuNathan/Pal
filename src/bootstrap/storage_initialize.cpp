@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -205,7 +206,7 @@ int report(Result outcome, RuntimeLeaseCleanup cleanup, int lease_code, int dire
                       {"lease_code", lease_code},
                       {"directory_cleanup", directory_cleanup}}
                      .dump();
-  std::fprintf(stderr, "pal-native init-storage: %s\n", encoded.c_str());
+  stdio::line(stderr, {"pal-native init-storage: ", encoded.c_str()});
   return 2;
 }
 }
@@ -241,7 +242,7 @@ int inspect_plugin_configuration(std::string root) {
   auto outcome = config::plugins::read((std::filesystem::path(transfer::move(root)) / database_name).string());
   if(auto* fault = std::get_if<config::plugins::Fault>(&outcome)) {
     auto encoded = Json{{"status", "error"}, {"stage", static_cast<int>(fault->stage)}, {"sqlite", fault->sqlite_code}}.dump();
-    std::fprintf(stderr, "pal-native plugin configuration: %s\n", encoded.c_str());
+    stdio::line(stderr, {"pal-native plugin configuration: ", encoded.c_str()});
     return 2;
   }
   auto snapshot = std::get<config::plugins::Snapshot>(transfer::move(outcome));
@@ -263,7 +264,7 @@ int inspect_plugin_roster(std::string root) {
   namespace plugins = config::plugins;
   auto refusal = [](std::string_view stage, int system) {
     auto diagnostic = Json{{"status", "error"}, {"stage", stage}, {"system", system}}.dump();
-    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
     return 2;
   };
   std::error_code ec;
@@ -274,7 +275,7 @@ int inspect_plugin_roster(std::string root) {
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* failure = std::get_if<RuntimeLeaseFailure>(&acquired)) {
     auto diagnostic = Json{{"status", "error"}, {"stage", "root_lock"}, {"code", static_cast<int>(failure->code)}, {"system", failure->system}}.dump();
-    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
     return 2;
   }
   auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
@@ -289,7 +290,7 @@ int inspect_plugin_roster(std::string root) {
         {"package_cleanup", cleanup.package},
         {"root_cleanup",
          cleanup.root}}.dump();
-    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
     return 2;
   }
   auto outcome = plugins::observe_roster(transfer::move(directory), std::get<plugins::Snapshot>(transfer::move(read)));
@@ -307,7 +308,7 @@ int inspect_plugin_roster(std::string root) {
         {"package_cleanup", cleanup.package},
         {"root_cleanup",
          cleanup.root}}.dump();
-    std::fprintf(stderr, "pal-native plugin roster: %s\n", diagnostic.c_str());
+    stdio::line(stderr, {"pal-native plugin roster: ", diagnostic.c_str()});
     return 2;
   }
   if(!cleanup.ok()) {

@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
@@ -565,7 +566,9 @@ class LocalFramedSocket {
     if(!phase_.dispatch<event>()) std::terminate();
   }
   void fail(char const* reason, int code, std::source_location site) noexcept {
-    if(phase_.state() != S::Failed) std::fprintf(stderr, "native socket failure reason=%s code=%d line=%u\n", reason, code, static_cast<unsigned>(site.line()));
+    if(phase_.state() != S::Failed)
+      stdio::line(stderr,
+                  {"native socket failure reason=", reason, " code=", std::to_string(code), " line=", std::to_string(static_cast<unsigned>(site.line()))});
     if(phase_.state() == S::Reading && uv_poll_stop(&poll_)) std::terminate();
     if(phase_.state() != S::Failed) move<E::Fail>();
   }
@@ -1420,8 +1423,8 @@ class LocalHumanSocket::Impl {
       auto joined = transport->finish_close();
       if(!joined) return {};
       if(!*joined || !credits.empty())
-        std::fprintf(stderr, "native channel cleanup kind=%s joined=%d credits=%zu output_pending=%d\n", kind.c_str(), int(*joined), credits.size(),
-                     int(transport->output_pending()));
+        stdio::line(stderr, {"native channel cleanup kind=", kind.c_str(), " joined=", std::to_string(int(*joined)),
+                             " credits=", std::to_string(credits.size()), " output_pending=", std::to_string(int(transport->output_pending()))});
       return hub.finish_close(directory, *joined && credits.empty(), !transport->output_pending() && credits.empty());
     }
   };
@@ -1479,7 +1482,8 @@ class LocalHumanSocket::Impl {
   std::size_t cursor_ = 0, delivery_cursor_ = 0;
   bool transport_fault_ = false;
   void transport_fault(Slot const* slot, char const* reason) noexcept {
-    if(!transport_fault_) std::fprintf(stderr, "native channel fault kind=%s reason=%s credits=%zu\n", slot->kind.c_str(), reason, slot->credits.size());
+    if(!transport_fault_)
+      stdio::line(stderr, {"native channel fault kind=", slot->kind.c_str(), " reason=", reason, " credits=", std::to_string(slot->credits.size())});
     transport_fault_ = true;
   }
   bool on_owner() const noexcept { return owner_.here(); }
@@ -1542,7 +1546,7 @@ public:
   explicit Impl(uv_loop_t* loop) : loop_(loop), standalone_directory_(std::in_place), directory_(lease::access::make_rw(*standalone_directory_)) {}
   Impl(uv_loop_t* loop, Directory access) : loop_(loop), directory_(transfer::move(access)) {}
   ~Impl() {
-    if(auto fault = close()) std::fprintf(stderr, "native local channel cleanup refused at stage %u\n", static_cast<unsigned>(fault->stage));
+    if(auto fault = close()) stdio::line(stderr, {"native local channel cleanup refused at stage ", std::to_string(static_cast<unsigned>(fault->stage))});
   }
   [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured) {
     if(configured) return start_group(transfer::move(root), {*transfer::move(configured)});
@@ -1649,13 +1653,13 @@ public:
           });
           if(recovery && slot->transport->fence(true) == IngressFence::ready) {
             slot->isolated = true;
-            std::fprintf(stderr, "native channel isolated kind=%s reason=receipt_failure; reload provider\n", slot->kind.c_str());
+            stdio::line(stderr, {"native channel isolated kind=", slot->kind.c_str(), " reason=receipt_failure; reload provider"});
             continue;
           }
           return LocalSocketError::listener_failed;
         }
-        std::fprintf(stderr, "native channel take failed kind=%s error=%u credits=%zu\n", slot->kind.c_str(), static_cast<unsigned>(*error),
-                     slot->credits.size());
+        stdio::line(stderr, {"native channel take failed kind=", slot->kind.c_str(), " error=", std::to_string(static_cast<unsigned>(*error)),
+                             " credits=", std::to_string(slot->credits.size())});
         return *error;
       }
       cursor_ = (index + 1) % slots_.size();

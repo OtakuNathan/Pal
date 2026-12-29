@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../bootstrap/plugin_child.hpp"
 #include <optional>
 #include <Python.h>
@@ -54,15 +55,15 @@ public:
     if(init_) return;
     if(owner_.pid()) {
       std::fputs("plugin Manager released before exit acknowledgement\n", stderr);
-      if(int rc = stop(SIGKILL); rc && rc != UV_ESRCH) std::fprintf(stderr, "plugin Manager stop failed (%d)\n", rc);
+      if(int rc = stop(SIGKILL); rc && rc != UV_ESRCH) ::pal::native_v1::stdio::line(stderr, {"plugin Manager stop failed (", std::to_string(rc), ")"});
       // Last-resort teardown only. The installed lifecycle normally collects
       // the exit first. No Python code can run from this private loop.
       Py_BEGIN_ALLOW_THREADS while(owner_.pid()) uv_run(&loop_, UV_RUN_ONCE);
       Py_END_ALLOW_THREADS
     }
-    if(int rc = collect()) std::fprintf(stderr, "plugin Manager join failed (%d)\n", rc);
+    if(int rc = collect()) ::pal::native_v1::stdio::line(stderr, {"plugin Manager join failed (", std::to_string(rc), ")"});
     if(result_) return;
-    if(int rc = uv_loop_close(&loop_)) std::fprintf(stderr, "plugin Manager loop close failed (%d)\n", rc);
+    if(int rc = uv_loop_close(&loop_)) ::pal::native_v1::stdio::line(stderr, {"plugin Manager loop close failed (", std::to_string(rc), ")"});
   }
   int start(ManagerLaunch launch) noexcept {
     if(init_) return init_;

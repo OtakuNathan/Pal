@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "read_values.hpp"
@@ -95,7 +96,7 @@ class ReadLane final {
     if(started_) {
       if(executor_) executor_->close();
       if(auto error = uv_thread_join(&thread_); error != 0) {
-        std::fprintf(stderr, "native identity FF thread join failed (%d)\n", error);
+        stdio::line(stderr, {"native identity FF thread join failed (", std::to_string(error), ")"});
         std::terminate();
       }
       started_ = false;

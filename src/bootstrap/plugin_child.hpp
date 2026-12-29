@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/posix/process/child.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../config/plugin_service.hpp"
@@ -82,7 +83,7 @@ class Child final {
       // Keep the watcher until the exact child has been reaped.
       process->join.reset();
       int error = uv_process_kill(process, SIGKILL);
-      if(error && error != UV_ESRCH) std::fprintf(stderr, "plugin child cleanup failed (%d)\n", error);
+      if(error && error != UV_ESRCH) stdio::line(stderr, {"plugin child cleanup failed (", std::to_string(error), ")"});
     }
     void operator()(Timer* timer) const noexcept {
       timer->wake.reset();

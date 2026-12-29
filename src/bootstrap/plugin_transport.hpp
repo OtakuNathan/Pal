@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <pal_native/plugin_service.hpp>
@@ -50,7 +51,7 @@ public:
   int operator*() const noexcept { return fd_; }
   [[nodiscard]] Socket take() noexcept { return Socket(std::exchange(fd_, -1)); }
   void reset() noexcept {
-    if(fd_ >= 0 && ::close(std::exchange(fd_, -1)) != 0) std::fprintf(stderr, "sidecar socket close failed (%d)\n", errno);
+    if(fd_ >= 0 && ::close(std::exchange(fd_, -1)) != 0) stdio::line(stderr, {"sidecar socket close failed (", std::to_string(errno), ")"});
   }
   void reset(Socket next) noexcept {
     reset();

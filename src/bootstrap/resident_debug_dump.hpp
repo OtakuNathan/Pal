@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -18,8 +19,8 @@ struct Result {
   int cleanup = 0;
 };
 inline void report(Result result, std::size_t turns) {
-  std::fprintf(stderr, "pal-diag {\"event\":\"resident_debug_dump\",\"stage\":\"%s\",\"code\":%d,\"cleanup\":%d,\"turns\":%zu}\n", result.stage, result.code,
-               result.cleanup, turns);
+  stdio::line(stderr, {"pal-diag {\"event\":\"resident_debug_dump\",\"stage\":\"", result.stage, "\",\"code\":", std::to_string(result.code),
+                       ",\"cleanup\":", std::to_string(result.cleanup), ",\"turns\":", std::to_string(turns), "}"});
 }
 inline void report(Result result) { return report(transfer::move(result), 0); }
 

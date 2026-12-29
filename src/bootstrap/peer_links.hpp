@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "sidecar_session.hpp"
 #include <tuple>
@@ -23,7 +24,8 @@ class Connections final {
     std::vector<Notify> waiters;
     std::optional<Endpoint> client, server;
     ~Circuit() {
-      if(channel.host && ::shutdown(*channel.host, SHUT_RDWR) < 0 && errno != ENOTCONN) std::fprintf(stderr, "peer shutdown failed (%d)\n", errno);
+      if(channel.host && ::shutdown(*channel.host, SHUT_RDWR) < 0 && errno != ENOTCONN)
+        stdio::line(stderr, {"peer shutdown failed (", std::to_string(errno), ")"});
     }
   };
   Loop owner_;

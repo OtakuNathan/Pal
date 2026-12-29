@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -134,7 +135,7 @@ struct EventJob {
     auto receipt = execution::prepare_observation(std::exchange(*text, {}), notice.id, std::exchange(snapshot_root, {}));
     if(!receipt) {
       // Keep the original with its provider. Never ACK data we failed to save.
-      std::fprintf(stderr, "pal-diag {\"event\":\"observation_snapshot_failed\"}\n");
+      stdio::line(stderr, {"pal-diag {\"event\":\"observation_snapshot_failed\"}"});
       auto claim = std::exchange(notice.claim, {});
       if(source->asynchronous()) return {std::exchange(source, {}), transfer::move(notice), {}, {}, transfer::move(claim)};
       auto refused = source->settle(transfer::move(claim), TaskDisposition::refused);
@@ -1748,7 +1749,7 @@ public:
   void tool_echo(std::string_view binding, std::string_view message, channel::ToolEcho echo) noexcept {
     auto refuse = [this](const char* reason, unsigned code) {
       ++report_.echo_refused;
-      std::fprintf(stderr, "pal-diag {\"event\":\"tool_echo_refused\",\"stage\":\"%s\",\"code\":%u}\n", reason, code);
+      stdio::line(stderr, {"pal-diag {\"event\":\"tool_echo_refused\",\"stage\":\"", reason, "\",\"code\":", std::to_string(code), "}"});
     };
     if(!on_owner() || !socket_ || !pending_ || pending_->terminal || pending_->binding != binding || pending_->message != message) return refuse("route", 0);
     if(echo.code != channel::EchoCode::ready) return refuse("projection", static_cast<unsigned>(echo.code));
@@ -1861,7 +1862,7 @@ public:
       auto route = std::exchange(observation_->route, {});
       auto sent = socket_->task_notice(*transfer::move(route), std::exchange(value.message, {}), TaskContent{std::exchange(value.text, {})});
       if(!observation_->task_claim.empty() && sent.code == LocalDeliveryCode::wrong_route) {
-        std::fprintf(stderr, "pal-diag {\"event\":\"task_observation_route_expired\"}\n");
+        stdio::line(stderr, {"pal-diag {\"event\":\"task_observation_route_expired\"}"});
         return OutboxAccepted{std::exchange(value.binding, {})};
       }
       admission(sent);

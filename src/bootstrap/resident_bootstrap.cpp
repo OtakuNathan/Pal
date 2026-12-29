@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/uv/walk/handles.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -512,7 +513,7 @@ class CommonTextService final {
     ir::Json summary{
         {"event", "resident_debug_scene"}, {"activity", scene.at("activity")}, {"active_turns", scene.at("active_turns")}, {"handles", scene.at("handles")}};
     if(scene.contains("checkpoint")) wire_json::put(&summary, "checkpoint", scene.at("checkpoint"));
-    std::fprintf(stderr, "pal-diag %s\n", summary.dump().c_str());
+    stdio::line(stderr, {"pal-diag ", summary.dump().c_str()});
     auto history = effects_.diagnostic_history();
     if(!history.outcome) return debug_dump::report({"history", static_cast<int>(history.outcome.code)});
     dump_.submit(loop, {root_, transfer::move(scene), transfer::move(history).pin});

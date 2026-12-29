@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "pal_native/transfer.hpp"
@@ -1332,7 +1333,7 @@ class DialogueOwner::Impl {
       wire_json::put(&event, "target", fallback->target);
       wire_json::put(&event, "compact_required", fallback->admission->compact_required);
     }
-    std::fprintf(stderr, "pal-diag %s\n", event.dump().c_str());
+    stdio::line(stderr, {"pal-diag ", event.dump().c_str()});
   }
   void log_model_failure(std::string_view stage, m::Failure const* failed) const { return log_model_failure(stage, failed, nullptr); }
 
@@ -2397,13 +2398,13 @@ class DialogueOwner::Impl {
     auto* ack = &joined.reply.inbox;
     if(!joined.ready || ack->ids.empty()) return joined;
     if(!ack->status.ok()) {
-      std::fprintf(stderr, "Native background inbox ACK deferred (sqlite=%d system=%d cleanup=%d)\n", ack->status.sqlite, ack->status.system,
-                   ack->status.cleanup);
+      stdio::line(stderr, {"Native background inbox ACK deferred (sqlite=", std::to_string(ack->status.sqlite), " system=", std::to_string(ack->status.system),
+                           " cleanup=", std::to_string(ack->status.cleanup), ")"});
       return joined;
     }
     auto cleared = memory_->write->acknowledge(std::exchange(ack->ids, {}));
     if(cleared.code != p::memory_metadata::Code::ok)
-      std::fprintf(stderr, "Native background inbox ACK retirement deferred (metadata=%d)\n", static_cast<int>(cleared.code));
+      stdio::line(stderr, {"Native background inbox ACK retirement deferred (metadata=", std::to_string(static_cast<int>(cleared.code)), ")"});
     return joined;
   }
   static DialoguePersistencePoint persistence_point(MemorySaveJoin value) {

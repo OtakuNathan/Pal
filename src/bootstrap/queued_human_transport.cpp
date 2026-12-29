@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -114,8 +115,9 @@ class QueuedTransport final : public HumanPhysicalTransport {
   }
   void fault(char const* reason, bool ingress_only, int code) noexcept {
     if(!failure_)
-      std::fprintf(stderr, "native queue fault provider=%s kind=%s reason=%s code=%d pending=%zu receipts=%zu active=%zu\n", declaration_.provider.c_str(),
-                   declaration_.kind.c_str(), reason, code, pending_.size(), receipts_.size(), active_.size());
+      stdio::line(stderr, {"native queue fault provider=", declaration_.provider.c_str(), " kind=", declaration_.kind.c_str(), " reason=", reason,
+                           " code=", std::to_string(code), " pending=", std::to_string(pending_.size()), " receipts=", std::to_string(receipts_.size()),
+                           " active=", std::to_string(active_.size())});
     failure_ = true;
     if(!ingress_only) clean_ = false;
     if(poll_initialized_ && uv_poll_stop(&poll_)) clean_ = false;
@@ -130,8 +132,9 @@ class QueuedTransport final : public HumanPhysicalTransport {
   void receipt_failure(char const* reason) noexcept {
     if(failure_) return;
     receipt_failure_ = true;
-    std::fprintf(stderr, "native channel receipt failure provider=%s kind=%s reason=%s pending=%zu buffered=%zu active=%zu\n", declaration_.provider.c_str(),
-                 declaration_.kind.c_str(), reason, pending_.size(), input_.size(), active_.size());
+    stdio::line(stderr,
+                {"native channel receipt failure provider=", declaration_.provider.c_str(), " kind=", declaration_.kind.c_str(), " reason=", reason,
+                 " pending=", std::to_string(pending_.size()), " buffered=", std::to_string(input_.size()), " active=", std::to_string(active_.size())});
     failure_ = true;
     if(poll_initialized_ && uv_poll_stop(&poll_)) clean_ = false;
     if(deadline_initialized_ && uv_timer_stop(&deadline_)) clean_ = false;
@@ -165,8 +168,9 @@ class QueuedTransport final : public HumanPhysicalTransport {
              if(!self->pending_.empty()) {
                uv_update_time(self->loop_);
                if(self->pending_.front().deadline <= uv_now(self->loop_)) {
-                 std::fprintf(stderr, "Native physical queue: delivery receipt deadline expired; extent unresolved (kind=%u pending=%zu)\n",
-                              static_cast<unsigned>(self->pending_.front().kind), self->pending_.size());
+                 stdio::line(stderr,
+                             {"Native physical queue: delivery receipt deadline expired; extent unresolved (kind=",
+                              std::to_string(static_cast<unsigned>(self->pending_.front().kind)), " pending=", std::to_string(self->pending_.size()), ")"});
                  self->receipt_failure("receipt_deadline");
                } else self->arm_deadline();
              }
@@ -227,8 +231,9 @@ class QueuedTransport final : public HumanPhysicalTransport {
       auto found = std::ranges::find(pending_, receipt.ticket, &Credit::ticket);
       if(found == pending_.end() || found->completed || receipt.written > found->extent ||
          (receipt.code == LocalDeliveryCode::ok && receipt.written != found->extent)) {
-        std::fprintf(stderr, "native queue receipt ticket=%llu expected_extent=%zu written=%zu result=%u\n", static_cast<unsigned long long>(receipt.ticket),
-                     found == pending_.end() ? std::size_t{} : found->extent, receipt.written, static_cast<unsigned>(receipt.code));
+        stdio::line(stderr, {"native queue receipt ticket=", std::to_string(receipt.ticket),
+                             " expected_extent=", std::to_string(found == pending_.end() ? std::size_t{} : found->extent),
+                             " written=", std::to_string(receipt.written), " result=", std::to_string(static_cast<unsigned>(receipt.code))});
         return receipt_failure(found == pending_.end() ? "unknown_or_retired_ticket" : found->completed ? "duplicate_ticket" : "receipt_extent");
       }
       if(!found->task && !found->notice) {

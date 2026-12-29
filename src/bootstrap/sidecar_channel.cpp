@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "pal_native/read_range.hpp"
 #include <utility>
@@ -221,7 +222,7 @@ public:
     if(!row) return false;
     auto launch = channel_launch(root, runtime_, endpoint.provider, endpoint.version);
     if(auto* error = std::get_if<std::string>(&launch)) {
-      std::fprintf(stderr, "physical channel launch: %s\n", error->c_str());
+      stdio::line(stderr, {"physical channel launch: ", error->c_str()});
       return false;
     }
     auto stream = transport::open_pair(), echo = transport::open_pair(SOCK_DGRAM);

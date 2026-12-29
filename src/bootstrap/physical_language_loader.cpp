@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
 #include "../include/pal_native/interop/posix/loader/credit.hpp"
@@ -192,7 +193,7 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
     return true;
   }
   bool refuse(char const* reason) noexcept {
-    std::fprintf(stderr, "Native physical language: %s\n", reason);
+    stdio::line(stderr, {"Native physical language: ", reason});
     if(!library_.close()) std::fputs("Native physical language: image cleanup refused\n", stderr);
     return false;
   }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "snapshot_ledger.hpp"
 #include "pal_native/transfer.hpp"
@@ -61,7 +62,7 @@ public:
   Descriptor(Descriptor&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
   Descriptor& operator=(Descriptor&&) = delete;
   ~Descriptor() {
-    if(auto error = close()) std::fprintf(stderr, "native snapshot descriptor cleanup failed (%d)\n", error);
+    if(auto error = close()) stdio::line(stderr, {"native snapshot descriptor cleanup failed (", std::to_string(error), ")"});
   }
   [[nodiscard]] int get() const noexcept { return fd_; }
   [[nodiscard]] int close() noexcept {
@@ -130,7 +131,7 @@ public:
   OpenWriter(OpenWriter const&) = delete;
   OpenWriter& operator=(OpenWriter const&) = delete;
   ~OpenWriter() {
-    if(auto error = cleanup()) std::fprintf(stderr, "native snapshot unpublished file cleanup failed (%d)\n", error);
+    if(auto error = cleanup()) stdio::line(stderr, {"native snapshot unpublished file cleanup failed (", std::to_string(error), ")"});
   }
   static Opened open(OpenRequest request) {
     if(!valid_identity(request.identity) || !root_valid(request.root)) return {{FileCode::invalid, FileStage::open}};

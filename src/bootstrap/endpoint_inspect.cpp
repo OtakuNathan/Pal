@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -15,7 +16,7 @@ namespace e = model::endpoints;
 using Json = nlohmann::ordered_json;
 int error(std::string_view stage, int code, int system) {
   auto output = Json{{"status", "error"}, {"stage", stage}, {"code", code}, {"system", system}}.dump();
-  std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+  stdio::line(stderr, {"pal-native llm: ", output.c_str()});
   return 2;
 }
 int inventory_error(e::InventoryFault fault) {
@@ -26,7 +27,7 @@ int inventory_error(e::InventoryFault fault) {
                      {"storage_code", static_cast<int>(fault.code)},
                      {"sqlite_code", fault.sqlite_code}}
                     .dump();
-  std::fprintf(stderr, "pal-native llm: %s\n", output.c_str());
+  stdio::line(stderr, {"pal-native llm: ", output.c_str()});
   return 2;
 }
 Json optional_text(std::optional<std::string> value) { return value ? Json(*transfer::move(value)) : Json(nullptr); }

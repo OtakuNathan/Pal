@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -61,7 +62,7 @@ void discard_observation(ir::SnapshotRef ref, std::string root) {
   auto removed =
       snapshots::files::remove_snapshot(transfer::move(root), {std::exchange(ref.snapshot_id, {}), std::exchange(ref.path, {}), std::exchange(ref.digest, {}),
                                                                ref.size_bytes, std::exchange(ref.origin_call_id, {}), transfer::move(ref).coverage});
-  if(!removed.ok()) std::fprintf(stderr, "pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":%d}\n", removed.system_error);
+  if(!removed.ok()) stdio::line(stderr, {"pal-diag {\"event\":\"observation_snapshot_cleanup_failed\",\"errno\":", std::to_string(removed.system_error), "}"});
 }
 }
 namespace pal::native_v1::bootstrap {
@@ -922,7 +923,7 @@ struct NativeToolExecutionHost::Impl {
         std::fputs("Native tool duplicate completion arrival\n", stderr);
         return;
       }
-      if(auto code = uv_async_send(&async)) std::fprintf(stderr, "Native tool wake failed (%d)\n", code);
+      if(auto code = uv_async_send(&async)) stdio::line(stderr, {"Native tool wake failed (", std::to_string(code), ")"});
       if(!join.send_returned()) std::fputs("Native tool invalid wake state\n", stderr);
     }
     void replied(Result result) const noexcept {
@@ -933,7 +934,7 @@ struct NativeToolExecutionHost::Impl {
     bool ready() const noexcept {
       // libuv may call us before the sender returns. Keep the handle live.
       if(join.ready()) return true;
-      if(auto code = uv_async_send(&async)) std::fprintf(stderr, "Native tool wake retry failed (%d)\n", code);
+      if(auto code = uv_async_send(&async)) stdio::line(stderr, {"Native tool wake retry failed (", std::to_string(code), ")"});
       return false;
     }
     Result take() noexcept { return std::exchange(receipt, std::nullopt).value(); }

@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "pal_native/interop/uv/handle.hpp"
@@ -279,7 +280,7 @@ class Directory final {
       sessions_.clear();
       uv_run(loop, UV_RUN_DEFAULT);
       if(auto status = uv_loop_close(loop)) {
-        std::fprintf(stderr, "plugin owner: uv_loop_close failed (%s)\n", uv_err_name(status));
+        stdio::line(stderr, {"plugin owner: uv_loop_close failed (", uv_err_name(status), ")"});
         cleanup_ = status;
       }
     };
@@ -332,10 +333,10 @@ class Directory final {
                 if(!definition->entry.empty() && !service->scoped_manifest && !service->contract.contains("execution_surface") &&
                    !service->contract.contains("tasks") && !service->contract.contains("tool_observations")) {
                   self->unavailable_.insert(id);
-                  std::fprintf(stderr, "plugin %s startup handshake failed (%s), left detached for repair\n", id.c_str(), uv_strerror(code));
+                  stdio::line(stderr, {"plugin ", id.c_str(), " startup handshake failed (", uv_strerror(code), "), left detached for repair"});
                   self->sessions_.at(id)->retire(Notify{[self, id](int retired) {
                     --self->remaining_;
-                    if(retired) std::fprintf(stderr, "plugin %s startup cleanup failed (%s)\n", id.c_str(), uv_strerror(retired));
+                    if(retired) stdio::line(stderr, {"plugin ", id.c_str(), " startup cleanup failed (", uv_strerror(retired), ")"});
                   }});
                   return;
                 }
@@ -350,7 +351,7 @@ class Directory final {
       if(!members.contains(c->id)) continue;
       if(read_range::any(c->dependencies.begin(), c->dependencies.end(), [this](auto const* dep) { return unavailable_.contains(*dep); })) {
         unavailable_.insert(c->id);
-        std::fprintf(stderr, "plugin %s suspended because a dependency failed at startup\n", c->id.c_str());
+        stdio::line(stderr, {"plugin ", c->id.c_str(), " suspended because a dependency failed at startup"});
         continue;
       }
       mounted_.push_back(c->id);
@@ -1241,7 +1242,7 @@ class Ports final : public LanguagePortFactory {
     auto dir = std::make_unique<Directory>(Installation{});
     auto result = dir->open();
     if(auto* error = std::get_if<std::string>(&result)) {
-      std::fprintf(stderr, "physical device startup: %s\n", error->c_str());
+      stdio::line(stderr, {"physical device startup: ", error->c_str()});
       return false;
     }
     lease::access::make_rw(directory_).assign(transfer::move(dir));
@@ -1264,13 +1265,13 @@ public:
     if(directory_) return {};
     auto found = discover(transfer::move(root), runtime_, transfer::move(mount));
     if(auto* error = std::get_if<std::string>(&found)) {
-      std::fprintf(stderr, "plugin hub admission: %s\n", error->c_str());
+      stdio::line(stderr, {"plugin hub admission: ", error->c_str()});
       return {};
     }
     lease::access::make_rw(directory_).assign(std::make_unique<Directory>(std::get<Installation>(transfer::move(found))));
     auto result = directory_->open();
     if(auto* error = std::get_if<std::string>(&result)) {
-      std::fprintf(stderr, "plugin hub startup: %s\n", error->c_str());
+      stdio::line(stderr, {"plugin hub startup: ", error->c_str()});
       directory_.reset();
       return {};
     }
@@ -1308,7 +1309,7 @@ public:
     if(!lexical_) {
       auto command = tokenizer_launch(root_, runtime_);
       if(auto* failure = std::get_if<std::string>(&command)) {
-        std::fprintf(stderr, "memory tokenizer unavailable: %s\n", failure->c_str());
+        stdio::line(stderr, {"memory tokenizer unavailable: ", failure->c_str()});
         return {};
       }
       auto owner = std::make_unique<Directory>(Installation{});

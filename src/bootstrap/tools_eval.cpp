@@ -1,3 +1,4 @@
+#include "../include/pal_native/stdio_line.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -258,7 +259,8 @@ struct Evaluation {
     if(!result) return {};
     auto* opened = std::get_if<m::HostOpened>(&*result);
     if(!opened) {
-      if(auto* failure = std::get_if<m::Failure>(&*result)) std::fprintf(stderr, "model failure kind=%d extent=%d\n", int(failure->kind), int(failure->extent));
+      if(auto* failure = std::get_if<m::Failure>(&*result))
+        stdio::line(stderr, {"model failure kind=", std::to_string(int(failure->kind)), " extent=", std::to_string(int(failure->extent))});
       return {};
     }
     std::optional<ir::ResponseRef> response;
@@ -267,7 +269,8 @@ struct Evaluation {
       auto observation = join<m::Observed>(m::AsyncObserve{opened->id, stream});
       if(!observation) break;
       auto event = transfer::move(observation).value().raw().value;
-      if(auto* failure = std::get_if<m::Failure>(&event)) std::fprintf(stderr, "model failure kind=%d extent=%d\n", int(failure->kind), int(failure->extent));
+      if(auto* failure = std::get_if<m::Failure>(&event))
+        stdio::line(stderr, {"model failure kind=", std::to_string(int(failure->kind)), " extent=", std::to_string(int(failure->extent))});
       if(std::holds_alternative<m::Completed>(event)) {
         response.emplace(std::get<m::Completed>(transfer::move(event)).response);
         break;
@@ -336,7 +339,7 @@ struct Evaluation {
         return false;
       }
       auto const* failure = &std::get<Fault>(*outcome);
-      std::fprintf(stderr, "tool failure kind=%d extent=%d\n", int(failure->kind), int(failure->extent));
+      stdio::line(stderr, {"tool failure kind=", std::to_string(int(failure->kind)), " extent=", std::to_string(int(failure->extent))});
       return false;
     }
     auto settle = [this, result](ToolFacetDeliveryAction action) {
@@ -479,7 +482,7 @@ int run_tools_eval(std::string root, std::string python, std::vector<std::string
     auto output = eval.trace.dump();
     return std::fwrite(output.data(), 1, output.size(), stdout) == output.size() && !std::fflush(stdout) ? 0 : 1;
   }
-  std::fprintf(stderr, "tools evaluation failed at %s\n", eval.stage);
+  stdio::line(stderr, {"tools evaluation failed at ", eval.stage});
   return 1;
 }
 }
