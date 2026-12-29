@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "pal_native/interop/posix/unix_address.hpp"
@@ -166,8 +167,8 @@ Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout
   };
   Connection connection{Descriptor(::socket(AF_UNIX, SOCK_STREAM, 0))};
   if(!connection.fd.valid()) return Failure{"socket", errno};
-  auto flags = ::fcntl(connection.fd.get(), F_GETFL);
-  if(flags < 0 || ::fcntl(connection.fd.get(), F_SETFL, flags | O_NONBLOCK) || ::fcntl(connection.fd.get(), F_SETFD, FD_CLOEXEC))
+  auto flags = posix::file_flags(connection.fd.get());
+  if(flags < 0 || !posix::set_flags(connection.fd.get(), flags | O_NONBLOCK) || !posix::close_on_exec(connection.fd.get()))
     return connection.finish(Failure{"socket_setup", errno});
 #ifdef SO_NOSIGPIPE
   int enabled = 1;

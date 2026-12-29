@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/pidfd.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -176,7 +177,7 @@ public:
         facts_.started = true;
         facts_.error = work_->error;
 #if defined(__linux__) && defined(SYS_pidfd_open)
-        ready_ = static_cast<int>(::syscall(SYS_pidfd_open, work_->pid, 0));
+        ready_ = posix::pid_descriptor(work_->pid);
 #endif
       }
       if(collect_status()) continue;

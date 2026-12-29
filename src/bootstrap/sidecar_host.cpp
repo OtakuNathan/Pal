@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/read_range.hpp"
@@ -116,7 +117,7 @@ class Directory final {
   std::unique_ptr<TaskEventSource> source(std::string id) const noexcept {
     auto it = sessions_.find(id);
     if(it == sessions_.end() || it->second->notification() < 0) return {};
-    int fd = ::fcntl(it->second->notification(), F_DUPFD_CLOEXEC, 3);
+    int fd = posix::duplicate_cloexec(it->second->notification(), 3);
     if(fd < 0) return {};
     auto request = [self = access_, id](TaskQuery job, TaskResponsePort done) {
       return self->post(

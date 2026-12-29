@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -67,7 +68,7 @@ struct Tree {
   Error read(Descriptor folder, std::string prefix, unsigned depth) {
     if(depth > 128) return Failure{"Package directory nesting limit", ELOOP};
     if(!folder.valid()) return Failure{"Package directory unavailable", errno};
-    int child = ::fcntl(folder.get(), F_DUPFD_CLOEXEC, 0);
+    int child = posix::duplicate_cloexec(folder.get(), 0);
     if(child < 0) return Failure{"Package directory unavailable", errno};
     DIR* stream = ::fdopendir(child);
     if(!stream) {

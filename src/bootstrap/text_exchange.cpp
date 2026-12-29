@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "text_exchange.hpp"
@@ -200,7 +201,7 @@ int attach_text_exchange(uv_loop_s* loop, int descriptor, std::unique_ptr<Plugin
     if(item->scope.empty() || item->scope == "pal:resident" || item->purpose.empty() || item->binding.endpoint.empty() || item->binding.digest.empty() ||
        !item->binding.generation || !item->binding.owner)
       return UV_EINVAL;
-  persistence::Descriptor fd(::fcntl(descriptor, F_DUPFD_CLOEXEC, 0));
+  persistence::Descriptor fd(posix::duplicate_cloexec(descriptor, 0));
   if(!fd.valid()) return uv_translate_sys_error(errno);
   auto holder = storage::try_owner<Exchange>(transfer::move(fd), transfer::move(port), transfer::move(effects), transfer::move(grants), transfer::move(done));
   if(!holder) return UV_ENOMEM;

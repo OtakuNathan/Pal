@@ -190,6 +190,11 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 if(target IN_LIST process_users)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/posix/process")
                 endif()
+                set(sqlite_option_users dreaming sqlite_vec_l3 pal_native_dialogue native_dialogue_driver
+                    native_personal_semantics_driver native_text_portal_driver)
+                if(target IN_LIST sqlite_option_users)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/sqlite/config")
+                endif()
                 # FF's cancellation delegate and allocator ABI only.
                 set(cancel_users _pal_execution_logical _pal_execution_process native_execution_gate_driver
                     native_file_commit_driver native_file_io_driver native_file_mutation_driver native_file_read_driver

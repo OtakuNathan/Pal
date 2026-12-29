@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/pidfd.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -81,7 +82,7 @@ std::variant<int, Failure> join(pid_t child, std::stop_token stop, unsigned time
   auto until = Clock::now() + std::chrono::milliseconds(timeout_ms);
   Descriptor ready;
 #if defined(__linux__) && defined(SYS_pidfd_open)
-  ready.reset(Descriptor(static_cast<int>(::syscall(SYS_pidfd_open, child, 0))));
+  ready.reset(Descriptor(posix::pid_descriptor(child)));
 #endif
   for(;;) {
     int status{};

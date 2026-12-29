@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "pal_native/read_range.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -425,7 +426,7 @@ Inventory discover(std::string root, LanguageRuntimeOptions runtime, ToolFacetMo
         sockaddr address{};
         socklen_t size = sizeof(address), bytes = sizeof(type);
         if(number.ec != std::errc{} || number.ptr != end || fd < 3 || ::getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &bytes) || type != SOCK_SEQPACKET ||
-           ::getpeername(fd, &address, &size) || size < offsetof(sockaddr, sa_data) || address.sa_family != AF_UNIX || ::fcntl(fd, F_SETFD, FD_CLOEXEC))
+           ::getpeername(fd, &address, &size) || size < offsetof(sockaddr, sa_data) || address.sa_family != AF_UNIX || !posix::close_on_exec(fd))
           return "invalid private assignment editor capability";
         cmd.assignment_fd = fd;
         cmd.environment.emplace_back("PAL_BWRAP_COMPANION_FD=5");

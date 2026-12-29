@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "file_text.hpp"
@@ -64,7 +65,7 @@ public:
     if(fd_ < 0) return errno;
     if(::unlink(root.c_str())) return errno;
     if(fd_ <= 2) return EBADF;
-    if(::fcntl(fd_, F_SETFD, FD_CLOEXEC) < 0) return errno;
+    if(!posix::close_on_exec(fd_)) return errno;
     return 0;
   }
   int fill(std::string_view data) const noexcept {

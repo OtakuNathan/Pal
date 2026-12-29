@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -166,7 +167,7 @@ inline InventoryReceipt inventory(std::string root) {
   auto opened = checkpoint_directory(transfer::move(root), false);
   if(std::holds_alternative<Receipt>(opened)) return {std::get<Receipt>(transfer::move(opened)), {}};
   auto directory = std::get<p::Descriptor>(transfer::move(opened));
-  int duplicate = ::fcntl(directory.get(), F_DUPFD_CLOEXEC, 0);
+  int duplicate = posix::duplicate_cloexec(directory.get(), 0);
   if(duplicate < 0) return {io(Stage::inventory), {}};
   Stream stream{::fdopendir(duplicate)};
   if(!stream.value) {

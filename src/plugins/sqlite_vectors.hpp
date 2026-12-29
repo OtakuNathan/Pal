@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/sqlite/config/options.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -75,11 +76,9 @@ inline bool load(sqlite3* data) noexcept {
   struct stat info{};
   if(!path.is_absolute() || ::lstat(path.c_str(), &info) || !S_ISREG(info.st_mode)) return false;
   int previous = 0;
-  if(sqlite3_db_config(data, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, -1, &previous) != SQLITE_OK ||
-     sqlite3_db_config(data, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, 1, nullptr) != SQLITE_OK)
-    return false;
+  if(interop::query_loading(data, &previous) != SQLITE_OK || interop::enable_loading(data, true) != SQLITE_OK) return false;
   auto code = sqlite3_load_extension(data, path.c_str(), "sqlite3_vec_init", nullptr);
-  return sqlite3_db_config(data, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, previous, nullptr) == SQLITE_OK && code == SQLITE_OK;
+  return interop::enable_loading(data, previous != 0) == SQLITE_OK && code == SQLITE_OK;
 }
 inline std::optional<ranking::Scores> nearest(sqlite3* data, Identity id, Json query, int limit) noexcept {
   if(!query.is_array() || query.empty() || limit < 1) return {};

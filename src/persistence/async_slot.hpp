@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "journal.hpp"
 #include "../execution/owner_cell.hpp"
 #if __has_include(<flux_foundry/utility/concurrent_queues.h>)
@@ -80,7 +81,7 @@ class Wake {
     reader_.reset(Descriptor(ends[0]));
     writer_.reset(Descriptor(ends[1]));
     for(int fd : ends) {
-      if(::fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || ::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { return io_failure(); }
+      if(!posix::set_flags(fd, O_NONBLOCK) || !posix::close_on_exec(fd)) { return io_failure(); }
     }
     return {};
   }

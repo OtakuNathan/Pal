@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -319,7 +320,7 @@ public:
     if(!port_->open(transfer::move(root), declaration_)) return false;
     opened_ = true;
     fd_ = port_->wake_fd();
-    const auto flags = fd_ < 0 ? -1 : ::fcntl(fd_, F_GETFL);
+    const auto flags = fd_ < 0 ? -1 : posix::file_flags(fd_);
     if(flags < 0 || !(flags & O_NONBLOCK) || uv_poll_init(loop_, &poll_, fd_)) return false;
     poll_initialized_ = true;
     uv_handle_set_data(interop::uv_handle(&poll_), this);

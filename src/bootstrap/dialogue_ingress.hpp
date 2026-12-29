@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/interop/uv/handle.hpp"
 #include "pal_native/prompt_ir.hpp"
@@ -169,7 +170,7 @@ public:
   }
   [[nodiscard]] bool start(int source) noexcept {
     if(phase_.state() != S::Fresh || !loop_) return false;
-    fd_ = ::fcntl(source, F_DUPFD_CLOEXEC, 0);
+    fd_ = posix::duplicate_cloexec(source, 0);
     if(fd_ < 0) {
       failed();
       return false;
@@ -181,7 +182,7 @@ public:
         failed();
         return false;
       }
-      flags_ = ::fcntl(fd_, F_GETFL);
+      flags_ = posix::file_flags(fd_);
       if(flags_ < 0 || uv_poll_init(loop_, &poll_, fd_)) {
         failed();
         return false;
@@ -328,7 +329,7 @@ public:
     if(phase_.state() == S::Closed) return close_ok_;
     if(!close_ready()) return {};
     if(fd_ >= 0) {
-      if(flags_ >= 0 && ::fcntl(fd_, F_SETFL, flags_) < 0) close_ok_ = false;
+      if(flags_ >= 0 && !posix::set_flags(fd_, flags_)) close_ok_ = false;
       if(::close(fd_)) close_ok_ = false;
       fd_ = -1;
     }

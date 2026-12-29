@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -35,7 +36,7 @@ inline Outcome<Ref> copy_staged(int directory, int target, std::string root, Ref
   if(!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != ::geteuid() || (st.st_mode & 0777) != 0400 || st.st_size < 0 ||
      static_cast<std::uint64_t>(st.st_size) != expected.size)
     return {{FileCode::invalid, FileStage::source_range}};
-  Descriptor output_dir(::fcntl(target, F_DUPFD_CLOEXEC, 3));
+  Descriptor output_dir(posix::duplicate_cloexec(target, 3));
   if(output_dir.get() < 0) return {system_failure(FileStage::directory)};
   auto planned = expected.size;
   auto output = OpenWriter::open_in(transfer::move(output_dir), {transfer::move(root), std::exchange(expected.id, {}), std::exchange(expected.origin, {}),

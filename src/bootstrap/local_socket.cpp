@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -33,8 +34,8 @@ using Json = ir::Json;
 constexpr std::size_t max_peers = 8, max_wire = 16 * 1024 * 1024, max_preview = 64 * 1024;
 constexpr std::uint64_t write_timeout_ms = 5000;
 bool configure_socket(int fd) noexcept {
-  auto flags = ::fcntl(fd, F_GETFL);
-  if(flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) || ::fcntl(fd, F_SETFD, FD_CLOEXEC)) return false;
+  auto flags = posix::file_flags(fd);
+  if(flags < 0 || !posix::set_flags(fd, flags | O_NONBLOCK) || !posix::close_on_exec(fd)) return false;
 #ifdef SO_NOSIGPIPE
   int enabled = 1;
   if(::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled))) return false;

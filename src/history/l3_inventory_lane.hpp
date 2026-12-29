@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/flags.hpp"
 #include "pal_native/interop/uv/thread/start.hpp"
 #include "memory_swap_status_reader.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -71,7 +72,7 @@ class Lane final {
   };
   static bool matches(const InspectionJob* job, const index_refresh::Binding* binding) noexcept {
     if(binding->root != job->root || (job->refresh->provider && *job->refresh->provider != binding->provider)) return false;
-    auto selected = providers(job->root, p::Descriptor(::fcntl(job->directory.get(), F_DUPFD_CLOEXEC, 0)));
+    auto selected = providers(job->root, p::Descriptor(posix::duplicate_cloexec(job->directory.get(), 0)));
     auto* roster = std::get_if<ProviderSnapshot>(&selected);
     return roster && roster->provider == binding->provider && roster->generation == binding->generation;
   }
