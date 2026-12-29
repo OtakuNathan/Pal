@@ -71,6 +71,7 @@ code and its owning contract; do not infer tool availability from the word plan 
 
 ## Historical Records and Verification Evidence
 
+- [Limited C++ through LCPP031](native_lcpp031_acceptance.md) covers the native build, ABI changes, behavior checks and checkpoint performance.
 - [Archive index](archive/README.md): old architecture, migrations, audits, and delivery reports.
 - [Former tasking contract](pal_tasking_contract.md): the work-order design superseded by Bunshin Task/workflow.
 - [August public-proof script](public_proof_demo.md) and [2026-08-14 evidence](evidence/2026-08-14-public-proof/README.md): a historical recovery/cancellation record; it does not mean Bunshin/workers cannot work today, nor does it serve as evidence of today's end-to-end success.
