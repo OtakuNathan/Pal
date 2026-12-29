@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -41,6 +42,46 @@ print(json.dumps([
 """, prefix / "lib/pal-native",
         ])
         assert json.loads(manifest) == [methods, functions]
+
+
+def test_sidecar_typed_arguments_and_binary_receipts():
+    if prefix := os.environ.get("PAL_NATIVE_RELEASE_TEST_PREFIX"):
+        python = Path(prefix) / "bin/python"
+        directory = Path(prefix) / "lib/pal-native"
+    elif build := os.environ.get("PAL_NATIVE_MODEL_BUILD"):
+        python = Path(sys.executable)
+        directory = Path(build)
+        if not (directory / "_pal_sidecar.so").exists():
+            pytest.skip("requires native sidecar image")
+    else:
+        pytest.skip("requires native sidecar image")
+    subprocess.run([python, "-I", "-B", "-c", r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import _pal_sidecar as api
+
+channel, serial, payload = 2**64 - 2, 2**63 + 1, b"before\x00after\xff"
+packet = api.peer_request(channel, serial, payload)
+assert api.unpack(packet) == (api.Peer, channel, serial, payload)
+for success in (True, False):
+    response = api.respond(api.Peer, channel, serial, success, payload)
+    accepted, body = api.peer_receipt(channel, serial, response)
+    assert accepted is success and body == payload
+
+def rejected(expected, method, *args):
+    try:
+        method(*args)
+    except expected:
+        return
+    raise AssertionError(method.__name__)
+
+rejected(TypeError, api.peer_request, channel, serial)
+for invalid in ("text", bytearray(payload), memoryview(payload)):
+    rejected(TypeError, api.peer_request, channel, serial, invalid)
+rejected(ValueError, api.peer_request, channel, serial, b"x" * 1048577)
+rejected(ValueError, api.peer_receipt, channel, serial + 1, response)
+rejected(ValueError, api.unpack, b"invalid")
+""", directory.absolute()], check=True, timeout=15)
 
 
 def install(root, config, *, source=FIXTURE):
