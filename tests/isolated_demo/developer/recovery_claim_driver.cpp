@@ -4,7 +4,9 @@
 #include <barrier>
 #include <cstdlib>
 #include <iostream>
-#include <thread>
+#include "fixture_worker.hpp"
+#include <array>
+#include <span>
 #include <vector>
 namespace m = pal::native_v1::model;
 namespace ir = pal::native_v1::ir;
@@ -13,16 +15,22 @@ static void concurrent_owner_ids() {
   std::vector<std::uint64_t> all(producers * each);
   std::barrier start(static_cast<std::ptrdiff_t>(producers));
   {
-    std::vector<std::jthread> workers;
-    for(std::size_t i = 0; i < producers; ++i)
-      workers.emplace_back([i, &start, &all] {
-        start.arrive_and_wait();
-        for(std::size_t n = 0; n < each; ++n) {
+    struct Producer {
+      std::barrier<>* start;
+      std::span<std::uint64_t> out;
+      void operator()() const noexcept {
+        start->arrive_and_wait();
+        for(std::size_t n = 0; n < out.size(); ++n) {
           auto id = m::RecoveryOwnerId::mint();
-          if(!id || !id->value() || (n && all[i * each + n - 1] >= id->value())) std::abort();
-          all[i * each + n] = id->value();
+          if(!id || !id->value() || (n && out[n - 1] >= id->value())) std::abort();
+          out[n] = id->value();
         }
-      });
+      }
+    };
+    // Each writer has one disjoint slice. Worker destruction joins all
+    // writers before the first read of the combined sequence.
+    std::array<std::optional<fixture::Worker<Producer>>, producers> workers;
+    for(std::size_t i = 0; i < producers; ++i) workers[i].emplace(Producer{&start, std::span(all).subspan(i * each, each)});
   }
   std::sort(all.begin(), all.end());
   for(std::size_t i = 1; i < all.size(); ++i)
@@ -32,7 +40,7 @@ int main() {
   concurrent_owner_ids();
   auto owner = m::RecoveryOwnerId::mint();
   if(!owner) return 1;
-  auto binding = m::RecoveryBindingRef::make(*owner, m::BoundService{}, std::string("loopback"), m::Generate{}, ir::ResponseRef{});
+  auto binding = m::RecoveryBindingRef::make(*owner, m::BoundService{}, std::string("loopback"), m::Generate{}, ir::ResponseRef{}, std::nullopt, std::nullopt);
   // An already admitted invocation remains valid while future ones
   // lose authority, even with an independent generation pin.
   std::optional<m::RecoveryIssuer> issuer(std::in_place, binding);
@@ -47,9 +55,8 @@ int main() {
     issuer.emplace(binding);
     auto ticket = issuer->issue();
     std::barrier ready(5);
-    std::vector<std::jthread> readers;
-    for(int i = 0; i < 4; ++i) {
-      readers.emplace_back([ticket, binding, start = &ready]() {
+    {
+      auto race = [ticket, binding, start = &ready]() noexcept {
         if(ticket->lock() != binding) std::abort();
         start->arrive_and_wait();
         bool closed = false;
@@ -58,11 +65,12 @@ int main() {
           if(pin && (closed || pin != binding)) std::abort();
           if(!pin) closed = true;
         }
-      });
+      };
+      std::array<std::optional<fixture::Worker<decltype(race)>>, 4> readers;
+      for(std::size_t i = 0; i < readers.size(); ++i) readers[i].emplace(race);
+      ready.arrive_and_wait();
+      issuer.reset();
     }
-    ready.arrive_and_wait();
-    issuer.reset();
-    readers.clear();
     if(ticket->lock() || stale->lock() || binding.use_count() != 2) return 3;
   }
   std::cout << "recovery claim revocation and concurrent retirement verified\n";
