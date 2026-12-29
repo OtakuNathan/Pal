@@ -48,18 +48,18 @@ struct RecoveryQuery {
 enum class RecoveryCode { ok, invalid_header, identity_mismatch, invalid_manifest, encode_failure, invalid_history };
 struct RecoveryReceipt {
   RecoveryCode code = RecoveryCode::ok;
-  Receipt manifest;
+  Receipt manifest{};
   bool upgraded = false;
-  std::vector<unsigned char> snapshot;
+  std::vector<unsigned char> snapshot{};
   // Only the admitted memory records, never a second module payload.
-  std::vector<unsigned char> history;
+  std::vector<unsigned char> history{};
   std::uint64_t history_count = 0;
   // Detached owner metadata. Only the small cut descriptor remains in
   // the module shell. Unknown fields travel with the metadata for refusal.
-  std::vector<unsigned char> memory_metadata;
+  std::vector<unsigned char> memory_metadata{};
   // Empty means no saved cut. Otherwise the normalized legacy root value
   // travels directly into the private History candidate, not a module DTO.
-  std::vector<unsigned char> history_root;
+  std::vector<unsigned char> history_root{};
 };
 
 // Owner-local memoization of a pure manifest compile; no module handles,

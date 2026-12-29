@@ -57,7 +57,8 @@ struct Cursor {
     }
     return true;
   }
-  bool value_end(unsigned depth = 0) noexcept {
+  bool value_end() noexcept { return value_end(0); }
+  bool value_end(unsigned depth) noexcept {
     if(offset == value.size() || depth > 1024) return false;
     auto ch = value[offset];
     if(ch == '"') return string_end();

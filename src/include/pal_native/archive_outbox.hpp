@@ -117,10 +117,10 @@ struct ReconcileQuery {
 enum class ReconcileStage { complete, admission, overlap, membership, promotion, calendar, retire, legacy, range_contract };
 struct ReconcileReceipt {
   ReconcileStage stage{};
-  Receipt receipt;
-  std::vector<DailyReceipt> joined;
-  PlanReceipt legacy;
-  archive_range::MembershipReceipt membership;
+  Receipt receipt{};
+  std::vector<DailyReceipt> joined{};
+  PlanReceipt legacy{};
+  archive_range::MembershipReceipt membership{};
   [[nodiscard]] bool complete() const noexcept { return stage == ReconcileStage::complete && receipt.code == Code::ok && !receipt.system && !receipt.cleanup; }
 };
 struct ExpectedRecord {

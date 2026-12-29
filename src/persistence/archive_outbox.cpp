@@ -28,7 +28,8 @@ using ::pal::native_v1::persistence::Outcome;
 using ::pal::native_v1::persistence::Failure;
 constexpr std::string_view purpose = "pal_resident_history_outbox_v1";
 constexpr auto envelope_limit = ((fern::max_wire_plaintext + fern::prefix_size + fern::block_size + fern::tag_size + 2) / 3) * 4 + 1024;
-Receipt io(int error = errno, Extent extent = Extent::not_applied, int cleanup = 0) noexcept { return {Code::io, extent, error, cleanup}; }
+Receipt io(int error, Extent extent) noexcept { return {Code::io, extent, error, 0}; }
+Receipt io(int error) noexcept { return io(error, Extent::not_applied); }
 Receipt failure(Failure value) noexcept {
   return {value.code == StorageCode::busy          ? Code::busy
           : value.code == StorageCode::invalid     ? Code::invalid
@@ -72,10 +73,10 @@ Outcome<Directory> directory(std::string root, bool write, bool create) noexcept
 Inventory inventory_opened(int dir) noexcept {
   if(dir < 0) return {};
   int duplicate = ::pal::native_v1::posix::open_at(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if(duplicate < 0) return {io(), {}};
+  if(duplicate < 0) return {io(errno), {}};
   auto* stream = ::fdopendir(duplicate);
   if(!stream) {
-    auto result = io();
+    auto result = io(errno);
     (void)::close(duplicate);
     return {result, {}};
   }
@@ -100,13 +101,13 @@ ReadReceipt read_opened(int dir, std::string name, KeyRead key) noexcept {
   if(!valid_name(name)) return {{Code::invalid}, {}};
   if(dir < 0) return {{Code::missing}, {}};
   Descriptor file(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
-  if(!file.valid()) return errno == ENOENT ? ReadReceipt{{Code::missing}, {}} : ReadReceipt{io(), {}};
+  if(!file.valid()) return errno == ENOENT ? ReadReceipt{{Code::missing}, {}} : ReadReceipt{io(errno), {}};
   auto info = fingerprint(file.get(), 0);
   if(!info.failure.ok()) return {failure(info.failure), {}};
   if(!info.value.size) return {{Code::invalid}, {}};
   if(info.value.size > envelope_limit) return {{Code::limit}, {}};
   Bytes bytes(info.value.size);
-  if(!read_all(file.get(), bytes)) return {io(), {}};
+  if(!read_all(file.get(), bytes)) return {io(errno), {}};
   auto envelope = Json::parse(bytes, nullptr, false);
   if(!envelope.is_object() || envelope.size() != 2 || !envelope.contains("schema_version") || envelope["schema_version"] != 1 ||
      !envelope.contains("ciphertext") || !envelope["ciphertext"].is_string())
@@ -122,7 +123,7 @@ Receipt synchronize_opened(OpenDirectories dirs) noexcept {
   return {Code::ok, Extent::committed};
 }
 Receipt retire_opened(OpenDirectories dirs, std::string name) noexcept {
-  if(::unlinkat(dirs.outbox, name.c_str(), 0) != 0) return errno == ENOENT ? Receipt{Code::missing} : io();
+  if(::unlinkat(dirs.outbox, name.c_str(), 0) != 0) return errno == ENOENT ? Receipt{Code::missing} : io(errno);
   if(::fsync(dirs.outbox) != 0) return io(errno, Extent::unknown);
   return {Code::ok, Extent::committed};
 }
@@ -135,11 +136,11 @@ Receipt write_opened(OpenDirectories dirs, std::string name, std::string token) 
   auto temporary = "." + name + "." + hex(nonce.value) + ".tmp";
   auto dir = dirs.outbox;
   Descriptor output(::pal::native_v1::posix::open_at(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
-  if(!output.valid()) return io();
+  if(!output.valid()) return io(errno);
   std::optional<Receipt> result;
-  if(!write_text(output.get(), payload, 0) || ::fsync(output.get()) != 0) result.emplace(io());
+  if(!write_text(output.get(), payload, 0) || ::fsync(output.get()) != 0) result.emplace(io(errno));
   if(auto error = output.close(); error && !result) result.emplace(io(error));
-  if(!result && ::renameat(dir, temporary.c_str(), dir, name.c_str()) != 0) result.emplace(io());
+  if(!result && ::renameat(dir, temporary.c_str(), dir, name.c_str()) != 0) result.emplace(io(errno));
   if(result.has_value()) {
     if(::unlinkat(dir, temporary.c_str(), 0) != 0 && errno != ENOENT) result->cleanup = errno;
     return *result;
@@ -320,7 +321,7 @@ std::optional<RowSpan> scan_row(archive_json::Cursor scan) noexcept {
   if(!identity || !source || !type || value.substr(type->first, type->last - type->first) != "\"message\"") return {};
   return RowSpan{{begin, scan.offset}, *identity, *source, timestamp};
 }
-std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows = false, bool collect_authored = false) noexcept {
+std::optional<TaskFields> task_fields(std::string_view value, bool collect_rows, bool collect_authored) noexcept {
   if(!valid_utf8(value)) return {};
   archive_json::Cursor cursor{value};
   TaskFields result;
@@ -423,7 +424,7 @@ std::variant<bool, Receipt> layout_ready(int core) noexcept {
   Descriptor marker(::pal::native_v1::posix::open_at(core, "history-layout.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!marker.valid()) {
     if(errno == ENOENT) return false;
-    return io();
+    return io(errno);
   }
   auto info = fingerprint(marker.get(), 0);
   if(!info.failure.ok()) return failure(info.failure);
@@ -431,7 +432,7 @@ std::variant<bool, Receipt> layout_ready(int core) noexcept {
   // The layout marker is a small generated owner record, not a document.
   if(info.value.size > 1024 * 1024) return Receipt{Code::limit};
   Bytes bytes(info.value.size);
-  if(!read_all(marker.get(), bytes)) return io();
+  if(!read_all(marker.get(), bytes)) return io(errno);
   auto parsed = Json::parse(bytes, nullptr, false);
   if(parsed.is_discarded()) return Receipt{Code::invalid};
   return parsed.is_object() && parsed.contains("schema_version") && parsed["schema_version"] == 1 && parsed.contains("phase") && parsed["phase"] == "done";
@@ -452,7 +453,7 @@ Receipt ensure_current_layout(std::string const root) noexcept {
     if(found.value) return {Code::invalid};
   }
   Descriptor data(::pal::native_v1::posix::open_at(core.value.get(), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  if(!data.valid()) return io();
+  if(!data.valid()) return io(errno);
   for(auto name : {"conversation-history", "history-backups"}) {
     auto found = entry_exists(data.get(), name);
     if(!found.failure.ok()) return failure(found.failure);
@@ -460,10 +461,10 @@ Receipt ensure_current_layout(std::string const root) noexcept {
   }
   auto scan = [](int dir, bool all) -> Receipt {
     int copy = ::pal::native_v1::posix::open_at(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if(copy < 0) return io();
+    if(copy < 0) return io(errno);
     auto* stream = ::fdopendir(copy);
     if(!stream) {
-      auto result = io();
+      auto result = io(errno);
       ::close(copy);
       return result;
     }
@@ -485,7 +486,7 @@ Receipt ensure_current_layout(std::string const root) noexcept {
         break;
       }
     }
-    if(::closedir(stream) != 0 && result.code == Code::ok) return io();
+    if(::closedir(stream) != 0 && result.code == Code::ok) return io(errno);
     return result;
   };
   auto clean = scan(data.get(), false);
@@ -495,7 +496,7 @@ Receipt ensure_current_layout(std::string const root) noexcept {
   if(!outbox.failure.ok()) return failure(outbox.failure);
   if(outbox.value.valid()) {
     if(::flock(outbox.value.get(), LOCK_SH | LOCK_NB) != 0)
-      return errno == EWOULDBLOCK || errno == EAGAIN ? Receipt{Code::busy, Extent::not_applied, errno} : io();
+      return errno == EWOULDBLOCK || errno == EAGAIN ? Receipt{Code::busy, Extent::not_applied, errno} : io(errno);
     auto empty = scan(outbox.value.get(), true);
     if(empty.code != Code::ok) return empty;
   }
@@ -507,13 +508,13 @@ Receipt ensure_current_layout(std::string const root) noexcept {
   auto temporary = ".history-layout." + hex(nonce.value) + ".tmp";
   auto dir = core.value.get();
   Descriptor output(::pal::native_v1::posix::open_at(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
-  if(!output.valid()) return io();
+  if(!output.valid()) return io(errno);
   std::optional<Receipt> result;
-  if(!write_text(output.get(), marker, 0) || ::fsync(output.get()) != 0) result.emplace(io());
+  if(!write_text(output.get(), marker, 0) || ::fsync(output.get()) != 0) result.emplace(io(errno));
   if(auto error = output.close(); error && !result) result.emplace(io(error));
   bool linked = false;
   if(!result) {
-    if(::linkat(dir, temporary.c_str(), dir, "history-layout.json", 0) != 0) result.emplace(errno == EEXIST ? Receipt{Code::stale} : io());
+    if(::linkat(dir, temporary.c_str(), dir, "history-layout.json", 0) != 0) result.emplace(errno == EEXIST ? Receipt{Code::stale} : io(errno));
     else linked = true;
   }
   if(::unlinkat(dir, temporary.c_str(), 0) != 0) {
@@ -541,8 +542,7 @@ struct AdmittedRecord {
   std::size_t end{};
   std::vector<MemberSpan> authored;
 };
-std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string_view raw, std::optional<std::string> digest = {},
-                                                   bool collect_authored = false) noexcept {
+std::variant<AdmittedRecord, Receipt> admit_record(std::string name, std::string_view raw, std::optional<std::string> digest, bool collect_authored) noexcept {
   auto fields = task_fields(raw, true, collect_authored);
   if(!fields || !fields->records || !fields->state) return Receipt{Code::invalid};
   archive::AdmissionQuery admission{name,
@@ -766,7 +766,7 @@ std::variant<TaskBound, TaskReceipt> bind_task(TaskInput value) noexcept {
     if(*actual != *value.expected_digest) return refuse(TaskStage::admission, {Code::stale});
   } else if(raw.value != expected.value) return refuse(TaskStage::admission, {Code::stale});
   bool calendar = value.daily && value.daily->row_days.has_value();
-  auto fields = task_fields(raw.value, calendar);
+  auto fields = task_fields(raw.value, calendar, false);
   if(!fields || !fields->operation || !fields->state || !fields->version || !fields->range_version) return refuse(TaskStage::admission, {Code::invalid});
   auto field = [view = std::string_view(raw.value)](Span span) { return view.substr(span.first, span.last - span.first); };
   auto operation = Json::parse(field(*fields->operation), nullptr, false);
@@ -918,7 +918,7 @@ PlanReceipt Owner::classify(Checkpoint value) const noexcept {
   entries.reserve(inventory.records.size());
   std::optional<std::size_t> planned;
   for(auto record = inventory.records.begin(); record != inventory.records.end(); ++record) {
-    auto checked = admit_record(record->name, record->plaintext);
+    auto checked = admit_record(record->name, record->plaintext, {}, false);
     if(auto* error = std::get_if<Receipt>(&checked)) return {*error, {}};
     auto admitted = std::get<AdmittedRecord>(transfer::move(checked));
     if(admitted.pending.planned) {
@@ -951,7 +951,7 @@ namespace {
 using CoverageResult = std::variant<archive_range::MembershipReceipt, Receipt>;
 CoverageResult verify_calendar_coverage(std::string root, std::string timezone, std::string raw) noexcept {
   fern::Cleansed body(transfer::move(raw));
-  auto fields = task_fields(body.value, true);
+  auto fields = task_fields(body.value, true, false);
   if(!fields || !fields->records) return Receipt{Code::invalid};
   archive_calendar::Query query{transfer::move(timezone), {}};
   query.timestamps.reserve(fields->records->size());
@@ -988,48 +988,48 @@ ReconcileReceipt Owner::reconcile_current(ReconcileQuery value) const noexcept {
   if(!value.ranges && !std::ranges::all_of(entries.records, [](Mode mode) { return mode == Mode::legacy; }, &Pending::mode))
     return {ReconcileStage::range_contract, {Code::invalid}};
   ReconcileReceipt result;
-  auto refuse = [](ReconcileReceipt partial, ReconcileStage stage, Receipt error = {}, archive_range::MembershipReceipt membership = {}) {
+  auto refuse = [](ReconcileReceipt partial, ReconcileStage stage, Receipt error, archive_range::MembershipReceipt membership) {
     return ReconcileReceipt{stage, error, std::exchange(partial.joined, {}), transfer::move(partial).legacy, transfer::move(membership)};
   };
   for(std::size_t i = 0; i < entries.records.size(); ++i) {
     auto* entry = &entries.records[i];
     if(entry->disposition == archive::Disposition::retire_covered) {
       auto receipt = retire_expected({entry->name, entry->digest});
-      if(!committed(receipt)) return refuse(transfer::move(result), ReconcileStage::retire, receipt);
+      if(!committed(receipt)) return refuse(transfer::move(result), ReconcileStage::retire, receipt, {});
       continue;
     }
-    if(entry->disposition == archive::Disposition::overlap) return refuse(transfer::move(result), ReconcileStage::overlap, {Code::invalid});
+    if(entry->disposition == archive::Disposition::overlap) return refuse(transfer::move(result), ReconcileStage::overlap, {Code::invalid}, {});
     if(entry->mode != Mode::calendar) {
       // Do not run a current-schema task ahead of an existing older plan.
       // Only the exact next legacy task crosses the cold conversion edge.
       result.legacy.entries.push_back(std::exchange(entries.records[i], {}));
-      return refuse(transfer::move(result), ReconcileStage::legacy);
+      return refuse(transfer::move(result), ReconcileStage::legacy, {}, {});
     }
     if(entry->disposition == archive::Disposition::verify_published) {
-      if(!entry->cold_payload) return refuse(transfer::move(result), ReconcileStage::admission, {Code::invalid});
+      if(!entry->cold_payload) return refuse(transfer::move(result), ReconcileStage::admission, {Code::invalid}, {});
       auto coverage = verify_calendar_coverage(root_, entry->timezone, std::exchange(*entry->cold_payload, {}));
-      if(auto* error = std::get_if<Receipt>(&coverage)) return refuse(transfer::move(result), ReconcileStage::admission, *error);
+      if(auto* error = std::get_if<Receipt>(&coverage)) return refuse(transfer::move(result), ReconcileStage::admission, *error, {});
       auto receipt = std::get<archive_range::MembershipReceipt>(transfer::move(coverage));
       if(receipt.receipt.code != archive_range::Code::ok || !receipt.covered || receipt.receipt.extent != archive_range::Extent::not_applied ||
          receipt.receipt.system || receipt.receipt.written) {
         return refuse(transfer::move(result), ReconcileStage::membership, {}, transfer::move(receipt));
       }
       auto retired = retire_expected({entry->name, entry->digest});
-      if(!committed(retired)) return refuse(transfer::move(result), ReconcileStage::retire, retired);
+      if(!committed(retired)) return refuse(transfer::move(result), ReconcileStage::retire, retired, {});
       continue;
     }
-    if(entry->disposition != archive::Disposition::publish) return refuse(transfer::move(result), ReconcileStage::admission, {Code::invalid});
+    if(entry->disposition != archive::Disposition::publish) return refuse(transfer::move(result), ReconcileStage::admission, {Code::invalid}, {});
     if(entry->state == archive::State::prepared) {
       auto now = archive_calendar::now();
-      if(!now) return refuse(transfer::move(result), ReconcileStage::promotion, {Code::unavailable});
+      if(!now) return refuse(transfer::move(result), ReconcileStage::promotion, {Code::unavailable}, {});
       auto promoted = promote({{entry->name, entry->digest}, value.checkpoint, now->epoch_seconds});
-      if(!committed(promoted.receipt)) return refuse(transfer::move(result), ReconcileStage::promotion, promoted.receipt);
+      if(!committed(promoted.receipt)) return refuse(transfer::move(result), ReconcileStage::promotion, promoted.receipt, {});
       entry->digest.assign(transfer::move(promoted).digest);
     }
     auto daily = complete_calendar({entry->operation, entry->digest});
     bool completed = daily.receipt.stage == TaskStage::complete && committed(daily.receipt.outbox);
     result.joined.push_back(transfer::move(daily));
-    if(!completed) return refuse(transfer::move(result), ReconcileStage::calendar);
+    if(!completed) return refuse(transfer::move(result), ReconcileStage::calendar, {}, {});
   }
   return result;
 }
@@ -1044,7 +1044,7 @@ RevisionReceipt Owner::promote(Promotion value) const noexcept {
   auto digest = digest_record(raw.value);
   if(!digest) return {{Code::unavailable}, {}};
   if(*digest != value.expected.digest) return {{Code::stale}, {}};
-  auto checked = admit_record(value.expected.name, raw.value, transfer::move(digest));
+  auto checked = admit_record(value.expected.name, raw.value, transfer::move(digest), false);
   if(auto* error = std::get_if<Receipt>(&checked)) return {*error, {}};
   auto admitted = std::get<AdmittedRecord>(transfer::move(checked));
   if(!authorizing_edge(admitted.batch.state)) return {{Code::invalid}, {}};
@@ -1083,7 +1083,7 @@ Receipt prepare_daily_reader(std::string root) noexcept {
   auto layout = ensure_current_layout(root);
   if(layout.code != Code::ok) return layout;
   Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
-  if(!parent.valid()) return io();
+  if(!parent.valid()) return io(errno);
   auto data = open_child(parent.get(), "data", false);
   if(!data.failure.ok()) return failure(data.failure);
   if(!data.value.valid()) return {Code::stale};
@@ -1134,7 +1134,7 @@ Receipt Owner::stage(Stage value) const noexcept {
   }
   authored.value.insert(fields->end, extra);
   if(fields->state) authored.value.replace(fields->state->first, fields->state->last - fields->state->first, "\"prepared\"");
-  auto admitted = admit_record(name, authored.value);
+  auto admitted = admit_record(name, authored.value, {}, false);
   if(auto* error = std::get_if<Receipt>(&admitted)) return *error;
   auto sealed = key->seal(std::exchange(authored.value, {}), value.timestamp, fern::max_wire_plaintext);
   if(auto* error = std::get_if<fern::Failure>(&sealed)) return crypto_failure(*error);
@@ -1166,7 +1166,7 @@ Receipt Owner::set_reset_target(ResetTarget value) const noexcept {
   auto previous = read_opened(opened.value.outbox.get(), name, key);
   if(previous.receipt.code != Code::ok) return previous.receipt;
   fern::Cleansed raw(std::exchange(previous.records.front().plaintext, {}));
-  auto checked = admit_record(name, raw.value);
+  auto checked = admit_record(name, raw.value, {}, false);
   if(auto* error = std::get_if<Receipt>(&checked)) return *error;
   auto admitted = std::get<AdmittedRecord>(transfer::move(checked));
   if(admitted.batch.kind != archive::Kind::reset || value.target == admitted.batch.source) return {Code::invalid};

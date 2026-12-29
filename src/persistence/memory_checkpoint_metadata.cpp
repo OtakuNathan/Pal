@@ -48,12 +48,13 @@ Outcome<std::vector<std::string>> strings(Json const* value, bool nonempty) {
   }
   return {{}, transfer::move(result)};
 }
-Receipt refuse(Code code, std::string_view field = {}) {
+Receipt refuse(Code code, std::string_view field) {
   Receipt out;
   out.code = code;
   out.field.assign(field);
   return out;
 }
+Receipt refuse(Code code) { return refuse(code, {}); }
 // The resident has no L2 owner. Historical projection bytes are checked
 // for structural integrity but never become L2/HeatState runtime objects.
 enum class RetiredIssue { none, entries, top, heat, roles };

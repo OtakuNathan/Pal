@@ -18,9 +18,9 @@ using ::pal::native_v1::persistence::Failure;
 using ::pal::native_v1::persistence::Outcome;
 constexpr std::size_t anchor_limit = 4096, chunk_size = 65536;
 constexpr std::uint64_t offset_limit = static_cast<std::uint64_t>(std::numeric_limits<off_t>::max());
-Receipt refused(Code code, int system = 0, Extent extent = Extent::not_applied, std::uint64_t written = 0) noexcept {
-  return {code, extent, system, written, {}};
-}
+Receipt refused(Code code, int system, Extent extent, std::uint64_t written) noexcept { return {code, extent, system, written, {}}; }
+Receipt refused(Code code, int system) noexcept { return refused(code, system, Extent::not_applied, 0); }
+Receipt refused(Code code) noexcept { return refused(code, 0); }
 Receipt failure(Failure value) noexcept {
   using StorageCode = ::pal::native_v1::persistence::Code;
   return refused(value.code == StorageCode::busy          ? Code::busy
@@ -91,7 +91,7 @@ Receipt probe_opened(int dir, std::string day) noexcept {
   return current_boundary(file.get());
 }
 
-Code validate_partition(Partition* value, bool author = false) noexcept {
+Code validate_partition(Partition* value, bool author) noexcept {
   if(!valid_day(value->day) || !value->base.complete || !valid_digest(value->base.anchor) || (!author && !valid_digest(value->digest)) ||
      value->content.empty() || value->content.back() != '\n')
     return Code::invalid;
@@ -270,7 +270,7 @@ DailyLine daily_line(std::string_view line, std::string_view day, bool header, b
   }
   return result;
 }
-MembershipReceipt scan_daily_file(int fd, std::uint64_t size, std::string day, bool membership, std::set<RecordKey> pending = {}) noexcept {
+MembershipReceipt scan_daily_file(int fd, std::uint64_t size, std::string day, bool membership, std::set<RecordKey> pending) noexcept {
   std::array<char, chunk_size> buffer;
   std::string partial;
   bool header = true;
@@ -308,7 +308,9 @@ MembershipReceipt scan_daily_file(int fd, std::uint64_t size, std::string day, b
   if(!membership && header) return {refused(Code::invalid), false};
   return {{}, !header && pending.empty()};
 }
-Receipt validate_daily_file(int fd, std::uint64_t size, std::string_view day) noexcept { return scan_daily_file(fd, size, std::string(day), false).receipt; }
+Receipt validate_daily_file(int fd, std::uint64_t size, std::string_view day) noexcept {
+  return scan_daily_file(fd, size, std::string(day), false, {}).receipt;
+}
 Failure write_cursor(int dir, std::string day, Boundary value) noexcept {
   using StorageCode = ::pal::native_v1::persistence::Code;
   if(!value.stamp || !value.complete) return {StorageCode::invalid};
@@ -417,7 +419,7 @@ Receipt prepare_boundary(Probe value) noexcept {
 Receipt publish(Publish value) noexcept {
   auto root = std::exchange(value.root, {});
   Partition partition{std::exchange(value.day, {}), std::exchange(value.base, {}), std::exchange(value.digest, {}), transfer::move(value).content};
-  auto checked = validate_partition(&partition);
+  auto checked = validate_partition(&partition, false);
   if(checked != Code::ok) return refused(checked);
   auto opened = archive_directory(transfer::move(root), true);
   if(!opened.failure.ok()) return failure(opened.failure);

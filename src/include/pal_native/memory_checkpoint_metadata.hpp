@@ -65,8 +65,8 @@ struct StorageValue {
 };
 struct CaptureReceipt {
   Code code = Code::ok;
-  std::string field;
-  std::optional<WriteQuery> value;
+  std::string field{};
+  std::optional<WriteQuery> value{};
 };
 enum class EncodeCode { ok, invalid, overflow };
 struct Encoded {
@@ -91,7 +91,8 @@ class Owner {
   std::optional<Receipt> state_{std::in_place};
 
 public:
-  explicit Owner(unsigned version = 1) : version_(version) {}
+  Owner() : Owner(1) {}
+  explicit Owner(unsigned version) : version_(version) {}
   Owner(Owner const&) = delete;
   Owner& operator=(Owner const&) = delete;
   [[nodiscard]] Receipt read() const noexcept;

@@ -92,7 +92,7 @@ bool append_float(double value, std::string* out) {
   }
   return true;
 }
-bool append_canonical(Json const* value, std::string* out, unsigned depth = 0) {
+bool append_canonical(Json const* value, std::string* out, unsigned depth) {
   if(depth > 1024 || out->size() > transfer_limit) return false;
   if(value->is_number_float()) return append_float(value->get<double>(), out) && out->size() <= transfer_limit;
   if(value->is_object()) {
@@ -222,7 +222,7 @@ Prepared prepare(Request request, Json rows) noexcept {
              {"timezone", request.timezone},
              {"records", transfer::move(rows)}};
   std::string authored;
-  if(!append_canonical(&batch, &authored)) return {authored.size() > transfer_limit ? Code::limit : Code::invalid, {}, {}};
+  if(!append_canonical(&batch, &authored, 0)) return {authored.size() > transfer_limit ? Code::limit : Code::invalid, {}, {}};
   auto metadata = header.dump();
   if(metadata.size() > transfer_limit) return {Code::limit, {}, {}};
   return {Code::ok, transfer::move(metadata), archive_outbox::PreparedBatch{transfer::move(request).operation, transfer::move(authored)}};
@@ -250,7 +250,7 @@ ResetPrepared prepare_reset(ResetRequest request, Json rows) noexcept {
              {"timezone", request.timezone},
              {"records", transfer::move(rows)}};
   std::string authored;
-  if(!append_canonical(&batch, &authored)) return {authored.size() > transfer_limit ? Code::limit : Code::invalid, {}, {}};
+  if(!append_canonical(&batch, &authored, 0)) return {authored.size() > transfer_limit ? Code::limit : Code::invalid, {}, {}};
   return {Code::ok, archive_outbox::PreparedBatch{transfer::move(request).operation, transfer::move(authored)}, {}};
 }
 
