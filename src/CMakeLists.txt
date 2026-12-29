@@ -176,7 +176,7 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 set(thread_users pal_native_resident_owner native_resident_noexcept_driver native_recovery_claim_driver
                     native_http_bridge_driver native_ws_bridge_driver native_model_registry_noexcept_driver
                     pal_native_model_host native_model_observation_noexcept_driver native_identity_read_lane_driver
-                    native_l3_inventory_lane_driver native_resident_journal_driver native_review_coordinator_driver
+                    native_l3_inventory_lane_driver native_resident_journal_driver native_closed_wire_test_common native_review_coordinator_driver
                     native_review_store_driver pal_native_cold_restore pal_native_dialogue pal_native_human_session
                     pal_native_resident_bootstrap)
                 # Only fixture::Worker's existing typed uv_thread_create adapter.

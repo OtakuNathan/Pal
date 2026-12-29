@@ -45,3 +45,46 @@ growth, a retained pre-growth request, an unknown boundary, an interjection
 in the next active suffix, and a read-only side request. Responses uses
 explicit marker selection. Use `native_dialogue_tool_loop_test` in a full
 native build to also exercise the Dialogue / Model Host / HTTP route.
+
+## Checkpoint experiment at a tool-round fence
+
+The isolated drivers have a second path for measuring a candidate durable
+representation. It leaves the Resident journal and active projection above
+unchanged. A tool round may end with results even if no more model calls
+will occur. The separate optional `pal_model_round_receipt_v1` entry accepts
+a complete ordered set of matching calls and results. The first segment
+includes the opening user message. Each following one begins with the
+assistant. The caller owns turn identity and must supply only committed
+batches for the same turn. The receipt alone cannot establish that a
+batch is committed.
+
+The experiment uses ordinary text and tools with a fixed policy. Each
+receipt supplies one sealed upload pin and its index. The next request
+splices that same backing storage. The storage task holds its own pin
+and detached facts and packs the journal delta on the FF lane. It never
+calls a shape function. Packing still copies bytes into the storage
+envelope. The task can run before or after the next request is built.
+
+Queue acceptance advances the candidate cursor only. A terminal metadata
+write joins all preceding round writes on the single FIFO. An interruption
+without a terminal write uses flush. Failure to pack or persist a round
+prevents later writes from certifying a prefix across the gap. Recovery
+can still expose the preceding durable prefix. The synthetic terminal
+marker tests ordering only. It does not stand in for a final answer.
+
+The round binding is distinct from the closed-turn binding. In particular
+Anthropic can merge tool results with a subsequent user message. Reusing
+the final row requires immediate generation or a continuation starting
+with the assistant. Interjections, replay, mismatched calls and unknown
+seams require the original IR path. Production adoption also needs the
+actual endpoint policy and a versioned History reader that restores the
+active turn and its reference custody. Never feed the synthetic cut keys
+to the Resident recovery path.
+
+Build `native_closed_wire_probes` and run
+`pytest tests/isolated_demo/developer/test_native_lr_projection.py -k round_fence`
+with `PAL_NATIVE_MODEL_BUILD` pointing to the build. Each shape compares
+four successive requests against independent full projections and the
+restarted archive against one original IR turn. The fixture also covers
+no next request, invalid batches, and a failed second capture on both join
+paths. It checks backing identity and bytes, not a wall-clock speedup.

@@ -33,6 +33,7 @@ p::PackedValue pack(Json value) {
   return {transfer::move(bytes).value};
 }
 #include "closed_wire_satellite.hpp"
+#include "closed_wire_round.hpp"
 // Never let a reader see only the prefix. For generation and semantic
 // summary, issue a receipt for exactly the deferred batch. The durable
 // journal remains unchanged even if this shape cannot project the tail.
@@ -75,15 +76,16 @@ bool join_tail(wire::RestoredPrefix* prefix, Json const* payload, std::string_vi
 int main(int argc, char** argv) {
   CHECK(argc == 3);
   std::string_view action(argv[1]);
+  const bool round = action == "round-write" || action == "round-read" || action == "round-stage";
   const bool baseline = action.starts_with("ir-");
   const bool encode = action == "receipt-write" || action == "checked-write";
   const bool write = encode || action == "write" || action == "sat-write" || action == "ir-write";
   const bool reject = std::string_view(argv[1]) == "reject";
   const bool switching = std::string_view(argv[1]) == "switch";
-  CHECK(action == "advance" || action == "publish" || action == "summary" || action == "ir-stage" || action == "sat-stage" || action == "ir-load" ||
+  CHECK(round || action == "advance" || action == "publish" || action == "summary" || action == "ir-stage" || action == "sat-stage" || action == "ir-load" ||
         action == "sat-load" || write || switching || reject || std::string_view(argv[1]) == "read");
   const auto contract = receipt_probe::contract();
-  const wire::Binding binding{contract.shape, "closed-input-v1", "ordinary/no-markers/medium", "fixture"};
+  const wire::Binding binding{contract.shape, round ? "round-input-v1" : "closed-input-v1", "ordinary/no-markers/medium", "fixture"};
   CHECK(contract.layout == receipt_probe::Layout::responses || (action != "sat-write" && action != "checked-write" && action != "write"));
   receipt_probe::Encoder encoder;
   if(encode && !encoder.open(argv[0])) {
@@ -92,6 +94,10 @@ int main(int argc, char** argv) {
   }
   p::Hash key{};
   key.fill(0x38); // isolated synthetic journal only
+  if(action == "round-write") {
+    std::cout << round_probe::run(argv[0], argv[2], key, binding, Json::parse(std::cin, nullptr, false)).dump();
+    return 0;
+  }
   auto start = satellite::Clock::now();
   p::Journal journal(argv[2], p::Key(key), !write && action != "advance");
   auto loaded = journal.read();
@@ -229,7 +235,7 @@ int main(int argc, char** argv) {
   CHECK(payload && payload->contains("last_cut") && payload->contains("l1_turns"));
   auto cut = payload->at("last_cut").get<std::string>();
   auto turns = std::exchange(payload->at("l1_turns"), {});
-  CHECK(!turns.empty() && turns.size() == loaded.sequence);
+  CHECK(!turns.empty() && turns.size() + payload->value("terminal", false) == loaded.sequence);
   if(!baseline && turns.front().at("messages").front().at("binding") != binding.key()) {
     std::cout << R"({"refusal":"incompatible"})";
     return 0;
@@ -246,7 +252,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   auto deferred = payload->find("deferred");
-  if(action == "sat-load" || action == "sat-stage" || action == "summary") {
+  if(action == "sat-load" || action == "sat-stage" || action == "round-stage" || action == "summary") {
     auto restored = wire::restore(&binding, cut, transfer::move(turns), port.get());
     CHECK(std::holds_alternative<wire::RestoredPrefix>(restored));
     auto prefix = std::get<wire::RestoredPrefix>(transfer::move(restored));
@@ -258,7 +264,7 @@ int main(int argc, char** argv) {
     if(action == "summary") {
       if(!join_tail(&prefix, payload, argv[0])) return 0;
       satellite::summary(transfer::move(input), &prefix.index);
-    } else if(action == "sat-stage") {
+    } else if(action == "sat-stage" || action == "round-stage") {
       history::ArchiveProjection projection;
       for(std::size_t n = 0; n < prefix.index.size(); ++n) CHECK(satellite::expand(&projection, &prefix.index.at(n), prefix.input.frozen[n].bytes()));
       if(deferred != payload->end())
@@ -308,7 +314,13 @@ int main(int argc, char** argv) {
   }
   CHECK(std::holds_alternative<wire::RestoredPrefix>(restored));
   auto prefix = std::get<wire::RestoredPrefix>(transfer::move(restored));
-  if(contract.layout == receipt_probe::Layout::messages) {
+  if(round) {
+    auto items = input.find(contract.field);
+    if(items == input.end() || !items->is_array() || !items->empty()) {
+      std::cout << R"({"refusal":"open_seam"})";
+      return 0;
+    }
+  } else if(contract.layout == receipt_probe::Layout::messages) {
     auto rows = input.find(contract.field);
     if(rows == input.end() || !rows->is_array() || rows->empty() || !rows->front().contains("role") || rows->front().at("role") != "user") {
       std::cout << R"({"refusal":"open_seam"})";
