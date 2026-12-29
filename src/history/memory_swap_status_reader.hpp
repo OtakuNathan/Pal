@@ -66,28 +66,28 @@ inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatus
   if(!job) return tx.fail({Stage::swap_job, SQLITE_NOTFOUND});
   // The configuration response uses bounded MsgPack scalars. Refuse
   // out-of-range integer lexemes instead of silently rounding them.
-  struct ExactNumbers final : ir::JsonTokenSink {
+  struct ExactNumbers final {
     bool refused = false;
-    bool null() override { return true; }
-    bool boolean(bool) override { return true; }
-    bool number_integer(number_integer_t) override { return true; }
-    bool number_unsigned(number_unsigned_t) override { return true; }
-    bool number_float(number_float_t, std::string_view lexical) override {
+    bool null() { return true; }
+    bool boolean(bool) { return true; }
+    bool number_integer(std::int64_t) { return true; }
+    bool number_unsigned(std::uint64_t) { return true; }
+    bool number_float(double, std::string_view lexical) {
       refused = lexical.find_first_of(".eE") == lexical.npos;
       return !refused;
     }
-    bool string(string_t) override { return true; }
-    bool start_object(std::size_t) override { return true; }
-    bool key(string_t) override { return true; }
-    bool end_object() override { return true; }
-    bool start_array(std::size_t) override { return true; }
-    bool end_array() override { return true; }
-    ir::Status error() const noexcept override {
+    bool string(std::string) { return true; }
+    bool start_object(std::size_t) { return true; }
+    bool key(std::string) { return true; }
+    bool end_object() { return true; }
+    bool start_array(std::size_t) { return true; }
+    bool end_array() { return true; }
+    ir::Status error() const noexcept {
       if(refused) return ir::Error{ir::ErrorKind::schema, "memory job number exceeds local presentation range"};
       return {};
     }
   } exact;
-  if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(job->original)) || ir::scan_json(job->original, exact.writer()))
+  if(!std::holds_alternative<ir::JsonObjectMembers>(ir::split_json_object_strict(job->original)) || ir::scan_json(job->original, lease::access::make_rw(exact)))
     return tx.fail({Stage::swap_job, SQLITE_CORRUPT});
   bool changed = false;
   if(pausing) {

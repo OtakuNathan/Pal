@@ -63,7 +63,7 @@ template <class Traits> struct Envelope : ChoiceStorage<Traits> {
   Slots<Root, Traits::root_count> root;
   Slots<Delta, Traits::delta_count> delta;
 };
-template <class Traits> class Sink final : public ir::JsonTokenSink {
+template <class Traits> class Sink final {
   using Root = typename Traits::Root;
   using Delta = typename Traits::Delta;
   using Choice = typename ChoiceStorage<Traits>::Choice;
@@ -276,15 +276,15 @@ template <class Traits> class Sink final : public ir::JsonTokenSink {
   }
 
 public:
-  bool null() override { return scalar(nullptr, Type::null, false); }
-  bool boolean(bool value) override { return scalar(value, Type::boolean, true); }
-  bool number_integer(number_integer_t value) override { return integer(value); }
-  bool number_unsigned(number_unsigned_t value) override { return integer(value); }
-  bool number_float(number_float_t value, std::string_view lexical) override {
+  bool null() { return scalar(nullptr, Type::null, false); }
+  bool boolean(bool value) { return scalar(value, Type::boolean, true); }
+  bool number_integer(std::int64_t value) { return integer(value); }
+  bool number_unsigned(std::uint64_t value) { return integer(value); }
+  bool number_float(double value, std::string_view lexical) {
     if(!std::isfinite(value) || lexical.find_first_of(".eE") == lexical.npos) return refuse(schema("JSON number outside native range"));
     return scalar(value, Type::number, true);
   }
-  bool string(string_t value) override {
+  bool string(std::string value) {
     if(!scalar_ok()) return false;
     if(!stack_.empty()) return captured(stack_.back().value ? Json(transfer::move(value)) : Json{});
     Slot slot;
@@ -295,11 +295,11 @@ public:
     assign_value(transfer::move(slot));
     return true;
   }
-  bool start_object(std::size_t) override { return begin(true); }
-  bool start_array(std::size_t) override { return begin(false); }
-  bool end_object() override { return end(); }
-  bool end_array() override { return end(); }
-  bool key(string_t value) override {
+  bool start_object(std::size_t) { return begin(true); }
+  bool start_array(std::size_t) { return begin(false); }
+  bool end_object() { return end(); }
+  bool end_array() { return end(); }
+  bool key(std::string value) {
     if(!stack_.empty()) {
       auto* top = &stack_.back();
       if(top->value) top->key.emplace(transfer::move(value));
@@ -315,7 +315,7 @@ public:
       if(scope_ == Scope::choice) { return key_field(&result_.choice, &choice_field_, Traits::ChoiceDfa::match(value), &choice_unknown_, &value); }
     return key_field(&result_.root, &root_field_, Traits::RootDfa::match(value), &root_unknown_, &value);
   }
-  ir::Status error() const noexcept override { return failure_; }
+  ir::Status error() const noexcept { return failure_; }
   ir::Result<Envelope<Traits>> finish() && {
     if(!root_ || !closed_ || scope_ != Scope::root || !stack_.empty()) return failure_.value_or(syntax("invalid canonical IR JSON"));
     return std::exchange(result_, {});
@@ -323,7 +323,7 @@ public:
 };
 template <class Traits> ir::Result<Envelope<Traits>> parse(std::string_view input, ir::JsonScanMode mode = ir::JsonScanMode::automatic) {
   Sink<Traits> sink;
-  if(auto error = ir::scan_json(input, sink.writer(), mode)) return *error;
+  if(auto error = ir::scan_json(input, lease::access::make_rw(sink), mode)) return *error;
   return transfer::move(sink).finish();
 }
 }

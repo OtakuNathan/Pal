@@ -31,11 +31,9 @@ namespace pal::native_v1::ir {
 namespace {
 // The grammar consumes a monotonic cursor. The classifiers differ only in
 // how they locate lexical landmarks, never in grammar or token ownership.
-constexpr bool whitespace(unsigned char c) noexcept { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+using json_detail::whitespace;
+using json_detail::Masks;
 constexpr bool special(unsigned char c) noexcept { return c < 0x20 || c >= 0x80 || c == '"' || c == '\\'; }
-struct Masks {
-  std::uint64_t special = 0, nonspace = 0;
-};
 Masks classify_scalar(std::string_view bytes) noexcept {
   Masks out;
   for(std::size_t i = 0; i < bytes.size(); ++i) {
@@ -47,7 +45,7 @@ Masks classify_scalar(std::string_view bytes) noexcept {
 }
 #if PAL_JSON_X86_SIMD || PAL_JSON_NEON
 // Continuations are exactly the union of the next 1/2/3 positions after
-// each valid lead. Leave split scalars to Scanner::utf8 on the original
+// each valid lead. Leave split scalars to Lexer::utf8 on the original
 // view. A suspect block must expose every high byte to that same check.
 constexpr std::uint64_t utf8_boundaries(std::uint64_t high, std::uint64_t lead, std::uint64_t three, std::uint64_t four) noexcept {
   const auto cont = high ^ lead;
@@ -147,45 +145,6 @@ __attribute__((target("avx512f,avx512bw"))) Masks classify_avx512(std::string_vi
 }
 #endif
 
-struct DirectCursor {
-  std::string_view input;
-  std::size_t string_stop(std::size_t at) const noexcept {
-    while(at < input.size() && !special(static_cast<unsigned char>(input[at]))) ++at;
-    return at;
-  }
-  std::size_t nonspace(std::size_t at) const noexcept {
-    while(at < input.size() && whitespace(static_cast<unsigned char>(input[at]))) ++at;
-    return at;
-  }
-};
-// One compressed 64-byte batch per cursor; both string and whitespace
-// lookups reuse it. The tail is a bounded scalar batch, not padded read.
-template <auto Classify> struct BatchCursor {
-  std::string_view input;
-  std::size_t base = std::numeric_limits<std::size_t>::max();
-  Masks masks{};
-  std::size_t locate(std::size_t at, bool in_string) noexcept {
-    while(at < input.size()) {
-      auto next_base = at & ~std::size_t{63};
-      if(base != next_base) {
-        base = next_base;
-        const auto block = Classify(input.substr(base, std::min<std::size_t>(64, input.size() - base)));
-        masks.special = block.special;
-        masks.nonspace = block.nonspace;
-      }
-      auto mask = (in_string ? masks.special : masks.nonspace) & (~std::uint64_t{0} << (at - base));
-      if(mask) return base + static_cast<std::size_t>(std::countr_zero(mask));
-      at = base + std::min<std::size_t>(64, input.size() - base);
-    }
-    return input.size();
-  }
-  std::size_t string_stop(std::size_t at) noexcept { return locate(at, true); }
-  std::size_t nonspace(std::size_t at) noexcept {
-    // Most compact JSON has no space. Avoid a batch lookup in that case.
-    return at < input.size() && whitespace(static_cast<unsigned char>(input[at])) ? locate(at, false) : at;
-  }
-};
-
 constexpr bool digit(char c) noexcept { return c >= '0' && c <= '9'; }
 constexpr int hex(char c) noexcept {
   if(c >= '0' && c <= '9') return c - '0';
@@ -220,289 +179,189 @@ struct NumericLocale {
 };
 #endif
 
-template <class Cursor, bool Raw = false, bool StrictKeys = false> class Scanner {
-  std::string_view input_;
-  Cursor cursor_;
-  using Sink = std::conditional_t<Raw, JsonObjectMembers, lease::access::exclusive_access<JsonTokenSink>>;
-  Sink sink_; // raw members or synchronous token callback authority
-  std::size_t pos_ = 0, nodes_ = 0;
-  Status failure_;
-  bool fail(ErrorKind kind, std::string_view why) noexcept {
-    failure_.emplace(kind, why);
-    return false;
+}
+namespace json_detail {
+// One compressed 64-byte batch per cursor; both string and whitespace
+// lookups reuse it. The tail is a bounded scalar batch, not padded read.
+std::size_t Lexer::locate(std::size_t at, bool in_string) noexcept {
+  auto input = input_;
+  if(!classify) {
+    if(in_string) {
+      while(at < input.size() && !special(static_cast<unsigned char>(input[at]))) ++at;
+    } else {
+      while(at < input.size() && whitespace(static_cast<unsigned char>(input[at]))) ++at;
+    }
+    return at;
   }
-  bool invalid() noexcept { return fail(ErrorKind::syntax, "invalid canonical IR JSON"); }
-  bool node() noexcept { return ++nodes_ <= 2'000'000 || fail(ErrorKind::limit, "IR JSON node limit"); }
-  bool has() const noexcept { return pos_ < input_.size(); }
-  char peek() const noexcept { return has() ? input_[pos_] : '\0'; }
-  void space() noexcept { pos_ = cursor_.nonspace(pos_); }
-  bool consume(char value) noexcept {
-    if(has() && input_[pos_] == value) {
+  while(at < input.size()) {
+    auto next_base = at & ~std::size_t{63};
+    if(base != next_base) {
+      base = next_base;
+      const auto block = classify(input.substr(base, std::min<std::size_t>(64, input.size() - base)));
+      masks.special = block.special;
+      masks.nonspace = block.nonspace;
+    }
+    auto mask = (in_string ? masks.special : masks.nonspace) & (~std::uint64_t{0} << (at - base));
+    if(mask) return base + static_cast<std::size_t>(std::countr_zero(mask));
+    at = base + std::min<std::size_t>(64, input.size() - base);
+  }
+  return input.size();
+}
+bool Lexer::hex4(std::uint32_t* value) noexcept {
+  if(input_.size() - pos_ < 4) return invalid();
+  *value = 0;
+  for(unsigned i = 0; i < 4; ++i) {
+    int d = hex(input_[pos_++]);
+    if(d < 0) return invalid();
+    *value = (*value << 4) | static_cast<unsigned>(d);
+  }
+  return true;
+}
+bool Lexer::escape(std::string* out) {
+  if(!has()) return invalid();
+  switch(input_[pos_++]) {
+  case '"':
+    out->push_back('"');
+    return true;
+  case '\\':
+    out->push_back('\\');
+    return true;
+  case '/':
+    out->push_back('/');
+    return true;
+  case 'b':
+    out->push_back('\b');
+    return true;
+  case 'f':
+    out->push_back('\f');
+    return true;
+  case 'n':
+    out->push_back('\n');
+    return true;
+  case 'r':
+    out->push_back('\r');
+    return true;
+  case 't':
+    out->push_back('\t');
+    return true;
+  case 'u': {
+    std::uint32_t value;
+    if(!hex4(&value)) return false;
+    if(value >= 0xd800 && value <= 0xdbff) {
+      if(!consume('\\') || !consume('u')) return invalid();
+      std::uint32_t low;
+      if(!hex4(&low)) return false;
+      if(low < 0xdc00 || low > 0xdfff) return invalid();
+      value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
+    } else if(value >= 0xdc00 && value <= 0xdfff) return invalid();
+    append_utf8(out, value);
+    return true;
+  }
+  default:
+    return invalid();
+  }
+}
+bool Lexer::utf8() noexcept {
+  auto lead = static_cast<unsigned char>(input_[pos_]);
+  unsigned length = lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+  if(!length || input_.size() - pos_ < length) return invalid();
+  auto second = static_cast<unsigned char>(input_[pos_ + 1]);
+  if((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) || (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90))
+    return invalid();
+  for(unsigned i = 1; i < length; ++i)
+    if((static_cast<unsigned char>(input_[pos_ + i]) & 0xc0) != 0x80) return invalid();
+  pos_ += length;
+  return true;
+}
+bool Lexer::read_string(std::string* out) {
+  if(!consume('"')) return invalid();
+  auto segment = pos_;
+  bool escaped = false;
+  while(has()) {
+    pos_ = locate(pos_, true);
+    if(!has()) return invalid();
+    auto c = static_cast<unsigned char>(input_[pos_]);
+    if(c == '"') {
+      auto tail = input_.substr(segment, pos_ - segment);
+      if(escaped) out->append(tail);
+      else out->assign(tail);
       ++pos_;
       return true;
     }
-    return false;
+    if(c == '\\') {
+      out->append(input_.substr(segment, pos_ - segment));
+      ++pos_;
+      if(!escape(out)) return false;
+      escaped = true;
+      segment = pos_;
+    } else if(c < 0x20) return invalid();
+    else if(!utf8()) return false;
   }
-  bool literal(std::string_view text) noexcept {
-    if(!input_.substr(pos_).starts_with(text)) return invalid();
-    pos_ += text.size();
-    return true;
+  return invalid();
+}
+bool Lexer::number(Numeric* output) {
+  auto start = pos_;
+  bool negative = consume('-');
+  if(consume('0')) {
+    // A subsequent digit remains unconsumed and the grammar rejects it.
+  } else {
+    if(peek() < '1' || peek() > '9') return invalid();
+    do { ++pos_; } while(digit(peek()));
   }
-  bool hex4(std::uint32_t* value) noexcept {
-    if(input_.size() - pos_ < 4) return invalid();
-    *value = 0;
-    for(unsigned i = 0; i < 4; ++i) {
-      int d = hex(input_[pos_++]);
-      if(d < 0) return invalid();
-      *value = (*value << 4) | static_cast<unsigned>(d);
-    }
-    return true;
+  bool floating = false;
+  if(consume('.')) {
+    floating = true;
+    if(!digit(peek())) return invalid();
+    do { ++pos_; } while(digit(peek()));
   }
-  bool escape(std::string* out) {
-    if(!has()) return invalid();
-    switch(input_[pos_++]) {
-    case '"':
-      out->push_back('"');
-      return true;
-    case '\\':
-      out->push_back('\\');
-      return true;
-    case '/':
-      out->push_back('/');
-      return true;
-    case 'b':
-      out->push_back('\b');
-      return true;
-    case 'f':
-      out->push_back('\f');
-      return true;
-    case 'n':
-      out->push_back('\n');
-      return true;
-    case 'r':
-      out->push_back('\r');
-      return true;
-    case 't':
-      out->push_back('\t');
-      return true;
-    case 'u': {
-      std::uint32_t value;
-      if(!hex4(&value)) return false;
-      if(value >= 0xd800 && value <= 0xdbff) {
-        if(!consume('\\') || !consume('u')) return invalid();
-        std::uint32_t low;
-        if(!hex4(&low)) return false;
-        if(low < 0xdc00 || low > 0xdfff) return invalid();
-        value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
-      } else if(value >= 0xdc00 && value <= 0xdfff) return invalid();
-      append_utf8(out, value);
-      return true;
-    }
-    default:
-      return invalid();
-    }
+  if(consume('e') || consume('E')) {
+    floating = true;
+    if(!consume('+')) consume('-');
+    if(!digit(peek())) return invalid();
+    do { ++pos_; } while(digit(peek()));
   }
-  bool utf8() noexcept {
-    auto lead = static_cast<unsigned char>(input_[pos_]);
-    unsigned length = lead >= 0xc2 && lead <= 0xdf ? 2 : lead >= 0xe0 && lead <= 0xef ? 3 : lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
-    if(!length || input_.size() - pos_ < length) return invalid();
-    auto second = static_cast<unsigned char>(input_[pos_ + 1]);
-    if((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) || (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90))
-      return invalid();
-    for(unsigned i = 1; i < length; ++i)
-      if((static_cast<unsigned char>(input_[pos_ + i]) & 0xc0) != 0x80) return invalid();
-    pos_ += length;
-    return true;
-  }
-  bool read_string(std::string* out) {
-    if(!consume('"')) return invalid();
-    auto segment = pos_;
-    bool escaped = false;
-    while(has()) {
-      pos_ = cursor_.string_stop(pos_);
-      if(!has()) return invalid();
-      auto c = static_cast<unsigned char>(input_[pos_]);
-      if(c == '"') {
-        auto tail = input_.substr(segment, pos_ - segment);
-        if(escaped) out->append(tail);
-        else out->assign(tail);
-        ++pos_;
-        return true;
-      }
-      if(c == '\\') {
-        out->append(input_.substr(segment, pos_ - segment));
-        ++pos_;
-        if(!escape(out)) return false;
-        escaped = true;
-        segment = pos_;
-      } else if(c < 0x20) return invalid();
-      else if(!utf8()) return false;
-    }
-    return invalid();
-  }
-  bool number() {
-    auto start = pos_;
-    bool negative = consume('-');
-    if(consume('0')) {
-      // A subsequent digit remains unconsumed and the grammar rejects it.
-    } else {
-      if(peek() < '1' || peek() > '9') return invalid();
-      do { ++pos_; } while(digit(peek()));
-    }
-    bool floating = false;
-    if(consume('.')) {
-      floating = true;
-      if(!digit(peek())) return invalid();
-      do { ++pos_; } while(digit(peek()));
-    }
-    if(consume('e') || consume('E')) {
-      floating = true;
-      if(!consume('+')) consume('-');
-      if(!digit(peek())) return invalid();
-      do { ++pos_; } while(digit(peek()));
-    }
-    if constexpr(Raw) return true;
-    else {
-      auto text = input_.substr(start, pos_ - start);
-      auto end = text.data() + text.size();
-      if(!floating) {
-        if(negative) {
-          std::int64_t value = 0;
-          auto result = std::from_chars(text.data(), end, value);
-          if(result.ec == std::errc{} && result.ptr == end) return sink_->number_integer(value);
-        } else {
-          std::uint64_t value = 0;
-          auto result = std::from_chars(text.data(), end, value);
-          if(result.ec == std::errc{} && result.ptr == end) return sink_->number_unsigned(value);
+  if(!output) return true;
+  else {
+    auto text = input_.substr(start, pos_ - start);
+    auto end = text.data() + text.size();
+    if(!floating) {
+      if(negative) {
+        std::int64_t value = 0;
+        auto result = std::from_chars(text.data(), end, value);
+        if(result.ec == std::errc{} && result.ptr == end) {
+          output->emplace<decltype(value)>(value);
+          return true;
         }
-        // Like the reference lexer, an integer outside the native integer
-        // range is a float lexical token; typed sinks refuse its integer form.
+      } else {
+        std::uint64_t value = 0;
+        auto result = std::from_chars(text.data(), end, value);
+        if(result.ec == std::errc{} && result.ptr == end) {
+          output->emplace<decltype(value)>(value);
+          return true;
+        }
       }
-      std::string lexical(text);
-      double value = 0;
+      // Like the reference lexer, an integer outside the native integer
+      // range is a float lexical token; typed sinks refuse its integer form.
+    }
+    std::string lexical(text);
+    double value = 0;
 #if defined(__unix__) || defined(__APPLE__)
-      static const NumericLocale locale;
-      if(!locale.value) return fail(ErrorKind::schema, "numeric locale unavailable");
-      char* tail = nullptr;
-      value = strtod_l(lexical.c_str(), &tail, locale.value);
-      if(tail != lexical.data() + lexical.size()) return invalid();
+    static const NumericLocale locale;
+    if(!locale.value) return fail(ErrorKind::schema, "numeric locale unavailable");
+    char* tail = nullptr;
+    value = strtod_l(lexical.c_str(), &tail, locale.value);
+    if(tail != lexical.data() + lexical.size()) return invalid();
 #else
-      auto parsed = std::from_chars(text.data(), end, value, std::chars_format::general);
-      if(parsed.ec != std::errc{} || parsed.ptr != end) return invalid();
+    auto parsed = std::from_chars(text.data(), end, value, std::chars_format::general);
+    if(parsed.ec != std::errc{} || parsed.ptr != end) return invalid();
 #endif
-      if(!std::isfinite(value)) return invalid();
-      return sink_->number_float(value, lexical);
+    if(!std::isfinite(value)) return invalid();
+    {
+      output->emplace<decltype(value)>(value);
+      return true;
     }
   }
-  bool end_object() {
-    if constexpr(Raw) return true;
-    else return sink_->end_object();
-  }
-  bool end_array() {
-    if constexpr(Raw) return true;
-    else return sink_->end_array();
-  }
-  bool object(unsigned depth) {
-    if(depth >= 128) return fail(ErrorKind::limit, "IR JSON depth limit");
-    ++pos_;
-    if constexpr(!Raw)
-      if(!sink_->start_object(std::numeric_limits<std::size_t>::max())) return false;
-    space();
-    if(consume('}')) return end_object();
-    std::conditional_t<StrictKeys, std::set<std::string, std::less<>>, std::monostate> keys;
-    do {
-      space();
-      std::string key;
-      if(!read_string(&key)) return false;
-      if constexpr(StrictKeys)
-        if(!keys.insert(key).second) return fail(ErrorKind::schema, "duplicate JSON object member");
-      if constexpr(!Raw)
-        if(!sink_->key(transfer::move(key))) return false;
-      space();
-      if(!consume(':')) return invalid();
-      if constexpr(Raw) {
-        space();
-        auto start = pos_;
-        if(!value(depth + 1)) return false;
-        if(depth == 0) sink_.push_back({transfer::move(key), std::string(input_.substr(start, pos_ - start))});
-      } else if(!value(depth + 1)) return false;
-      space();
-      if(consume('}')) return end_object();
-    } while(consume(','));
-    return invalid();
-  }
-  bool array(unsigned depth) {
-    if(depth >= 128) return fail(ErrorKind::limit, "IR JSON depth limit");
-    ++pos_;
-    if constexpr(!Raw)
-      if(!sink_->start_array(std::numeric_limits<std::size_t>::max())) return false;
-    space();
-    if(consume(']')) return end_array();
-    do {
-      if(!value(depth + 1)) return false;
-      space();
-      if(consume(']')) return end_array();
-    } while(consume(','));
-    return invalid();
-  }
-  bool value(unsigned depth) {
-    space();
-    if(!has() || !node()) return has() ? false : invalid();
-    switch(peek()) {
-    case '{':
-      return object(depth);
-    case '[':
-      return array(depth);
-    case '"': {
-      std::string token;
-      if constexpr(Raw) return read_string(&token);
-      else return read_string(&token) && sink_->string(transfer::move(token));
-    }
-    case 't':
-      if constexpr(Raw) return literal("true");
-      else return literal("true") && sink_->boolean(true);
-    case 'f':
-      if constexpr(Raw) return literal("false");
-      else return literal("false") && sink_->boolean(false);
-    case 'n':
-      if constexpr(Raw) return literal("null");
-      else return literal("null") && sink_->null();
-    default:
-      return number();
-    }
-  }
-
-public:
-  Scanner(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink)
-    requires(!Raw)
-      : input_(input), cursor_{input}, sink_(transfer::move(sink)) {}
-  explicit Scanner(std::string_view input)
-    requires Raw
-      : input_(input), cursor_{input} {}
-  Status run()
-    requires(!Raw)
-  {
-    if(input_.starts_with("\xef\xbb\xbf")) pos_ = 3;
-    if(!value(0)) return failure_.value_or(sink_->error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"}));
-    space();
-    if(has()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
-    return sink_->error();
-  }
-  Result<JsonObjectMembers> members()
-    requires Raw
-  {
-    if(input_.starts_with("\xef\xbb\xbf")) pos_ = 3;
-    space();
-    if(peek() != '{') return Error{ErrorKind::schema, "expected JSON object"};
-    if(!value(0)) return failure_.value_or(Error{ErrorKind::syntax, "invalid JSON object"});
-    space();
-    if(has()) return Error{ErrorKind::syntax, "invalid JSON object"};
-    std::set<std::string, std::less<>> seen;
-    for(auto member = sink_.cbegin(); member != sink_.cend(); ++member)
-      if(!seen.insert(member->key).second) return Error{ErrorKind::schema, "duplicate JSON object member"};
-    return std::exchange(sink_, {});
-  }
-};
+}
 }
 bool json_scan_available(JsonScanMode mode) noexcept {
   if(mode == JsonScanMode::neon) return PAL_JSON_NEON;
@@ -514,8 +373,8 @@ bool json_scan_available(JsonScanMode mode) noexcept {
 #endif
   return true;
 }
-Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink, JsonScanMode mode) {
-  if(mode == JsonScanMode::reference) return scan_json(input, transfer::move(sink));
+namespace json_detail {
+Result<Classifier> select_classifier(std::string_view input, JsonScanMode mode) {
   if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
   if(mode == JsonScanMode::automatic) {
@@ -528,31 +387,32 @@ Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTok
   if(!json_scan_available(mode)) return Error{ErrorKind::schema, "requested JSON scanner is unavailable"};
   switch(mode) {
   case JsonScanMode::scalar:
-    return Scanner<DirectCursor>(input, transfer::move(sink)).run();
+    return Classifier{};
   case JsonScanMode::scalar_batch:
-    return Scanner<BatchCursor<classify_scalar>>(input, transfer::move(sink)).run();
+    return &classify_scalar;
 #if PAL_JSON_NEON
   case JsonScanMode::neon:
-    return Scanner<BatchCursor<classify_neon>>(input, transfer::move(sink)).run();
+    return &classify_neon;
 #endif
 #if PAL_JSON_X86_SIMD
   case JsonScanMode::avx2:
-    return Scanner<BatchCursor<classify_avx2>>(input, transfer::move(sink)).run();
+    return &classify_avx2;
   case JsonScanMode::avx512:
-    return Scanner<BatchCursor<classify_avx512>>(input, transfer::move(sink)).run();
+    return &classify_avx512;
 #endif
   default:
     return Error{ErrorKind::schema, "invalid JSON scanner selection"};
   }
 }
+}
 Result<JsonObjectMembers> split_json_object(std::string_view input) {
   if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
-  return Scanner<DirectCursor, true>(input).members();
+  return json_detail::Scanner<JsonObjectMembers>(input, nullptr, {}).members();
 }
 Result<JsonObjectMembers> split_json_object_strict(std::string_view input) {
   if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
   if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
-  return Scanner<DirectCursor, true, true>(input).members();
+  return json_detail::Scanner<JsonObjectMembers, true>(input, nullptr, {}).members();
 }
 }

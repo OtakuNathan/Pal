@@ -350,7 +350,7 @@ void compare_scanners(std::string_view wire) {
     }
   }
 }
-struct TokenTrace final : ir::JsonTokenSink {
+struct TokenTrace final {
   struct Token {
     unsigned kind;
     std::uint64_t bits = 0;
@@ -362,27 +362,27 @@ struct TokenTrace final : ir::JsonTokenSink {
     tokens.push_back({kind, bits, std::move(text)});
     return true;
   }
-  bool null() override { return add(0); }
-  bool boolean(bool v) override { return add(1, v); }
-  bool number_integer(number_integer_t v) override { return add(2, static_cast<std::uint64_t>(v)); }
-  bool number_unsigned(number_unsigned_t v) override { return add(3, v); }
-  bool number_float(number_float_t v, std::string_view lexical) override { return add(4, std::bit_cast<std::uint64_t>(v), std::string(lexical)); }
-  bool string(std::string v) override { return add(5, 0, std::move(v)); }
-  bool start_object(std::size_t) override { return add(6); }
-  bool key(std::string v) override { return add(7, 0, std::move(v)); }
-  bool end_object() override { return add(8); }
-  bool start_array(std::size_t) override { return add(9); }
-  bool end_array() override { return add(10); }
-  ir::Status error() const noexcept override { return {}; }
+  bool null() { return add(0); }
+  bool boolean(bool v) { return add(1, v); }
+  bool number_integer(std::int64_t v) { return add(2, static_cast<std::uint64_t>(v)); }
+  bool number_unsigned(std::uint64_t v) { return add(3, v); }
+  bool number_float(double v, std::string_view lexical) { return add(4, std::bit_cast<std::uint64_t>(v), std::string(lexical)); }
+  bool string(std::string v) { return add(5, 0, std::move(v)); }
+  bool start_object(std::size_t) { return add(6); }
+  bool key(std::string v) { return add(7, 0, std::move(v)); }
+  bool end_object() { return add(8); }
+  bool start_array(std::size_t) { return add(9); }
+  bool end_array() { return add(10); }
+  ir::Status error() const noexcept { return {}; }
 };
 void compare_tokens(std::string_view wire) {
   compare_dom_scanners(wire);
   TokenTrace expected;
-  auto reference = ir::scan_json(wire, expected.writer(), ScanMode::reference);
+  auto reference = ir::scan_json(wire, lease::access::make_rw(expected), ScanMode::reference);
   for(auto mode : scanner_modes) {
     if(!ir::json_scan_available(mode) || mode == ScanMode::reference) continue;
     TokenTrace actual;
-    auto result = ir::scan_json(wire, actual.writer(), mode);
+    auto result = ir::scan_json(wire, lease::access::make_rw(actual), mode);
     if(bool(reference) != bool(result) || (!reference && actual.tokens != expected.tokens)) {
       std::fprintf(stderr, "JSON token parity mismatch mode=%d bytes=%zu\n", int(mode), wire.size());
       std::abort();
@@ -393,11 +393,11 @@ void compare_tokens(std::string_view wire) {
 // diagnostic as the scalar grammar, even if another string shares it.
 void compare_utf8_block(std::string_view wire) {
   TokenTrace expected;
-  auto reference = ir::scan_json(wire, expected.writer(), ScanMode::scalar);
+  auto reference = ir::scan_json(wire, lease::access::make_rw(expected), ScanMode::scalar);
   for(auto mode : {ScanMode::avx512, ScanMode::neon, ScanMode::automatic}) {
     if(!ir::json_scan_available(mode)) continue;
     TokenTrace actual;
-    auto result = ir::scan_json(wire, actual.writer(), mode);
+    auto result = ir::scan_json(wire, lease::access::make_rw(actual), mode);
     check(bool(result) == bool(reference));
     if(result) check(result->kind == reference->kind && result->diagnostic == reference->diagnostic);
     check(actual.tokens == expected.tokens);
@@ -443,7 +443,7 @@ void response_scanner_contract() {
 #else
   check(!ir::json_scan_available(ScanMode::neon));
   TokenTrace unavailable;
-  auto refusal = ir::scan_json("{}", unavailable.writer(), ScanMode::neon);
+  auto refusal = ir::scan_json("{}", lease::access::make_rw(unavailable), ScanMode::neon);
   check(refusal && refusal->kind == ir::ErrorKind::schema && unavailable.tokens.empty());
 #endif
   utf8_block_contract();

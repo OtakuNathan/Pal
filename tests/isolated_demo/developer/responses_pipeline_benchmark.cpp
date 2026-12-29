@@ -68,7 +68,7 @@ Pin take(Queue& queue) {
     if(item.has_value()) return std::move(item.get());
   }
 }
-struct Pipe final : ir::JsonTokenSink {
+struct Pipe final {
   Queue ready, returned;
   std::array<Pin, 2> free;
   size_t count = 2;
@@ -130,55 +130,55 @@ struct Pipe final : ir::JsonTokenSink {
     item.op = op;
     return item;
   }
-  bool null() override {
+  bool null() {
     add(Op::nil);
     return true;
   }
-  bool boolean(bool x) override {
+  bool boolean(bool x) {
     add(Op::boolean).u = x;
     return true;
   }
-  bool number_integer(number_integer_t x) override {
+  bool number_integer(std::int64_t x) {
     add(Op::integer).i = x;
     return true;
   }
-  bool number_unsigned(number_unsigned_t x) override {
+  bool number_unsigned(std::uint64_t x) {
     add(Op::positive).u = x;
     return true;
   }
-  bool number_float(double x, std::string_view value) override {
+  bool number_float(double x, std::string_view value) {
     auto& t = add(Op::real);
     t.f = x;
     t.text = value;
     return true;
   }
-  bool string(string_t x) override {
+  bool string(std::string x) {
     add(Op::string).text = std::move(x);
     return true;
   }
-  bool key(string_t x) override {
+  bool key(std::string x) {
     add(Op::key).text = std::move(x);
     return true;
   }
-  bool start_object(size_t n) override {
+  bool start_object(size_t n) {
     add(Op::object).u = n;
     return true;
   }
-  bool start_array(size_t n) override {
+  bool start_array(size_t n) {
     add(Op::array).u = n;
     return true;
   }
-  bool end_object() override {
+  bool end_object() {
     add(Op::end_object);
     return true;
   }
-  bool end_array() override {
+  bool end_array() {
     add(Op::end_array);
     return true;
   }
-  ir::Status error() const noexcept override { return {}; }
+  ir::Status error() const noexcept { return {}; }
   Result parse(std::string_view wire) {
-    auto error = ir::scan_json(wire, writer(), ir::JsonScanMode::automatic);
+    auto error = ir::scan_json(wire, lease::access::make_rw(*this), ir::JsonScanMode::automatic);
     auto final = std::move(free[--count]);
     final->last = true;
     final->syntax = error;

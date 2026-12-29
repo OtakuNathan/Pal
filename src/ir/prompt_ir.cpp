@@ -41,31 +41,7 @@ namespace {
 
 // The SAX parser owns parser progress. The sink retains order and refuses
 // bounds/duplicate fields with the SAX boolean contract. No throw on input.
-// The common IR library owns exactly one scalar lexer instantiation. The
-// shape compiler and ordinary DOM builder consume the same token contract.
-struct ScalarLexer final {
-  using string_t = Json::string_t;
-  using number_float_t = Json::number_float_t;
-  using number_integer_t = Json::number_integer_t;
-  using number_unsigned_t = Json::number_unsigned_t;
-  lease::access::exclusive_access<JsonTokenSink> sink;
-  explicit ScalarLexer(lease::access::exclusive_access<JsonTokenSink> consumer) : sink(transfer::move(consumer)) {}
-  bool null() { return sink->null(); }
-  bool boolean(bool value) { return sink->boolean(value); }
-  bool number_integer(number_integer_t value) { return sink->number_integer(value); }
-  bool number_unsigned(number_unsigned_t value) { return sink->number_unsigned(value); }
-  bool number_float(number_float_t value, std::string_view lexical) { return sink->number_float(value, lexical); }
-  bool string(string_t value) { return sink->string(transfer::move(value)); }
-  bool binary(Json::binary_t) { return false; }
-  bool start_object(std::size_t size) { return sink->start_object(size); }
-  bool key(string_t value) { return sink->key(transfer::move(value)); }
-  bool end_object() { return sink->end_object(); }
-  bool start_array(std::size_t size) { return sink->start_array(size); }
-  bool end_array() { return sink->end_array(); }
-  Status error() const noexcept { return sink.borrow_ro()->error(); }
-  template <class Error> bool parse_error(std::size_t, std::string_view, Error) { return false; }
-};
-struct Builder final : JsonTokenSink {
+struct Builder final {
   Json root;
   struct Frame {
     Json* value;
@@ -107,15 +83,15 @@ struct Builder final : JsonTokenSink {
     slot->swap(value);
     return slot;
   }
-  bool null() override { return add(nullptr) != nullptr; }
-  bool boolean(bool value) override { return add(value) != nullptr; }
-  bool number_integer(number_integer_t value) override { return add(value) != nullptr; }
-  bool number_unsigned(number_unsigned_t value) override { return add(value) != nullptr; }
-  bool number_float(number_float_t value, std::string_view token) override {
+  bool null() { return add(nullptr) != nullptr; }
+  bool boolean(bool value) { return add(value) != nullptr; }
+  bool number_integer(std::int64_t value) { return add(value) != nullptr; }
+  bool number_unsigned(std::uint64_t value) { return add(value) != nullptr; }
+  bool number_float(double value, std::string_view token) {
     if(!std::isfinite(value) || token.find_first_of(".eE") == token.npos) return reject(ErrorKind::schema, "JSON number outside native range");
     return add(value) != nullptr;
   }
-  bool string(string_t value) override { return add(transfer::move(value)) != nullptr; }
+  bool string(std::string value) { return add(transfer::move(value)) != nullptr; }
   bool push(Json value) {
     if(stack.size() >= 128 - depth_offset) return reject(ErrorKind::limit, "IR JSON depth limit");
     auto* child = add(transfer::move(value));
@@ -123,21 +99,21 @@ struct Builder final : JsonTokenSink {
     stack.push_back({child, {}});
     return true;
   }
-  bool start_object(std::size_t) override { return push(Json::object()); }
-  bool key(string_t value) override {
+  bool start_object(std::size_t) { return push(Json::object()); }
+  bool key(std::string value) {
     stack.back().key.emplace(transfer::move(value));
     return true;
   }
-  bool end_object() override {
+  bool end_object() {
     stack.pop_back();
     return true;
   }
-  bool start_array(std::size_t) override { return push(Json::array()); }
-  bool end_array() override {
+  bool start_array(std::size_t) { return push(Json::array()); }
+  bool end_array() {
     stack.pop_back();
     return true;
   }
-  Status error() const noexcept override { return failure; }
+  Status error() const noexcept { return failure; }
 };
 template <class E> using EnumNames = std::span<std::pair<E, std::string_view> const>;
 #define ENUM_TABLE(Type, ...)                                                                                                                                  \
@@ -531,19 +507,9 @@ Json encode_policy(Policy const* p) {
           {"reasoning_context", p->reasoning_context ? Json(*name(*p->reasoning_context, ReasoningContext_names)) : Json(nullptr)}};
 }
 } // namespace
-Status scan_json(std::string_view input, lease::access::exclusive_access<JsonTokenSink> sink) {
-  if(input.size() > 128 * 1024 * 1024) return Error{ErrorKind::limit, "IR JSON byte limit"};
-  // The scalar text lexer treats raw NUL as end of input. Refuse a truncated
-  // prefix before scanning, including for schema-specific consumers.
-  if(input.find('\0') != input.npos) return Error{ErrorKind::syntax, "raw NUL in JSON input"};
-  ScalarLexer lexer(transfer::move(sink));
-  if(!Json::sax_parse(input.begin(), input.end(), &lexer)) return lexer.error().value_or(Error{ErrorKind::syntax, "invalid canonical IR JSON"});
-  return lexer.error();
-}
-
 Result<Json> parse_json(std::string_view input, JsonScanMode mode) {
   Builder builder;
-  if(auto error = scan_json(input, builder.writer(), mode)) return *error;
+  if(auto error = scan_json(input, lease::access::make_rw(builder), mode)) return *error;
   if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
   return transfer::move(builder).root;
 }
@@ -601,7 +567,7 @@ struct AuthoredResultReader {
     Builder builder;
     builder.nodes = nodes;
     builder.depth_offset = 1;
-    if(auto error = scan_json(**payload, builder.writer(), JsonScanMode::automatic)) return error;
+    if(auto error = scan_json(**payload, lease::access::make_rw(builder), JsonScanMode::automatic)) return error;
     if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
     IR_REQUIRE(builder.root.is_object(), "expected IR object");
     nodes = builder.nodes;
