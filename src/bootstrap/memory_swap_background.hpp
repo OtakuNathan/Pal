@@ -18,8 +18,11 @@ public:
   [[nodiscard]] bool valid() const noexcept { return bool(impl_); }
   [[nodiscard]] bool busy() const noexcept;
   [[nodiscard]] bool running(std::string_view id) const noexcept;
-  [[nodiscard]] Enqueue start(std::string id, std::unique_ptr<memory::index_refresh::Operation>, Done,
-                              std::optional<memory::swap::RecoverySelection> = {}) noexcept;
+  [[nodiscard]] Enqueue start(std::string id, std::unique_ptr<memory::index_refresh::Operation>, Done, std::optional<memory::swap::RecoverySelection>) noexcept;
+  [[nodiscard]] Enqueue start(std::string id, std::unique_ptr<memory::index_refresh::Operation> operation, Done done) noexcept {
+    return start(transfer::move(id), transfer::move(operation), transfer::move(done), {});
+  }
+
   [[nodiscard]] Enqueue pause(std::string id, Done) noexcept;
   void stop() noexcept;
 };

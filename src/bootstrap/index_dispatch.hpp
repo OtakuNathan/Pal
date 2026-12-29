@@ -167,8 +167,10 @@ struct MountedIndex final : refresh::Operation {
   refresh::Binding target;
   std::unique_ptr<RefreshImage> image;
   std::string path;
-  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> source, std::string location = {})
+  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> source, std::string location)
       : target(transfer::move(value)), image(transfer::move(source)), path(transfer::move(location)) {}
+  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> source) : MountedIndex(transfer::move(value), transfer::move(source), {}) {}
+
   refresh::Binding binding() const noexcept override { return target; }
   std::unique_ptr<refresh::Dispatch> detach(refresh::Request request) noexcept override {
     if(path.empty()) return std::make_unique<IndexDispatch>(std::exchange(image, {}), transfer::move(request), false);

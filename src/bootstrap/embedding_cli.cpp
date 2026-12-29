@@ -65,7 +65,7 @@ int emit(std::string output, bool json, int code) {
   if(std::fwrite(output.data(), 1, output.size(), sink) != output.size() || std::fflush(sink) == EOF) return 2;
   return code;
 }
-int fail(bool json, std::string stage, int code = 0, int system = 0, RuntimeLeaseCleanup cleanup = {}, int directory_cleanup = 0) {
+int fail(bool json, std::string stage, int code, int system, RuntimeLeaseCleanup cleanup, int directory_cleanup) {
   return emit(Json{{"status", "error"},
                    {"stage", transfer::move(stage)},
                    {"code", code},
@@ -77,6 +77,8 @@ int fail(bool json, std::string stage, int code = 0, int system = 0, RuntimeLeas
                   .dump(),
               json, 2);
 }
+int fail(bool json, std::string stage) { return fail(json, transfer::move(stage), 0, 0, {}, 0); }
+
 struct Rendered {
   std::string text;
   int code;
@@ -118,7 +120,7 @@ int run_embedding_migration(std::string root, std::optional<std::string> patch, 
   if(batch < 1 || batch > 10000) return fail(json, "batch");
   std::error_code error;
   auto directory = std::filesystem::canonical(transfer::move(root), error);
-  if(error || !std::filesystem::is_regular_file(directory / "pal.sqlite3", error) || error) return fail(json, "root", 0, error.value());
+  if(error || !std::filesystem::is_regular_file(directory / "pal.sqlite3", error) || error) return fail(json, "root", 0, error.value(), {}, 0);
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* refused = std::get_if<RuntimeLeaseFailure>(&acquired))
     return fail(json, "root_lock", static_cast<int>(refused->code), refused->system, refused->cleanup, refused->directory_cleanup);
@@ -126,7 +128,7 @@ int run_embedding_migration(std::string root, std::optional<std::string> patch, 
   auto runtime = directory.string();
   EmbeddingPhysicalOwner physical(runtime, {transfer::move(interpreter), {transfer::move(import_root)}});
   std::unique_ptr<m::Facet> facet = storage::try_owner<LazyEmbeddingFacet>(lease::access::make_rw(physical));
-  if(!facet) return fail(json, "facet_allocation", 0, ENOMEM, guard.close());
+  if(!facet) return fail(json, "facet_allocation", 0, ENOMEM, guard.close(), 0);
   auto result = patch ? m::migrate(transfer::move(runtime), *transfer::move(patch), batch, transfer::move(facet))
                       : m::run(transfer::move(runtime), batch, transfer::move(facet));
   bool physical_joined = physical.close();

@@ -17,7 +17,7 @@ namespace pal::native_v1::bootstrap {
 namespace {
 namespace l3 = memory::l3_inventory;
 using Json = ir::Json;
-int failure(bool json, std::string_view stage, int code = 0, int system = 0, int sqlite = 0, RuntimeLeaseCleanup lease = {}, int cleanup = 0) {
+int failure(bool json, std::string_view stage, int code, int system, int sqlite, RuntimeLeaseCleanup lease, int cleanup) {
   auto report = Json{{"status", "error"},
                      {"stage", stage},
                      {"code", code},
@@ -36,8 +36,8 @@ int failure(bool json, std::string_view stage, int code = 0, int system = 0, int
 int inspect_memory(std::string root, std::optional<std::string> provider, bool providers, bool json, std::uint32_t timeout_ms) {
   std::error_code ec;
   auto directory = std::filesystem::canonical(transfer::move(root), ec);
-  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return failure(json, "root", 0, ec.value());
-  if(!std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return failure(json, "database", 0, ec.value());
+  if(ec || !std::filesystem::is_directory(directory, ec) || ec) return failure(json, "root", 0, ec.value(), 0, {}, 0);
+  if(!std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return failure(json, "database", 0, ec.value(), 0, {}, 0);
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired)) {
 #ifdef PAL_NATIVE_IDENTITY_INSPECT
@@ -51,18 +51,18 @@ int inspect_memory(std::string root, std::optional<std::string> provider, bool p
     return failure(json, "root_lock", static_cast<int>(fault->code), fault->system, 0, fault->cleanup, fault->directory_cleanup);
   }
   auto lease = std::get<RuntimeRootLease>(transfer::move(acquired));
-  if(provider && *provider != "sqlite_vec_l3") return failure(json, "provider", 0, 0, 0, lease.close());
+  if(provider && *provider != "sqlite_vec_l3") return failure(json, "provider", 0, 0, 0, lease.close(), 0);
   config::Owner configuration((directory / "config.toml").string());
   auto config = configuration.read();
   if(config.code != config::LoadCode::loaded && config.code != config::LoadCode::missing)
-    return failure(json, "configuration", static_cast<int>(config.code), 0, 0, lease.close());
+    return failure(json, "configuration", static_cast<int>(config.code), 0, 0, lease.close(), 0);
   auto outcome = l3::inspect(directory.string(), lease.directory(), transfer::move(config).value);
   auto cleanup = lease.close();
   if(auto* fault = std::get_if<l3::Fault>(&outcome)) {
     constexpr std::string_view stages[] = {"catalogue", "binding", "generation", "readers", "inventory", "migration", "identity", "close"};
     return failure(json, stages[static_cast<unsigned>(fault->stage)], 0, fault->system, fault->sqlite, cleanup, fault->cleanup);
   }
-  if(!cleanup.ok()) return failure(json, "lease_close", 0, 0, 0, cleanup);
+  if(!cleanup.ok()) return failure(json, "lease_close", 0, 0, 0, cleanup, 0);
   auto value = std::get<l3::Snapshot>(transfer::move(outcome));
   auto state = Json{{"provider_id", "sqlite_vec_l3"},
                     {"mounted", false},
@@ -82,11 +82,11 @@ int inspect_memory(std::string root, std::optional<std::string> provider, bool p
     if(c == '\n') output += "  ";
   }
   output += "\n}\n";
-  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF) return failure(json, "output", 0, errno);
+  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF) return failure(json, "output", 0, errno, 0, {}, 0);
   return 0;
 }
 int inspect_embedding_migration(std::string root, std::optional<std::string> patch, bool json) {
-  auto fail = [json](std::string stage, int code = 0, int system = 0, RuntimeLeaseCleanup cleanup = {}, int directory_cleanup = 0) {
+  auto fail = [json](std::string stage, int code, int system, RuntimeLeaseCleanup cleanup, int directory_cleanup) {
     auto message = Json{{"status", "error"},
                         {"stage", transfer::move(stage)},
                         {"code", code},
@@ -101,7 +101,7 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
   };
   std::error_code ec;
   auto directory = std::filesystem::canonical(transfer::move(root), ec);
-  if(ec || !std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return fail("root", 0, ec.value());
+  if(ec || !std::filesystem::is_regular_file(directory / "pal.sqlite3", ec) || ec) return fail("root", 0, ec.value(), {}, 0);
   auto acquired = RuntimeRootLease::acquire(directory.string());
   if(auto* fault = std::get_if<RuntimeLeaseFailure>(&acquired))
     return fail("root_lock", static_cast<int>(fault->code), fault->system, fault->cleanup, fault->directory_cleanup);
@@ -113,7 +113,7 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
     persistence::Descriptor file(::pal::native_v1::posix::open_file(patch->c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if(!file.valid()) {
       auto error = errno;
-      return fail("patch_open", 0, error, lease.close());
+      return fail("patch_open", 0, error, lease.close(), 0);
     }
     auto stamp = persistence::fingerprint(file.get(), 0);
     if(!stamp.failure.ok() || stamp.value.size > limit) {
@@ -129,19 +129,19 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
     if(!after.failure.ok() || after.value != stamp.value)
       return fail("patch", static_cast<int>(after.failure.ok() ? persistence::Code::stale : after.failure.code),
                   after.failure.ok() ? ESTALE : after.failure.system, lease.close(), file.close());
-    if(auto error = file.close()) return fail("patch_close", 0, error, lease.close());
+    if(auto error = file.close()) return fail("patch_close", 0, error, lease.close(), 0);
     namespace embedding = memory::embedding_configuration;
     auto config_directory = lease.directory();
-    if(!config_directory.valid()) return fail("configuration_directory", 0, errno, lease.close());
+    if(!config_directory.valid()) return fail("configuration_directory", 0, errno, lease.close(), 0);
     auto loaded = embedding::read(config_directory.get());
     if(auto* error = std::get_if<embedding::Receipt>(&loaded))
       return fail("configuration", static_cast<int>(error->stage), error->system, lease.close(), error->cleanup);
     auto source = std::get<embedding::Source>(transfer::move(loaded));
     auto plan = memory::embedding_plan::prepare(std::exchange(source.text, {}), std::string(bytes.begin(), bytes.end()));
     if(!embedding::unchanged(config_directory.get(), &source)) return fail("configuration_changed", 0, ESTALE, lease.close(), source.file.close());
-    if(auto error = source.file.close()) return fail("configuration_close", 0, error, lease.close());
-    if(auto error = config_directory.close()) return fail("configuration_directory_close", 0, error, lease.close());
-    if(auto* code = std::get_if<memory::embedding_plan::Code>(&plan)) return fail("plan", static_cast<int>(*code), 0, lease.close());
+    if(auto error = source.file.close()) return fail("configuration_close", 0, error, lease.close(), 0);
+    if(auto error = config_directory.close()) return fail("configuration_directory_close", 0, error, lease.close(), 0);
+    if(auto* code = std::get_if<memory::embedding_plan::Code>(&plan)) return fail("plan", static_cast<int>(*code), 0, lease.close(), 0);
     auto result = std::get<memory::embedding_plan::Plan>(transfer::move(plan));
     output.assign(Json{{"status", "ok"},
                        {"activation", "not_applied"},
@@ -153,7 +153,7 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
                          {"strategy", "rebuild unpublished generation, verify, then publish and update configuration"}}}}
                       .dump(2));
 #else
-    return fail("plan_unavailable", 0, 0, lease.close());
+    return fail("plan_unavailable", 0, 0, lease.close(), 0);
 #endif
   } else {
     auto result = l3::migration_status(lease.directory());
@@ -162,9 +162,9 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
     output.assign("{\"status\":\"ok\",\"activation\":\"on_start\",\"state\":" + state + "}");
   }
   auto cleanup = lease.close();
-  if(!cleanup.ok()) return fail("lease_close", 0, 0, cleanup);
+  if(!cleanup.ok()) return fail("lease_close", 0, 0, cleanup, 0);
   output += '\n';
-  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF) return fail("output", 0, errno);
+  if(std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) == EOF) return fail("output", 0, errno, {}, 0);
   return 0;
 }
 

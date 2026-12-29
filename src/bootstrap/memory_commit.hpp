@@ -20,7 +20,7 @@ inline NativeToolSpec declaration(std::function<Enqueue(std::string, CommitDone)
           {"description", "Exact batch_id returned by /memory_review or its review card; requires the user’s final batch-submit authorization."}}}}}};
   auto prepare = NativeToolStart{[start = transfer::move(start)](ToolCallRequest request, NativeToolDone done) {
     enum class Origin { arguments, review };
-    auto finish = [call = std::exchange(request.call_id, {}), done = transfer::move(done)](CommitReply reply, Origin origin = Origin::review) {
+    auto finish = [call = std::exchange(request.call_id, {}), done = transfer::move(done)](CommitReply reply, Origin origin) {
       BuiltinToolReply output{"builtin:memory", call, "commit_memory_candidates"};
       if(reply.code == CommitCode::complete) {
         auto display = "Memory review batch commit:\n" + reply.text;
@@ -52,7 +52,8 @@ inline NativeToolSpec declaration(std::function<Enqueue(std::string, CommitDone)
     auto batch = args->at("batch_id").get<std::string>();
     if(batch.empty() || batch.size() > 256 || batch.find('\0') != batch.npos)
       return invalid("batch_id must contain 1..256 bytes and no NUL; use the exact review batch ID");
-    if(start(transfer::move(batch), finish) != Enqueue::queued) finish({CommitCode::unavailable, "Memory review owner unavailable."});
+    if(start(transfer::move(batch), [finish](CommitReply reply) { finish(transfer::move(reply), Origin::review); }) != Enqueue::queued)
+      finish({CommitCode::unavailable, "Memory review owner unavailable."}, Origin::review);
   }};
   NativeToolSpec tool{
       ToolSchedule::serial,   {alias, description, transfer::move(schema)}, "op_memory_commit_candidates", "memory", description, {}, execution::Mode::indirect,

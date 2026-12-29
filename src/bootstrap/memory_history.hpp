@@ -76,7 +76,7 @@ inline std::optional<std::string> present(std::vector<std::string> rows) {
 }
 inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> binding) {
   BuiltinToolReply output{"builtin:memory", std::exchange(request.call_id, {}), "read_memory_history"};
-  auto fail = [output](std::string code, bool invalid = false, archive::Receipt receipt = {}, std::string_view detail = {}) -> ToolCallOutcome {
+  auto fail = [output](std::string code, bool invalid, archive::Receipt receipt, std::string_view detail) -> ToolCallOutcome {
     InvocationReceipt outcome{invalid ? InvocationKind::rejected : InvocationKind::failed, invalid ? ir::Effect::not_started : ir::Effect::none,
                               invalid ? execution::Retry::correct_input : execution::Retry::safe};
     auto advice = ToolCallResult::FailureAdvice{
@@ -98,25 +98,25 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
   auto parsed = parse(transfer::move(request).arguments);
   if(std::holds_alternative<std::string_view>(parsed)) return fail("invalid_arguments", true, {}, std::get<std::string_view>(parsed));
   auto* query = &std::get<Query>(parsed);
-  if(!binding) return fail("archive_unavailable");
+  if(!binding) return fail("archive_unavailable", false, {}, {});
   Json payload = {{"deleted", Json::array()}};
   auto operation = archive::Operation::history;
   if(!query->ref.empty()) wire_json::put(&payload, "ref", std::exchange(query->ref, {}));
   else {
     operation = archive::Operation::search;
     auto snapshot = binding->read(archive::Operation::pending, nullptr);
-    if(snapshot.stage != archive::Stage::complete) return fail("archive_snapshot_failed", false, transfer::move(snapshot));
+    if(snapshot.stage != archive::Stage::complete) return fail("archive_snapshot_failed", false, transfer::move(snapshot), {});
     Json rows = Json::array(), texts = Json::array({std::exchange(query->query, {})});
     for(auto raw = snapshot.rows.begin(); raw != snapshot.rows.end(); ++raw) {
       auto row = Json::parse(*raw, nullptr, false);
-      if(!row.is_array() || row.size() != 5 || !row[2].is_string()) return fail("invalid_revision");
+      if(!row.is_array() || row.size() != 5 || !row[2].is_string()) return fail("invalid_revision", false, {}, {});
       auto text = lexical(row[2].get<std::string>());
-      if(!text) return fail("invalid_revision");
+      if(!text) return fail("invalid_revision", false, {}, {});
       texts.push_back(*transfer::move(text));
       rows.push_back(transfer::move(row));
     }
     auto tokens = memory::search_terms::terms(transfer::move(texts), std::exchange(binding->tokenize, {}));
-    if(!tokens) return fail("archive_tokenization_failed");
+    if(!tokens) return fail("archive_tokenization_failed", false, {}, {});
     for(std::size_t i = 0; i < rows.size(); ++i) rows[i].push_back(std::exchange((*tokens)[i + 1], {}));
     wire_json::put(&payload, "terms", std::exchange((*tokens)[0], {}));
     wire_json::put(&payload, "queries", Json::array());
@@ -125,9 +125,9 @@ inline ToolCallOutcome execute(ToolCallRequest request, std::optional<Binding> b
     wire_json::put(&payload, "limit", query->limit);
   }
   auto receipt = binding->read(operation, transfer::move(payload));
-  if(receipt.stage != archive::Stage::complete) return fail("archive_read_failed", false, transfer::move(receipt));
+  if(receipt.stage != archive::Stage::complete) return fail("archive_read_failed", false, transfer::move(receipt), {});
   auto rendered = present(transfer::move(receipt).rows);
-  if(!rendered) return fail("invalid_revision");
+  if(!rendered) return fail("invalid_revision", false, {}, {});
   // Archive documents may contain integers wider than the IR number type.
   // Keep the exact document once in content (or its normal spill snapshot).
   // Re-parsing a second copy as structured IR would reject a valid turn.
