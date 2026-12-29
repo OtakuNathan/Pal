@@ -24,5 +24,9 @@ struct Image {
   Layout layout;
   Result (*encode)(ir::MessageBatch, std::size_t, IoPort<WireStorage>) noexcept;
 };
+// pal_model_closed_receipt_v1 accepts complete turns. The independent
+// pal_model_round_receipt_v1 accepts one tool round and no trailing input.
+// Use the latter only for immediate generation or an assistant continuation.
+// Neither export authorizes adoption across different bindings.
 using Entry = Image const* (*)() noexcept;
 }

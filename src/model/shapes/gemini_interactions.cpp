@@ -449,3 +449,8 @@ extern "C" __attribute__((visibility("default"))) pal::native_v1::model::closed_
   using namespace pal::native_v1::model;
   return closed_receipt::descriptor<shapes::GeminiConverter, closed_receipt::Layout::interactions>();
 }
+
+extern "C" __attribute__((visibility("default"))) pal::native_v1::model::closed_receipt::Image const* pal_model_round_receipt_v1() noexcept {
+  using namespace pal::native_v1::model;
+  return closed_receipt::descriptor<shapes::GeminiConverter, closed_receipt::Layout::interactions, true>();
+}
