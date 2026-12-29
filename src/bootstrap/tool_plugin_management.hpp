@@ -1,4 +1,5 @@
 #pragma once
+#include <pal_native/bind_once.hpp>
 #include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/posix/process/child.hpp"
 #include <pal_native/interop/uv/handle.hpp>
@@ -311,6 +312,14 @@ struct NativeToolExecutionHost::Management {
       return;
     }
   }
+  // Bind only a materialized request. Letting JSON probe the FF storage
+  // for range conversion would also find the unrelated FF end() via ADL.
+  struct PendingControl {
+    template <class Document>
+      requires std::same_as<Document, ir::Json>
+    explicit PendingControl(Document value) noexcept : request(transfer::move(value)) {}
+    ir::Json request;
+  };
   struct ControlWork {
     std::uint64_t generation;
     std::string wire;
@@ -360,11 +369,14 @@ struct NativeToolExecutionHost::Management {
     auto grant = found->second;
     ir::Json request{{"owner", owner}, {"binding", grant.binding}, {"slot", grant.review_slot}, {"operation", "review_due"}};
     auto wire = request.dump();
-    auto code = state->host->submit_lane<ControlWork, std::string>({generation, transfer::move(wire)}, [port = continuation, generation, delay, retry, done,
-                                                                                                        request = transfer::move(request),
-                                                                                                        owner](std::string text) mutable {
-      port->review_due(generation, delay, retry, std::exchange(done, {}), std::exchange(request, ir::Json{}), std::exchange(owner, {}), transfer::move(text));
-    });
+    auto code = state->host->submit_lane<ControlWork, std::string>(
+        {generation, transfer::move(wire)},
+        ff_static::bind_once(
+            [port = continuation, generation, delay, retry](auto done, PendingControl pending, auto owner, std::string text) {
+              port->review_due(generation, delay, retry, std::exchange(done, {}), transfer::move(pending).request, std::exchange(owner, {}),
+                               transfer::move(text));
+            },
+            done, PendingControl{transfer::move(request)}, owner));
     if(code != Enqueue::queued) done(code == Enqueue::full ? retry : -1);
   }
   void deliver_control(PluginControlReply reply) const {
@@ -445,11 +457,13 @@ struct NativeToolExecutionHost::Management {
     auto name = std::exchange(names.front(), std::nullopt);
     names.erase(names.begin());
     auto expected = name;
-    auto code = capture->second(transfer::move(name), [port = continuation, request = transfer::move(request), names = transfer::move(names),
-                                                       expected = transfer::move(expected)](ControlTextResult result) mutable {
-      port->captured_control(std::exchange(request, ir::Json{}), std::exchange(names, {}), std::exchange(expected, std::nullopt), transfer::move(result));
-      port->release_continuation();
-    });
+    auto code = capture->second(transfer::move(name), ff_static::bind_once(
+                                                          [port = continuation](PendingControl pending, auto names, auto expected, ControlTextResult result) {
+                                                            port->captured_control(transfer::move(pending).request, std::exchange(names, {}),
+                                                                                   std::exchange(expected, std::nullopt), transfer::move(result));
+                                                            port->release_continuation();
+                                                          },
+                                                          PendingControl{transfer::move(request)}, transfer::move(names), transfer::move(expected)));
     if(code != Enqueue::queued) {
       control_finish({false, "Plugin endpoint capture not submitted (" + std::to_string(static_cast<int>(code)) + ")."});
       state->host->release_continuation();
@@ -498,9 +512,10 @@ struct NativeToolExecutionHost::Management {
     lease::access::make_rw(state->captured).assign(transfer::move(bindings));
     wire_json::put(&request["action"], "text_run", true);
     wire_json::put(&request, "review_profile", transfer::move(profile));
-    lease::access::make_rw(state->control_done).assign(PluginControlDone{[port = continuation, send = transfer::move(send)](PluginControlReply result) mutable {
-      port->review_delivered(transfer::move(result), std::exchange(send, {}));
-    }});
+    lease::access::make_rw(state->control_done)
+        .assign(PluginControlDone{ff_static::bind_once(
+            [port = continuation](auto send, PluginControlReply result) { port->review_delivered(transfer::move(result), std::exchange(send, {})); },
+            transfer::move(send))});
     execute_control(transfer::move(request));
   }
   void schedule_review(ir::Json request, ir::Json reservation) const {
@@ -514,18 +529,25 @@ struct NativeToolExecutionHost::Management {
     state->review_pending = true;
     wire_json::put(&request, "reservation", reservation);
     auto run = reservation["run"].get<std::string>();
-    auto settle = [port = continuation, request](std::optional<ControlTextFault> failure) mutable {
-      port->end_review(std::exchange(request, ir::Json{}), transfer::move(failure));
-    };
-    auto code = schedule->second.schedule(
-        run, reservation["source"].get<std::string>(),
-        [port = continuation, request = transfer::move(request), bindings = std::exchange(state->captured, {})](std::string profile,
-                                                                                                                ControlReviewReturn send) mutable {
-          if(!port->can_start_review()) return Enqueue::full;
-          port->start_review(std::exchange(request, ir::Json{}), std::exchange(bindings, {}), transfer::move(profile), transfer::move(send));
-          return Enqueue::queued;
+    auto settle = ff_static::bind_once(
+        [port = continuation](PendingControl pending, std::optional<ControlTextFault> failure) {
+          port->end_review(transfer::move(pending).request, transfer::move(failure));
         },
-        settle);
+        PendingControl{request});
+    // A busy watcher can retry admission. Keep its inputs until the
+    // review was accepted, then transfer the bindings exactly once.
+    struct ReviewStart {
+      lease::access::shared_access<Management const> port;
+      ir::Json request;
+      std::vector<model::replay::CatalogBinding> bindings;
+      Enqueue operator()(std::string profile, ControlReviewReturn send) {
+        if(!port->can_start_review()) return Enqueue::full;
+        port->start_review(std::exchange(request, ir::Json{}), std::exchange(bindings, {}), transfer::move(profile), transfer::move(send));
+        return Enqueue::queued;
+      }
+    };
+    auto code = schedule->second.schedule(run, reservation["source"].get<std::string>(),
+                                          ReviewStart{continuation, transfer::move(request), std::exchange(state->captured, {})}, settle);
     if(code != Enqueue::queued) {
       settle(ControlTextFault{"Review maintenance was not scheduled."});
       return control_finish({false, "Review maintenance was not scheduled."});
@@ -614,20 +636,24 @@ struct NativeToolExecutionHost::Management {
     const bool allow_wake = state->ports.control_reviews.contains(request["owner"].get<std::string>());
     const bool review = request.contains("review_profile");
     auto admitted = state->host->submit_lane<ControlWork, std::string>(
-        {state->host->generation(), transfer::move(input)},
-        [port = continuation, reserve, allow_wake, review, request = reserve ? transfer::move(request) : ir::Json{}](std::string wire) mutable {
-          port->executed_control(reserve, allow_wake, review, std::exchange(request, ir::Json{}), transfer::move(wire));
-        });
+        {state->host->generation(), transfer::move(input)}, ff_static::bind_once(
+                                                                [port = continuation, reserve, allow_wake, review](PendingControl pending, std::string wire) {
+                                                                  port->executed_control(reserve, allow_wake, review, transfer::move(pending).request,
+                                                                                         transfer::move(wire));
+                                                                },
+                                                                PendingControl{reserve ? transfer::move(request) : ir::Json{}}));
     if(admitted != Enqueue::queued) return control_finish({false, "Plugin action was not submitted."});
     // The background preview retains the grant and text loan until both
     // participants join. Publish its start only after actual FF admission.
     if(state->preview_terminal) {
       auto started = std::exchange(state->control_done, {});
       lease::access::make_rw(state->control_done)
-          .assign(PluginControlDone{[port = continuation, done = std::exchange(state->preview_terminal, {})](PluginControlReply result) mutable {
-            port->timer_delivered();
-            done(transfer::move(result));
-          }});
+          .assign(PluginControlDone{ff_static::bind_once(
+              [port = continuation](auto done, PluginControlReply result) {
+                port->timer_delivered();
+                done(transfer::move(result));
+              },
+              std::exchange(state->preview_terminal, {}))});
       state->timer_control = true;
       started({true, {}});
     }
@@ -1112,9 +1138,10 @@ struct NativeToolExecutionHost::Management {
     else state->current.emplace();
     auto* tx = &*state->current;
     if(channel)
-      lease::access::make_rw(tx->finish).assign(Finish{[owner = continuation, done = transfer::move(done)](ToolPluginReceipt receipt) mutable {
-        owner->settle_channel(std::exchange(done, {}), transfer::move(receipt));
-      }});
+      lease::access::make_rw(tx->finish)
+          .assign(Finish{ff_static::bind_once(
+              [owner = continuation](auto done, ToolPluginReceipt receipt) { owner->settle_channel(std::exchange(done, {}), transfer::move(receipt)); },
+              transfer::move(done))});
     else lease::access::make_rw(tx->finish).assign(transfer::move(done));
     if(prior) {
       tx->changed = false;
