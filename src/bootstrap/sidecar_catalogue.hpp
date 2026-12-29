@@ -16,18 +16,18 @@ struct Installation {
   std::string root, site;
   LanguageRuntimeOptions runtime;
   std::vector<ToolServiceProviders::Candidate> candidates;
-  std::set<std::string> discovered;
-  std::vector<Grant> links;
-  std::map<std::string, Provider> grants;
+  std::set<std::string> discovered{};
+  std::vector<Grant> links{};
+  std::map<std::string, Provider> grants{};
   struct Override {
     std::string id, host, file;
   };
-  std::optional<Override> extension;
-  std::optional<Declaration> model_access;
-  std::string tasks, observations;
+  std::optional<Override> extension{};
+  std::optional<Declaration> model_access{};
+  std::string tasks{}, observations{};
   Json host_tools = Json::array(), host_guides = Json::array();
   Json host_rank{};
-  std::map<std::string, std::string> vocabulary;
+  std::map<std::string, std::string> vocabulary{};
 };
 struct Route {
   std::string id;

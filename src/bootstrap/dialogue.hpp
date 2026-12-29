@@ -102,7 +102,7 @@ struct DialogueTicket {
 struct DialogueWait {
   DialogueTicket ticket;
   int fd = -1;
-  std::optional<model::TextDelta> delta;
+  std::optional<model::TextDelta> delta{};
 };
 struct DialogueCheckpoint {
   std::uint64_t sequence;
@@ -190,11 +190,11 @@ struct DialogueTurn {
   bool cancelled = false;
   bool memory_closed = false;
   ir::ResponseRef response{};
-  std::optional<DialogueFault> failure, cleanup, persistence;
-  std::optional<DialogueCheckpoint> checkpoint;
-  std::optional<model::Joined> joined;
-  std::optional<model::HostNumber> outstanding_stream;
-  std::optional<model::usage::Code> accounting_failure;
+  std::optional<DialogueFault> failure{}, cleanup{}, persistence{};
+  std::optional<DialogueCheckpoint> checkpoint{};
+  std::optional<model::Joined> joined{};
+  std::optional<model::HostNumber> outstanding_stream{};
+  std::optional<model::usage::Code> accounting_failure{};
   bool transient = false;
   // Actual assistant RAM publication, independently of closure/save.
   bool history_accepted = false;
@@ -267,23 +267,23 @@ struct DialogueCompactReport {
   std::string run;
   model::Extent extent = model::Extent::not_submitted;
   bool ready = false, installed = false, cancelled = false;
-  std::optional<DialogueFault> failure, cleanup;
-  std::optional<history::Status> run_closure;
-  std::optional<model::Joined> joined;
-  std::optional<model::HostNumber> outstanding_stream;
-  std::optional<CompactCandidateFailure> candidate_failure;
-  std::optional<model::compact::Step> opaque_refusal;
-  std::optional<model::budget::Reply> opaque_budget;
-  std::optional<model::compact::FailureDisposition> opaque_settlement;
-  std::optional<model::compact::AttemptId> outstanding_attempt;
+  std::optional<DialogueFault> failure{}, cleanup{};
+  std::optional<history::Status> run_closure{};
+  std::optional<model::Joined> joined{};
+  std::optional<model::HostNumber> outstanding_stream{};
+  std::optional<CompactCandidateFailure> candidate_failure{};
+  std::optional<model::compact::Step> opaque_refusal{};
+  std::optional<model::budget::Reply> opaque_budget{};
+  std::optional<model::compact::FailureDisposition> opaque_settlement{};
+  std::optional<model::compact::AttemptId> outstanding_attempt{};
   unsigned opaque_joins = 0;
-  std::optional<MemoryArchiveJoin> stage;
-  std::optional<MemoryCompactInstall> install;
-  std::optional<MemorySaveJoin> checkpoint;
-  std::optional<MemoryArchiveReconcileJoin> reconciliation;
-  std::optional<model::usage::Code> accounting_failure;
+  std::optional<MemoryArchiveJoin> stage{};
+  std::optional<MemoryCompactInstall> install{};
+  std::optional<MemorySaveJoin> checkpoint{};
+  std::optional<MemoryArchiveReconcileJoin> reconciliation{};
+  std::optional<model::usage::Code> accounting_failure{};
   model::PromptDebugCode debug_failure = model::PromptDebugCode::not_requested;
-  std::optional<CompactProposalDraft> proposal;
+  std::optional<CompactProposalDraft> proposal{};
   std::size_t proposal_diagnostics = 0;
 };
 struct DialogueHandoffReport {
@@ -307,8 +307,8 @@ struct DialogueResetInput {
 struct DialogueResetReport {
   bool ready = false, published = false, already_empty = false;
   std::optional<std::uint64_t> checkpoint;
-  std::optional<DialogueFault> failure;
-  std::optional<persistence::ResetStorageReceipt> storage;
+  std::optional<DialogueFault> failure{};
+  std::optional<persistence::ResetStorageReceipt> storage{};
   std::size_t pending_snapshot_retirements{};
   bool personal_cleared = false;
 };
@@ -321,11 +321,11 @@ using DialogueStep = std::variant<DialogueWait, DialogueStarted, DialogueTurn, D
                                   DialogueCloseReady, DialogueOpened, DialogueNeedsCompact, DialogueActiveCompact, model::PaidHeartbeatReceipt>;
 struct ToolCaptureTaken {
   model::PollStatus status;
-  std::optional<model::HostTextEndpointReceipt> receipt;
+  std::optional<model::HostTextEndpointReceipt> receipt{};
 };
 struct DialoguePaidCancelTaken {
   model::PollStatus status;
-  std::optional<model::PaidHeartbeatCancelReceipt> receipt;
+  std::optional<model::PaidHeartbeatCancelReceipt> receipt{};
 };
 // Detached text only. No history, tool, interactive selection or cache authority.
 struct IsolatedText {

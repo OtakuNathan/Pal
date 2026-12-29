@@ -330,11 +330,11 @@ class LocalResidentTextChannel::Impl {
     HumanReplyRoute route;
     std::string external, message, binding;
     bool terminal = false;
-    std::optional<DialogueTextDiagnostic> diagnostic;
-    std::string preview_prefix;
+    std::optional<DialogueTextDiagnostic> diagnostic{};
+    std::string preview_prefix{};
     bool preview_paused = false;
     // Only unadmitted frames may travel with a later physical batch.
-    channel::HumanFrames deferred;
+    channel::HumanFrames deferred{};
     std::size_t deferred_bytes = 0;
     std::set<std::pair<std::string, std::string>> echoed{};
     channel::HumanFrames with_deferred(channel::HumanFrames tail) {
@@ -343,12 +343,12 @@ class LocalResidentTextChannel::Impl {
       deferred_bytes = 0;
       return std::exchange(deferred, {});
     }
-    std::vector<ReviewResponse> proposals;
+    std::vector<ReviewResponse> proposals{};
     struct FailedProposal {
       CompactProposalDraft draft;
       ReviewResponse failure;
     };
-    std::vector<FailedProposal> failed_proposals;
+    std::vector<FailedProposal> failed_proposals{};
     std::optional<channel::UserRoute> cache_route{};
     bool cache_hot_capable = false;
     OpeningContext opening{};

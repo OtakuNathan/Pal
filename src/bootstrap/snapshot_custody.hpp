@@ -30,8 +30,8 @@ inline persistence::Json snapshot_row(ir::SnapshotRef const* ref) {
 using SnapshotInventory = std::map<std::string, ir::SnapshotRef, std::less<>>;
 struct SnapshotCustodyFacts {
   std::uint64_t table{};
-  std::map<std::string, std::uint64_t, std::less<>> turns;
-  SnapshotInventory references;
+  std::map<std::string, std::uint64_t, std::less<>> turns{};
+  SnapshotInventory references{};
 };
 inline bool same_snapshot_custody(SnapshotCustodyFacts const* a, SnapshotCustodyFacts const* b) noexcept {
   if(a->table != b->table || a->turns != b->turns || a->references.size() != b->references.size()) return false;

@@ -18,12 +18,12 @@ enum class Code : std::uint8_t { ok, invalid, capacity, closed };
 struct Command {
   Action action;
   std::uint64_t id = 0;
-  std::string epoch, binding;
+  std::string epoch{}, binding{};
   double now = 0, started = 0;
-  Terms terms;
-  Usage usage;
+  Terms terms{};
+  Usage usage{};
   bool accepted = false;
-  std::string provider, rejection;
+  std::string provider{}, rejection{};
   std::uint64_t carrier = 0;
 };
 struct Receipt {
@@ -31,9 +31,9 @@ struct Receipt {
   bool accepted = false;
   std::uint64_t id = 0, attempts = 0, renewals = 0, budget = 0, target = 0, uncached = 0;
   double expires = 0, spent = 0, last_cost = 0;
-  Terms terms;
+  Terms terms{};
   Decision decision = Decision::stop;
-  std::string stopped;
+  std::string stopped{};
   bool in_flight = false, claimed = false, release_carrier = false;
 };
 }

@@ -28,11 +28,11 @@ struct Query {
 enum class Code { ok, invalid_descriptor, duplicate_module, module_set, invalid_record, unsupported_schema, invalid_payload, hash_unavailable, hash_mismatch };
 struct Receipt {
   Code code = Code::ok;
-  std::string digest, legacy_digest;
+  std::string digest{}, legacy_digest{};
   bool add_checklist = false;
-  std::vector<std::string> order;
-  std::string module;
-  std::vector<std::string> missing, extra, duplicates;
+  std::vector<std::string> order{};
+  std::string module{};
+  std::vector<std::string> missing{}, extra{}, duplicates{};
 };
 [[nodiscard]] Receipt plan(Query query) noexcept;
 

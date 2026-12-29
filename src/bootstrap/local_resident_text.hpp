@@ -32,13 +32,13 @@ using LocalCataloguePort = std::function<Enqueue(HumanLine, LocalCatalogueDone)>
 struct ReviewAction {
   std::string revision, decision, candidate, field;
   bool input_required = false;
-  std::optional<std::string> input;
+  std::optional<std::string> input{};
 };
 struct ReviewRequest {
   std::string batch;
   std::optional<ReviewAction> action;
   bool interactive = false;
-  std::optional<std::variant<CompactProposalDraft, TaskProposal>> stage;
+  std::optional<std::variant<CompactProposalDraft, TaskProposal>> stage{};
 };
 struct ReviewBinding {
   std::string batch;

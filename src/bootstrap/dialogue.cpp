@@ -223,8 +223,8 @@ class SideOwner {
     bool streaming;
     DialogueTurn report;
     bool stop = false;
-    std::optional<m::HostNumber> stream;
-    ir::ResponseRef staged;
+    std::optional<m::HostNumber> stream{};
+    ir::ResponseRef staged{};
     bool prompt_debug = false;
     m::HumanGenerateKind kind = m::HumanGenerateKind::side_question;
     bool measure_only = false;
@@ -495,15 +495,15 @@ class DialogueOwner::Impl {
   struct Current {
     DialogueInput input;
     DialogueTurn report;
-    h::TableNumber active;
+    h::TableNumber active{};
     bool record = false, stop = false, clarified = false;
-    std::optional<pr::ModelProjection> projection;
-    std::optional<std::string> root_effort;
+    std::optional<pr::ModelProjection> projection{};
+    std::optional<std::string> root_effort{};
     struct ReadyGeneration {
       DialogueTicket ticket;
       m::BoundGenerateOpening opening;
     };
-    std::optional<ReadyGeneration> ready;
+    std::optional<ReadyGeneration> ready{};
     using CountOutcome = std::variant<m::budget::CountSettlement, DialogueFault>;
     // Only scalar facts survive the move of the prepared request into the model lane.
     struct BudgetFacts {
@@ -519,26 +519,26 @@ class DialogueOwner::Impl {
       m::HostCataloguePrepared receipt;
       std::optional<CountOutcome> outcome;
     };
-    std::optional<PendingCount> count;
-    std::optional<m::HostNumber> stream;
-    ir::ResponseRef staged, accepted;
+    std::optional<PendingCount> count{};
+    std::optional<m::HostNumber> stream{};
+    ir::ResponseRef staged{}, accepted{};
     bool prompt_debug = false;
     std::uint64_t round = 0;
-    std::string sealed_round_through;
-    ir::ActiveInput side_round_prefix;
+    std::string sealed_round_through{};
+    ir::ActiveInput side_round_prefix{};
     bool batch_round = false, finalization_only = false;
     std::uint64_t batch_id = 0;
-    std::vector<ir::ToolCallLocator> expected_calls;
+    std::vector<ir::ToolCallLocator> expected_calls{};
     std::size_t recorded_calls = 0;
     std::optional<DialogueTicket> transformed{};
     // Per expected call, the context its tool declared; published together once the batch is complete.
-    std::vector<std::vector<h::ToolContextBody>> tool_contexts;
-    std::vector<ir::SnapshotRef> captures;
-    std::string base_instructions;
-    std::optional<m::RetireCacheTurn> cache_retirement;
+    std::vector<std::vector<h::ToolContextBody>> tool_contexts{};
+    std::vector<ir::SnapshotRef> captures{};
+    std::string base_instructions{};
+    std::optional<m::RetireCacheTurn> cache_retirement{};
     // The generated phase distinguishes Draft from ToolBatch and ClosingRecord.
-    std::optional<DialogueTicket> completion;
-    std::optional<m::HostCataloguePrepared> pending_prepared;
+    std::optional<DialogueTicket> completion{};
+    std::optional<m::HostCataloguePrepared> pending_prepared{};
     std::string round_response_id() const { return round == 0 ? input.response_id : input.response_id + "-r" + std::to_string(round); }
   };
   std::optional<Current> turn_;
@@ -548,16 +548,16 @@ class DialogueOwner::Impl {
     DialogueCompactReport report;
     pr::CompactProjection source;
     std::set<std::string> available_snapshots{};
-    std::variant<std::monostate, SemanticCompactProjection, OpaqueCompactProjection> model_projection;
-    std::optional<m::HostNumber> stream;
-    ir::ResponseRef response;
-    std::variant<std::monostate, SemanticCompactCandidate, CompactOpaqueCandidate> candidate;
-    std::optional<m::compact::AttemptId> opaque_attempt;
+    std::variant<std::monostate, SemanticCompactProjection, OpaqueCompactProjection> model_projection{};
+    std::optional<m::HostNumber> stream{};
+    ir::ResponseRef response{};
+    std::variant<std::monostate, SemanticCompactCandidate, CompactOpaqueCandidate> candidate{};
+    std::optional<m::compact::AttemptId> opaque_attempt{};
     bool run_open = false, opaque_submission_credit = false, opaque_carrier_submit = false;
     bool prompt_debug = false;
-    std::optional<PassiveRetirementCandidate> retirement;
-    std::unique_ptr<PassiveCheckpointModules> cleanup_candidate;
-    std::optional<std::string> personal_epoch;
+    std::optional<PassiveRetirementCandidate> retirement{};
+    std::unique_ptr<PassiveCheckpointModules> cleanup_candidate{};
+    std::optional<std::string> personal_epoch{};
   };
   std::optional<CompactCurrent> compact_;
 
@@ -601,8 +601,8 @@ class DialogueOwner::Impl {
     std::uint64_t history_budget;
     std::string timestamp;
     DialogueHandoffOptions options;
-    ir::MessageBatch fixed;
-    DialogueHandoffReport report;
+    ir::MessageBatch fixed{};
+    DialogueHandoffReport report{};
   };
   std::optional<HandoffCurrent> handoff_;
 

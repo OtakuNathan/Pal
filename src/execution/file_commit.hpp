@@ -41,7 +41,7 @@ struct Request {
   Bytes replacement;
   bool create_parents;
   // Native service transfers storage; Portal retains its owning byte-string ABI.
-  file_buffer::Buffer observed, planned;
+  file_buffer::Buffer observed{}, planned{};
   bool native_payload = false;
 };
 enum class Stage : std::uint64_t {

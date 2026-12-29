@@ -64,14 +64,14 @@ struct TableArchiveCheckpoint {
   TableCheckpoint checkpoint;
   TableOutcome archive_outcome;
   std::string archive_rows;
-  std::vector<std::string> compact_ids;
+  std::vector<std::string> compact_ids{};
   std::string archive_identities{};
   std::size_t index_projected{}, index_reused{};
   bool index_cache_hit{};
 };
 struct TableArchiveMembership {
   TableOutcome outcome{};
-  std::vector<std::string> live, compact_ids;
+  std::vector<std::string> live{}, compact_ids{};
 };
 struct TableCutExtent {
   TableOutcome outcome;
@@ -79,7 +79,7 @@ struct TableCutExtent {
 };
 struct TableRestoreStamp {
   TableOutcome outcome;
-  std::optional<OwnerStamp> stamp;
+  std::optional<OwnerStamp> stamp{};
 };
 struct TableRestoreComparison {
   TableOutcome outcome;
@@ -200,7 +200,7 @@ struct TableBoundaryRead {
 };
 struct TableRead {
   TableOutcome outcome;
-  std::string payload;
+  std::string payload{};
 };
 struct ConversationStampRead {
   TableOutcome outcome;
@@ -296,21 +296,21 @@ struct SummaryIdentity {
 };
 struct TableSummaryIdentity {
   TableOutcome outcome;
-  SummaryIdentity value;
+  SummaryIdentity value{};
 };
 struct ModelContinuityState {
   TableOutcome outcome{};
   SummaryIdentity identity{};
   bool standalone = false;
-  std::string anchor;
+  std::string anchor{};
 };
 struct TableColdPrepared {
   TableOutcome outcome;
-  TableNumber ticket;
-  std::vector<std::uint64_t> tokens;
-  std::vector<std::string> conversation_turns;
-  std::string summary_turn;
-  std::optional<SummaryPresentation> summary;
+  TableNumber ticket{};
+  std::vector<std::uint64_t> tokens{};
+  std::vector<std::string> conversation_turns{};
+  std::string summary_turn{};
+  std::optional<SummaryPresentation> summary{};
 };
 struct TableColdSnapshotPrepared {
   TableColdPrepared records;
@@ -427,8 +427,8 @@ enum class CloseKind : int { settle = 1, interrupt = 2, abort = 3 };
 struct CloseAction {
   CloseKind kind;
   std::uint64_t keep_prefix = 0;
-  std::string reason, repair_root;
-  TurnInputs contexts;
+  std::string reason{}, repair_root{};
+  TurnInputs contexts{};
   bool filter_committed = false, capture_rollback = false;
 };
 using RecordAction = std::variant<DiscardAction, ReplyAction, CloseAction>;
@@ -442,8 +442,8 @@ struct RecordRollbackPin {
 };
 struct ToolReferenceValue {
   std::string turn_id;
-  std::vector<ir::SnapshotRef> refs;
-  std::optional<ir::Json> legacy;
+  std::vector<ir::SnapshotRef> refs{};
+  std::optional<ir::Json> legacy{};
 };
 struct ToolReferencePin {
   flux_foundry::lite_ptr<ToolReferenceValue const> value{};
@@ -464,7 +464,7 @@ struct ContinuityAnchorRequest {
 };
 struct TableContinuityAnchor {
   TableToolPrepared mutation{};
-  std::string anchor;
+  std::string anchor{};
 };
 struct InitialSnapshotReferences {
   TableOutcome outcome{};
@@ -506,11 +506,11 @@ struct LegacyPrefixToken {
   std::uint64_t generation, token;
 };
 struct PromptPlanInput {
-  prompt_context::Request request;
-  std::variant<std::string, ir::MessageBatch> stable_payload;
+  prompt_context::Request request{};
+  std::variant<std::string, ir::MessageBatch> stable_payload{};
   std::optional<LegacyPrefixToken> legacy{};
   std::vector<TableSelectionPin> settled;
-  TurnInputs portable_evidence;
+  TurnInputs portable_evidence{};
 };
 struct TablePromptPlanPrepared {
   TableOutcome outcome{};
@@ -642,8 +642,8 @@ struct TableModelProjection {
 };
 struct TableIdleProjection {
   TableOutcome outcome;
-  TableNumber selection;
-  ir::BatchSeries series;
+  TableNumber selection{};
+  ir::BatchSeries series{};
   bool handoff = false, incompatible = false;
 };
 struct TableControlSelection {
@@ -662,8 +662,8 @@ struct TableControlAdjustment {
 struct TableControlProjection {
   TableOutcome outcome{};
   bool handoff = false, unbound_opaque = false;
-  std::optional<TableSeedProjection> seed;
-  std::optional<TableControlAdjustment> adjustment;
+  std::optional<TableSeedProjection> seed{};
+  std::optional<TableControlAdjustment> adjustment{};
 };
 struct TurnTxn final : jacquard::TurnPublication::Machine<TurnTxn> {
 
@@ -1129,7 +1129,7 @@ class TurnTable final {
     ProjectionFacts facts{};
     ir::ActiveInput active{};
     flux_foundry::lite_ptr<ActiveRuns const> runs{};
-    std::string dynamic_id;
+    std::string dynamic_id{};
   };
   struct Record {
     std::uint64_t token;
@@ -1145,7 +1145,7 @@ class TurnTable final {
     std::optional<visibility::Facts> active_view{};
     std::uint64_t active_view_token = 0;
     std::optional<prompt_context::ActiveIndex> prompt_index{};
-    std::optional<TableSelectionPin> selected_raw;
+    std::optional<TableSelectionPin> selected_raw{};
     std::uint64_t selected_token = 0;
     submission_detail::ProtocolIndex protocol{};
     bool has_effort_window = false, has_effort_update = false;
@@ -1338,7 +1338,7 @@ class TurnTable final {
     std::vector<TurnKey> control_keys;
     std::size_t control_count{};
     std::optional<SubmissionPosition> control_cut{};
-    std::optional<TableControlProjection> control_adjustment;
+    std::optional<TableControlProjection> control_adjustment{};
   };
   std::array<std::optional<SelectionCache>, 2> selections_{SelectionCache{}, SelectionCache{}};
   struct SettledChecklistCache {
@@ -4297,8 +4297,8 @@ public:
   [[nodiscard]] TableContextPrepared prepare_opening(std::string_view id, OpeningInput input, bool include_refs) {
     struct Opening {
       OpeningInput input;
-      ir::Json metadata;
-      std::optional<ir::Message> body;
+      ir::Json metadata{};
+      std::optional<ir::Message> body{};
       TableContextPrepared stage(TurnTable* owner, std::string_view id, bool include_refs) {
         auto const* registered = std::get_if<RegisteredOpening>(&input.source);
         if(registered && (!registered->body || registered->body->event_id != id))

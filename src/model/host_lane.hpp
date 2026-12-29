@@ -122,14 +122,14 @@ inline bool valid_compact_tools(ir::ToolBatch const* tools, std::string_view cho
 struct HumanUsageEvidence {
   usage::Identity identity;
   Extent extent = Extent::unknown;
-  std::optional<usage::Facts> facts;
+  std::optional<usage::Facts> facts{};
   bool success = false, invalid = false;
-  std::optional<reminder::Capture> reminder;
+  std::optional<reminder::Capture> reminder{};
   bool capture_requested = false;
-  std::string cache_turn;
-  std::optional<RetireCacheTurn> compact_retirement;
-  std::optional<keepalive::Usage> paid_usage;
-  std::string actual_provider;
+  std::string cache_turn{};
+  std::optional<RetireCacheTurn> compact_retirement{};
+  std::optional<keepalive::Usage> paid_usage{};
+  std::string actual_provider{};
 };
 [[nodiscard]] inline usage::Facts human_usage_facts(ir::Usage const* v) {
   return {v->input_tokens,
@@ -702,7 +702,7 @@ class ModelHostState {
   struct PaidCarrier {
     std::uint64_t account, token;
     std::string epoch, binding;
-    std::optional<PaidSource> source;
+    std::optional<PaidSource> source{};
   };
   std::optional<PaidCarrier> paid_carrier_;
   struct HotCompactClaim {
@@ -716,16 +716,16 @@ class ModelHostState {
     double started;
     std::uint64_t attempt;
     std::function<void(PaidHeartbeatReceipt)> done;
-    std::optional<HostNumber> stream;
-    std::optional<ir::Usage> usage;
-    std::optional<unsigned> head;
-    std::string provider, rejection;
+    std::optional<HostNumber> stream{};
+    std::optional<ir::Usage> usage{};
+    std::optional<unsigned> head{};
+    std::string provider{}, rejection{};
     bool completed = false, stop = false;
     struct Physical {
       Extent extent = Extent::not_submitted;
       std::optional<Failure> failure, physical_cleanup;
-    } receipt;
-    std::optional<PaidHeartbeatReceipt> settled;
+    } receipt{};
+    std::optional<PaidHeartbeatReceipt> settled{};
   };
   std::optional<PaidWork> paid_work_;
   std::optional<Task> paid_drain_;

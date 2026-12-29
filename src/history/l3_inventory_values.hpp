@@ -45,7 +45,7 @@ using Outcome = std::variant<Snapshot, ProviderSnapshot, Fault, index_refresh::R
 
 struct InspectionFailure {
   p::Failure transport;
-  std::optional<Outcome> joined;
+  std::optional<Outcome> joined{};
 };
 using Inspection = std::variant<Outcome, InspectionFailure>;
 }

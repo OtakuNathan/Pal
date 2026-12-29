@@ -37,13 +37,13 @@ struct DialogueTextDiagnostic {
   DialogueCode domain;
   FaultKind kind;
   std::string diagnostic;
-  std::optional<model::FailureKind> model_kind;
-  std::optional<model::Extent> submission;
-  std::optional<unsigned> http_status;
-  std::optional<persistence::Failure> storage;
-  std::optional<MemoryCheckpointCode> checkpoint;
-  std::optional<history::TableCode> history;
-  std::optional<history::Status> cut;
+  std::optional<model::FailureKind> model_kind{};
+  std::optional<model::Extent> submission{};
+  std::optional<unsigned> http_status{};
+  std::optional<persistence::Failure> storage{};
+  std::optional<MemoryCheckpointCode> checkpoint{};
+  std::optional<history::TableCode> history{};
+  std::optional<history::Status> cut{};
 };
 // Detached evidence excludes diagnostic text, model pins, user input and routing metadata.
 struct TurnFaultFacts {
@@ -106,9 +106,7 @@ public:
   [[nodiscard]] virtual bool finish_tool_message(DialogueTextDelivery) noexcept { return false; }
   virtual void diagnose(DialogueTextDiagnostic) noexcept = 0;
   virtual void settled(DialogueTextSettlement) noexcept {}
-  virtual Enqueue stage_compact_proposal(std::string, std::string, CompactProposalDraft, std::function<void()>) noexcept {
-    return Enqueue::invalid;
-  }
+  virtual Enqueue stage_compact_proposal(std::string, std::string, CompactProposalDraft, std::function<void()>) noexcept { return Enqueue::invalid; }
   virtual Enqueue retry_compact_proposals(std::string, std::string, std::function<void()>) noexcept { return Enqueue::invalid; }
   virtual bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept { return false; }
   virtual CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept {
@@ -206,24 +204,26 @@ struct DialogueControlPublication {
   std::optional<std::uint64_t> catalogue_generation;
   // Detached channel presentation is published only after the owner
   // has actually applied this recipe/generation fence.
-  std::function<void(std::optional<DialogueCode>)> settled;
+  std::function<void(std::optional<DialogueCode>)> settled{};
 };
 using CatalogueControlProgress = std::variant<ResidentControlWork, DialogueControlPublication>;
 using CatalogueControlDone = std::function<CatalogueControlProgress(CatalogueControlResult, DialogueEpochResult)>;
 struct DialogueTextDetach {
   DialogueClose dialogue;
   std::unique_ptr<DialogueTextSink> sink;
-  std::optional<DialogueTextDiagnostic> failure;
+  std::optional<DialogueTextDiagnostic> failure{};
   // Separate from physical close: a durable control may have published a
   // checkpoint but still require recovery before it is semantically ready.
-  std::optional<DialogueCode> unresolved_control;
+  std::optional<DialogueCode> unresolved_control{};
 };
 class DialogueTextEffects final {
 private:
   ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, DialogueTextEffects> effects_slot_{this};
+
 public:
   [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
   bool requires_persistence() const noexcept { return true; }
+
 private:
   struct Output {
     std::unique_ptr<DialogueTextSink> sink;

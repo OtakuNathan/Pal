@@ -54,7 +54,7 @@ struct Inventory {
   settings::Code code = settings::Code::ok;
   int sqlite_code = 0;
   std::string diagnostic;
-  std::vector<Row> rows;
+  std::vector<Row> rows{};
   explicit operator bool() const noexcept { return code == settings::Code::ok; }
 };
 struct RevisionKey {
@@ -73,7 +73,7 @@ struct RevisionInventory {
   settings::Code code = settings::Code::ok;
   int sqlite_code = 0;
   std::string diagnostic;
-  std::vector<RevisionRow> rows;
+  std::vector<RevisionRow> rows{};
 };
 
 }

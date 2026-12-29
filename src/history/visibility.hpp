@@ -26,11 +26,11 @@ struct NamedPosition {
 };
 struct Facts {
   Code code = Code::ok;
-  std::vector<MessagePosition> messages;
-  std::vector<ResultPosition> results;
-  std::vector<Coverage> coverage;
-  std::vector<NamedPosition> tool_names;
-  std::vector<NamedPosition> history_facts;
+  std::vector<MessagePosition> messages{};
+  std::vector<ResultPosition> results{};
+  std::vector<Coverage> coverage{};
+  std::vector<NamedPosition> tool_names{};
+  std::vector<NamedPosition> history_facts{};
 };
 inline bool truthy(ir::Json const* value) noexcept {
   if(value->is_null()) return false;

@@ -74,7 +74,7 @@ struct EffortQuery {
 struct EffortResolution {
   Reply storage;
   bool declaration_valid = true;
-  std::optional<std::string> effective;
+  std::optional<std::string> effective{};
   bool needs_persistence = false;
 };
 struct EffortBatchQuery {
@@ -83,7 +83,7 @@ struct EffortBatchQuery {
 struct EffortBatchResolution {
   // Lane admission and per-setting storage outcomes are distinct.
   Reply dispatch;
-  std::vector<EffortResolution> entries;
+  std::vector<EffortResolution> entries{};
 };
 struct SelectionCapture {
   bool inventory = false;
@@ -108,9 +108,9 @@ struct SelectionView {
 };
 struct SelectionReceipt {
   Reply storage;
-  std::optional<SelectionView> view;
-  std::optional<std::string> rejected_declaration;
-  std::vector<Entry> levels;
+  std::optional<SelectionView> view{};
+  std::optional<std::string> rejected_declaration{};
+  std::vector<Entry> levels{};
 };
 using Command = std::variant<Configure, Read, Write, Commit, Batch>;
 }

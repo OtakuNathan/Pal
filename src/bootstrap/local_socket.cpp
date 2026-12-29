@@ -314,8 +314,8 @@ struct ConfigurationRequest {
   std::string id;
   ConfigurationQuery query;
   std::optional<model::cache_configuration::Patch> cache;
-  std::optional<memory::index_refresh::Request> refresh;
-  std::optional<memory::l3_inventory::SwapStatusQuery> swap;
+  std::optional<memory::index_refresh::Request> refresh{};
+  std::optional<memory::l3_inventory::SwapStatusQuery> swap{};
   std::optional<ProviderLifecycleRequest> provider{};
 };
 struct SessionReady {};

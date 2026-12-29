@@ -31,8 +31,8 @@ inline ir::Json conversation_value(ir::ConversationAnnotation const* annotation,
 }
 struct ConversationReply {
   std::string id, source, text;
-  ir::ConversationAnnotation timestamp;
-  ConversationFlag partial;
+  ir::ConversationAnnotation timestamp{};
+  ConversationFlag partial{};
   ir::Json extensions = ir::Json::object();
 };
 using ConversationReplyRow = std::variant<ConversationReply, ir::Json>;

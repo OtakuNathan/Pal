@@ -347,13 +347,13 @@ class DialogueTextEffects::Impl {
     Lease lease;
     std::string binding, message;
     Boundary boundary;
-    std::optional<TextRef> text;
-    std::optional<ActiveBatch> batch;
+    std::optional<TextRef> text{};
+    std::optional<ActiveBatch> batch{};
     std::uint64_t round_index = 0, observed_calls = 0, tool_started_ns = 0;
     bool stop_latched = false;
     bool show_activity = false;
     bool invoking_tool = false;
-    std::string last_tool_name, last_tool_summary;
+    std::string last_tool_name{}, last_tool_summary{};
     std::optional<channel::UserRoute> opening_route{};
     bool tools_admitted{};
     std::optional<InputAllowance> pending_input{};
@@ -450,7 +450,7 @@ class DialogueTextEffects::Impl {
   struct Side {
     std::string binding, message;
     DialogueSideDone done;
-    std::optional<Fault> stop_failure;
+    std::optional<Fault> stop_failure{};
     bool private_output = false;
     std::string tool_scope{};
     std::optional<DialogueTurn> batch{};

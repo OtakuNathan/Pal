@@ -105,15 +105,15 @@ struct ToolFacetInvokeReply {
   std::string content;
   std::string structured_json;
   std::string provider_id;
-  std::string diagnostic;
+  std::string diagnostic{};
   bool stop_after_batch = false;
   bool finalization_required = false;
-  std::optional<std::string> stagnation_structured_json;
-  std::optional<std::string> stagnation_text;
-  std::optional<std::string> delivery_token;
-  std::optional<history::ToolSuccessHint> success_hint;
-  std::vector<history::ToolContextBody> contexts;
-  std::optional<InvocationReceipt> receipt;
+  std::optional<std::string> stagnation_structured_json{};
+  std::optional<std::string> stagnation_text{};
+  std::optional<std::string> delivery_token{};
+  std::optional<history::ToolSuccessHint> success_hint{};
+  std::vector<history::ToolContextBody> contexts{};
+  std::optional<InvocationReceipt> receipt{};
   struct Capture {
     std::string id, digest;
     std::uint64_t bytes;

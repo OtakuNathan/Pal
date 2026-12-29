@@ -33,7 +33,7 @@ struct Input {
 enum class Code { ok, invalid, digest };
 struct Receipt {
   Code code = Code::invalid;
-  std::optional<HostEndpointFacts> facts;
+  std::optional<HostEndpointFacts> facts{};
 };
 inline ir::Json optional_text(std::optional<std::string> value) { return value ? ir::Json(*transfer::move(value)) : ir::Json(nullptr); }
 inline std::optional<std::string> reminder(Declaration const* d) {

@@ -284,10 +284,10 @@ public:
   explicit EndpointConfigurationService(std::uint64_t owner) noexcept : owner_(owner) {}
   struct Plan {
     HostCatalogReceipt receipt;
-    std::map<std::string, HostEndpointFacts, std::less<>> entries;
-    std::vector<std::string> order;
+    std::map<std::string, HostEndpointFacts, std::less<>> entries{};
+    std::vector<std::string> order{};
     std::optional<std::vector<std::string>> summaries{std::in_place};
-    std::optional<std::string> cache_snapshot;
+    std::optional<std::string> cache_snapshot{};
   };
   [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
   [[nodiscard]] std::optional<std::string> model_identity(std::optional<std::string> endpoint) const {

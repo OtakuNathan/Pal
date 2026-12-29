@@ -26,7 +26,7 @@ inline std::string continuity_reference_text(std::string rendered) {
 }
 struct SummaryPresentation {
   TableOutcome outcome;
-  std::string source_id, rendered, standalone, metadata, anchor, replay;
+  std::string source_id{}, rendered{}, standalone{}, metadata{}, anchor{}, replay{};
 };
 // Sealed record only. The legacy display payload and any replay carrier are
 // detached values, not authority to alter the history or selected model.

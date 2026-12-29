@@ -23,11 +23,11 @@ struct Status {
 struct Row {
   std::string id, kind, binding;
   bool enabled = true;
-  std::optional<std::int64_t> max_chars;
-  std::optional<std::string> parse_mode;
+  std::optional<std::int64_t> max_chars{};
+  std::optional<std::string> parse_mode{};
   bool segment = false, preserve = true, typing = false, receipt = false, edit = false;
   std::string metadata = "{}", policy = "{}", created, updated;
-  std::optional<std::string> detached;
+  std::optional<std::string> detached{};
 };
 struct Get {
   std::string id;
@@ -63,7 +63,7 @@ struct Merge {
 using Command = std::variant<Get, List, Find, Patch, Enabled, Attached, Merge>;
 struct Reply {
   Status status{};
-  std::vector<Row> rows;
+  std::vector<Row> rows{};
 };
 namespace json = persistence::legacy_display;
 inline bool text(std::string_view value, bool required = true) { return (!required || !value.empty()) && value.find('\0') == value.npos; }

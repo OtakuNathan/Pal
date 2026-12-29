@@ -88,8 +88,8 @@ class Consumer final : public DialogueJoiner {
   struct SidePresentation {
     HumanReplyRoute route;
     std::string request;
-    Preview preview;
-    std::optional<DialogueWait> wait;
+    Preview preview{};
+    std::optional<DialogueWait> wait{};
   };
   std::optional<SidePresentation> side_;
   void complete_side(HumanReply);

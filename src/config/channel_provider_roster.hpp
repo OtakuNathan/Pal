@@ -8,8 +8,8 @@ namespace pal::native_v1::config::plugins {
 struct RuntimeChannelManifest {
   std::string id, version;
   bool enabled = true;
-  std::string native_module;
-  std::vector<std::string> channel_types;
+  std::string native_module{};
+  std::vector<std::string> channel_types{};
 };
 using RuntimeChannelRoster = std::vector<RuntimeChannelManifest>;
 using RuntimeChannelRosterResult = std::variant<RuntimeChannelRoster, RosterFault>;

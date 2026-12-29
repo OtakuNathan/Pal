@@ -14,7 +14,7 @@ enum class Code { ok, invalid };
 struct Row {
   std::string endpoint, model, shape, origin, assembly, url, auth, credential, access, family;
   std::optional<std::string> replay_contract;
-  std::vector<std::pair<std::string, std::string>> aliases;
+  std::vector<std::pair<std::string, std::string>> aliases{};
 };
 struct Input {
   bool valid = true;
@@ -26,12 +26,12 @@ struct Binding {
 };
 struct Selection {
   std::string endpoint;
-  std::vector<Binding> bindings;
-  std::set<std::string, std::less<>> aliases;
+  std::vector<Binding> bindings{};
+  std::set<std::string, std::less<>> aliases{};
 };
 struct Receipt {
   Code code = Code::ok;
-  std::vector<Selection> selections;
+  std::vector<Selection> selections{};
 };
 inline std::string_view untail(std::string_view value) noexcept {
   while(value.ends_with('/')) value.remove_suffix(1);

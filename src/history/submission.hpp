@@ -48,8 +48,8 @@ struct SubmissionProof {
   SubmissionFence fence;
   SubmissionPosition target;
   std::size_t count = 0;
-  SubmissionIds required;
-  std::vector<SubmissionSpan> spans;
+  SubmissionIds required{};
+  std::vector<SubmissionSpan> spans{};
 };
 struct SubmissionPin {
   flux_foundry::lite_ptr<SubmissionProof const> value;

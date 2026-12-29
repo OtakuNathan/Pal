@@ -16,7 +16,7 @@ using Row = std::vector<Field>;
 struct Receipt {
   Code code = Code::ok;
   int system = SQLITE_OK;
-  std::vector<Row> rows;
+  std::vector<Row> rows{};
 };
 inline constexpr char record_columns[] = "artifact_id,scope_key,turn_id,kind,source_channel,file_name,original_path,original_mime_type,original_size_bytes,"
                                          "normalized_path,normalized_mime_type,normalized_size_bytes,summary,status,notes,metadata_blob,created_at,updated_at";

@@ -110,9 +110,9 @@ struct Intent {
 };
 struct Record {
   std::string alias, lower_alias, domain;
-  Words alias_words, alias_action, objects, vocabulary, scope, purpose, primary, domain_base, intent_doc;
-  std::vector<Rule> rules;
-  std::vector<Intent> intents;
+  Words alias_words, alias_action, objects, vocabulary{}, scope{}, purpose, primary, domain_base{}, intent_doc{};
+  std::vector<Rule> rules{};
+  std::vector<Intent> intents{};
 };
 struct Manifest {
   std::uint64_t generation;

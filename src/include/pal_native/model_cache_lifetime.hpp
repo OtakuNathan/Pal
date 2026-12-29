@@ -8,8 +8,8 @@
 namespace pal::native_v1::model {
 struct CacheLifetimeQuery {
   std::string provider, model, shape, url, auth, transport;
-  std::vector<std::string> requested_ttls;
-  std::optional<std::uint64_t> reminder_ttl;
+  std::vector<std::string> requested_ttls{};
+  std::optional<std::uint64_t> reminder_ttl{};
   bool general = false;
   std::vector<keepalive::Terms> paid_terms{};
 };

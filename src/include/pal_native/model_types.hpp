@@ -124,7 +124,7 @@ struct Failure {
   FailureKind kind;
   Extent extent;
   std::string diagnostic;
-  std::optional<unsigned> http_status;
+  std::optional<unsigned> http_status{};
   ir::Json provider_detail = nullptr;
   std::optional<ir::ErrorKind> ir_error = {};
   ProviderResponseEvidence evidence{};

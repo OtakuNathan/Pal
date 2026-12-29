@@ -64,20 +64,20 @@ struct MemoryCheckpointAdmission {
 struct MemoryRestoreJoin {
   persistence::Failure transport{};
   bool ready = false;
-  std::optional<ColdRestoreResult> recovery;
+  std::optional<ColdRestoreResult> recovery{};
 };
 struct MemorySaveJoin {
   persistence::Failure transport{};
   bool ready = false;
-  persistence::Reply reply;
+  persistence::Reply reply{};
 };
 struct MemoryResetJoin {
   persistence::Failure transport{};
   bool ready = false;
-  std::optional<persistence::ResetStorageReceipt> receipt;
+  std::optional<persistence::ResetStorageReceipt> receipt{};
   // Only the exact successful durable save yields a new owning graph.
   // A subsequent archive failure is still a failure, requiring recovery.
-  std::unique_ptr<ColdMemory> replacement;
+  std::unique_ptr<ColdMemory> replacement{};
   persistence::Failure cleanup{};
 };
 // Detached evidence of exactly one staged archive; this is not a
@@ -131,8 +131,8 @@ struct CheckpointObservation {
 };
 struct MemoryCheckpointView {
   MemoryCheckpointCode code = MemoryCheckpointCode::ok;
-  std::optional<std::uint64_t> sequence;
-  history::CheckpointCursor cursor;
+  std::optional<std::uint64_t> sequence{};
+  history::CheckpointCursor cursor{};
 };
 
 class MemoryCheckpoint final {

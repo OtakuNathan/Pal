@@ -66,8 +66,8 @@ struct Bucket {
     Facts facts;
     std::uint64_t responses;
   };
-  std::optional<Facts> usage;
-  std::optional<Latest> latest;
+  std::optional<Facts> usage{};
+  std::optional<Latest> latest{};
   double cost() const noexcept { return usage ? usage->cost : 0.; }
   std::uint64_t cost_unknown{}, partition_unknown{}, accounted{};
   bool sums_valid() const noexcept {

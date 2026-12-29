@@ -88,9 +88,9 @@ struct Delivery {
   Line total_lines;
   std::vector<Span> spans;
   bool empty_file = false, complete_file = false;
-  std::string operation, before_digest;
-  Ranges inherited;
-  std::vector<std::string> parents;
+  std::string operation, before_digest{};
+  Ranges inherited{};
+  std::vector<std::string> parents{};
 };
 struct Grant {
   std::string file_key, digest;

@@ -45,7 +45,7 @@ struct ConfiguredChannelPlan {
   LocalSocketPlan sockets;
   std::vector<NullSinkDeclaration> sinks;
   std::uint64_t unmounted = 0;
-  std::vector<ExternalChannelDeclaration> external;
+  std::vector<ExternalChannelDeclaration> external{};
 };
 enum class LocalMountMode { recovery, configured };
 // Test-only injected adapters have no manifest. Ordinary configured

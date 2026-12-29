@@ -12,7 +12,7 @@ namespace pal::native_v1::model::canonical_json_digest {
 enum class Code : unsigned { ok, invalid, crypto, conversion };
 struct Digest {
   Code code = Code::invalid;
-  std::string digest;
+  std::string digest{};
 };
 
 // A one-shot canonical JSON byte sink. No intermediate JSON document is

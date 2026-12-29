@@ -496,7 +496,7 @@ struct MessageOwnerRecord {
 struct Message {
   Role role = Role::user;
   std::vector<Part> parts;
-  std::string message_id;
+  std::string message_id{};
   State state = State::complete;
   std::string semantic_kind{};
   Region prompt_region = Region::unspecified;
@@ -1139,11 +1139,11 @@ struct ResolvedPolicy {
 struct Policy {
   std::uint64_t max_output_tokens = 0;
   std::optional<double> temperature;
-  std::optional<Thinking> thinking_level;
-  std::optional<std::uint64_t> thinking_budget_tokens;
+  std::optional<Thinking> thinking_level{};
+  std::optional<std::uint64_t> thinking_budget_tokens{};
   std::string tool_choice = "auto";
   ThinkingSelection thinking_selection = ThinkingSelection::configured;
-  std::optional<ReasoningContext> reasoning_context;
+  std::optional<ReasoningContext> reasoning_context{};
 };
 class MessageSlice {
   friend class NativeValues;

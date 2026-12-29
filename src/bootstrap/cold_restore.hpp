@@ -107,17 +107,17 @@ struct ColdRestoreResult {
   std::uint64_t sequence{};
   persistence::Failure journal_failure{};
   persistence::manifest::RecoveryCode manifest_failure{};
-  persistence::manifest::Receipt manifest;
+  persistence::manifest::Receipt manifest{};
   persistence::memory_metadata::Code metadata_failure{};
-  std::string metadata_field;
+  std::string metadata_field{};
   history::TableOutcome history_failure{};
   history::Status cut_failure{};
   bool upgraded{};
   bool persisted_cut{};
   // Only after all Memory/History owners have been prepared. The opaque
   // shell carries the other module state for the enclosing transaction.
-  persistence::Bytes module_shell;
-  std::unique_ptr<ColdMemory> memory;
+  persistence::Bytes module_shell{};
+  std::unique_ptr<ColdMemory> memory{};
 };
 
 // Fresh owner graph is created only after authenticated absence, using
@@ -126,7 +126,7 @@ struct ColdRestoreResult {
 struct PrefixPromotion {
   history::TableOutcome history;
   history::Status cut = history::Status::ok;
-  std::optional<history::Status> abort;
+  std::optional<history::Status> abort{};
   bool promoted = false;
 };
 // Capture the actual closed prefix on the owner thread; no epoch/compact

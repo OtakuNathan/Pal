@@ -27,7 +27,7 @@ constexpr std::size_t max_descriptor = 1024 * 1024, max_count = 64;
 struct Registry {
   LanguageRuntimeOptions runtime;
   std::vector<PythonProviderRegistration> providers;
-  std::vector<ReviewProviderRegistration> reviews;
+  std::vector<ReviewProviderRegistration> reviews{};
 };
 std::optional<std::string> read_descriptor(std::string path) noexcept {
   persistence::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));

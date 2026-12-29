@@ -93,7 +93,7 @@ using namespace persistence;
 // inferred from stored data. Other manifests use exact admission.
 struct RosterAdmission {
   manifest::Query query;
-  std::optional<manifest::Receipt> introduced;
+  std::optional<manifest::Receipt> introduced{};
 };
 using RosterChoice = std::variant<RosterAdmission, manifest::Receipt>;
 RosterChoice roster_admission(manifest::Query query, ColdRosterUpgrade upgrade, std::string stored_digest) {

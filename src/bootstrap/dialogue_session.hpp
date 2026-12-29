@@ -124,8 +124,8 @@ struct HumanControlEvidence {
 };
 struct HumanIdentityEvidence {
   std::optional<persistence::Failure> transport;
-  std::optional<identity::StorageCode> storage;
-  std::optional<identity::StorageExtent> extent;
+  std::optional<identity::StorageCode> storage{};
+  std::optional<identity::StorageExtent> extent{};
   int sqlite = 0, cleanup = 0;
   bool invalid_profile = false;
 };
@@ -225,7 +225,7 @@ struct HumanRecipeRebind {
   std::optional<std::string> expected_endpoint;
   bool allow_absent = false;
   bool require_absent = false;
-  std::optional<std::uint64_t> catalogue_generation;
+  std::optional<std::uint64_t> catalogue_generation{};
 };
 using HumanResidentContinuation = std::variant<HumanCatalogueExpectation, HumanSwitchRoute, HumanSwitchAdvice, HumanProfileRead, HumanSwitchConfirm,
                                                HumanCompactCompletion, HumanResetOfferCompletion, HumanResetCompletion, HumanResetCleanup,
@@ -237,9 +237,9 @@ struct HumanResidentQuery {
 struct HumanResidentReply {
   HumanReply reply;
   DialogueRecipeChange recipe{KeepDialogueRecipe{}};
-  std::optional<HumanReply> followup;
-  std::optional<Fault> transport;
-  std::optional<std::uint64_t> catalogue_generation;
+  std::optional<HumanReply> followup{};
+  std::optional<Fault> transport{};
+  std::optional<std::uint64_t> catalogue_generation{};
   std::optional<HumanMenuCard> menu{};
 };
 using HumanResidentStep = std::variant<HumanResidentQuery, HumanResidentReply>;
