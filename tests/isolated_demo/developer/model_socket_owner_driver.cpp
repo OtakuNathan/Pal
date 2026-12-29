@@ -17,7 +17,7 @@ void check(bool value, std::source_location loc = std::source_location::current(
 }
 struct Receipt final : ws::Receiver {
   std::optional<ws::Result> value;
-  void resume(ws::Result result) noexcept override {
+  void resume(ws::Result result) noexcept {
     check(!value);
     value.emplace(std::move(result));
   }

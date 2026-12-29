@@ -104,12 +104,9 @@ public:
   template <class T>
     requires std::derived_from<T, Receiver>
   [[nodiscard]] NextAdmission try_next(RequestId id, std::unique_ptr<T>* receiver) noexcept {
-    struct Offered final : NextOffer {
-      std::unique_ptr<T>* slot;
-      explicit Offered(std::unique_ptr<T>* source) noexcept : slot(source) {}
-      ReceiverPin take() noexcept override { return ReceiverPin::own(std::exchange(*slot, {})); }
-    } ready(receiver);
-    return offer_next(id, receiver && *receiver ? &ready : nullptr);
+    auto admission = next_slot(id, receiver && *receiver);
+    if(auto* error = std::get_if<NextAdmission>(&admission)) return *error;
+    return queue(std::get<Slot*>(admission), ReceiverPin::own(std::exchange(*receiver, {})));
   }
   bool cancel(RequestId) noexcept;
   void retire() noexcept;
@@ -117,13 +114,11 @@ public:
   bool closed() const noexcept;
 
 private:
-  struct NextOffer {
-    virtual ReceiverPin take() noexcept = 0;
-
-  protected:
-    ~NextOffer() = default;
-  };
-  [[nodiscard]] NextAdmission offer_next(RequestId, NextOffer*) noexcept;
+  // Owner-lane borrow, consumed synchronously before any callback or IO.
+  using Slot = std::optional<ReceiverPin>;
+  using SlotResult = std::variant<NextAdmission, Slot*>;
+  [[nodiscard]] SlotResult next_slot(RequestId, bool valid) noexcept;
+  [[nodiscard]] NextAdmission queue(Slot*, ReceiverPin) noexcept;
   struct State;
   struct Key {};
 

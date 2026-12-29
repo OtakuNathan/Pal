@@ -54,10 +54,10 @@ template <class Decode> struct Transfer {
     // the exact admission reason without borrowing a transferred receiver.
     struct Next final : http::Receiver {
       flux_foundry::inplace_t<Transfer> pending;
-      ~Next() override {
+      ~Next() {
         if(pending) finish(pending.steal().job, PullRefusal{http::NextAdmission::closed});
       }
-      void resume(http::Observation value) noexcept override { Transfer::accept(pending.steal(), transfer::move(value)); }
+      void resume(http::Observation value) noexcept { Transfer::accept(pending.steal(), transfer::move(value)); }
     };
     auto next = storage::try_owner<Next>();
     if(!next) {

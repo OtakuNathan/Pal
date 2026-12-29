@@ -565,23 +565,21 @@ UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
 }
 Admission Pool::submit(Request r) noexcept { return state_->submit(transfer::move(r)); }
 NextAdmission Pool::next(RequestId id, ReceiverPin receiver) noexcept {
-  struct Ready final : NextOffer {
-    ReceiverPin pending;
-    explicit Ready(ReceiverPin value) noexcept : pending(transfer::move(value)) {}
-    ReceiverPin take() noexcept override { return pending.take(); }
-  } ready(transfer::move(receiver));
-  return offer_next(id, ready.pending ? &ready : nullptr);
+  auto admission = next_slot(id, bool(receiver));
+  if(auto* error = std::get_if<NextAdmission>(&admission)) return *error;
+  return queue(std::get<Slot*>(admission), transfer::move(receiver));
 }
-NextAdmission Pool::offer_next(RequestId id, NextOffer* offer) noexcept {
+Pool::SlotResult Pool::next_slot(RequestId id, bool valid) noexcept {
   auto* s = state_.get();
   if(!s->on_owner() || s->stopping() || s->closing()) return NextAdmission::closed;
   auto it = s->transfers.find(id.value);
-  if(it == s->transfers.end() || !offer) return NextAdmission::unknown;
+  if(it == s->transfers.end() || !valid) return NextAdmission::unknown;
   if(it->second->waiting) return NextAdmission::busy;
-  auto receiver = offer->take();
-  if(!receiver) return NextAdmission::unknown;
-  it->second->waiting.emplace(transfer::move(receiver));
-  s->notify();
+  return &it->second->waiting;
+}
+NextAdmission Pool::queue(Slot* slot, ReceiverPin receiver) noexcept {
+  slot->emplace(transfer::move(receiver));
+  state_->notify();
   return NextAdmission::queued;
 }
 bool Pool::cancel(RequestId id) noexcept {

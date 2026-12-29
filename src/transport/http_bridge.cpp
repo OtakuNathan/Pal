@@ -67,7 +67,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     std::optional<Ticket> next_receipt;
     std::vector<Ticket> close_receipts;
     Exchange(uv_async_t* w, PoolId p, Request r) : wake(w), pool(p), request(transfer::move(r)) {}
-    ~Exchange() override {
+    ~Exchange() {
       if(lower_credit || borrowed()) std::terminate();
     }
     void retain() noexcept {
@@ -100,7 +100,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
       result.emplace(transfer::move(value));
       pull.advance<PullEvent::Publish>();
     }
-    void resume(Observation v) noexcept override {
+    void resume(Observation v) noexcept {
       if(!lower_credit || !borrowed() || lifecycle.state() != ExchangeState::Active || result) std::terminate();
       if(cancellation.state() != Cancel::None && !terminal(&v)) pull.advance<PullEvent::Suppress>();
       else publish(transfer::move(v));

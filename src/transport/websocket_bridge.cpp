@@ -49,7 +49,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
     std::optional<Ticket> operation_receipt;
     std::vector<Ticket> close_receipts;
     Entry(uv_async_t* w, Connect c) : wake(w), config(transfer::move(c)) {}
-    ~Entry() override {
+    ~Entry() {
       if(lower_credit || operation.state() == OpState::Lower) std::terminate();
     }
     void retain() noexcept {
@@ -67,7 +67,7 @@ struct Bridge::State : transport_detail::OwnerIngress<BridgePhase::State> {
       result.emplace(transfer::move(value));
       operation.advance<OpEvent::CompleteQueued>();
     }
-    void resume(Result value) noexcept override {
+    void resume(Result value) noexcept {
       if(!lower_credit || operation.state() != OpState::Lower || action || result) std::terminate();
       result.emplace(transfer::move(value));
       operation.advance<OpEvent::CompleteLower>();

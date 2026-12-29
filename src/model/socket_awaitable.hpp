@@ -26,6 +26,6 @@ public:
     return static_cast<int>(command.socket->submit(std::exchange(command.action, ws::Action{ws::Open{}}), ws::ReceiverPin::retain_intrusive(this)));
   }
   ws::WaitFailure make_submit_error(int code) const noexcept { return ws::WaitFailure(static_cast<ws::Admission>(code)); }
-  void resume(ws::Result value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
+  void resume(ws::Result value) noexcept { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
 };
 }

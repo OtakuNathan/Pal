@@ -15,11 +15,11 @@ void check(bool b, std::source_location l = std::source_location::current()) {
   }
 }
 struct NeverReceiver final : Receiver {
-  void resume(Result) noexcept override { check(false); }
+  void resume(Result) noexcept { check(false); }
 };
 struct PreCancelReceiver final : Receiver {
   unsigned calls = 0;
-  void resume(Result value) noexcept override {
+  void resume(Result value) noexcept {
     check(std::holds_alternative<Cancelled>(value));
     check(++calls == 1);
   }
@@ -28,8 +28,8 @@ struct LifetimeReceiver final : Receiver {
   unsigned& receipts;
   unsigned& destroyed;
   LifetimeReceiver(unsigned& r, unsigned& d) : receipts(r), destroyed(d) {}
-  ~LifetimeReceiver() override { ++destroyed; }
-  void resume(Result value) noexcept override {
+  ~LifetimeReceiver() { ++destroyed; }
+  void resume(Result value) noexcept {
     check(std::holds_alternative<Cancelled>(value));
     ++receipts;
   }

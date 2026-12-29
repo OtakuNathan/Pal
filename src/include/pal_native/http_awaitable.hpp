@@ -47,6 +47,6 @@ public:
     return static_cast<int>(admitted.pool ? admitted.pool->next(admitted.id, ReceiverPin::retain_intrusive(this)) : NextAdmission::unknown);
   }
   NextFailure make_submit_error(int code) const noexcept { return NextFailure(static_cast<NextAdmission>(code)); }
-  void resume(Observation value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
+  void resume(Observation value) noexcept { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
 };
 }

@@ -23,7 +23,7 @@ void check(bool condition, std::source_location loc = std::source_location::curr
 }
 
 struct RefusedPull final : Receiver {
-  void resume(Observation) noexcept override { std::abort(); }
+  void resume(Observation) noexcept { std::abort(); }
 };
 struct Consumer final : Receiver {
   Pool& pool;
@@ -100,7 +100,7 @@ struct Consumer final : Receiver {
     static const auto blueprint = make_blueprint<Pull, NextFailure>() | pal::native_v1::ff_static::await_inline<NextAwaitable>() | end();
     make_runner_view(blueprint, PullCompletion{this})(Pull{&pool, id});
   }
-  void resume(Observation o) noexcept override {
+  void resume(Observation o) noexcept {
     if(auto* h = std::get_if<Head>(&o)) {
       status = h->status;
       if(mode == "idle_pause") {

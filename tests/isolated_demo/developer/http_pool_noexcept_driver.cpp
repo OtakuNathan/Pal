@@ -25,7 +25,7 @@ struct ProbeState {
 struct Probe final : Receiver {
   std::shared_ptr<ProbeState> state;
   explicit Probe(std::shared_ptr<ProbeState> value) : state(std::move(value)) {}
-  void resume(Observation value) noexcept override {
+  void resume(Observation value) noexcept {
     ++state->calls;
     state->cancelled = std::holds_alternative<Cancelled>(value);
   }

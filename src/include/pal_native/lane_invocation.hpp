@@ -16,12 +16,23 @@ template <class R> class Invocation {
   using Receiver = transport_detail::ReceiverPin<Reply>;
   class Completion;
   struct Operation {
-    virtual portal::async_submission submit(Completion) noexcept = 0;
-    virtual ~Operation() noexcept = default;
+    struct Operations {
+      portal::async_submission (*submit)(Operation*, Completion) noexcept;
+      void (*destroy)(Operation*) noexcept;
+    };
+    Operations const* table;
+    explicit Operation(Operations const* ops) noexcept : table(ops) {}
+
+  protected:
+    ~Operation() = default;
   };
+  struct Retire {
+    void operator()(Operation* op) const noexcept { op->table->destroy(op); }
+  };
+  using Pending = std::unique_ptr<Operation, Retire>;
   struct State {
     Receiver receiver;
-    std::unique_ptr<Operation> pending;
+    Pending pending;
     explicit State(Receiver sink) noexcept : receiver(transfer::move(sink)) {}
   };
   using Credit = flux_foundry::lite_ptr<State>;
@@ -46,11 +57,15 @@ template <class R> class Invocation {
   template <class Owner, class Fn> struct Binding final : Operation {
     Owner owner;
     Fn fn;
-    Binding(Owner pin, Fn submit) noexcept : owner(transfer::move(pin)), fn(transfer::move(submit)) {}
-    portal::async_submission submit(Completion done) noexcept override { return fn(owner, transfer::move(done)); }
+    static constexpr typename Operation::Operations methods{[](Operation* op, Completion done) noexcept {
+                                                              auto* binding = static_cast<Binding*>(op);
+                                                              return binding->fn(binding->owner, transfer::move(done));
+                                                            },
+                                                            [](Operation* op) noexcept { std::unique_ptr<Binding> retired(static_cast<Binding*>(op)); }};
+    Binding(Owner pin, Fn submit) noexcept : Operation(&methods), owner(transfer::move(pin)), fn(transfer::move(submit)) {}
   };
-  std::unique_ptr<Operation> operation_;
-  explicit Invocation(std::unique_ptr<Operation> operation) noexcept : operation_(transfer::move(operation)) {}
+  Pending operation_;
+  explicit Invocation(Pending operation) noexcept : operation_(transfer::move(operation)) {}
 
 public:
   using result_type = R;
@@ -60,14 +75,14 @@ public:
   template <class Owner, class Fn> static Invocation bind(Owner owner, Fn fn) {
     static_assert(std::is_nothrow_invocable_r_v<portal::async_submission, Fn, Owner, Completion>);
     if(!owner) std::terminate();
-    return Invocation(std::make_unique<Binding<Owner, Fn>>(transfer::move(owner), transfer::move(fn)));
+    return Invocation(Pending(std::make_unique<Binding<Owner, Fn>>(transfer::move(owner), transfer::move(fn)).release()));
   }
   template <class F> void start(F handler) && noexcept {
     using Callback = transport_detail::Receiver<Reply>;
     struct Handler final : Callback {
       F fn;
       explicit Handler(F cb) noexcept : fn(transfer::move(cb)) {}
-      void resume(Reply value) noexcept override { fn(transfer::move(value)); }
+      void resume(Reply value) noexcept { fn(transfer::move(value)); }
     };
     static_assert(std::is_nothrow_move_constructible_v<F>);
     auto operation = std::exchange(operation_, {});
@@ -76,7 +91,7 @@ public:
     // outstanding receipt takes over. Retained duplicate tokens cannot
     // keep the request alive after the receiver has been consumed.
     auto state = flux_foundry::make_lite_ptr<State>(Receiver::own(std::make_unique<Handler>(transfer::move(handler))));
-    auto submitted = operation->submit(Completion(state));
+    auto submitted = operation->table->submit(operation.get(), Completion(state));
     if(!submitted.accepted) {
       if(!state->receiver) std::terminate(); // cannot both complete and refuse
       Completion(state).finish(Reply(portal::async_error_tag, transfer::move(submitted).error));

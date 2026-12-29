@@ -43,6 +43,6 @@ public:
                                         : Admission::closed);
   }
   WaitFailure make_submit_error(int code) const noexcept { return WaitFailure(static_cast<Admission>(code)); }
-  void resume(Result value) noexcept override { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
+  void resume(Result value) noexcept { Base::resume(async_result_type(flux_foundry::value_tag, transfer::move(value))); }
 };
 }

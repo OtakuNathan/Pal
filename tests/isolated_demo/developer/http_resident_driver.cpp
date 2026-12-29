@@ -47,7 +47,7 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
     } catch(...) { return false; }
   }
   void shutdown() noexcept override { pool.reset(); }
-  void resume(h::Observation value) noexcept override {
+  void resume(h::Observation value) noexcept {
     if(auto* c = std::get_if<h::Chunk>(&value)) body += c->bytes;
     if(std::holds_alternative<h::End>(value) || std::holds_alternative<h::Cancelled>(value) || std::holds_alternative<h::Failure>(value)) {
       std::lock_guard lock(mutex);
