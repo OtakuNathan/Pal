@@ -22,6 +22,8 @@ NATIVE = (
     'detail/lane_credits.hpp', 'detail/atomic/lane_credits.inc', 'detail/atomic/reply_permit.inc',
     'include/pal_native/transfer.hpp', 'include/pal_native/storage/owner.hpp',
     'include/pal_native/storage/scratch_list.hpp',
+    'include/pal_native/bind_once.hpp', 'include/pal_native/static_flow.hpp',
+    'include/pal_native/interop/ff/cancel/control.hpp',
     'include/pal_native/interop/uv/handle.hpp', 'include/pal_native/interop/octets/character.hpp',
     'execution/file_registry.hpp', 'execution/file_registry_phase.inc',
     'execution/file_commit.hpp', 'execution/file_commit_awaitable.hpp', 'execution/file_commit_phase.inc',
