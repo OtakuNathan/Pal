@@ -149,7 +149,7 @@ public:
 // All first callers wait for a single credential resolution. The validated
 // shape never sees key material, and cannot submit until its model image
 // releases the secret transaction and publishes the immutable auth header.
-class AccessService final : public Service {
+class AccessService final {
   struct Context {
     using State = BindingMachine::State;
     using Event = BindingMachine::Event;
@@ -265,12 +265,12 @@ public:
   AccessService(OwnedService service, IoPort<security::SecretIo> secrets, flux_foundry::lite_ptr<AuthorizedHttp> carrier, AccessSpec access)
       : context_(LanePin<Context>::make(transfer::move(service), transfer::move(secrets), transfer::move(carrier), transfer::move(access))) {}
 #define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                                                                            \
-  lane::Invocation<Result> Name(Argument command) override { return route(transfer::move(command), &Service::Name); }
+  lane::Invocation<Result> Name(Argument command) { return route(transfer::move(command), &Service::Name); }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
-  bool quiescent() const noexcept override { return context_->drained(); }
+  bool quiescent() const noexcept { return context_->drained(); }
 };
-inline void destroy(Service* service) noexcept { std::unique_ptr<Service> retired(service); }
+inline void destroy(Service* service) noexcept { Service::destroy(service); }
 inline ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr<ShapeFactory> shape) noexcept {
   auto option = config.model_options.find("api_key_access");
   if(option == config.model_options.end()) return std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(ports));
@@ -293,8 +293,8 @@ inline ServiceBinding bind(EndpointConfig config, IoPorts ports, std::unique_ptr
   auto store = ports.secrets;
   auto binding = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(guarded));
   if(!binding || !binding.value) return binding;
-  auto instance = storage::try_owner<AccessService>(transfer::move(binding).value, transfer::move(store), transfer::move(authorized), transfer::move(access));
+  auto instance = Service::create<AccessService>(transfer::move(binding).value, transfer::move(store), transfer::move(authorized), transfer::move(access));
   if(!instance) return {{RegistryCode::capacity}};
-  return {{}, OwnedService(instance.release(), {destroy})};
+  return {{}, OwnedService(instance, {destroy})};
 }
 }

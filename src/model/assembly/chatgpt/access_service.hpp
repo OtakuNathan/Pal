@@ -10,7 +10,7 @@ namespace pal::native_v1::model::subscription {
 // The model image decorates one erased shape service. The resident never
 // distinguishes auth profiles, and the shape only receives typed headers
 // plus an opaque connection binding for this generation request.
-class AccessService final : public Service {
+class AccessService final {
   struct Context {
     OwnedService inner;
     flux_foundry::lite_ptr<SubscriptionAccess> access;
@@ -216,10 +216,10 @@ public:
   AccessService(OwnedService inner, flux_foundry::lite_ptr<SubscriptionAccess> access)
       : context_(LanePin<Context>::make(transfer::move(inner), transfer::move(access))) {}
 #define PAL_MODEL_RPC(Name, Result, Argument, Mode)                                                                                                            \
-  lane::Invocation<Result> Name(Argument command) override { return route(transfer::move(command), &Service::Name); }
+  lane::Invocation<Result> Name(Argument command) { return route(transfer::move(command), &Service::Name); }
 #include "pal_native/model_service.def"
 #undef PAL_MODEL_RPC
-  bool quiescent() const noexcept override { return context_->drained() && context_->inner->quiescent(); }
+  bool quiescent() const noexcept { return context_->drained() && context_->inner->quiescent(); }
 };
-inline void destroy_access_service(Service* service) noexcept { std::unique_ptr<Service> retired(service); }
+inline void destroy_access_service(Service* service) noexcept { Service::destroy(service); }
 }

@@ -112,9 +112,9 @@ public:
     config.wire_policy.emplace(policy_root);
     auto bound = std::invoke(&ShapeFactory::bind, transfer::move(shape), transfer::move(config), transfer::move(io));
     if(!bound || !access) return bound;
-    auto instance = storage::try_owner<subscription::AccessService>(transfer::move(bound).value, *transfer::move(access));
+    auto instance = Service::create<subscription::AccessService>(transfer::move(bound).value, *transfer::move(access));
     if(!instance) return {{RegistryCode::capacity}};
-    return {{}, OwnedService(instance.release(), ServiceDestroy{subscription::destroy_access_service})};
+    return {{}, OwnedService(instance, ServiceDestroy{subscription::destroy_access_service})};
   }
 };
 ModelAssembler* create() noexcept { return storage::try_owner<SubscriptionAssembler>().release(); }

@@ -977,7 +977,7 @@ template <class Converter> Service* create_service(EndpointConfig config, IoPort
   auto ctx =
       flux_foundry::make_lite_ptr<typename Backend::context>(transfer::move(config), std::exchange(io.http, {}), std::exchange(io.wire_storage, {}), binding);
   if(!ctx) return nullptr;
-  return storage::try_owner<ServiceAdapter<Backend>>(transfer::move(ctx)).release();
+  return Service::create<ServiceAdapter<Backend>>(transfer::move(ctx));
 }
-inline void destroy_service(Service* s) noexcept { std::unique_ptr<Service> retired(s); }
+inline void destroy_service(Service* s) noexcept { Service::destroy(s); }
 }

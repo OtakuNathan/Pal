@@ -502,6 +502,6 @@ template <class Converter> Service* create_socket_service(EndpointConfig config,
   auto owner = flux_foundry::make_lite_ptr<typename Backend::context>(transfer::move(config), std::exchange(io.websocket, {}),
                                                                       std::exchange(io.wire_storage, {}), transfer::move(parents));
   if(!owner) return nullptr;
-  return storage::try_owner<ServiceAdapter<Backend>>(transfer::move(owner)).release();
+  return Service::create<ServiceAdapter<Backend>>(transfer::move(owner));
 }
 }
