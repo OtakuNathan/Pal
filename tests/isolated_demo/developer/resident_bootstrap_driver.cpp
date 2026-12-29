@@ -3,7 +3,7 @@
 #include "resident_bootstrap.hpp"
 #include "queued_human_transport.hpp"
 #include <unistd.h>
-#include <fcntl.h>
+#include <uv.h>
 #include <cstdio>
 #include <deque>
 #include <string_view>
@@ -42,9 +42,7 @@ class FixtureTransport final {
   std::deque<b::LocalDeliveryReceipt> receipts_;
   std::optional<std::function<void()>> wake_;
   bool exact(b::HumanReplyRoute route, std::string_view request) const { return active_ == route && request_ == request; }
-  b::LocalDeliveryAdmission wrong(b::HumanReplyRoute route, b::LocalDeliveryKind kind = b::LocalDeliveryKind::terminal) {
-    return {b::LocalDeliveryCode::wrong_route, route, 0, kind};
-  }
+  b::LocalDeliveryAdmission wrong(b::HumanReplyRoute route, b::LocalDeliveryKind kind) { return {b::LocalDeliveryCode::wrong_route, route, 0, kind}; }
 
 public:
   b::ChannelCapabilities capabilities() const noexcept { return b::ChannelCapabilities::none; }
@@ -90,7 +88,7 @@ public:
   }
   std::optional<b::LocalImmediateRequest> take_immediate(bool, bool, b::HumanImmediateResolver) noexcept { return {}; }
   b::LocalDeliveryAdmission deliver(b::HumanReplyRoute route, std::string request, c::HumanFrames frames) noexcept {
-    if(!exact(route, request) || frames.empty()) return wrong(route);
+    if(!exact(route, request) || frames.empty()) return wrong(route, b::LocalDeliveryKind::terminal);
     bool generated = false, complete = false, failed = false;
     for(auto frame = frames.cbegin(); frame != frames.cend(); ++frame) {
       if(auto* part = std::get_if<c::TextDelta>(&*frame)) text_ += part->text;
@@ -117,7 +115,9 @@ public:
     if(wake_) (*wake_)();
     return {b::LocalDeliveryCode::ok, route, size};
   }
-  b::LocalDeliveryAdmission deliver_immediate(b::HumanReplyRoute route, std::string, c::HumanFrames) noexcept { return wrong(route); }
+  b::LocalDeliveryAdmission deliver_immediate(b::HumanReplyRoute route, std::string, c::HumanFrames) noexcept {
+    return wrong(route, b::LocalDeliveryKind::terminal);
+  }
   b::LocalDeliveryAdmission present_preview(b::HumanReplyRoute route, c::HumanFrames frames) noexcept {
     if(active_ != route) return wrong(route, b::LocalDeliveryKind::preview);
     auto count = frames.size();
@@ -186,11 +186,9 @@ public:
   bool open(std::string root, c::ExternalChannelDeclaration) noexcept {
     if(root.empty()) return false;
     int fds[2];
-    if(::pipe(fds)) return false;
+    if(uv_pipe(fds, UV_NONBLOCK_PIPE, UV_NONBLOCK_PIPE)) return false;
     read_ = fds[0];
     write_ = fds[1];
-    for(auto fd : fds)
-      if(::fcntl(fd, F_SETFL, O_NONBLOCK) || ::fcntl(fd, F_SETFD, FD_CLOEXEC)) return false;
     return true;
   }
   int wake_fd() noexcept { return read_; }
