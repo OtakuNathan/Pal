@@ -70,7 +70,7 @@ inline auto project_frozen_compact(::pal::native_v1::history::FrozenSpanPin pin,
   return ::pal::native_v1::history::project_frozen_compact(std::move(pin), std::move(stable), require_full_cut, ::pal::native_v1::model::replay::window_schema);
 }
 inline auto insert_compact_seed(::pal::native_v1::history::CompactSuccessorPin pin, std::string payload) {
-  return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema);
+  return ::pal::native_v1::history::insert_compact_seed(std::move(pin), std::move(payload), ::pal::native_v1::model::replay::window_schema, {}, {}, {});
 }
 // Both the legacy prefix and the sealed marker retain their immutable owner pins.
 struct CompactSeedPins {

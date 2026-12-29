@@ -76,7 +76,8 @@ public:
   }
   Admission submit_history_metadata(HistoryShell shell, HistoryPacked history, ::pal::native_v1::persistence::memory_metadata::StorageValue metadata,
                                     bool rebase) noexcept {
-    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata.value), rebase) : Admission{initial_failure_};
+    return lane_ ? lane_->submit_history_metadata(std::move(shell), std::move(history.packed), std::move(metadata.value), rebase, nullptr)
+                 : Admission{initial_failure_};
   }
   Admission submit_reset(Packed value) noexcept { return lane_ ? lane_->submit_reset(std::move(value)) : Admission{initial_failure_}; }
   Taken take(Number ticket) noexcept {
