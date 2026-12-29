@@ -493,9 +493,10 @@ template <> struct CheckedPython::converter<b::AdmittedInvocation> {
   static PyObject* to(context_t ctx, b::AdmittedInvocation value) {
     Ref request(Backend::converter<b::ToolFacetInvokeRequest>::to(ctx, std::exchange(value.request, {})));
     if(!request) return nullptr;
-    static image::Callback method{"decide", decide, METH_VARARGS};
-    auto gate = method.bind(pal::native_v1::storage::try_owner<Rule>(transfer::move(value).rule), tag,
-                            [](PyObject* capsule) { std::unique_ptr<Rule> retired(static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag))); });
+    static constexpr PyMethodDef method{"decide", decide, METH_VARARGS, nullptr};
+    auto gate = ::portal::image::bind<&method>(pal::native_v1::storage::try_owner<Rule>(transfer::move(value).rule), tag, [](PyObject* capsule) {
+      std::unique_ptr<Rule> retired(static_cast<Rule*>(PyCapsule_GetPointer(capsule, tag)));
+    });
     if(!gate) return nullptr;
     return image::receipt(transfer::move(request), transfer::move(gate)).release();
   }
@@ -673,11 +674,10 @@ template <class Result> struct CheckedPython::converter<b::FacetReplyOwner<Resul
     return PyBool_FromLong(1);
   }
   static PyObject* to(context_t, b::FacetReplyOwner<Result> owner) noexcept {
-    static image::Callback method{"complete_tool", finish, METH_O};
+    static constexpr PyMethodDef method{"complete_tool", finish, METH_O, nullptr};
     using Reply = b::FacetReplyOwner<Result>;
-    return method
-        .bind(pal::native_v1::storage::try_owner<Reply>(transfer::move(owner)), name,
-              [](PyObject* capsule) { std::unique_ptr<Reply> retired(static_cast<Reply*>(PyCapsule_GetPointer(capsule, name))); })
+    return ::portal::image::bind<&method>(pal::native_v1::storage::try_owner<Reply>(transfer::move(owner)), name,
+                                          [](PyObject* capsule) { std::unique_ptr<Reply> retired(static_cast<Reply*>(PyCapsule_GetPointer(capsule, name))); })
         .release();
   }
 };

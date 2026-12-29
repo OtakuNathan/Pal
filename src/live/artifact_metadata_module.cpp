@@ -7,12 +7,13 @@
 #include "artifact_write_converters.hpp"
 #include "portal_image.hpp"
 namespace {
-portal::image::Module definition{"_pal_artifact_metadata", nullptr, 0};
+const portal::image::Module definition{"_pal_artifact_metadata", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_artifact_metadata() {
-  return portal::image::create<portal::exports::ArtifactReadRepository, portal::exports::ArtifactWriteRepository>(definition.create(), [](PyObject* module) {
-    namespace a = pal::native_v1::artifact::read_repository;
-    return PyModule_AddIntConstant(module, "ARTIFACT_READ_REPOSITORY_ENABLED", a::contract_version) == 0 &&
-           PyModule_AddIntConstant(module, "ARTIFACT_WRITE_REPOSITORY_ENABLED", a::write_contract_version) == 0;
-  });
+  return portal::image::create<portal::exports::ArtifactReadRepository, portal::exports::ArtifactWriteRepository>(
+      portal::image::instantiate<&definition>(), [](PyObject* module) {
+        namespace a = pal::native_v1::artifact::read_repository;
+        return PyModule_AddIntConstant(module, "ARTIFACT_READ_REPOSITORY_ENABLED", a::contract_version) == 0 &&
+               PyModule_AddIntConstant(module, "ARTIFACT_WRITE_REPOSITORY_ENABLED", a::write_contract_version) == 0;
+      });
 }

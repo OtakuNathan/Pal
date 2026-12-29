@@ -140,7 +140,7 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
       return;
     }
     auto observed = [loop, control, authorization = transfer::move(authorization), publication = transfer::move(publication),
-                     sink](logical::Receipt<Source> input) mutable noexcept {
+                     sink](logical::Receipt<Source> input) noexcept {
       if(input.code != logical::Code::ok) {
         sink(R{input.code});
         return;
@@ -161,7 +161,7 @@ void start(uv_loop_t* loop, Request request, Preflight preflight, Authorize auth
           return;
         }
         require(source.flow.dispatch<Flow::Event::Authorize>());
-        auto rendered = [publication, sink](R output) mutable noexcept {
+        auto rendered = [publication, sink](R output) noexcept {
           if(output.code != logical::Code::ok || output.value.source.failure != Failure::none) {
             sink(transfer::move(output));
             return;

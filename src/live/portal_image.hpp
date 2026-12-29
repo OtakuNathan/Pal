@@ -36,7 +36,7 @@ template <class... Args, class Invoke> bool unpack(PyObject* args, bool construc
     conversion_error(constructor ? "portal export constructor argument conversion failed" : "portal export member argument conversion failed");
     return false;
   }
-  std::apply([call = transfer::move(invoke)](auto... item) mutable { call(std::exchange(*item, {})...); }, transfer::move(values));
+  std::apply([call = transfer::move(invoke)](auto... item) { call(std::exchange(*item, {})...); }, transfer::move(values));
   return true;
 }
 

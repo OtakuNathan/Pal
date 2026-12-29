@@ -84,16 +84,16 @@ PyObject* peer_receipt(PyObject*, PyObject* args) {
   if(!body) return nullptr;
   return Py_BuildValue("(NN)", PyBool_FromLong(accepted), body.release());
 }
-PyMethodDef methods[] = {{"acquire", peer_request<api::Acquire>, METH_VARARGS, nullptr},
-                         {"peer_request", peer_request<api::Peer>, METH_VARARGS, nullptr},
-                         {"peer_receipt", peer_receipt, METH_VARARGS, nullptr},
-                         {"unpack", unpack, METH_O, nullptr},
-                         {"respond", respond, METH_VARARGS, nullptr},
-                         {nullptr, nullptr, 0, nullptr}};
-portal::image::Module module{"_pal_sidecar", methods};
+constexpr std::array<PyMethodDef, 6> methods = {{{"acquire", peer_request<api::Acquire>, METH_VARARGS, nullptr},
+                                                 {"peer_request", peer_request<api::Peer>, METH_VARARGS, nullptr},
+                                                 {"peer_receipt", peer_receipt, METH_VARARGS, nullptr},
+                                                 {"unpack", unpack, METH_O, nullptr},
+                                                 {"respond", respond, METH_VARARGS, nullptr},
+                                                 {nullptr, nullptr, 0, nullptr}}};
+const portal::image::Module module{"_pal_sidecar", portal::image::abi::methods<&methods>()};
 }
 PyMODINIT_FUNC PyInit__pal_sidecar() {
-  auto m = module.create();
+  auto m = portal::image::instantiate<&module>();
   if(!m) return nullptr;
 #define PAL_SIDECAR(name, id, bound)                                                                                                                           \
   if(PyModule_AddIntConstant(m.get(), #name, id) < 0) { return nullptr; }

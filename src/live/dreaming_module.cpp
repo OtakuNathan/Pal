@@ -12,7 +12,6 @@ namespace {
 using namespace pal::native_v1::dreaming;
 using portal::image::Object;
 namespace transfer = pal::native_v1::transfer;
-using portal::image::Callback;
 constexpr auto tag = "pal.dreaming.v4";
 PyObject* reply_text(std::string_view text) noexcept {
   if(text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {
@@ -64,7 +63,7 @@ PyObject* step_plan(PyObject* capsule, PyObject* arg) noexcept {
   if(!bound) return nullptr;
   if(arg == Py_None) {
     bound->finish();
-    return Py_BuildValue("");
+    return ::portal::image::none().release();
   }
   if(!bound->plan) {
     PyErr_SetString(PyExc_RuntimeError, "Dreaming plan retired");
@@ -86,9 +85,9 @@ PyObject* open_plan(PyObject* owner) noexcept {
   auto plan = mount->contract->plan();
   if(!plan) return PyErr_NoMemory();
   ++mount->calls;
-  auto bound = std::make_unique<BoundPlan>(Object(Py_NewRef(owner)), transfer::move(plan));
-  static Callback method{"resume", step_plan, METH_O};
-  return method.bind(transfer::move(bound), plan_tag, release_plan).release();
+  auto bound = std::make_unique<BoundPlan>(portal::image::retain(owner), transfer::move(plan));
+  static constexpr PyMethodDef method{"resume", step_plan, METH_O, nullptr};
+  return ::portal::image::bind<&method>(transfer::move(bound), plan_tag, release_plan).release();
 }
 constexpr auto pin_tag = "pal.dreaming.pin.v4";
 struct BoundPin {
@@ -116,7 +115,7 @@ PyObject* close_pin(PyObject* capsule, PyObject*) noexcept {
   auto* bound = static_cast<BoundPin*>(PyCapsule_GetPointer(capsule, pin_tag));
   if(!bound) return nullptr;
   auto result = bound->close();
-  if(result.status == Status::ok) return Py_BuildValue("");
+  if(result.status == Status::ok) return ::portal::image::none().release();
   PyErr_SetString(PyExc_RuntimeError, result.text.c_str());
   return nullptr;
 }
@@ -131,9 +130,9 @@ PyObject* open_pin(PyObject* owner, std::string request) noexcept {
     PyErr_SetString(failure->status == Status::invalid ? PyExc_ValueError : PyExc_RuntimeError, failure->text.c_str());
     return nullptr;
   }
-  auto bound = std::make_unique<BoundPin>(Object(Py_NewRef(owner)), std::get<0>(transfer::move(result)));
-  static Callback method{"close", close_pin, METH_NOARGS};
-  return method.bind(transfer::move(bound), pin_tag, release_pin).release();
+  auto bound = std::make_unique<BoundPin>(portal::image::retain(owner), std::get<0>(transfer::move(result)));
+  static constexpr PyMethodDef method{"close", close_pin, METH_NOARGS, nullptr};
+  return ::portal::image::bind<&method>(transfer::move(bound), pin_tag, release_pin).release();
 }
 PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
   auto* mount = static_cast<Mount*>(PyCapsule_GetPointer(capsule, tag));
@@ -151,7 +150,7 @@ PyObject* dispatch(PyObject* capsule, PyObject* args) noexcept {
       PyErr_SetString(PyExc_RuntimeError, "Dreaming unload failed");
       return nullptr;
     }
-    return Py_BuildValue("");
+    return ::portal::image::none().release();
   }
   if(!mount->handle) {
     PyErr_SetString(PyExc_RuntimeError, "Dreaming generation retired");
@@ -211,10 +210,10 @@ PyObject* open_image(PyObject*, PyObject*) noexcept {
     return nullptr;
   }
   owner->contract.emplace(*table);
-  static Callback invoke{"invoke", dispatch, METH_VARARGS};
-  return invoke.bind(transfer::move(owner), tag, release).release();
+  static constexpr PyMethodDef invoke{"invoke", dispatch, METH_VARARGS, nullptr};
+  return ::portal::image::bind<&invoke>(transfer::move(owner), tag, release).release();
 }
-PyMethodDef methods[] = {{"open_image", open_image, METH_NOARGS, nullptr}, {nullptr, nullptr, 0, nullptr}};
-portal::image::Module module{"_pal_dreaming", methods};
+constexpr std::array<PyMethodDef, 2> methods = {{{"open_image", open_image, METH_NOARGS, nullptr}, {nullptr, nullptr, 0, nullptr}}};
+const portal::image::Module module{"_pal_dreaming", portal::image::abi::methods<&methods>()};
 }
-PyMODINIT_FUNC PyInit__pal_dreaming() { return module.create().release(); }
+PyMODINIT_FUNC PyInit__pal_dreaming() { return portal::image::instantiate<&module>().release(); }

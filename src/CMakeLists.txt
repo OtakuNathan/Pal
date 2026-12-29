@@ -195,6 +195,14 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                 if(target IN_LIST sqlite_option_users)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/sqlite/config")
                 endif()
+                # CPython retains writable PyModuleDef and PyMethodDef instances.
+                # All manifest declarations, conversions and callbacks stay checked.
+                set(cpython_images _pal_artifact_metadata _pal_bunshin_guards _pal_checklist _pal_dreaming
+                    _pal_execution_approval _pal_execution_logical _pal_execution_process _pal_plugin_manager
+                    _pal_sidecar pal_native_python_human_queue)
+                if(target IN_LIST cpython_images)
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/live/abi/cpython")
+                endif()
                 # FF's cancellation delegate and allocator ABI only.
                 set(cancel_users _pal_execution_logical _pal_execution_process native_execution_gate_driver
                     native_file_commit_driver native_file_io_driver native_file_mutation_driver native_file_read_driver

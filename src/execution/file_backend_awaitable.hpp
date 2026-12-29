@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "logical_state.hpp"
@@ -94,12 +95,11 @@ public:
   }
 };
 
-inline constinit flux_foundry::flow_impl::inline_executor inline_resume{};
 // Collect the owning physical result directly at end(). A cancel-sensitive
 // node after await could replace an applied write's value with a bare error.
 template <class Operation>
-inline constexpr auto blueprint = flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() | flux_foundry::via(&inline_resume) |
-                                  flux_foundry::await<Awaitable<Operation>>(&inline_resume) | flux_foundry::end();
+inline const auto blueprint =
+    flux_foundry::make_blueprint<Job<Operation>, FlowFailure>() | ff_static::await_inline<Awaitable<Operation>>() | flux_foundry::end();
 template <class Operation, class Receiver>
 void start(uv_loop_t* loop, typename Operation::Request request, Receiver receiver, file_cancellation::Control control) noexcept {
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS)

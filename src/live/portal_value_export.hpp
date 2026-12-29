@@ -16,9 +16,9 @@ namespace image {
 // PyType_FromSpec retains the descriptor definitions for the lifetime of
 // the image, while each class object is a distinct owning reference.
 template <class Sink, std::size_t N, class... Args> struct Methods {
-  std::array<PyMethodDef, N> entries;
-  bool publish(PyObject* module, std::string name) noexcept {
-    return Sink::template constructor<Args...>(module, entries.data(), ::pal::native_v1::transfer::move(name));
+  template <auto Manifest> static bool publish(PyObject* module, std::string name) noexcept {
+    static_assert(Manifest->size() == N);
+    return Sink::template constructor<Args...>(module, abi::methods<Manifest>(), ::pal::native_v1::transfer::move(name));
   }
 };
 
@@ -51,8 +51,7 @@ template <std::size_t N> consteval bool distinct_methods(const std::array<PyMeth
   }                                                                                                                                                            \
   ;                                                                                                                                                            \
   static_assert(image::distinct_methods(declaration), "Duplicate Portal export");                                                                              \
-  static Table<Sink, declaration.size()> methods{declaration};                                                                                                 \
-  return methods.publish(module, ::pal::native_v1::transfer::move(name));                                                                                      \
+  return Table<Sink, declaration.size()>::template publish<&declaration>(module, ::pal::native_v1::transfer::move(name));                                      \
   }                                                                                                                                                            \
   }                                                                                                                                                            \
   ;

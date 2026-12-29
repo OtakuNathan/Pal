@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/loop_inbox.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "../execution/file_read_service.hpp"
@@ -56,29 +57,24 @@ public:
 };
 class FilePort {
   friend class FileAuthority;
-  mutable lease::access::exclusive_access<FileStore> store_;
+  // The authority, the single writer and this immutable routing slot
+  // are adjacent members. Only a Lease on the slot crosses an FF boundary.
+  using Writer = lease::access::exclusive_access<FileStore>;
+  Writer* const writer_;
+  explicit FilePort(Writer* writer) noexcept : writer_(writer) {}
 
 public:
-  explicit FilePort(lease::access::exclusive_access<FileStore> store) noexcept : store_(::pal::native_v1::transfer::move(store)) {}
-  auto check(ReadRequest const* input) const noexcept { return store_.borrow_ro()->check(input); }
-  template <class T> auto authorize(T* input) const noexcept { return store_.borrow_ro()->authorize(input); }
-  template <class T> auto publish(T* output) const noexcept { return store_->publish(output); }
-  auto admit(mutation::Context* input) const noexcept { return store_.borrow_ro()->admit(input); }
-};
-template <class Receipt> class FileReply {
-  mutable lease::access::exclusive_access<FilePoll<Receipt>> result_;
-
-public:
-  explicit FileReply(lease::access::exclusive_access<FilePoll<Receipt>> result) noexcept : result_(::pal::native_v1::transfer::move(result)) {}
-  void send(Receipt value) const noexcept { result_->result.emplace(::pal::native_v1::transfer::move(value)); }
-  FilePoll<Receipt> take() noexcept { return {std::exchange(result_->result, std::nullopt)}; }
+  FilePort(FilePort const&) = delete;
+  auto check(ReadRequest const* input) const noexcept { return writer_->borrow_ro()->check(input); }
+  template <class T> auto authorize(T* input) const noexcept { return writer_->borrow_ro()->authorize(input); }
+  template <class T> auto publish(T* output) const noexcept { return (*writer_)->publish(output); }
+  auto admit(mutation::Context* input) const noexcept { return writer_->borrow_ro()->admit(input); }
 };
 template <class Receipt> class FileJob {
   uv_loop_t loop_{};
   bool initialized_ = false;
   exec::file_cancellation::Control control_ = exec::file_cancellation::make();
-  FilePoll<Receipt> result_;
-  FileReply<Receipt> reply_{lease::access::make_rw(result_)};
+  ::pal::native_v1::LoopInbox<Receipt> inbox_;
 
 public:
   FileJob() = default;
@@ -102,7 +98,7 @@ public:
     initialized_ = true;
     auto authorize = [route](auto* value) { return route->authorize(value); };
     auto publish = [route](auto* value) { return route->publish(value); };
-    auto sink = [reply = lease::access::make_ro(reply_)](Receipt value) { reply->send(::pal::native_v1::transfer::move(value)); };
+    auto sink = [reply = inbox_.route()](Receipt value) { reply->send(::pal::native_v1::transfer::move(value)); };
     if constexpr(std::is_same_v<Request, ReadRequest>) {
       auto check = [route](auto* value) { return route->check(value); };
       read_view::start(&loop_, ::pal::native_v1::transfer::move(input), check, authorize, publish, sink, control_, ::pal::native_v1::transfer::move(joined));
@@ -117,7 +113,7 @@ public:
   FilePoll<Receipt> drive(bool cancel) noexcept {
     if(cancel) control_->cancel();
     if(uv_run(&loop_, UV_RUN_NOWAIT)) return {};
-    auto result = reply_.take();
+    FilePoll<Receipt> result{inbox_.take()};
     if(!result.result) result.result.emplace(Receipt{logical::Code::indeterminate});
     return result;
   }

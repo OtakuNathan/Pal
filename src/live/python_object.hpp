@@ -1,5 +1,5 @@
 #pragma once
-#include <Python.h>
+#include "abi/cpython/descriptor.hpp"
 #include <memory>
 #include <cstring>
 #include <limits>
@@ -11,30 +11,23 @@ struct Decref {
   void operator()(PyObject* value) const noexcept { Py_DECREF(value); }
 };
 using Object = std::unique_ptr<PyObject, Decref>;
-// CPython borrows the method descriptor for the lifetime of the function.
-// Give it stable image storage. PyCFunction_New retains self on success;
-// a creation error unwinds the capsule or the original native owner.
-class Callback final {
-  PyMethodDef method_;
-
-public:
-  constexpr Callback(char const* name, PyCFunction call, int flags) : method_{name, call, flags, nullptr} {}
-  Callback(Callback const&) = delete;
-  Callback& operator=(Callback const&) = delete;
-  template <class T> Object bind(std::unique_ptr<T> owner, const char* label, PyCapsule_Destructor release) noexcept {
-    if(!owner) return Object(PyErr_NoMemory());
-    auto* raw = owner.release();
-    auto* capsule = PyCapsule_New(raw, label, release);
-    if(!capsule) {
-      std::unique_ptr<T> reclaim(raw);
-      return {};
-    }
-    Object retained(capsule);
-    return Object(PyCFunction_New(&method_, capsule));
+// PyCFunction_New retains self on success. A creation failure unwinds
+// the capsule or the original native owner under the GIL.
+template <PyMethodDef const* Method, class T> Object bind(std::unique_ptr<T> owner, const char* label, PyCapsule_Destructor release) noexcept {
+  if(!owner) return Object(PyErr_NoMemory());
+  auto* raw = owner.release();
+  auto* capsule = PyCapsule_New(raw, label, release);
+  if(!capsule) {
+    std::unique_ptr<T> reclaim(raw);
+    return {};
   }
-};
-// An empty Py_BuildValue format supplies an owned None on all supported CPython versions.
-inline Object none() noexcept { return Object(Py_BuildValue("")); }
+  Object retained(capsule);
+  return Object(abi::bind<Method>(capsule));
+}
+// The returned credit is independent of the borrowed object, including
+// the process-level None sentinel.
+inline Object retain(PyObject* borrowed) noexcept { return Object(Py_NewRef(borrowed)); }
+inline Object none() noexcept { return Object(abi::owned_none()); }
 // Allocate the Python-owned byte string once, filling it before publication.
 inline Object copy_bytes(std::unique_ptr<char[]> source, std::size_t count) noexcept {
   if(count > static_cast<std::size_t>(PY_SSIZE_T_MAX)) return Object(PyErr_NoMemory());
@@ -43,18 +36,5 @@ inline Object copy_bytes(std::unique_ptr<char[]> source, std::size_t count) noex
   return result;
 }
 
-// CPython keeps the module definition for the module lifetime. Place it
-// in the exporting image and give each import a new owning reference.
-class Module final {
-  PyModuleDef definition_;
-
-public:
-  constexpr Module(char const* name, PyMethodDef* methods, Py_ssize_t size) noexcept
-      : definition_{PyModuleDef_HEAD_INIT, name, nullptr, size, methods, nullptr, nullptr, nullptr, nullptr} {}
-  constexpr Module(char const* name, PyMethodDef* methods) noexcept : Module(name, methods, -1) {}
-
-  Module(Module const&) = delete;
-  Module& operator=(Module const&) = delete;
-  Object create() noexcept { return Object(PyModule_Create(&definition_)); }
-};
+template <Module const* Manifest> Object instantiate() noexcept { return Object(abi::instantiate<Manifest>()); }
 }

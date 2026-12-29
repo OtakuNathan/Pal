@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/static_flow.hpp"
 #include "lifecycle_gate.hpp"
 #include "logical_state.hpp"
 #include "file_cancellation.hpp"
@@ -93,10 +94,7 @@ class Boundary final {
       owner->entries_.complete(ticket, Grant{result.has_error() ? Code::allocation_failed : std::move(result).value().code});
     }
   };
-  inline static constinit ff::flow_impl::inline_executor inline_resume_{};
-  static constexpr auto blueprint() noexcept {
-    return ff::make_blueprint<Seed, FlowFailure>() | ff::via(&inline_resume_) | ff::await<Awaitable>(&inline_resume_) | ff::end();
-  }
+  static auto blueprint() noexcept { return ff::make_blueprint<Seed, FlowFailure>() | ff_static::await_inline<Awaitable>() | ff::end(); }
   GateTicketNumber next_ticket() noexcept {
     auto value = next_.load(std::memory_order_relaxed);
     while(value && !next_.compare_exchange_weak(value, value == std::numeric_limits<std::uint64_t>::max() ? 0 : value + 1, std::memory_order_relaxed)) {}
@@ -234,7 +232,7 @@ public:
         // This starts on the real FF owner. The explicit inline via/await
         // keeps both grant and refusal on that same lane; Python runs only
         // after the synchronous ABI caller consumes its receipt.
-        static constexpr auto plan = blueprint();
+        static const auto plan = blueprint();
         auto receiver = Receiver{this, ticket};
         auto runner = ff::make_runner_view(plan, receiver);
         if(!runner(Seed{this, number, host})) receiver.emplace(ff::error_t<FlowFailure>{FlowFailure{}});
