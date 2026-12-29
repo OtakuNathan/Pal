@@ -395,8 +395,17 @@ def test_portal_native_compact_proposal_is_opaque_value(native_module, affinity)
             host.close()
         assert thaw_json(proposal.output) == output and thaw_json(proposal.usage) == usage
         assert proposal.output is proposal.output
-        assert len(seen) == 2 and set(seen[-1][1]) == {"model", "input"}
-        assert all(not {"prompt_cache_key", "session_id", "prompt_cache_options"}.intersection(body) for _, body in seen)
+        assert [path for path, _ in seen] == ["/v1/responses/input_tokens", "/v1/responses/compact"]
+        source, compact = (body for _, body in seen)
+        assert set(source) == {"model", "input"}
+        # The compact endpoint retains key affinity but has no session_id.
+        expected = dict(source)
+        if affinity:
+            from pal.llm.prompt_cache import _cache_key
+            context = ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", "offline",
+                                   capabilities={"prompt_cache": {"cache_profile": "legacy"}})
+            expected["prompt_cache_key"] = _cache_key(req, context)
+        assert compact == expected
     finally:
         host.close()
         server.shutdown()
@@ -1422,6 +1431,15 @@ def test_runtime_native_compact_matches_compatibility_without_wire_or_worker(nat
             pending = None
         expected = asyncio.run(legacy.acompact_native(src, next_request=pending))
         expected_wire = [(f"/v1/responses/{r.operation}", thaw_json(r.payload)) for r in legacy_transport.requests]
+        # The frozen Python transport predates native compact cache affinity.
+        # Compare every wire field, including the key derived by the generation
+        # policy. This fixture explicitly disables caching in the frozen case.
+        if not frozen:
+            from pal.llm.prompt_cache import _cache_key
+            context = ShapeContext(WireShape.OPENAI_RESPONSE, "endpoint", ep.model_id)
+            for path, payload in expected_wire:
+                if path == "/v1/responses/compact":
+                    payload["prompt_cache_key"] = _cache_key(src, context)
         caplog.clear()
         effects = []
         original_execute = NativePull.execute
