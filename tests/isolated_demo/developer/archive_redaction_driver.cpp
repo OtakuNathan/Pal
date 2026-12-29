@@ -35,6 +35,6 @@ int main(int argc, char** argv) {
     }
     auto value = redact_archive_text(input.get<std::string>());
     if(auto* failure = std::get_if<ArchiveRedactionFailure>(&value)) std::cout << nlohmann::json{{"error", static_cast<int>(*failure)}}.dump() << '\n';
-    else std::cout << nlohmann::json{{"text", std::move(std::get<std::string>(value))}}.dump() << '\n';
+    else std::cout << nlohmann::json{{"text", std::get<std::string>(value)}}.dump() << '\n';
   }
 }
