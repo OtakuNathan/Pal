@@ -1,3 +1,11 @@
+#include <pal_native/transfer.hpp>
+#include <utility>
+#include <pal_native/loop_commands.hpp>
+#include <pal_native/interop/uv/handle.hpp>
+#include <pal_native/interop/posix/open/file.hpp>
+#include <charconv>
+#include <lease/lease.hpp>
+#include <pal_native/json_write.hpp>
 #include "package_removal.hpp"
 #include "package_publication.hpp"
 #include "package_files.hpp"
@@ -14,6 +22,7 @@
 #include <iostream>
 #include <unistd.h>
 #include <sys/file.h>
+using namespace pal::native_v1;
 namespace pkg = pal::native_v1::config::packages;
 using namespace pkg::job;
 namespace fs = std::filesystem;
@@ -37,16 +46,16 @@ static void removal_test() {
             assert(std::get<removal::Rejected>(owner.receive({current, removal::CommittedError{{"invalid"}}})) == removal::Rejected::invalid);
           removal::Receipt receipt{current, removal::Success{}};
           if(effect == failed) {
-            if(effect == E::Detach && committed) receipt.result = removal::CommittedError{{"failed", EIO}};
-            else receipt.result = pkg::Failure{"failed", EIO};
+            if(effect == E::Detach && committed) receipt.result.emplace<removal::CommittedError>(removal::CommittedError{{"failed", EIO}});
+            else receipt.result.emplace<pkg::Failure>(pkg::Failure{"failed", EIO});
           }
           if(effect == E::Recover || effect == E::Undo) {
             assert(owner.failure()->system == EIO);
             undo = effect == E::Undo;
             recover = !undo;
-            if(recovery_error) receipt.result = pkg::Failure{"unconfirmed", ENOSPC};
+            if(recovery_error) receipt.result.emplace<pkg::Failure>(pkg::Failure{"unconfirmed", ENOSPC});
           }
-          step = owner.receive(receipt);
+          lease::access::make_rw(step).assign(owner.receive(receipt));
           assert(std::get<removal::Rejected>(owner.receive(receipt)) == removal::Rejected::stale);
         }
         auto result = std::get<removal::Closed>(step);
@@ -126,9 +135,9 @@ static void switch_test() {
       publication::Receipt receipt{ticket, Ok{}};
       if(effect != S::Publish && effect != S::Revert) assert(std::get<R>(owner.receive({ticket, publication::AppliedError{error}})) == R::invalid);
       if(event != E::Ok) errors.push_back(effect);
-      if(event == E::Fail) receipt.result = error;
-      if(event == E::AppliedError) receipt.result = publication::AppliedError{error};
-      step = owner.receive(receipt);
+      if(event == E::Fail) receipt.result.emplace<pkg::Failure>(error);
+      if(event == E::AppliedError) receipt.result.emplace<publication::AppliedError>(publication::AppliedError{error});
+      lease::access::make_rw(step).assign(owner.receive(receipt));
       assert(std::get<R>(owner.receive(receipt)) == R::stale);
     }
     auto result = std::get<publication::Closed>(step);
@@ -152,11 +161,15 @@ static void switch_test() {
 }
 struct Mailbox {
   uv_thread_t thread = uv_thread_self();
-  mutable std::optional<Stored> receipt;
-  void post(Stored value) const {
+  std::optional<Stored> receipt;
+  LoopCommands<Mailbox> commands{lease::access::make_rw(*this)};
+  auto writer() const {
+    return [box = commands.port()](Stored value) { box->call<&Mailbox::post>(transfer::move(value)); };
+  }
+  void post(Stored value) {
     auto current = uv_thread_self();
     assert(uv_thread_equal(&thread, &current) && !receipt);
-    receipt.emplace(std::move(value));
+    receipt.emplace(transfer::move(value));
   }
 };
 static Stored write_job(std::string root, Write request) {
@@ -166,13 +179,13 @@ static Stored write_job(std::string root, Write request) {
   lane::WriteSlot slot;
   Mailbox box;
   auto port = slot.port();
-  auto done = [sink = lease::access::make_ro(std::as_const(box))](Stored value) { sink->post(std::move(value)); };
+  auto done = box.writer();
   assert(lane::submit_write(queue.port(), port, root, request, done) == pal::native_v1::Enqueue::queued);
   assert(!box.receipt);
   assert(lane::submit_write(queue.port(), port, root, request, done) == pal::native_v1::Enqueue::full);
   assert(uv_run(&loop, UV_RUN_DEFAULT) == 0 && box.receipt);
   assert(uv_loop_close(&loop) == 0);
-  return std::move(*box.receipt);
+  return std::exchange(box.receipt, {}).value();
 }
 static void check(std::string root, std::string id, bool failure, bool bound, bool notify_error, int timing) {
   Owner owner;
@@ -196,8 +209,8 @@ static void check(std::string root, std::string id, bool failure, bool bound, bo
     assert(reply.handle && reply.handle->at("status") == "running" && reply.handle->at("notification") == (bound ? "scheduled" : "unavailable"));
     auto running = std::get<Json>(pkg::inspect(root, pkg::Jobs{id}, id));
     assert(running["jobs"][0] == *reply.handle);
-    save = timing == 2 ? std::move(reply) : owner.completed(finished);
-  } else save = owner.completed(finished);
+    lease::access::make_rw(save).assign(timing == 2 ? transfer::move(reply) : owner.completed(finished));
+  } else lease::access::make_rw(save).assign(owner.completed(finished));
   assert(std::get<Rejected>(owner.elapsed({id}).action) == Rejected::stale);
   assert(std::get<Rejected>(owner.completed(finished).action) == Rejected::stale);
   auto write = std::get<Write>(save.action);
@@ -207,10 +220,10 @@ static void check(std::string root, std::string id, bool failure, bool bound, bo
     auto notify = std::get<Notify>(status.action);
     assert(notify.record["notification"] == "pending");
     Delivery ack{id, {}};
-    if(notify_error) ack.error = pkg::Failure{"channel unavailable"};
+    if(notify_error) ack.error.emplace(pkg::Failure{"channel unavailable"});
     auto update = std::get<Write>(owner.delivered(ack).action);
     assert(std::get<Rejected>(owner.delivered(ack).action) == Rejected::stale);
-    status = owner.stored(write_job(root, update));
+    lease::access::make_rw(status).assign(owner.stored(write_job(root, update)));
   }
   assert(!owner.active());
   auto terminal = std::get<Closed>(status.action).record;
@@ -223,31 +236,31 @@ static void check(std::string root, std::string id, bool failure, bool bound, bo
   std::cout << terminal.dump() << '\n';
 }
 namespace rt = pal::native_v1::bootstrap::package_runtime;
-using namespace pal::native_v1;
+
 namespace pc = pal::native_v1::bootstrap::package_completion;
 namespace flow = bootstrap::package_publication;
 struct ActivationHarness {
   std::string root, mode;
   uv_thread_t thread = uv_thread_self();
-  mutable uv_loop_t loop{};
+  uv_loop_t loop{};
   lane::WorkQueue queue{&loop};
-  mutable std::stop_source stop{};
-  mutable std::optional<pkg::Preparation> result{};
-  mutable std::vector<std::string> events{};
-  mutable flow::ChangedDone duplicate{};
-  mutable unsigned reports{};
+  std::stop_source stop{};
+  std::optional<pkg::Preparation> result{};
+  std::vector<std::string> events{};
+  flow::ChangedDone duplicate{};
+  unsigned reports{};
   void gated() const {
     auto current = uv_thread_self();
     assert(uv_thread_equal(&current, &thread));
     assert(std::holds_alternative<pkg::InstallBusy>(publication::acquire(root, {})));
   }
-  Enqueue change(flow::Change req, flow::ChangedDone done) const {
+  Enqueue change(flow::Change req, flow::ChangedDone done) {
     gated();
     using S = publication::Effect;
     auto target = root + (req.identity.kind == pkg::Kind::provider ? "/channel/providers/" : "/plugins/community/") + req.identity.id;
     if(req.ticket.effect == S::Withdraw) {
       events.push_back("withdraw");
-      duplicate = done;
+      lease::access::make_rw(duplicate).assign(done);
       if(mode == "stop") stop.request_stop();
       if(mode == "refuse") return Enqueue::full;
       done(publication::Membership{fs::exists(target), mode == "active"});
@@ -278,30 +291,43 @@ struct ActivationHarness {
     }
     return Enqueue::queued;
   }
+  LoopCommands<ActivationHarness> callbacks{lease::access::make_rw(*this)};
+  void release(std::string job) {
+    gated();
+    assert(job == std::string(32, 'c'));
+    events.push_back("release");
+  }
+  void report(pkg::Failure error) {
+    assert(error.system == ESTALE);
+    ++reports;
+  }
+  void finish(pkg::Preparation reply) {
+    assert(!result);
+    assert(std::holds_alternative<publication::Fence>(publication::acquire(root, {})));
+    result.emplace(transfer::move(reply));
+  }
+  flow::Ports ports() {
+    auto env = callbacks.port();
+    return {[queue = queue.port()](auto slot, auto work, auto done) {
+              return flow::submit(queue, transfer::move(slot), transfer::move(work), transfer::move(done));
+            },
+            [env](auto request, auto done) { return env->call<&ActivationHarness::change>(transfer::move(request), transfer::move(done)); },
+            [env](std::string job) { env->call<&ActivationHarness::release>(transfer::move(job)); },
+            [env](pkg::Failure error) { env->call<&ActivationHarness::report>(transfer::move(error)); }};
+  }
+  auto completion() const {
+    return [env = callbacks.port()](pkg::Preparation receipt) { env->call<&ActivationHarness::finish>(transfer::move(receipt)); };
+  }
 };
 static void publish_test(std::string root, pkg::Distribution host, std::string archive, std::string mode) {
   ActivationHarness h{root, mode};
   assert(!uv_loop_init(&h.loop));
-  auto env = lease::access::make_ro(std::as_const(h));
-  flow::Flow service({[env](auto slot, auto work, auto done) { return flow::submit(env->queue.port(), std::move(slot), std::move(work), std::move(done)); },
-                      [env](auto request, auto done) { return env->change(std::move(request), std::move(done)); },
-                      [env](auto job) {
-                        env->gated();
-                        assert(job == std::string(32, 'c'));
-                        env->events.push_back("release");
-                      },
-                      [env](auto error) {
-                        assert(error.system == ESTALE);
-                        ++env->reports;
-                      }});
-  pkg::job::Operation op = Install{archive};
-  if(archive == "plugin" || archive == "provider") op = Prepare{"demo", archive == "plugin" ? pkg::Kind::plugin : pkg::Kind::provider};
+  flow::Flow service(h.ports());
+  pkg::job::Operation op = archive == "plugin" || archive == "provider"
+                               ? pkg::job::Operation{Prepare{"demo", archive == "plugin" ? pkg::Kind::plugin : pkg::Kind::provider}}
+                               : pkg::job::Operation{Install{archive}};
   flow::Open open{root, host, {std::string(32, 'c'), op, 100}};
-  auto finish = [env](pkg::Preparation result) {
-    assert(!env->result);
-    assert(std::holds_alternative<publication::Fence>(publication::acquire(env->root, {})));
-    env->result.emplace(std::move(result));
-  };
+  auto finish = h.completion();
   assert(service.start(open, h.stop.get_token(), finish) == Enqueue::queued);
   assert(service.start(open, {}, finish) == Enqueue::full);
   assert(!h.result && service.busy());
@@ -309,192 +335,206 @@ static void publish_test(std::string root, pkg::Distribution host, std::string a
   assert(!service.busy() && h.result && !uv_loop_close(&h.loop));
   assert(h.reports == std::count(h.events.begin(), h.events.end(), "activate"));
   Json reply = {{"events", h.events}};
-  if(auto* error = std::get_if<pkg::Failure>(&*h.result)) reply["error"] = error->diagnostic;
-  else reply["record"] = std::get<Json>(std::move(*h.result));
+  if(auto* error = std::get_if<pkg::Failure>(&*h.result)) wire_json::put(&reply, "error", error->diagnostic);
+  else wire_json::put(&reply, "record", std::get<Json>(std::exchange(h.result, {}).value()));
   std::cout << reply.dump() << '\n';
 }
 struct Harness {
+  explicit Harness(std::string path) : root(transfer::move(path)) {}
   std::string root;
-  mutable uv_loop_t loop{};
+  uv_loop_t loop{};
   lane::WorkQueue queue{&loop};
-  mutable std::map<std::uint64_t, ReceiptSink<TimerReceipt>> timers;
-  mutable std::uint64_t next{};
-  mutable std::vector<pkg::Outcome> replies;
-  mutable std::vector<pkg::Failure> failures;
-  mutable std::vector<Json> notices;
-  mutable lane::PrepareDone complete;
-  mutable std::optional<rt::Service> service;
-  mutable std::optional<bootstrap::ToolCallOutcome> status;
-  mutable std::string id;
-  mutable int starts{}, stops{}, wakes{};
+  std::map<std::uint64_t, ReceiptSink<TimerReceipt>> timers;
+  std::uint64_t next{};
+  std::vector<pkg::Outcome> replies;
+  std::vector<pkg::Failure> failures;
+  std::vector<Json> notices;
+  lane::PrepareDone complete;
+  std::optional<rt::Service> service;
+  std::optional<bootstrap::ToolCallOutcome> status;
+  std::string id;
+  int starts{}, stops{}, wakes{};
   bool refuse_retry{};
-  void fire(std::uint64_t timer, TimerDisposition reason = TimerDisposition::due) {
+  void fire(std::uint64_t timer, TimerDisposition reason) {
     auto handle = timers.extract(timer);
     assert(!handle.empty() && handle.mapped()({timer, reason}) == ReceiptDelivery::delivered);
   }
   void drain() { assert(uv_run(&loop, UV_RUN_DEFAULT) == 0); }
+  LoopCommands<Harness> callbacks{lease::access::make_rw(*this)};
+  template <auto Method> auto bind() const {
+    return [port = callbacks.port()](auto... values) { return port->template call<Method>(transfer::move(values)...); };
+  }
+  CacheTimerAdmission schedule(std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
+    assert(ms > 0 && ms <= 5000);
+    if(ms == 100 && refuse_retry) return {Enqueue::full, 0};
+    auto timer = ++next;
+    timers.emplace(timer, transfer::move(callback));
+    return {Enqueue::queued, timer};
+  }
+  bool cancel(std::uint64_t timer) const { return timers.contains(timer); }
+  void report(pkg::Failure failure) { failures.push_back(transfer::move(failure)); }
+  void receive(pkg::Outcome value) { replies.push_back(transfer::move(value)); }
+  void wake() { ++wakes; }
+  void stop() { ++stops; }
+  void inspect(bootstrap::package_observation::Query query, rt::Done done) {
+    service->inspect(std::exchange(query.jobs, {}), query.wait, transfer::move(done));
+  }
+  void published(pc::Stamp stamp, std::string scope) { service->delivered(transfer::move(stamp), transfer::move(scope)); }
+  void status_ready(bootstrap::ToolCallOutcome result) {
+    assert(!status);
+    status.emplace(transfer::move(result));
+  }
+  bootstrap::ToolCallResult read_status(bootstrap::NativeToolStart start, Json args) {
+    assert(!status);
+    bootstrap::ToolCallRequest call;
+    call.tool_name.assign("inspect_package_status");
+    call.call_id.assign("call-status");
+    call.turn_id.assign("query-turn");
+    wire_json::replace(&call.arguments, transfer::move(args));
+    start(transfer::move(call), bind<&Harness::status_ready>());
+    drain();
+    auto outcome = std::exchange(status, {});
+    assert(outcome && std::holds_alternative<bootstrap::ToolCallResult>(*outcome));
+    return std::get<bootstrap::ToolCallResult>(transfer::move(outcome).value());
+  }
+  Enqueue remember(lane::PrepareDone done) {
+    ++starts;
+    lease::access::make_rw(complete).assign(transfer::move(done));
+    return Enqueue::queued;
+  }
+  Enqueue execute(Launch launch, lane::PrepareDone done) {
+    id.assign(launch.id);
+    return remember(transfer::move(done));
+  }
+  void started() { ++starts; }
+  std::optional<pkg::Failure> notify(Notify notice) {
+    notices.push_back(transfer::move(notice).record);
+    return {};
+  }
+  rt::Ports ports() {
+    return {[queue = queue.port(), directory = root](auto port, auto query, auto active, auto done) {
+              return lane::submit_read(queue, transfer::move(port), directory, transfer::move(query), transfer::move(active), transfer::move(done));
+            },
+            [queue = queue.port(), directory = root](auto port, auto write, auto done) {
+              return lane::submit_write(queue, transfer::move(port), directory, transfer::move(write), transfer::move(done));
+            },
+            bind<&Harness::schedule>(),
+            bind<&Harness::cancel>(),
+            bind<&Harness::report>(),
+            {}};
+  }
 };
-static rt::Ports harness_ports(lease::access::shared_access<Harness const> env) {
-  return {
-      [env](auto port, auto query, auto active, auto done) {
-        return lane::submit_read(env->queue.port(), std::move(port), env->root, std::move(query), std::move(active), std::move(done));
-      },
-      [env](auto port, auto write, auto done) { return lane::submit_write(env->queue.port(), std::move(port), env->root, std::move(write), std::move(done)); },
-      [env](std::uint64_t ms, ReceiptSink<TimerReceipt> callback) {
-        assert(ms > 0 && ms <= 5000);
-        if(ms == 100 && env->refuse_retry) return CacheTimerAdmission{Enqueue::full, 0};
-        auto timer = ++env->next;
-        env->timers.emplace(timer, std::move(callback));
-        return CacheTimerAdmission{Enqueue::queued, timer};
-      },
-      [env](std::uint64_t timer) { return env->timers.contains(timer); },
-      [env](pkg::Failure failure) { env->failures.push_back(std::move(failure)); },
-      {}};
-}
 static Json contention_test(std::string root, pkg::Distribution dist, std::string name) {
-  Harness h{};
-  h.root = std::move(root);
+  Harness h{transfer::move(root)};
   assert(uv_loop_init(&h.loop) == 0);
-  auto env = lease::access::make_ro(std::as_const(h));
-  auto& service = h.service.emplace(harness_ports(env));
-  auto receive = [env](pkg::Outcome result) { env->replies.push_back(std::move(result)); };
-  auto prepare = [env, dist](auto port, Prepare op, std::stop_token stop, lane::PrepareDone done) {
-    ++env->starts;
-    return lane::submit_prepare(env->queue.port(), std::move(port), {env->root, std::move(op), dist, stop}, std::move(done));
+  h.service.emplace(h.ports());
+  auto receive = h.bind<&Harness::receive>();
+  auto prepare = [start = h.bind<&Harness::started>(), queue = h.queue.port(), directory = h.root, dist](auto port, Prepare op, std::stop_token stop,
+                                                                                                         lane::PrepareDone done) {
+    start();
+    return lane::submit_prepare(queue, transfer::move(port), {directory, transfer::move(op), dist, stop}, transfer::move(done));
   };
-  auto notify = service.notifier({"opening", {"local", "socket", "{}", "scope", {}}}, [env] { ++env->wakes; });
+  auto notify = h.service->notifier({"opening", {"local", "socket", "{}", "scope", {}}}, h.bind<&Harness::wake>());
   assert(notify);
   std::error_code ec;
   fs::create_directories(h.root + "/packages", ec);
   assert(!ec);
-  int lock = ::open((h.root + "/packages/.install.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  int lock = posix::open_file((h.root + "/packages/.install.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
   assert(lock >= 0 && !::flock(lock, LOCK_EX | LOCK_NB));
   Prepare op{name, pkg::Kind::builtin};
-  assert(service.prepare(op, 25, prepare, notify, receive) == Enqueue::queued);
+  assert(h.service->prepare(op, 25, prepare, notify, receive) == Enqueue::queued);
   h.drain();
   assert(h.starts == 1 && h.timers.size() == 2 && h.replies.empty());
-  h.fire(1);
+  h.fire(1, TimerDisposition::due);
   h.drain();
   auto handle = std::get<Json>(h.replies.at(0));
   assert(handle["status"] == "running" && handle["notification"] == "scheduled");
-  service.inspect({handle["job_id"].get<std::string>()}, 5000, receive);
-  assert(service.prepare(op, 25, prepare, notify, receive) == Enqueue::full);
-  h.fire(2);
+  h.service->inspect({handle["job_id"].get<std::string>()}, 5000, receive);
+  assert(h.service->prepare(op, 25, prepare, notify, receive) == Enqueue::full);
+  h.fire(2, TimerDisposition::due);
   h.drain();
   assert(h.starts == 2 && h.replies.size() == 1 && h.timers.size() == 2);
   assert(!::flock(lock, LOCK_UN));
-  h.fire(4);
+  h.fire(4, TimerDisposition::due);
   h.drain();
   assert(h.starts == 3 && h.replies.size() == 2 && h.wakes == 1);
   auto terminal = std::get<Json>(h.replies.at(1))["jobs"].at(0);
   assert(terminal["job_id"] == handle["job_id"] && terminal["status"] == "ready" && terminal["notification"] == "queued");
-  auto stamp = service.next_notice();
+  auto stamp = h.service->next_notice();
   assert(stamp && stamp->job == terminal["job_id"].get<std::string>());
   namespace b = pal::native_v1::bootstrap;
-  auto status_tool =
-      b::package_observation::declaration([env](auto query, auto done) { env->service->inspect(std::move(query.jobs), query.wait, std::move(done)); },
-                                          [env](auto receipt, auto scope) { env->service->delivered(std::move(receipt), std::move(scope)); });
-  auto read_status = [&](Json args) {
-    assert(!h.status);
-    b::ToolCallRequest call;
-    call.tool_name = "inspect_package_status";
-    call.call_id = "call-status";
-    call.turn_id = "query-turn";
-    call.arguments = std::move(args);
-    std::get<b::NativeToolStart>(status_tool.handler)(std::move(call), [env](auto value) {
-      assert(!env->status);
-      env->status.emplace(std::move(value));
-    });
-    h.drain();
-    auto outcome = std::exchange(h.status, {});
-    assert(outcome && std::holds_alternative<b::ToolCallResult>(*outcome));
-    return std::get<b::ToolCallResult>(std::move(*outcome));
-  };
-  auto all = read_status(Json::object());
+  auto status_tool = b::package_observation::declaration(h.bind<&Harness::inspect>(), h.bind<&Harness::published>());
+  auto start = std::get<b::NativeToolStart>(status_tool.handler);
+  auto all = h.read_status(start, Json::object());
   assert(all.result.value.ok && !all.full_publication);
-  auto exact = read_status({{"job_id", stamp->job}});
-  assert(exact.publishes_full_result() && service.next_notice() == stamp);
+  auto exact = h.read_status(start, {{"job_id", stamp->job}});
+  assert(exact.publishes_full_result() && h.service->next_notice() == stamp);
   exact.full_publication("other");
-  assert(service.next_notice() == stamp);
-  exact.result.value.content = "preview";
+  assert(h.service->next_notice() == stamp);
+  exact.result.value.content.assign("preview");
   assert(!exact.publishes_full_result());
-  auto observed = service.claim_notice(*stamp);
-  assert(observed && observed->origin.turn == "opening" && observed->origin.route.scope == "scope" && !service.claim_notice(*stamp));
+  auto observed = h.service->claim_notice(*stamp);
+  assert(observed && observed->origin.turn == "opening" && observed->origin.route.scope == "scope" && !h.service->claim_notice(*stamp));
   assert(std::get<ir::Text>(observed->message.parts.at(0)).text.find(name) != std::string::npos);
   h.fire(3, TimerDisposition::cancelled);
-  assert(!service.busy());
+  assert(!h.service->busy());
   // Even with the same errno as contention, a hook failure after the
   // lock was acquired must never be replayed.
-  auto after_start = [env](auto, Prepare, std::stop_token, lane::PrepareDone done) {
-    ++env->starts;
-    env->complete = std::move(done);
-    return Enqueue::queued;
+  auto after_start = [remember = h.bind<&Harness::remember>()](auto, Prepare, std::stop_token, lane::PrepareDone done) {
+    return remember(transfer::move(done));
   };
-  assert(service.prepare(op, 1000, after_start, {}, receive) == Enqueue::queued);
+  assert(h.service->prepare(op, 1000, after_start, {}, receive) == Enqueue::queued);
   h.drain();
   auto first = h.complete;
   first(pkg::InstallBusy{});
-  h.fire(6);
+  h.fire(6, TimerDisposition::due);
   first(Json::object());
   assert(h.failures.size() == 1 && h.starts == 5);
   h.complete(pkg::Failure{"hook already started", EWOULDBLOCK});
   h.drain();
   assert(std::get<Json>(h.replies.at(2))["system"] == EWOULDBLOCK && h.timers.size() == 1);
   h.fire(5, TimerDisposition::cancelled);
-  h.complete = {};
-  assert(!service.busy());
+  lease::access::make_rw(h.complete).assign(lane::PrepareDone{});
+  assert(!h.service->busy());
   assert(!::flock(lock, LOCK_EX | LOCK_NB));
   h.refuse_retry = true;
-  assert(service.prepare(op, 500, prepare, {}, receive) == Enqueue::queued);
+  assert(h.service->prepare(op, 500, prepare, {}, receive) == Enqueue::queued);
   h.drain();
   assert(std::get<Json>(h.replies.at(3))["error"] == "package lock retry unavailable");
   h.fire(7, TimerDisposition::cancelled);
   h.refuse_retry = false;
-  assert(!service.busy());
-  assert(service.prepare(op, 500, prepare, {}, receive) == Enqueue::queued);
+  assert(!h.service->busy());
+  assert(h.service->prepare(op, 500, prepare, {}, receive) == Enqueue::queued);
   h.drain();
   assert(h.starts == 7 && h.timers.size() == 2);
-  service.stop();
+  h.service->stop();
   h.drain();
-  assert(service.busy() && std::get<Json>(h.replies.at(4))["system"] == ECANCELED);
-  h.fire(9);
-  assert(service.busy() && h.starts == 7);
+  assert(h.service->busy() && std::get<Json>(h.replies.at(4))["system"] == ECANCELED);
+  h.fire(9, TimerDisposition::due);
+  assert(h.service->busy() && h.starts == 7);
   h.fire(8, TimerDisposition::cancelled);
-  assert(!service.busy() && h.wakes == 1 && h.timers.empty());
+  assert(!h.service->busy() && h.wakes == 1 && h.timers.empty());
   h.service.reset();
   assert(!::close(lock) && !uv_loop_close(&h.loop));
   return terminal;
 }
 static void runtime_test(std::string root) {
-  Harness h{};
-  h.root = std::move(root);
+  Harness h{transfer::move(root)};
   assert(uv_loop_init(&h.loop) == 0);
-  auto env = lease::access::make_ro(std::as_const(h));
-  rt::Service service(harness_ports(env));
-  rt::Request request{Prepare{"sample", pkg::Kind::builtin}, 100,
-                      [env](Launch launch, lane::PrepareDone done) {
-                        ++env->starts;
-                        env->id = launch.id;
-                        env->complete = std::move(done);
-                        return Enqueue::queued;
-                      },
-                      [env](Notify notice) -> std::optional<pkg::Failure> {
-                        env->notices.push_back(std::move(notice.record));
-                        return {};
-                      },
-                      [env] { ++env->stops; }};
-  auto receive = [env](pkg::Outcome value) { env->replies.push_back(std::move(value)); };
+  rt::Service service(h.ports());
+  rt::Request request{Prepare{"sample", pkg::Kind::builtin}, 100, h.bind<&Harness::execute>(), h.bind<&Harness::notify>(), h.bind<&Harness::stop>()};
+  auto receive = h.bind<&Harness::receive>();
   assert(service.start(request, receive) == Enqueue::queued);
   assert(service.start(request, receive) == Enqueue::full);
   h.drain();
   assert(h.starts == 1 && h.timers.size() == 1 && h.replies.empty());
-  h.fire(1);
+  h.fire(1, TimerDisposition::due);
   h.drain();
   assert(std::get<Json>(h.replies.at(0))["notification"] == "scheduled");
   service.inspect({h.id}, 10, receive);
   service.inspect({h.id}, 5000, receive);
   service.inspect({h.id}, 5000, receive);
-  h.fire(2);
+  h.fire(2, TimerDisposition::due);
   h.drain();
   assert(std::get<Json>(h.replies.at(1))["jobs"][0]["status"] == "running");
   h.complete(Json{{"ok", true}});
@@ -516,7 +556,7 @@ static void runtime_test(std::string root) {
   h.fire(5, TimerDisposition::cancelled);
   assert(!service.busy());
   request.wait_ms = 0;
-  request.notify = {};
+  lease::access::make_rw(request.notify).assign(rt::Notify{});
   assert(service.start(request, receive) == Enqueue::queued);
   h.drain();
   assert(std::get<Json>(h.replies.at(5))["notification"] == "unavailable");
@@ -526,7 +566,7 @@ static void runtime_test(std::string root) {
   h.complete(pkg::Failure{"stopped"});
   h.drain();
   assert(!service.busy() && h.notices.size() == 1 && h.replies.size() == 6 && h.starts == 3);
-  h.complete = {};
+  lease::access::make_rw(h.complete).assign(lane::PrepareDone{});
   assert(uv_loop_close(&h.loop) == 0);
 }
 static void prepare_test(std::string root) {
@@ -543,86 +583,104 @@ static void prepare_test(std::string root) {
     assert(std::holds_alternative<pkg::Failure>(pkg::distribution_manifest(distribution, "skill")));
   }
   std::ofstream(manifest) << "plugin_id='skill'\nversion='1.0.0'";
-  unsigned resolutions = 0;
-  pkg::PreparePorts ports;
-  ports.builtin = [&](std::string name) {
-    ++resolutions;
-    assert(name == "skill");
-    return pkg::distribution_manifest(distribution, std::move(name));
-  };
-  auto run = [&](K kind = K::plugin) { return pkg::prepare(root, {"skill", kind}, ports); };
-  auto record = [&]() {
+  struct Attempts final {
+    unsigned resolutions{};
+    std::vector<std::string> stages;
+    std::stop_source stop;
+    LoopCommands<Attempts> commands{lease::access::make_rw(*this)};
+    void resolved() { ++resolutions; }
+    void record(std::string stage) { stages.push_back(transfer::move(stage)); }
+    void cancel() { stop.request_stop(); }
+    auto lookup(pkg::DistributionRoot source) {
+      return [port = commands.port(), source](std::string name) {
+        port->call<&Attempts::resolved>();
+        assert(name == "skill");
+        return pkg::distribution_manifest(source, transfer::move(name));
+      };
+    }
+    auto record_stage() {
+      return [port = commands.port()](std::string stage) { port->call<&Attempts::record>(transfer::move(stage)); };
+    }
+    auto cancel_hook() {
+      return [port = commands.port()](pkg::HookRequest) {
+        port->call<&Attempts::cancel>();
+        return Json{{"ok", true}};
+      };
+    }
+  } attempts;
+  pkg::PreparePorts ports{attempts.lookup(distribution), {}, {}};
+  auto run = [root](K kind, pkg::PreparePorts bindings) { return pkg::prepare(root, {"skill", kind}, transfer::move(bindings)); };
+  auto record = [root]() {
     auto result = pkg::inspect(root, pkg::Record{K::builtin, "skill"});
     return std::get<Json>(result)["items"].at(0);
   };
   assert(std::holds_alternative<pkg::Failure>(pkg::prepare(root, {"../skill", K::builtin}, ports)));
-  assert(std::get<pkg::Failure>(run(K::provider)).system == ENOENT && !resolutions);
-  auto initial = std::get<Json>(run());
-  assert(record() == initial && resolutions == 1);
+  assert(std::get<pkg::Failure>(run(K::provider, ports)).system == ENOENT && !attempts.resolutions);
+  auto initial = std::get<Json>(run(K::plugin, ports));
+  assert(record() == initial && attempts.resolutions == 1);
   auto path = root + "/packages/records/plugin-skill.json";
   for(auto bytes : {"bad", R"({"status":"uninstalling"})", R"({"status":"cleanup_failed"})", R"({"status":"uninstalled"})", "{}"}) {
     std::ofstream(path) << bytes;
-    assert(std::holds_alternative<pkg::Failure>(run()) && resolutions == 1);
+    assert(std::holds_alternative<pkg::Failure>(run(K::plugin, ports)) && attempts.resolutions == 1);
   }
   assert(::unlink(path.c_str()) == 0 && ::symlink("absent", path.c_str()) == 0);
-  assert(std::get<pkg::Failure>(run()).system == ELOOP && resolutions == 1);
+  assert(std::get<pkg::Failure>(run(K::plugin, ports)).system == ELOOP && attempts.resolutions == 1);
   assert(::unlink(path.c_str()) == 0);
   std::ofstream(path) << R"({"artifact":"/cached","sha256":"abc"})";
-  ports.reinstall = [&](pkg::CachedArtifact artifact) {
+  auto reinstall = [](pkg::CachedArtifact artifact) {
     assert(artifact.target.id == "skill" && artifact.target.kind == K::plugin && artifact.path == "/cached" && artifact.sha256 == "abc");
     return Json{{"cached", true}};
   };
-  assert(std::get<Json>(run())["cached"] == true && resolutions == 1);
-  ports.builtin = [](std::string) { return pkg::BuiltinManifest{"2", "hooks", "wrong"}; };
-  assert(std::holds_alternative<pkg::Failure>(run(K::builtin)) && record() == initial);
-  ports.builtin = [](std::string) { return pkg::BuiltinManifest{"2", "hooks", "pal.install.v1"}; };
-  std::vector<std::string> stages;
-  ports.hook = [&](pkg::HookRequest request) -> pkg::Outcome {
+  assert(std::get<Json>(run(K::plugin, {ports.builtin, {}, reinstall}))["cached"] == true && attempts.resolutions == 1);
+  auto wrong = [](std::string) { return pkg::BuiltinManifest{"2", "hooks", "wrong"}; };
+  assert(std::holds_alternative<pkg::Failure>(run(K::builtin, {wrong, {}, {}})) && record() == initial);
+  auto builtin = [](std::string) { return pkg::BuiltinManifest{"2", "hooks", "pal.install.v1"}; };
+  auto failing = [root, record, builtin, run, stage = attempts.record_stage()](pkg::HookRequest request) -> pkg::Outcome {
     assert(request.module == "hooks" && request.root == root);
     auto current = record();
     assert(current["stage"] == request.stage && current["status"] == "running");
-    assert(std::holds_alternative<pkg::InstallBusy>(run(K::builtin)));
-    stages.push_back(request.stage);
+    assert(std::holds_alternative<pkg::InstallBusy>(run(K::builtin, {builtin, {}, {}})));
+    stage(request.stage);
     if(request.stage == "prepare") return pkg::Failure{"dependency missing", ENOENT};
     return Json{{"ok", true}};
   };
-  assert(std::get<pkg::Failure>(run(K::builtin)).system == ENOENT);
-  assert((stages == std::vector<std::string>{"check", "prepare"}));
+  assert(std::get<pkg::Failure>(run(K::builtin, {builtin, failing, {}})).system == ENOENT);
+  assert((attempts.stages == std::vector<std::string>{"check", "prepare"}));
   auto failed = record();
   assert(failed["status"] == "failed" && failed["stage"] == "prepare" && failed["error"] == "dependency missing" && failed["check_result"]["ok"] == true);
-  std::stop_source source;
-  ports.hook = [&](pkg::HookRequest) {
-    source.request_stop();
-    return Json{{"ok", true}};
-  };
-  assert(std::get<pkg::Failure>(pkg::prepare(root, {"skill", K::builtin}, ports, source.get_token())).system == ECANCELED);
+  assert(std::get<pkg::Failure>(pkg::prepare(root, {"skill", K::builtin}, {builtin, attempts.cancel_hook(), {}}, attempts.stop.get_token())).system ==
+         ECANCELED);
   assert(record()["status"] == "failed");
-  ports.hook = [](pkg::HookRequest) { return Json{{"ok", 1}}; };
-  assert(std::holds_alternative<pkg::Failure>(run(K::builtin)) && record()["status"] == "failed");
-  ports.hook = [](pkg::HookRequest) { return pkg::Failure{"hook already started", EWOULDBLOCK}; };
-  assert(std::get<pkg::Failure>(run(K::builtin)).system == EWOULDBLOCK && record()["status"] == "failed");
-  ports.hook = [](pkg::HookRequest) { return Json{{"ok", false}, {"error", "not ready"}}; };
-  assert(std::get<pkg::Failure>(run(K::builtin)).diagnostic.find("not ready") != std::string::npos);
-  ports.hook = [](pkg::HookRequest) { return Json{{"ok", true}, {"payload", std::string(1024 * 1024, 'z')}}; };
-  assert(std::get<pkg::Failure>(run(K::builtin)).system == EFBIG && record()["status"] == "failed");
-  ports.hook = [](pkg::HookRequest request) { return Json{{"ok", true}, {"called", request.stage}}; };
-  auto ready = std::get<Json>(run(K::builtin));
+  auto invalid = [](pkg::HookRequest) { return Json{{"ok", 1}}; };
+  assert(std::holds_alternative<pkg::Failure>(run(K::builtin, {builtin, invalid, {}})) && record()["status"] == "failed");
+  auto busy = [](pkg::HookRequest) { return pkg::Failure{"hook already started", EWOULDBLOCK}; };
+  assert(std::get<pkg::Failure>(run(K::builtin, {builtin, busy, {}})).system == EWOULDBLOCK && record()["status"] == "failed");
+  auto refused = [](pkg::HookRequest) { return Json{{"ok", false}, {"error", "not ready"}}; };
+  assert(std::get<pkg::Failure>(run(K::builtin, {builtin, refused, {}})).diagnostic.find("not ready") != std::string::npos);
+  auto large = [](pkg::HookRequest) { return Json{{"ok", true}, {"payload", std::string(1024 * 1024, 'z')}}; };
+  assert(std::get<pkg::Failure>(run(K::builtin, {builtin, large, {}})).system == EFBIG && record()["status"] == "failed");
+  auto success = [](pkg::HookRequest request) { return Json{{"ok", true}, {"called", request.stage}}; };
+  auto ready = std::get<Json>(run(K::builtin, {builtin, success, {}}));
   assert(ready == record() && ready["verify_result"]["called"] == "verify" && ready["status"] == "ready" && !ready.contains("error"));
 }
 struct HookHarness {
-  mutable uv_timer_t tick{};
+  uv_timer_t tick{};
   uv_loop_t loop{};
   lane::WorkQueue queue{&loop};
   uv_thread_t thread = uv_thread_self();
   std::string marker;
   std::stop_source stop;
   unsigned ticks{};
-  mutable std::optional<pkg::Preparation> result{};
-  void complete(pkg::Preparation receipt) const {
+  std::optional<pkg::Preparation> result{};
+  LoopCommands<HookHarness> callbacks{lease::access::make_rw(*this)};
+  auto sink() {
+    return [env = callbacks.port()](pkg::Preparation result) { env->call<&HookHarness::complete>(transfer::move(result)); };
+  }
+  void complete(pkg::Preparation receipt) {
     auto current = uv_thread_self();
     assert(uv_thread_equal(&current, &thread) && !result);
-    result.emplace(std::move(receipt));
-    uv_close(reinterpret_cast<uv_handle_t*>(&tick), nullptr);
+    result.emplace(transfer::move(receipt));
+    uv_close(interop::uv_handle(&tick), nullptr);
   }
   static void heartbeat(uv_timer_t* timer) {
     auto* self = static_cast<HookHarness*>(timer->data);
@@ -632,26 +690,26 @@ struct HookHarness {
 };
 static void hooked(std::string root, pkg::Distribution dist, std::string name, bool cancel) {
   HookHarness h;
-  if(cancel) h.marker = root + "/started";
+  if(cancel) h.marker.assign(root + "/started");
   assert(!uv_loop_init(&h.loop) && !uv_timer_init(&h.loop, &h.tick));
-  h.tick.data = &h;
+  uv_handle_set_data(interop::uv_handle(&h.tick), &h);
   assert(!uv_timer_start(&h.tick, HookHarness::heartbeat, 1, 5));
   lane::PrepareSlot slot;
   auto port = slot.port();
-  auto done = [sink = lease::access::make_ro(std::as_const(h))](pkg::Preparation result) mutable { sink->complete(std::move(result)); };
-  lane::PrepareWork work{root, {name, pkg::Kind::builtin}, std::move(dist), h.stop.get_token()};
+  auto done = h.sink();
+  lane::PrepareWork work{root, {name, pkg::Kind::builtin}, transfer::move(dist), h.stop.get_token()};
   assert(lane::submit_prepare(h.queue.port(), port, work, done) == pal::native_v1::Enqueue::queued);
-  assert(lane::submit_prepare(h.queue.port(), port, std::move(work), done) == pal::native_v1::Enqueue::full);
+  assert(lane::submit_prepare(h.queue.port(), port, transfer::move(work), done) == pal::native_v1::Enqueue::full);
   assert(!uv_run(&h.loop, UV_RUN_DEFAULT) && h.result && !slot.busy() && !uv_loop_close(&h.loop));
   auto status = std::get<Json>(pkg::inspect(root, pkg::Record{pkg::Kind::builtin, name}));
   Json result = {{"ticks", h.ticks}, {"items", status["items"]}};
   if(auto* failure = std::get_if<pkg::Failure>(&*h.result)) {
-    result["error"] = failure->diagnostic;
-    result["system"] = failure->system;
+    wire_json::put(&result, "error", failure->diagnostic);
+    wire_json::put(&result, "system", failure->system);
   } else {
     auto receipt = std::get<Json>(*h.result);
     assert(status["items"].at(0) == receipt);
-    result["record"] = receipt;
+    wire_json::put(&result, "record", receipt);
   }
   std::cout << result.dump() << '\n';
 }
@@ -687,8 +745,8 @@ static Json notice_test() {
   assert(observed && !queue.next() && observed->message.metadata.empty() && observed->message.role == ir::Role::user);
   auto text = std::get<ir::Text>(observed->message.parts.at(0)).text;
   assert(text.find("private") == text.npos && text.find("chat_id") == text.npos && text.find("original") == text.npos);
-  record["result"]["api_key"] = "not-visible";
-  record["result"]["traceback"] = "not-visible";
+  wire_json::put(&record["result"], "api_key", "not-visible");
+  wire_json::put(&record["result"], "traceback", "not-visible");
   assert(!queue.enqueue({id, record}, origin));
   auto safe = queue.claim(*stamp);
   assert(safe && std::get<ir::Text>(safe->message.parts.at(0)).text.find("not-visible") == std::string::npos);
@@ -702,14 +760,14 @@ int main(int argc, char** argv) {
   if(argc == 6 && std::string_view(argv[1]) == "candidate") {
     auto archive = pkg::artifact::admit(argv[2], argv[5]);
     Json receipt;
-    if(auto* error = std::get_if<pkg::Failure>(&archive)) receipt = {{"error", error->diagnostic}, {"system", error->system}};
+    if(auto* error = std::get_if<pkg::Failure>(&archive)) wire_json::replace(&receipt, {{"error", error->diagnostic}, {"system", error->system}});
     else {
-      auto value = pkg::prepare_candidate({argv[3], argv[4]}, argv[2], std::get<pkg::artifact::Snapshot>(std::move(archive)));
-      if(auto* error = std::get_if<pkg::Failure>(&value)) receipt = {{"error", error->diagnostic}, {"system", error->system}};
+      auto value = pkg::prepare_candidate({argv[3], argv[4]}, argv[2], std::get<pkg::artifact::Snapshot>(transfer::move(archive)));
+      if(auto* error = std::get_if<pkg::Failure>(&value)) wire_json::replace(&receipt, {{"error", error->diagnostic}, {"system", error->system}});
       else {
-        auto& candidate = std::get<pkg::Candidate>(value);
+        auto candidate = std::get<pkg::Candidate>(transfer::move(value));
         assert(!candidate.host.empty());
-        receipt = std::move(candidate.record);
+        wire_json::replace(&receipt, transfer::move(candidate).record);
       }
     }
     std::cout << receipt.dump() << '\n';
@@ -723,16 +781,16 @@ int main(int argc, char** argv) {
                       : pkg::artifact::cached(
                             {{std::string_view(argv[3]) == "plugin" ? pkg::Kind::plugin : pkg::Kind::provider, argv[4]}, argv[2], argv[5], argv[6], {}});
     Json record;
-    if(auto* failure = std::get_if<pkg::Failure>(&result)) record = {{"error", failure->diagnostic}, {"system", failure->system}};
+    if(auto* failure = std::get_if<pkg::Failure>(&result)) wire_json::replace(&record, {{"error", failure->diagnostic}, {"system", failure->system}});
     else {
-      auto snapshot = std::get<pkg::artifact::Snapshot>(std::move(result));
-      record = {{"id", snapshot.target.id},
-                {"kind", snapshot.target.kind == pkg::Kind::plugin ? "plugin" : "provider"},
-                {"version", snapshot.version},
-                {"sha256", snapshot.sha256},
-                {"entries", snapshot.files.size()},
-                {"wheel", snapshot.wheel.value_or("")},
-                {"hooks", snapshot.hooks.value_or("")}};
+      auto snapshot = std::get<pkg::artifact::Snapshot>(transfer::move(result));
+      wire_json::replace(&record, {{"id", snapshot.target.id},
+                                   {"kind", snapshot.target.kind == pkg::Kind::plugin ? "plugin" : "provider"},
+                                   {"version", snapshot.version},
+                                   {"sha256", snapshot.sha256},
+                                   {"entries", snapshot.files.size()},
+                                   {"wheel", snapshot.wheel.value_or("")},
+                                   {"hooks", snapshot.hooks.value_or("")}});
     }
     std::cout << record.dump() << '\n';
     return 0;
@@ -757,8 +815,8 @@ int main(int argc, char** argv) {
   assert(directory);
   std::string root = directory;
   if(argc == 3 && std::string_view(argv[1]) == "prepare") {
-    pkg::PreparePorts ports;
-    ports.builtin = [source = pkg::DistributionRoot{argv[2]}](std::string name) { return pkg::distribution_manifest(source, std::move(name)); };
+    pkg::PreparePorts ports{
+        [source = pkg::DistributionRoot{argv[2]}](std::string name) { return pkg::distribution_manifest(source, transfer::move(name)); }, {}, {}};
     auto hook = std::get<pkg::BuiltinManifest>(ports.builtin("sqlite_vec_l3"));
     assert(hook.protocol == "pal.install.v1" && hook.module == "pal.plugins_builtin.sqlite_vec_l3.installation");
     auto prepared = std::get<Json>(pkg::prepare(root, {"skill", pkg::Kind::plugin}, ports));
@@ -786,8 +844,11 @@ int main(int argc, char** argv) {
       for(bool bound : {false, true})
         for(bool notice : {false, true}) {
           if(notice && (!timing || !bound)) continue;
-          char id[33];
-          std::snprintf(id, sizeof id, "%032x", ++serial);
+          char hex[32];
+          auto written = std::to_chars(std::begin(hex), std::end(hex), ++serial, 16);
+          assert(written.ec == std::errc{});
+          std::string id(static_cast<std::size_t>(std::end(hex) - written.ptr), '0');
+          id.append(hex, written.ptr);
           check(root, id, fail, bound, notice, timing);
         }
   std::string id(32, 'b');
