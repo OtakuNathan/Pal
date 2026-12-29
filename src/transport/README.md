@@ -114,6 +114,7 @@ system packages.
 cmake -S src -B build/native-http \
   -DPAL_NATIVE_BUILD_APP=OFF -DPAL_NATIVE_BUILD_HTTP=ON \
   -DPAL_NATIVE_BUILD_TESTS=ON \
+  -DPAL_NATIVE_LEASE_INCLUDE_DIR=<lease> \
   -DPAL_NATIVE_FF_INCLUDE_DIR=<ff> \
   -DPAL_NATIVE_JACQUARD_INCLUDE_DIR=<jacquard-include>
 cmake --build build/native-http --target native_http_port_driver \

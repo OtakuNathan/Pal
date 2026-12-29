@@ -179,6 +179,11 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                     native_l3_inventory_lane_driver native_resident_journal_driver native_review_coordinator_driver
                     native_review_store_driver pal_native_cold_restore pal_native_dialogue pal_native_human_session
                     pal_native_resident_bootstrap)
+                # Only fixture::Worker's existing typed uv_thread_create adapter.
+                list(APPEND thread_users native_http_pool_noexcept_driver native_ws_port_driver
+                    native_model_service_driver native_model_socket_owner_driver native_cache_notice_lifetime_driver
+                    native_dialogue_driver native_text_portal_driver native_local_hub_driver
+                    native_tool_execution_driver native_dialogue_tool_loop_driver)
                 if(target IN_LIST thread_users)
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
@@ -1253,6 +1258,8 @@ if(PAL_NATIVE_BUILD_HTTP)
 endif()
 
 if(PAL_NATIVE_BUILD_HTTP AND PAL_NATIVE_BUILD_TESTS)
+    # The loop-bound test receivers borrow the observer through Lease.
+    pal_native_require(PAL_NATIVE_LEASE_INCLUDE_DIR "${PAL_NATIVE_LEASE_PIN}" "Lease")
     pal_native_require(PAL_NATIVE_FF_INCLUDE_DIR "${PAL_NATIVE_FLUX_FOUNDRY_PIN}" "Flux Foundry")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         add_executable(native_http_noexcept_driver transport/http.cpp
