@@ -18,7 +18,6 @@
 
 namespace pal::native_v1::ir {
 template <class T> Ref<T>::Indirect::~Indirect() noexcept = default;
-template struct Ref<Response>::Indirect;
 template struct Ref<FrozenLeft>::Indirect;
 template struct Ref<AssistantPreviewNode>::Indirect;
 template struct Ref<WireUnitBatch>::Indirect;
