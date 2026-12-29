@@ -1,3 +1,5 @@
+#include "pal_native/loop_commands.hpp"
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -436,11 +438,7 @@ class DialogueTextEffects::Impl {
   std::optional<Effect> pending_;
   // ToolHost joins all admitted deliveries before this owner is retired.
   // Only the original resident loop consumes the completion capability.
-  struct DeliveryPort {
-    mutable lease::access::exclusive_access<Impl> owner;
-  };
-  DeliveryPort delivery_port_{lease::access::make_rw(*this)};
-  lease::access::shared_access<DeliveryPort const> delivery_callback_ = lease::access::make_ro(std::as_const(delivery_port_));
+  LoopCommands<Impl> deliveries_{lease::access::make_rw(*this)};
   std::optional<ToolCallResult> delivering_;
   std::optional<Reply::Result> debug_reply_; // owned result of the reserved Reply effect
   std::optional<DialogueWait> waiting_;
@@ -520,17 +518,18 @@ class DialogueTextEffects::Impl {
     tool_done(false);
     if(!pending_) return;
     auto request = std::exchange(pending_, {}).value();
-    std::visit(
-        [this, held = ff_static::pending(transfer::move(value))](auto call) mutable {
-          auto value = held.steal();
-          using Op = std::decay_t<decltype(call.input)>;
-          if constexpr(std::is_same_v<Op, CloseTurn>) {
-            auto diagnostic = CloseDiagnostic{value.kind, value.diagnostic};
-            settle_sink(call.input.kind, MemoryStatus::unconfirmed, ClosePoint::unconfirmed, diagnostic, {});
-            call.finish(CloseReceipt{CloseUnconfirmed{value.diagnostic}, ClosePoint::unconfirmed, transfer::move(diagnostic)});
-          } else call.finish(transfer::move(value));
-        },
-        transfer::move(request));
+    std::visit(ff_static::bind_once(
+                   [this](auto held, auto call) {
+                     auto value = transfer::move(held);
+                     using Op = std::decay_t<decltype(call.input)>;
+                     if constexpr(std::is_same_v<Op, CloseTurn>) {
+                       auto diagnostic = CloseDiagnostic{value.kind, value.diagnostic};
+                       settle_sink(call.input.kind, MemoryStatus::unconfirmed, ClosePoint::unconfirmed, diagnostic, {});
+                       call.finish(CloseReceipt{CloseUnconfirmed{value.diagnostic}, ClosePoint::unconfirmed, transfer::move(diagnostic)});
+                     } else call.finish(transfer::move(value));
+                   },
+                   transfer::move(value)),
+               transfer::move(request));
   }
   void finish_catalogue(DialogueControlPublication publication) {
     lease::access::make_rw(catalogue_done_).assign(CatalogueControlDone{});
@@ -675,12 +674,14 @@ class DialogueTextEffects::Impl {
         if(marker != std::string::npos) value.value.content.resize(marker);
         value.value.content += "\n[Side preview only. Request a smaller range.]";
       }
-      result->settle(ToolFacetDeliveryAction::abort, [this, pending_value = ff_static::pending(transfer::move(value))](bool ok) mutable {
-        auto value = pending_value.steal();
-        if(!ok) return close_side_batch(Fault{FaultKind::transport, Extent::uncertain, "side read cleanup failed"});
-        side_->results.push_back(transfer::move(value));
-        submit_side_read();
-      });
+      result->settle(ToolFacetDeliveryAction::abort,
+                     ff_static::bind_once(
+                         [this](auto value, bool ok) {
+                           if(!ok) return close_side_batch(Fault{FaultKind::transport, Extent::uncertain, "side read cleanup failed"});
+                           side_->results.push_back(transfer::move(value));
+                           submit_side_read();
+                         },
+                         transfer::move(value)));
     });
     if(admitted != Enqueue::queued) return close_side_batch(Fault{FaultKind::unavailable, Extent::not_applied, "side read admission refused"});
   }
@@ -1246,6 +1247,10 @@ class DialogueTextEffects::Impl {
     }
     events_.fire("turn.tool_call_before", slot->event, events_.observed() && position.index == 0 ? observed_model() : nullptr);
   }
+  void unpublished_failure(Fault failure) {
+    active_->invoking_tool = false;
+    fault_pending(transfer::move(failure));
+  }
   void abort_group(Fault fault) {
     if(group_) {
       for(auto slot = group_->slots.begin(); slot != group_->slots.end(); ++slot) {
@@ -1253,15 +1258,15 @@ class DialogueTextEffects::Impl {
         auto out = std::exchange(slot->result, {}).value();
         merge_group_abort(&fault, &out);
         if(auto* result = std::get_if<ToolCallResult>(&out)) {
-          return result->settle(ToolFacetDeliveryAction::abort,
-                                [port = delivery_callback_, pending_fault = ff_static::pending(transfer::move(fault))](bool ok) mutable {
-                                  auto fault = pending_fault.steal();
-                                  if(!ok) {
-                                    fault.extent = Extent::uncertain;
-                                    fault.diagnostic += "; pending delivery abort failed";
-                                  }
-                                  port->owner->abort_group(transfer::move(fault));
-                                });
+          return result->settle(ToolFacetDeliveryAction::abort, ff_static::bind_once(
+                                                                    [port = deliveries_.port()](auto fault, bool ok) {
+                                                                      if(!ok) {
+                                                                        fault.extent = Extent::uncertain;
+                                                                        fault.diagnostic += "; pending delivery abort failed";
+                                                                      }
+                                                                      port->call<&Impl::abort_group>(transfer::move(fault));
+                                                                    },
+                                                                    transfer::move(fault)));
         }
       }
       group_.reset();
@@ -1294,8 +1299,8 @@ class DialogueTextEffects::Impl {
     auto const* call = &std::get<ir::ToolCall>(active_->batch->response->message.parts[loc->part_index]);
     auto* slot = &group_->slots[i];
     start_event(slot, call, pos);
-    auto done = [port = delivery_callback_, i, resume = transfer::move(resume)](ToolCallOutcome out) mutable {
-      port->owner->receive_member(i, transfer::move(out));
+    auto done = [port = deliveries_.port(), i, resume = transfer::move(resume)](ToolCallOutcome out) {
+      port->call<&Impl::receive_member>(i, transfer::move(out));
       resume();
     };
     if(tool_port_->parallel_generation(lease::access::make_ro(*call)) != group_->generation)
@@ -1334,16 +1339,17 @@ class DialogueTextEffects::Impl {
           if(loc->part_index >= parts->size()) break;
           auto* item = std::get_if<ir::ToolCall>(&(*parts)[loc->part_index]);
           if(!item || item->call_id != loc->call_id || tool_port_->parallel_generation(lease::access::make_ro(std::as_const(*item))) != gen) break;
-          jobs.emplace_back([port = delivery_callback_, n, position](std::function<void()> resume) {
-            port->owner->launch_member(n, {position.index + n, position.count, position.sequence + n}, transfer::move(resume));
+          jobs.emplace_back([port = deliveries_.port(), n, position](std::function<void()> resume) {
+            port->call<&Impl::launch_member>(n, CallPosition{position.index + n, position.count, position.sequence + n}, transfer::move(resume));
           });
         }
         if(jobs.size() > 1) {
           auto plan = execution::read_window::Window::admitted_group(jobs.size());
           if(!plan) return fault_pending({FaultKind::schema, Extent::not_applied, "invalid tool group size"});
           group_.emplace(position.index, gen, *plan);
-          if(!run_tool_group(transfer::move(jobs),
-                             [port = delivery_callback_, ticket, part_index, position](bool ok) { port->owner->join_group(ok, ticket, part_index, position); }))
+          if(!run_tool_group(transfer::move(jobs), [port = deliveries_.port(), ticket, part_index, position](bool ok) {
+               port->call<&Impl::join_group>(ok, ticket, part_index, position);
+             }))
             abort_group({FaultKind::unavailable, Extent::not_applied, "tool group admission failed"});
           return;
         }
@@ -1367,15 +1373,14 @@ class DialogueTextEffects::Impl {
         break;
       request.following.push_back(candidate->arguments);
     }
-    auto admitted = tool_port_->submit_call(transfer::move(request),
-                                            [this, ticket, pending_call_id = ff_static::pending(call->call_id),
-                                             pending_tool_name = ff_static::pending(call->name), part_index, resumed_once](ToolCallOutcome outcome) mutable {
-                                              auto call_id = pending_call_id.steal();
-                                              auto tool_name = pending_tool_name.steal();
-                                              if(resumed_once && std::holds_alternative<ToolTransform>(outcome))
-                                                outcome.emplace<Fault>(FaultKind::schema, Extent::uncertain, "repeated tool transformation");
-                                              finish_invoke(ticket, transfer::move(call_id), transfer::move(tool_name), part_index, transfer::move(outcome));
-                                            });
+    auto admitted = tool_port_->submit_call(
+        transfer::move(request), ff_static::bind_once(
+                                     [this, ticket, part_index, resumed_once](auto call_id, auto tool_name, ToolCallOutcome outcome) {
+                                       if(resumed_once && std::holds_alternative<ToolTransform>(outcome))
+                                         outcome.emplace<Fault>(FaultKind::schema, Extent::uncertain, "repeated tool transformation");
+                                       finish_invoke(ticket, transfer::move(call_id), transfer::move(tool_name), part_index, transfer::move(outcome));
+                                     },
+                                     call->call_id, call->name));
     if(admitted != Enqueue::queued) {
       active_->invoking_tool = false;
       fault_pending({FaultKind::unavailable, Extent::not_applied, "native tool execution port rejected call"});
@@ -1437,13 +1442,12 @@ class DialogueTextEffects::Impl {
     auto result = std::get<ToolCallResult>(transfer::move(outcome));
     auto abort_unpublished = [this, target = &result](Fault failure) {
       active_->invoking_tool = true;
-      target->settle(ToolFacetDeliveryAction::abort,
-                     [port = delivery_callback_, pending_failure = ff_static::pending(transfer::move(failure))](bool aborted) mutable {
-                       auto failure = pending_failure.steal();
-                       port->owner->active_->invoking_tool = false;
-                       if(!aborted) failure.diagnostic += "; tool delivery abort failed";
-                       port->owner->fault_pending(transfer::move(failure));
-                     });
+      target->settle(ToolFacetDeliveryAction::abort, ff_static::bind_once(
+                                                         [port = deliveries_.port()](auto failure, bool aborted) {
+                                                           if(!aborted) failure.diagnostic += "; tool delivery abort failed";
+                                                           port->call<&Impl::unpublished_failure>(transfer::move(failure));
+                                                         },
+                                                         transfer::move(failure)));
     };
     if(!batch_ticket || !active_->batch) return abort_unpublished({FaultKind::stale, Extent::applied, "missing active native tool batch"});
     auto now = dialogue_timestamp();
@@ -1480,10 +1484,11 @@ class DialogueTextEffects::Impl {
     active_->invoking_tool = true;
     delivering_.emplace(transfer::move(result));
     bool refused = bool(error);
-    auto accepted = [port = delivery_callback_, point = *batch_ticket, whole, complete_result, fault = ff_static::pending(transfer::move(error)),
-                     notice = ff_static::pending(InvokeNotice{transfer::move(call_id), tool_ok, stop_after_batch, advice})](bool committed) mutable {
-      port->owner->finish_tool_commit(point, committed, whole, complete_result, fault.steal(), notice.steal());
-    };
+    auto accepted = ff_static::bind_once(
+        [port = deliveries_.port(), point = *batch_ticket, whole, complete_result](auto fault, auto notice, bool committed) {
+          port->call<&Impl::finish_tool_commit>(point, committed, whole, complete_result, transfer::move(fault), transfer::move(notice));
+        },
+        transfer::move(error), InvokeNotice{transfer::move(call_id), tool_ok, stop_after_batch, advice});
     if(refused) return accepted(false);
     delivering_->settle(ToolFacetDeliveryAction::commit, transfer::move(accepted));
   }
@@ -1501,10 +1506,11 @@ class DialogueTextEffects::Impl {
     notice.echo_tag.assign(std::exchange(result.echo_tag, {}));
     notice.echo_alias.assign(std::exchange(result.echo_alias, {}));
     result.settle(committed ? ToolFacetDeliveryAction::acknowledge : ToolFacetDeliveryAction::abort,
-                  [port = delivery_callback_, held = ff_static::pending(transfer::move(step)), published = committed,
-                   notice = ff_static::pending(transfer::move(notice))](bool settled) mutable {
-                    port->owner->finish_tool_settlement(held.steal(), published, notice.steal(), settled);
-                  });
+                  ff_static::bind_once(
+                      [port = deliveries_.port(), published = committed](auto held, auto notice, bool settled) {
+                        port->call<&Impl::finish_tool_settlement>(transfer::move(held), published, transfer::move(notice), settled);
+                      },
+                      transfer::move(step), transfer::move(notice)));
   }
   void finish_tool_settlement(DialogueStep step, bool published, InvokeNotice notice, bool settled) {
     active_->invoking_tool = false;
@@ -1772,15 +1778,18 @@ public:
     if(active_ || pending_ || waiting_ || identity_wait_ || catalogue_done_ || side_ || paid_cancel_) return Enqueue::full;
     // Use the control watch and shutdown reservation. Release it before the
     // client starts measurement from the capture callback.
-    auto reply = [client = ff_static::pending(transfer::move(done))](CatalogueControlResult value, DialogueEpochResult) mutable -> CatalogueControlProgress {
-      return DialogueControlPublication{
-          KeepDialogueRecipe{},
-          {},
-          [done = client.steal(), result = ff_static::pending(capture_result(transfer::move(value)))](std::optional<DialogueCode> error) mutable {
-            if(error) return done(DialogueFault{*error});
-            done(result.steal());
-          }};
-    };
+    auto reply = ff_static::bind_once(
+        [](auto done, CatalogueControlResult value, DialogueEpochResult) -> CatalogueControlProgress {
+          return DialogueControlPublication{KeepDialogueRecipe{},
+                                            {},
+                                            ff_static::bind_once(
+                                                [](auto complete, auto result, std::optional<DialogueCode> error) {
+                                                  if(error) return complete(DialogueFault{*error});
+                                                  complete(transfer::move(result));
+                                                },
+                                                transfer::move(done), capture_result(transfer::move(value)))};
+        },
+        transfer::move(done));
     lease::access::make_rw(catalogue_done_).assign(CatalogueControlDone{transfer::move(reply)});
     consume(owner_->capture_text_endpoint(transfer::move(query)));
     return Enqueue::queued;
@@ -1902,10 +1911,12 @@ public:
   void quiesce(std::function<void()> joined) noexcept {
     if(!on_owner() || !joined) return;
     output_.sink->quiesce();
-    auto after = [this, held = ff_static::pending(transfer::move(joined))]() mutable {
-      if(tool_port_) tool_port_->quiesce(held.steal());
-      else held.steal()();
-    };
+    auto after = ff_static::bind_once(
+        [this](auto held) {
+          if(tool_port_) tool_port_->quiesce(transfer::move(held));
+          else transfer::move(held)();
+        },
+        transfer::move(joined));
     if(!catalogue_done_ && !(side_ && (side_->batch || side_wait_))) return after();
     lease::access::make_rw(catalogue_join_).assign(std::function<void()>{transfer::move(after)});
     if(side_ && side_->batch) (void)stop_side(side_->binding, side_->message);
