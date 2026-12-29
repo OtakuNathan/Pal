@@ -520,20 +520,20 @@ public:
   }
   bool empty() const noexcept { return entries_.empty(); }
 };
-class HostHttp final : public HttpIo {
+class HostHttp final {
   std::unique_ptr<http::Pool> pool_;
 
 public:
   explicit HostHttp(std::unique_ptr<http::Pool> pool) : pool_(transfer::move(pool)) {}
-  http::Admission submit(http::Request request) noexcept override { return pool_->submit(transfer::move(request)); }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool_->next(id, transfer::move(receiver)); }
-  bool cancel(http::RequestId id) noexcept override { return pool_->cancel(id); }
+  http::Admission submit(http::Request request) noexcept { return pool_->submit(transfer::move(request)); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept { return pool_->next(id, transfer::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept { return pool_->cancel(id); }
   void shutdown() noexcept { pool_->shutdown(); }
 };
 class HostWireStorage final : public ExchangeStorage {
 public:
-  http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(transfer::move(bytes)); }
-  std::unique_ptr<http::UploadArena> reserve_upload(std::size_t capacity) override {
+  http::UploadChunk seal(std::string bytes) { return http::Pool::seal_upload_text_chunk(transfer::move(bytes)); }
+  std::unique_ptr<http::UploadArena> reserve_upload(std::size_t capacity) {
     if(!capacity) return {};
     auto bytes = pal::native_v1::storage::try_array<char>(capacity);
     if(!bytes) return {};

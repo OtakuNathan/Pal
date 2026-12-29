@@ -36,11 +36,11 @@ void check(bool ok, std::source_location location = std::source_location::curren
 template <class Decoder> auto feed_frame(Decoder* decoder, m::EndpointConfig const* config, http::SseEvent event) { return decoder->feed(config, &event); }
 auto draft_identity(s::SemanticDraftCore* draft, ir::Json value) { return draft->identity_result(&value); }
 auto dump_sample(ir::Json value) { return s::dump_wire(&value); }
-struct Io final : m::HttpIo {
+struct Io final {
   std::optional<http::ReceiverPin> pending;
   unsigned refusals = 0, cancels = 0;
-  http::Admission submit(http::Request) noexcept override { return http::RequestId{1}; }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept override {
+  http::Admission submit(http::Request) noexcept { return http::RequestId{1}; }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept {
     check(id.value == 1 && bool(pin) && !pending);
     if(refusals) {
       --refusals;
@@ -49,7 +49,7 @@ struct Io final : m::HttpIo {
     pending.emplace(std::move(pin));
     return http::NextAdmission::queued;
   }
-  bool cancel(http::RequestId id) noexcept override {
+  bool cancel(http::RequestId id) noexcept {
     check(id.value == 1);
     ++cancels;
     return true;
@@ -1440,22 +1440,24 @@ int main(int argc, char** argv) {
     for(unsigned i = 0; i < 130; ++i) deep = ir::Json::array({std::move(deep)});
     auto limit = s::dump_wire(&deep);
     check(std::get<m::Failure>(limit).ir_error == ir::ErrorKind::limit);
-    struct RefusingStorage final : m::WireStorage {
+    struct RefusingStorage final {
       unsigned calls = 0;
-      http::UploadChunk seal(std::string) override {
+      http::UploadChunk seal(std::string) {
         ++calls;
         return {};
       }
-    } storage;
+    };
+    auto storage = flux_foundry::make_lite_ptr<RefusingStorage>();
+    m::IoPort<m::WireStorage> port(storage);
     s::WireArray candidate;
     candidate.tail.push_back({{"role", "user"}, {"content", "ok"}});
-    auto failure = candidate.freeze(&storage);
+    auto failure = candidate.freeze(port.get());
     check(failure && failure->kind == m::FailureKind::unavailable && candidate.frozen.empty() && candidate.frozen_items == 0);
-    s::WireWriter writer(lease::access::make_rw(static_cast<m::WireStorage&>(storage)));
+    s::WireWriter writer(lease::access::make_rw(*port.get()));
     ir::Json sample = {{"field", "ok"}};
     writer.root(&sample, {});
     auto refusal = std::move(writer).finish();
-    check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable && storage.calls == 2);
+    check(std::get<m::Failure>(refusal).kind == m::FailureKind::unavailable && storage->calls == 2);
   }
   auto absent = s::validate_basic(&config, {});
   check(absent && absent->kind == m::FailureKind::invalid_request && absent->ir_error == ir::ErrorKind::schema);

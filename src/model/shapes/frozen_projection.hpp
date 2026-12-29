@@ -380,7 +380,7 @@ inline ShapeStatus freeze_array_values(std::vector<http::UploadChunk>* out, std:
   if(!count) return {};
   if(!values->is_array() || count > values->size() || count > std::numeric_limits<std::size_t>::max() - *frozen_count)
     return invalid_shape_request("wire item count overflow");
-  auto* observer = dynamic_cast<IndexedWireStorage*>(storage);
+  bool observer = storage && storage->observes_runs();
   std::vector<std::size_t> ends;
   if(observer) ends.reserve(count);
   std::string bytes;
@@ -394,7 +394,7 @@ inline ShapeStatus freeze_array_values(std::vector<http::UploadChunk>* out, std:
   auto sealed = seal_bytes(storage, transfer::move(bytes));
   if(std::holds_alternative<Failure>(sealed)) return std::get<Failure>(transfer::move(sealed));
   out->push_back(std::get<0>(transfer::move(sealed)));
-  if(observer) observer->closed_run(out->back(), transfer::move(ends));
+  if(observer) storage->closed_run(out->back(), transfer::move(ends));
   *frozen_count += count;
   return {};
 }
@@ -714,15 +714,15 @@ template <class Converter> class ProjectionCache {
   }
 
   // Only some shapes need cache evidence or wire storage to finish a request.
-  static ShapeStatus finalize(EndpointConfig const* c, ir::Request const* request, State* current, ir::Json* root, EvidenceDraft* evidence, WireStorage* storage) {
+  static ShapeStatus finalize(EndpointConfig const* c, ir::Request const* request, State* current, ir::Json* root, EvidenceDraft* evidence,
+                              WireStorage* storage) {
     if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence, storage); })
       return Converter::finalize_projection_generation(c, request, current, root, evidence, storage);
     else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root, evidence); })
       return Converter::finalize_projection_generation(c, request, current, root, evidence);
     else if constexpr(requires { Converter::finalize_projection_generation(c, request, current, root); })
       return Converter::finalize_projection_generation(c, request, current, root);
-    else if constexpr(requires { Converter::finalize_generation(c, request, root); })
-      return Converter::finalize_generation(c, request, root);
+    else if constexpr(requires { Converter::finalize_generation(c, request, root); }) return Converter::finalize_generation(c, request, root);
     else return {};
   }
 

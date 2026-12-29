@@ -69,19 +69,17 @@ public:
     for(auto item = detached.begin(); item != detached.end(); ++item) item->second->shutdown();
   }
 };
-class HostSocket final : public SocketIo {
+class HostSocket final {
   flux_foundry::lite_ptr<HostSocketPool> owner_;
   std::uint64_t id_;
 
 public:
   HostSocket(flux_foundry::lite_ptr<HostSocketPool> owner, std::uint64_t id) noexcept : owner_(transfer::move(owner)), id_(id) {}
-  ~HostSocket() override { shutdown(); }
-  ws::Admission submit(ws::Action action, ws::ReceiverPin receiver) noexcept override {
-    return owner_->submit(id_, transfer::move(action), transfer::move(receiver));
-  }
-  void shutdown() noexcept override { owner_->drop(id_); }
+  ~HostSocket() { shutdown(); }
+  ws::Admission submit(ws::Action action, ws::ReceiverPin receiver) noexcept { return owner_->submit(id_, transfer::move(action), transfer::move(receiver)); }
+  void shutdown() noexcept { owner_->drop(id_); }
 };
-class HostWebSocket final : public WebSocketIo {
+class HostWebSocket final {
   flux_foundry::lite_ptr<HostSocketPool> owner_;
   http::ProxyPolicy proxy_;
   std::optional<std::string> ca_;
@@ -89,7 +87,7 @@ class HostWebSocket final : public WebSocketIo {
 public:
   HostWebSocket(flux_foundry::lite_ptr<HostSocketPool> owner, http::ProxyPolicy proxy, std::optional<std::string> ca) noexcept
       : owner_(transfer::move(owner)), proxy_(proxy), ca_(transfer::move(ca)) {}
-  SocketCreation stage(ws::Connect config) noexcept override {
+  SocketCreation stage(ws::Connect config) noexcept {
     // Connection policy is selected by the resident's transport scope,
     // never by a provider message or endpoint codec.
     config.proxy = proxy_;
@@ -98,7 +96,7 @@ public:
     auto stage = owner_->stage(transfer::move(config));
     if(auto* error = std::get_if<ws::InitFailure>(&stage)) return *error;
     auto id = std::get<0>(stage);
-    std::unique_ptr<SocketIo> socket = storage::try_owner<HostSocket>(owner_, id);
+    SocketOwner socket = image::create<SocketIo, HostSocket>(owner_, id);
     if(!socket) {
       owner_->drop(id);
       return ws::InitFailure{ws::InitCode::allocation};

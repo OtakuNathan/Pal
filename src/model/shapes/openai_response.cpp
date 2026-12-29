@@ -167,7 +167,7 @@ struct ResponsesConverter {
   }
   static std::size_t adopt_input(EndpointConfig const* config, ir::Request const* request, std::optional<ProjectionState>* incoming, WireStorage* storage,
                                  std::size_t local) {
-    auto* exchange = dynamic_cast<ExchangeStorage*>(storage);
+    auto* exchange = storage ? storage->exchange_slot() : nullptr;
     if(!exchange || !exchange->latest || !plain_input(config)) return 0;
     auto const* last = &*exchange->latest;
     if(last->contract != closed_contract || last->endpoint == config->endpoint_id || last->thinking != request->policy.thinking_level ||
@@ -186,7 +186,7 @@ struct ResponsesConverter {
     return last->ranges.size();
   }
   static void publish_input(EndpointConfig const* config, ir::Request const* request, ProjectionState const* state, WireStorage* storage, std::size_t adopted) {
-    auto* exchange = dynamic_cast<ExchangeStorage*>(storage);
+    auto* exchange = storage ? storage->exchange_slot() : nullptr;
     if(!exchange) return;
     // Diagnostic contains only counts, and reports actual backing identity
     // after packing, never just a successful replay admission.

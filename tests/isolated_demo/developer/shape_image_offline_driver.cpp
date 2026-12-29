@@ -20,22 +20,22 @@ void check(bool value, std::source_location loc = std::source_location::current(
     std::abort();
   }
 }
-struct FixtureHttp final : m::HttpIo {
+struct FixtureHttp final {
   std::optional<http::Request> request;
   bool stream_fixture = false;
   std::deque<http::Observation> observations;
   std::optional<http::ReceiverPin> pending;
-  http::Admission submit(http::Request value) noexcept override {
+  http::Admission submit(http::Request value) noexcept {
     check(!request);
     request.emplace(std::move(value));
     return http::RequestId{1};
   }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept override {
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept {
     check(id.value == 1 && request && pin && !pending);
     pending.emplace(std::move(pin));
     return http::NextAdmission::queued;
   }
-  bool cancel(http::RequestId id) noexcept override {
+  bool cancel(http::RequestId id) noexcept {
     check(stream_fixture && id.value == 1 && request && !pending && !observations.empty());
     observations.clear();
     observations.emplace_back(http::Cancelled{});
@@ -58,10 +58,10 @@ UploadChunk Pool::seal_upload_text_chunk(std::string bytes) {
   return UploadChunk(pal::native_v1::transfer::move(bytes), true);
 }
 }
-struct FixtureWireStorage final : m::WireStorage {
+struct FixtureWireStorage final {
   std::size_t arenas = 0, max_arena = 0;
-  http::UploadChunk seal(std::string bytes) override { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
-  std::unique_ptr<http::UploadArena> reserve_upload(std::size_t size) override {
+  http::UploadChunk seal(std::string bytes) { return http::Pool::seal_upload_text_chunk(std::move(bytes)); }
+  std::unique_ptr<http::UploadArena> reserve_upload(std::size_t size) {
     ++arenas;
     max_arena = std::max(max_arena, size);
     auto bytes = pal::native_v1::storage::try_array<char>(size);

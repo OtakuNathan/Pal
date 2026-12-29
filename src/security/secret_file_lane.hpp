@@ -316,13 +316,13 @@ public:
   }
   bool quiescent() const noexcept { return phase_.state() == State::Idle && pending_.empty(); }
 };
-class HostSecretPort final : public SecretIo {
+class HostSecretPort final {
   LanePin<SecretLane> lane_;
 
 public:
   HostSecretPort(uv_loop_t* loop, std::string root, SecretKeys keys, std::size_t capacity)
       : lane_(LanePin<SecretLane>::make(loop, transfer::move(root), transfer::move(keys), capacity)) {}
-  lane::Invocation<SecretReply> exchange(SecretCommand command) override {
+  lane::Invocation<SecretReply> exchange(SecretCommand command) {
     return lane::Invocation<SecretReply>::bind(
         lane_, [command = flux_foundry::inplace_t<SecretCommand>(transfer::move(command))](LanePin<SecretLane> owner, auto token) mutable noexcept {
           owner->submit(owner, command.steal(), [token = transfer::move(token)](SecretReply result) mutable noexcept {
@@ -332,7 +332,7 @@ public:
         });
   }
 
-  StoreStatus abandon_unsubmitted(SecretNumber id) noexcept override { return lane_->abandon_unsubmitted(lane_, id); }
+  StoreStatus abandon_unsubmitted(SecretNumber id) noexcept { return lane_->abandon_unsubmitted(lane_, id); }
   bool quiescent() const noexcept { return lane_->quiescent(); }
 };
 }

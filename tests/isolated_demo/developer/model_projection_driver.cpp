@@ -51,10 +51,10 @@ ir::Json describe(ir::WireDescriptionRef const& value) {
   }
   return {{"_items", std::move(units)}, {"components", std::move(components)}, {"parameters_hash", diagnostic_hex(exported.summary.parameters)}};
 }
-struct Storage final : m::IndexedWireStorage {
+struct Storage final : m::ExchangeStorage {
   std::vector<std::pair<http::UploadChunk, std::vector<std::size_t>>> runs;
   bool record = false;
-  void closed_run(http::UploadChunk pin, std::vector<std::size_t> ends) override {
+  void closed_run(http::UploadChunk pin, std::vector<std::size_t> ends) {
     if(record) runs.emplace_back(std::move(pin), std::move(ends));
   }
   // Test-only tracking of the identities sealed during this prepare.
@@ -66,7 +66,7 @@ struct Storage final : m::IndexedWireStorage {
     sealed = 0;
     refuse_after.reset();
   }
-  http::UploadChunk seal(std::string bytes) override {
+  http::UploadChunk seal(std::string bytes) {
     if(refuse_after && new_chunks.size() >= *refuse_after) return {};
     sealed += bytes.size();
     auto chunk = http::Pool::seal_upload_chunk(std::move(bytes));
@@ -74,7 +74,7 @@ struct Storage final : m::IndexedWireStorage {
     return chunk;
   }
 };
-struct HostHttp final : m::HttpIo {
+struct HostHttp final {
   std::unique_ptr<http::Pool> pool;
   flux_foundry::lite_ptr<Storage> storage;
   std::size_t submitted = 0, reused = 0, chunks = 0, admissions = 0;
@@ -92,7 +92,7 @@ struct HostHttp final : m::HttpIo {
     prefix_chunks = ir::Json::array();
     storage->reset();
   }
-  http::Admission submit(http::Request r) noexcept override {
+  http::Admission submit(http::Request r) noexcept {
     ++admissions;
     chunked = bool(r.chunk_body);
     if(chunked) {
@@ -112,8 +112,8 @@ struct HostHttp final : m::HttpIo {
     } else if(r.body) submitted = r.body->size();
     return pool->submit(std::move(r));
   }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
-  bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept { return pool->next(id, std::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept { return pool->cancel(id); }
   ir::Json metrics() const {
     return {{"sealed", storage->sealed}, {"submitted", submitted}, {"reused", reused}, {"chunks", chunks}, {"chunked", chunked}, {"admissions", admissions}};
   }

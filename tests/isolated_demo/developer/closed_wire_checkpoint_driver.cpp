@@ -15,9 +15,9 @@ void check(bool ok, std::source_location site = std::source_location::current())
     std::abort();
   }
 }
-struct Storage final : model::WireStorage {
+struct Storage final {
   bool refuse = false;
-  http::UploadChunk seal(std::string bytes) override {
+  http::UploadChunk seal(std::string bytes) {
     if(refuse) return {};
     return http::Pool::seal_upload_chunk(std::move(bytes));
   }
@@ -46,7 +46,8 @@ int main(int argc, char** argv) {
   check(loaded.failure.ok());
   auto input = Json::parse(std::cin, nullptr, false);
   check(input.is_object());
-  Storage storage;
+  auto storage = flux_foundry::make_lite_ptr<Storage>();
+  model::IoPort<model::WireStorage> port(storage);
   auto first = Json::array({std::size_t{3}});
   for(auto bad : {"", "{}", "{", ",", ",{]", ",{},", ",{}{}", ",1", ",[]", ",{}, {}"}) check(!wire::valid_run(bad, &first, false));
   for(auto ends : {Json::array(), Json::array({-1}), Json::array({3u, 3u}), Json::array({2u, 6u}), Json::array({3u, 7u}), Json::array({3.0, 6u})})
@@ -57,7 +58,7 @@ int main(int argc, char** argv) {
     std::string parent;
     for(auto& item : input.at("blocks")) {
       auto cut = "cut-" + std::to_string(keys.size());
-      auto pin = storage.seal(item.at("wire").get<std::string>());
+      auto pin = storage->seal(item.at("wire").get<std::string>());
       auto saved = wire::capture(&binding, cut, parent, keys.size(), std::move(pin), item.at("ends"), item.at("satellite"));
       check(std::holds_alternative<Json>(saved));
       auto turn = Json{{"turn_id", cut}, {"messages", Json::array({std::get<Json>(std::move(saved))})}};
@@ -92,20 +93,20 @@ int main(int argc, char** argv) {
   }
   auto other = binding;
   other.policy = "ordinary/no-markers/high";
-  check(std::get<wire::Refusal>(wire::restore(&other, cut, turns, &storage)) == wire::Refusal::incompatible);
+  check(std::get<wire::Refusal>(wire::restore(&other, cut, turns, port.get())) == wire::Refusal::incompatible);
   other = binding;
   other.wire_generation = "v2";
-  check(std::get<wire::Refusal>(wire::restore(&other, cut, turns, &storage)) == wire::Refusal::incompatible);
-  check(std::get<wire::Refusal>(wire::restore(&binding, "stale", turns, &storage)) == wire::Refusal::invalid);
+  check(std::get<wire::Refusal>(wire::restore(&other, cut, turns, port.get())) == wire::Refusal::incompatible);
+  check(std::get<wire::Refusal>(wire::restore(&binding, "stale", turns, port.get())) == wire::Refusal::invalid);
   for(auto field : {"parent", "ordinal", "ends", "wire"}) {
     auto broken = turns;
     broken[1]["messages"][0][field] = "invalid";
-    check(std::get<wire::Refusal>(wire::restore(&binding, cut, std::move(broken), &storage)) == wire::Refusal::invalid);
+    check(std::get<wire::Refusal>(wire::restore(&binding, cut, std::move(broken), port.get())) == wire::Refusal::invalid);
   }
-  storage.refuse = true;
-  check(std::get<wire::Refusal>(wire::restore(&binding, cut, turns, &storage)) == wire::Refusal::storage);
-  storage.refuse = false;
-  auto restored = wire::restore(&target, cut, std::move(turns), &storage);
+  storage->refuse = true;
+  check(std::get<wire::Refusal>(wire::restore(&binding, cut, turns, port.get())) == wire::Refusal::storage);
+  storage->refuse = false;
+  auto restored = wire::restore(&target, cut, std::move(turns), port.get());
   if(switching && std::get_if<wire::Refusal>(&restored) && std::get<wire::Refusal>(restored) == wire::Refusal::incompatible) {
     std::cout << Json{{"refusal", "incompatible"}}.dump();
     return 0;
@@ -114,7 +115,7 @@ int main(int argc, char** argv) {
   auto& prefix = std::get<wire::RestoredPrefix>(restored);
   auto refs = prefix.input.frozen;
   std::array splices{std::move(prefix.input).take_splice("input")};
-  auto body = shapes::assemble_wire(&input, splices, &storage);
+  auto body = shapes::assemble_wire(&input, splices, port.get());
   check(std::holds_alternative<http::ChunkBody>(body));
   std::string text;
   std::size_t reused = 0;

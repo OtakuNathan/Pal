@@ -111,7 +111,7 @@ public:
 // but above the resident's dumb transport. Shape validation happens at
 // mount, before the old published generation can be replaced. The only
 // runtime operation here is adding an already authorized typed header.
-class AuthorizedHttp final : public HttpIo {
+class AuthorizedHttp final {
   IoPort<HttpIo> lower_;
   std::optional<http::Header> header_;
 
@@ -125,7 +125,7 @@ public:
     header_.emplace(transfer::move(value));
     return true;
   }
-  http::Admission submit(http::Request request) noexcept override {
+  http::Admission submit(http::Request request) noexcept {
     if(!header_) return http::Failure{http::FailureKind::unavailable, http::SubmissionExtent::not_connected};
     for(auto header = request.headers.cbegin(); header != request.headers.cend(); ++header) {
       if(header->name.size() != header_->name.size()) continue;
@@ -142,8 +142,8 @@ public:
     request.headers.push_back(*header_);
     return lower_->submit(transfer::move(request));
   }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return lower_->next(id, transfer::move(receiver)); }
-  bool cancel(http::RequestId id) noexcept override { return lower_->cancel(id); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept { return lower_->next(id, transfer::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept { return lower_->cancel(id); }
 };
 
 // All first callers wait for a single credential resolution. The validated

@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
   cfg.url = no_network ? "ws://127.0.0.1:9/unused" : argv[2];
   cfg.headers.push_back({"X-Arbitrary", "one"});
   auto opened = factory.stage(cfg);
-  check(std::holds_alternative<std::unique_ptr<m::SocketIo>>(opened));
+  check(std::holds_alternative<m::SocketOwner>(opened));
   auto socket = std::move(std::get<0>(opened));
   auto refused = factory.stage(cfg);
   check(std::get<ws::InitFailure>(refused).code == ws::InitCode::capacity);
@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
     socket->shutdown();
     socket->shutdown();
     auto another = factory.stage(cfg);
-    check(std::holds_alternative<std::unique_ptr<m::SocketIo>>(another));
+    check(std::holds_alternative<m::SocketOwner>(another));
     auto second = std::move(std::get<0>(another));
     pool->shutdown();
     check(second->submit(ws::Open{}, ws::ReceiverPin::callback([target = std::make_shared<Receipt>()](auto reply) noexcept {

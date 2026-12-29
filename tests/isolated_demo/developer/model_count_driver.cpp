@@ -18,16 +18,16 @@ void check(bool b, std::source_location loc = std::source_location::current()) {
     std::abort();
   }
 }
-struct HostHttp final : m::HttpIo {
+struct HostHttp final {
   std::unique_ptr<http::Pool> pool;
   explicit HostHttp(uv_loop_t& loop) {
     auto created = http::Pool::create(&loop, 12, {}, http::ProxyPolicy::direct);
     check(bool(created));
     pool = std::move(created.pool);
   }
-  http::Admission submit(http::Request r) noexcept override { return pool->submit(std::move(r)); }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
-  bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
+  http::Admission submit(http::Request r) noexcept { return pool->submit(std::move(r)); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept { return pool->next(id, std::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept { return pool->cancel(id); }
 };
 struct Pending {
   std::optional<m::CountResult> value;

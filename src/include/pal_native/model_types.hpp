@@ -445,30 +445,142 @@ struct EndpointConfig {
 // Resident-owned transport services. Generations retain owning port pins, never
 // link their own network executor or acquire a second scheduling authority.
 struct HttpIo {
-  virtual http::Admission submit(http::Request) noexcept = 0;
-  virtual http::NextAdmission next(http::RequestId, http::ReceiverPin) noexcept = 0;
-  virtual bool cancel(http::RequestId) noexcept = 0;
-  virtual ~HttpIo() = default;
+private:
+  using Self = HttpIo;
+  struct Operations {
+    http::Admission (*submit)(Self*, http::Request) noexcept;
+    http::NextAdmission (*next)(Self*, http::RequestId, http::ReceiverPin) noexcept;
+    bool (*cancel)(Self*, http::RequestId) noexcept;
+  };
+  template <class> friend class ::pal::native_v1::IoPort;
+  Operations const* const ops_;
+  explicit HttpIo(Operations const* ops) noexcept : ops_(ops) {}
+  ~HttpIo() = default;
+  HttpIo(HttpIo const&) = delete;
+  HttpIo& operator=(HttpIo const&) = delete;
+  template <class Box> static consteval Operations bind() {
+    return {[](Self* self, http::Request request) noexcept -> http::Admission {
+              static_assert(noexcept(Box::get(self)->submit(transfer::move(request))));
+              return Box::get(self)->submit(transfer::move(request));
+            },
+            [](Self* self, http::RequestId id, http::ReceiverPin receiver) noexcept -> http::NextAdmission {
+              static_assert(noexcept(Box::get(self)->next(transfer::move(id), transfer::move(receiver))));
+              return Box::get(self)->next(transfer::move(id), transfer::move(receiver));
+            },
+            [](Self* self, http::RequestId id) noexcept -> bool {
+              static_assert(noexcept(Box::get(self)->cancel(transfer::move(id))));
+              return Box::get(self)->cancel(transfer::move(id));
+            }};
+  }
+
+public:
+  http::Admission submit(http::Request request) noexcept { return ops_->submit(this, transfer::move(request)); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept { return ops_->next(this, transfer::move(id), transfer::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept { return ops_->cancel(this, transfer::move(id)); }
 };
 struct SocketIo {
-  virtual ws::Admission submit(ws::Action, ws::ReceiverPin) noexcept = 0;
-  virtual void shutdown() noexcept = 0;
-  virtual ~SocketIo() = default;
+private:
+  using Self = SocketIo;
+  struct Operations {
+    ws::Admission (*submit)(Self*, ws::Action, ws::ReceiverPin) noexcept;
+    void (*shutdown)(Self*) noexcept;
+    void (*destroy)(Self*) noexcept;
+  };
+  template <class, class> friend class image::Instance;
+  friend struct image::Release<Self>;
+  Operations const* const ops_;
+  explicit SocketIo(Operations const* ops) noexcept : ops_(ops) {}
+  ~SocketIo() = default;
+  SocketIo(SocketIo const&) = delete;
+  SocketIo& operator=(SocketIo const&) = delete;
+  template <class Box> static consteval Operations bind() {
+    return {[](Self* self, ws::Action action, ws::ReceiverPin receiver) noexcept -> ws::Admission {
+              static_assert(noexcept(Box::get(self)->submit(transfer::move(action), transfer::move(receiver))));
+              return Box::get(self)->submit(transfer::move(action), transfer::move(receiver));
+            },
+            [](Self* self) noexcept -> void {
+              static_assert(noexcept(Box::get(self)->shutdown()));
+              return Box::get(self)->shutdown();
+            },
+            Box::destroy};
+  }
+
+public:
+  ws::Admission submit(ws::Action action, ws::ReceiverPin receiver) noexcept { return ops_->submit(this, transfer::move(action), transfer::move(receiver)); }
+  void shutdown() noexcept { return ops_->shutdown(this); }
 };
-using SocketCreation = std::variant<std::unique_ptr<SocketIo>, ws::InitFailure>;
+using SocketOwner = image::Owner<SocketIo>;
+using SocketCreation = std::variant<SocketOwner, ws::InitFailure>;
 struct WebSocketIo {
-  virtual SocketCreation stage(ws::Connect) noexcept = 0;
-  virtual ~WebSocketIo() = default;
+private:
+  using Self = WebSocketIo;
+  struct Operations {
+    SocketCreation (*stage)(Self*, ws::Connect) noexcept;
+  };
+  template <class> friend class ::pal::native_v1::IoPort;
+  Operations const* const ops_;
+  explicit WebSocketIo(Operations const* ops) noexcept : ops_(ops) {}
+  ~WebSocketIo() = default;
+  WebSocketIo(WebSocketIo const&) = delete;
+  WebSocketIo& operator=(WebSocketIo const&) = delete;
+  template <class Box> static consteval Operations bind() {
+    return {[](Self* self, ws::Connect connection) noexcept -> SocketCreation {
+      static_assert(noexcept(Box::get(self)->stage(transfer::move(connection))));
+      return Box::get(self)->stage(transfer::move(connection));
+    }};
+  }
+
+public:
+  SocketCreation stage(ws::Connect connection) noexcept { return ops_->stage(this, transfer::move(connection)); }
 };
-// The resident seals byte storage, independently of the HTTP transport.
-// Images borrow this factory; returned refs have resident-owned deleters.
+
+// Optional capabilities are bound once by the owner. A plain transport
+// needs no closed-input slot, run index, or contiguous upload arena.
+struct ExchangeStorage;
 struct WireStorage {
-  virtual http::UploadChunk seal(std::string) = 0;
-  // The resident owns the allocation's control block and deleter. A shape
-  // may opt in to contiguous storage; fixtures/older port implementations
-  // which cannot provide it keep the existing independently sealed chunks.
-  virtual std::unique_ptr<http::UploadArena> reserve_upload(std::size_t) { return {}; }
-  virtual ~WireStorage() = default;
+private:
+  using Self = WireStorage;
+  struct Operations {
+    http::UploadChunk (*seal)(Self*, std::string);
+    std::unique_ptr<http::UploadArena> (*reserve_upload)(Self*, std::size_t);
+    ExchangeStorage* (*exchange_slot)(Self*) noexcept;
+    void (*closed_run)(Self*, http::UploadChunk, std::vector<std::size_t>);
+  };
+  template <class> friend class ::pal::native_v1::IoPort;
+  Operations const* const ops_;
+  explicit WireStorage(Operations const* ops) noexcept : ops_(ops) {}
+  ~WireStorage() = default;
+  WireStorage(WireStorage const&) = delete;
+  WireStorage& operator=(WireStorage const&) = delete;
+  template <class Box> static consteval Operations bind() {
+    Operations result{[](Self* self, std::string bytes) -> http::UploadChunk { return Box::get(self)->seal(transfer::move(bytes)); },
+                      [](Self* self, std::size_t capacity) -> std::unique_ptr<http::UploadArena> {
+                        if constexpr(requires { Box::get(self)->reserve_upload(capacity); }) return Box::get(self)->reserve_upload(capacity);
+                        else return {};
+                      },
+                      [](Self* self) noexcept -> ExchangeStorage* {
+                        if constexpr(requires { static_cast<ExchangeStorage*>(Box::get(self)); }) return static_cast<ExchangeStorage*>(Box::get(self));
+                        else return nullptr;
+                      },
+                      nullptr};
+    if constexpr(requires(Self* self, http::UploadChunk chunk, std::vector<std::size_t> ends) {
+                   Box::get(self)->closed_run(transfer::move(chunk), transfer::move(ends));
+                 })
+      result.closed_run = [](Self* self, http::UploadChunk chunk, std::vector<std::size_t> ends) {
+        Box::get(self)->closed_run(transfer::move(chunk), transfer::move(ends));
+      };
+    return result;
+  }
+
+public:
+  http::UploadChunk seal(std::string bytes) { return ops_->seal(this, transfer::move(bytes)); }
+  std::unique_ptr<http::UploadArena> reserve_upload(std::size_t capacity) { return ops_->reserve_upload(this, transfer::move(capacity)); }
+  ExchangeStorage* exchange_slot() noexcept { return ops_->exchange_slot(this); }
+  bool observes_runs() const noexcept { return ops_->closed_run != nullptr; }
+  void closed_run(http::UploadChunk chunk, std::vector<std::size_t> ends) {
+    if(!observes_runs()) std::terminate();
+    return ops_->closed_run(this, transfer::move(chunk), transfer::move(ends));
+  }
 };
 struct IoPorts {
   IoPort<HttpIo> http{};

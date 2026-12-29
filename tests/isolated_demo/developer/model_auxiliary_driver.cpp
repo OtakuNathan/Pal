@@ -14,14 +14,14 @@ void check(bool b, std::source_location where = std::source_location::current())
     std::abort();
   }
 }
-struct Storage final : m::WireStorage {
+struct Storage final {
   std::size_t bytes = 0;
-  http::UploadChunk seal(std::string data) override {
+  http::UploadChunk seal(std::string data) {
     bytes += data.size();
     return http::Pool::seal_upload_chunk(std::move(data));
   }
 };
-struct HostHttp final : m::HttpIo {
+struct HostHttp final {
   std::unique_ptr<http::Pool> pool;
   std::size_t submitted = 0, chunked = 0;
   explicit HostHttp(uv_loop_t& loop) {
@@ -29,13 +29,13 @@ struct HostHttp final : m::HttpIo {
     check(bool(created));
     pool = std::move(created.pool);
   }
-  http::Admission submit(http::Request request) noexcept override {
+  http::Admission submit(http::Request request) noexcept {
     ++submitted;
     if(request.chunk_body) ++chunked;
     return pool->submit(std::move(request));
   }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept override { return pool->next(id, std::move(pin)); }
-  bool cancel(http::RequestId id) noexcept override { return pool->cancel(id); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept { return pool->next(id, std::move(pin)); }
+  bool cancel(http::RequestId id) noexcept { return pool->cancel(id); }
 };
 template <class R> R run(uv_loop_t& loop, m::BoundInvocation<R> invocation) {
   std::optional<R> result;

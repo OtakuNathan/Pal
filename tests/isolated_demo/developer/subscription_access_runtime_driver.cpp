@@ -18,7 +18,7 @@ static void check(bool value) {
     std::abort();
   }
 }
-class FakeHttp final : public m::HttpIo {
+class FakeHttp final {
   uv_loop_t* loop_;
   ir::Json response_;
   unsigned status_;
@@ -36,7 +36,7 @@ public:
   ir::Json requests = ir::Json::array();
   FakeHttp(uv_loop_t* loop, ir::Json response, unsigned status, bool network)
       : loop_(loop), response_(std::move(response)), status_(status), network_(network) {}
-  http::Admission submit(http::Request request) noexcept override {
+  http::Admission submit(http::Request request) noexcept {
     check(request.url == s::refresh_url && request.method == "POST" && request.body && request.framing == http::Framing::bytes);
     requests.push_back({{"url", request.url}, {"method", request.method}, {"body", *request.body}});
     auto id = next_++;
@@ -53,7 +53,7 @@ public:
     replies_.emplace(id, std::move(parts));
     return http::RequestId{id};
   }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept override {
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin pin) noexcept {
     auto found = replies_.find(id.value);
     if(found == replies_.end() || found->second.empty()) return http::NextAdmission::unknown;
     auto observation = std::move(found->second.front());
@@ -79,7 +79,7 @@ public:
     (void)pending.release();
     return http::NextAdmission::queued;
   }
-  bool cancel(http::RequestId) noexcept override { return false; }
+  bool cancel(http::RequestId) noexcept { return false; }
 };
 struct Receipt {
   std::optional<s::AccessReply> value;

@@ -50,7 +50,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
   using Event = Machine::Event;
   using Clock = std::chrono::steady_clock;
   struct Carrier {
-    std::unique_ptr<SocketIo> socket;
+    SocketOwner socket;
     Clock::time_point created;
     std::uint64_t epoch;
     std::string last_provider_id;
@@ -63,7 +63,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::optional<SocketParentAttempt> parent;
     std::string sent_parent_id;
     bool seen_frame = false, parent_verified = false, first_frame_seen = false;
-    std::unique_ptr<SocketIo> socket;
+    SocketOwner socket;
     std::optional<Clock::time_point> socket_created;
     std::uint64_t socket_epoch = 0;
     std::string access_binding;

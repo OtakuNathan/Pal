@@ -18,7 +18,7 @@ void check(bool b, std::source_location loc = std::source_location::current()) {
     std::abort();
   }
 }
-struct HostHttp final : m::HttpIo {
+struct HostHttp final {
   std::unique_ptr<http::Pool> pool;
   unsigned cancels = 0;
   explicit HostHttp(uv_loop_t& loop) {
@@ -26,9 +26,9 @@ struct HostHttp final : m::HttpIo {
     check(bool(created));
     pool = std::move(created.pool);
   }
-  http::Admission submit(http::Request request) noexcept override { return pool->submit(std::move(request)); }
-  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept override { return pool->next(id, std::move(receiver)); }
-  bool cancel(http::RequestId id) noexcept override {
+  http::Admission submit(http::Request request) noexcept { return pool->submit(std::move(request)); }
+  http::NextAdmission next(http::RequestId id, http::ReceiverPin receiver) noexcept { return pool->next(id, std::move(receiver)); }
+  bool cancel(http::RequestId id) noexcept {
     ++cancels;
     return pool->cancel(id);
   }
