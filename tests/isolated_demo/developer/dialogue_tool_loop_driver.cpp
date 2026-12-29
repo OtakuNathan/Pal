@@ -340,11 +340,15 @@ struct ScenarioResult {
   std::vector<std::string> tool_began, tool_sealed, tool_interrupted, tool_ended;
 };
 
-struct TestTrace final : n::Observer {
+struct TestTrace final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TestTrace> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
   std::atomic<unsigned> releases{0};
   std::vector<std::pair<std::string, n::TraceOp>> submitted;
   std::function<void(n::Trace const&)> on_trace;
-  void observe(n::Trace value) noexcept override {
+  void observe(n::Trace value) noexcept {
     if(on_trace) on_trace(value);
     std::visit(
         [&](auto const& event) {
@@ -404,7 +408,11 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
   check(subscription != 0);
   FixtureToolPort* raw_port = nullptr;
 
-  struct Service final : n::LoopService {
+  struct Service final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
     b::DialogueTextEffects& port;
     ScenarioResult& out;
     std::string root, lib_dir, url;
@@ -420,7 +428,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
         : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), tools_enabled(t), tool_fn(std::move(fn)), delay_ms(d),
           hold_tools(hold), raw_port(rp) {}
 
-    bool attach(uv_loop_s* loop) noexcept override {
+    bool attach(uv_loop_s* loop) noexcept {
       auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
       check(key.failure.ok() && key.key);
       auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
@@ -456,7 +464,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
       }
       return true;
     }
-    void shutdown() noexcept override {
+    void shutdown() noexcept {
       if(raw_port) {
         out.tool_calls = raw_port->seen_calls;
         out.tool_began = raw_port->began;

@@ -18,7 +18,8 @@
 
 namespace pal::native_v1::ws {
 namespace {
-Failure unavailable(http::FailureKind kind = http::FailureKind::closed) noexcept { return {kind, Extent::not_connected}; }
+Failure unavailable(http::FailureKind kind) noexcept { return {kind, Extent::not_connected}; }
+Failure unavailable() noexcept { return unavailable(http::FailureKind::closed); }
 }
 using transport_detail::BridgeMachine;
 struct BridgeOperation final : BridgeMachine<BridgeOperation, jacquard::WebSocketBridgeOperation> {};
@@ -264,7 +265,7 @@ bool Bridge::attach(uv_loop_s* loop) noexcept {
     s->publish_phase();
     return false;
   }
-  s->wake.data = state_.get();
+  uv_handle_set_data(interop::uv_handle(&s->wake), state_.get());
   s->wake_anchor.emplace(state_);
   s->executor.emplace(std::nothrow, loop, 4096, 32);
   if(s->executor->error()) {
@@ -304,7 +305,7 @@ std::optional<ConnectionId> Bridge::stage(Connect config) noexcept {
   if(!s || s->status() != State::Phase::Open) return {};
   if(s->on_owner()) return s->stage(transfer::move(config));
   auto reply =
-      s->enqueue(s, [c = transfer::move(config)](Pin owner, auto result) mutable noexcept { owner->deliver(result, owner->stage(std::exchange(c, {}))); });
+      s->enqueue(s, [](Pin owner, auto result, Connect c) noexcept { owner->deliver(result, owner->stage(transfer::move(c))); }, transfer::move(config));
   return reply ? s->take<std::optional<ConnectionId>>(*reply) : std::nullopt;
 }
 Result Bridge::perform(ConnectionId id, Action action) noexcept {
@@ -315,7 +316,7 @@ Result Bridge::perform(ConnectionId id, Action action) noexcept {
   if(status == State::Phase::Joined) return s->finalized.sent() && s->closed_exists(id) ? Result(Cancelled{}) : Result(unavailable());
   if(status == State::Phase::Fresh || s->on_owner()) return unavailable();
   auto reply =
-      s->enqueue(s, [id, action = transfer::move(action)](Pin owner, auto result) mutable noexcept { owner->perform(id, std::exchange(action, {}), result); });
+      s->enqueue(s, [id](Pin owner, auto result, Action action) noexcept { owner->perform(id, transfer::move(action), result); }, transfer::move(action));
   if(reply) return s->take<Result>(*reply);
   if(s->status() != State::Phase::Open) {
     s->terminal_ready.wait();

@@ -13,7 +13,7 @@
 #include <latch>
 #include <cerrno>
 #include <chrono>
-#include <fcntl.h>
+#include "pal_native/interop/posix/open/file.hpp"
 #include <memory>
 #include <optional>
 #include <poll.h>
@@ -50,7 +50,7 @@ template <class Phase> struct OwnerIngress {
     if(::pipe(ends) == 0) {
       ready_read = ends[0];
       ready_write = ends[1];
-      if(::fcntl(ready_read, F_SETFD, FD_CLOEXEC) < 0 || ::fcntl(ready_write, F_SETFD, FD_CLOEXEC) < 0) {
+      if(!posix::close_on_exec(ready_read) || !posix::close_on_exec(ready_write)) {
         ::close(std::exchange(ready_read, -1));
         ::close(std::exchange(ready_write, -1));
       }
@@ -81,12 +81,26 @@ template <class Phase> struct OwnerIngress {
     }
     return status() == Phase::Open;
   }
-  template <class Pin, class F> std::optional<Ticket> enqueue(Pin keep, F fn) noexcept {
+  template <class Pin, class F, class... Args> struct Dispatch;
+  template <class Pin, class F> struct Dispatch<Pin, F> {
+    Pin keep;
+    Ticket ticket;
+    F fn;
+    void operator()() noexcept { fn(keep, ticket); }
+  };
+  template <class Pin, class F, class Payload> struct Dispatch<Pin, F, Payload> {
+    Pin keep;
+    Ticket ticket;
+    F fn;
+    Payload payload;
+    void operator()() noexcept { fn(keep, ticket, std::exchange(payload, {})); }
+  };
+  template <class Pin, class F, class... Args> std::optional<Ticket> enqueue(Pin keep, F fn, Args... args) noexcept {
     auto current = status();
     if(current != Phase::Open && current != Phase::Closing) return {};
     auto ticket = replies.try_reserve();
     if(!ticket) return {};
-    Task task{[keep = transfer::move(keep), ticket = *ticket, fn = transfer::move(fn)]() mutable noexcept { fn(keep, ticket); }};
+    Task task{Dispatch<Pin, F, Args...>{transfer::move(keep), *ticket, transfer::move(fn), transfer::move(args)...}};
     if(executor->try_dispatch_batch(&task, 1) != 1) {
       replies.refuse(*ticket);
       return {};

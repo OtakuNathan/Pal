@@ -247,9 +247,13 @@ struct RunOut {
   std::vector<b::DialogueTextDiagnostic> diagnostics;
 };
 
-struct Trace final : n::Observer {
+struct Trace final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
   std::atomic<unsigned> releases{0};
-  void observe(n::Trace value) noexcept override {
+  void observe(n::Trace value) noexcept {
     if(std::holds_alternative<n::TraceEvent<n::Mark::released, n::Lease>>(value.observation)) releases.fetch_add(1, std::memory_order_release);
   }
 };
@@ -272,7 +276,11 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
   RunOut out;
   Trace trace;
   b::DialogueTextEffects effects;
-  struct Service final : n::LoopService {
+  struct Service final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
     b::DialogueTextEffects& port;
     RunOut& out;
     std::string root, lib_dir, url, shape;
@@ -283,7 +291,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
             std::function<b::NativeToolHostOptions(std::thread::id)> fn)
         : port(p), out(o), root(std::move(r)), lib_dir(std::move(l)), url(std::move(u)), shape(std::move(s)), build_options(std::move(fn)) {}
 
-    bool attach(uv_loop_s* loop) noexcept override {
+    bool attach(uv_loop_s* loop) noexcept {
       auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
       check(key.failure.ok() && key.key);
       auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(shape), 4);
@@ -315,7 +323,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
       check(port.bind_tool_port(std::move(host)));
       return true;
     }
-    void shutdown() noexcept override { closure = port.detach(); }
+    void shutdown() noexcept { closure = port.detach(); }
   } service(effects, out, root, lib_dir, server_url, std::move(shape), std::move(build_options));
 
   auto resident =

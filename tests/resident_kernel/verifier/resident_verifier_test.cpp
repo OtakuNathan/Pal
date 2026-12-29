@@ -74,8 +74,12 @@ void fail_message(char const* what) {
 
 // ---------------------------------------------------------------- fake edge
 
-struct Recorder final : Observer {
-    void observe(Trace trace) noexcept override {
+struct Recorder final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Recorder> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+    void observe(Trace trace) noexcept {
         std::lock_guard<std::mutex> lock{mu_};
         traces.push_back(trace);
     }
@@ -95,8 +99,12 @@ private:
     std::vector<Trace> traces;
 };
 
-struct Port final : EffectPort {
-    Enqueue submit(Effect effect) noexcept override {
+struct Port final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+    Enqueue submit(Effect effect) noexcept {
         std::lock_guard<std::mutex> lock{mu_};
         Enqueue const one_shot = once.exchange(Enqueue::queued);
         if (one_shot != Enqueue::queued) return one_shot;
@@ -107,7 +115,7 @@ struct Port final : EffectPort {
         return Enqueue::queued;
     }
 
-    void cancel_generation(Ticket ticket) noexcept override {
+    void cancel_generation(Ticket ticket) noexcept {
         std::lock_guard<std::mutex> lock{mu_};
         cancelled.push_back(ticket);
     }
@@ -1950,8 +1958,12 @@ void test_stop_and_join_is_idempotent() {
 // An observer with a bounded but non-trivial cost per trace: the loop stays
 // nonblocking, but its post-lock reduction work is long enough for a concurrent
 // quiescence request to land between the two.
-struct SlowRecorder final : Observer {
-    void observe(Trace trace) noexcept override {
+struct SlowRecorder final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, SlowRecorder> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+    void observe(Trace trace) noexcept {
         auto const deadline = std::chrono::steady_clock::now() + 20us;
         while (std::chrono::steady_clock::now() < deadline) {
             // bounded spin only

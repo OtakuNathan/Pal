@@ -7,12 +7,20 @@ using namespace pal::native_v1;
 void check(bool b) {
   if(!b) std::abort();
 }
-struct Port final : EffectPort {
-  Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket) noexcept override {}
+struct Port final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  Enqueue submit(Effect) noexcept { return Enqueue::closed; }
+  void cancel_generation(Ticket) noexcept {}
 };
-struct TraceSink final : Observer {
-  void observe(Trace) noexcept override {}
+struct TraceSink final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TraceSink> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+  void observe(Trace) noexcept {}
 };
 int main(int argc, char** argv) {
   check(argc == 3);

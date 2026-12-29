@@ -2852,12 +2852,16 @@ int main(int argc, char** argv) {
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
   if(mode == "resident-effects") {
     namespace n = pal::native_v1;
-    struct Trace final : n::Observer {
+    struct Trace final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
       std::atomic<unsigned> releases{0};
       std::vector<std::pair<std::string, n::TraceOp>> submitted;
       unsigned accepted = 0, rejected = 0, failed = 0;
       std::vector<std::tuple<std::string, n::TraceOp, n::FaultKind, n::Extent>> faults;
-      void observe(n::Trace value) noexcept override {
+      void observe(n::Trace value) noexcept {
         std::visit(
             [&](auto const& event) {
               using Event = std::decay_t<decltype(event)>;
@@ -2909,7 +2913,11 @@ int main(int argc, char** argv) {
       }
       void diagnose(b::DialogueTextDiagnostic value) noexcept override { results.diagnostics.push_back(std::move(value)); }
     };
-    struct Service final : n::LoopService {
+    struct Service final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
       b::DialogueTextEffects& port;
       Results& results;
       std::string root;
@@ -2917,7 +2925,7 @@ int main(int argc, char** argv) {
       b::DialogueClose closure;
       Service(b::DialogueTextEffects& effect, Results& output, std::string directory, m::MountInput provider)
           : port(effect), results(output), root(std::move(directory)), mount(std::move(provider)) {}
-      bool attach(uv_loop_s* loop) noexcept override {
+      bool attach(uv_loop_s* loop) noexcept {
         auto key = p::runtime_key::resolve(root, p::runtime_key::Policy::create_if_pristine);
         check(key.failure.ok() && key.key);
         auto owner = std::make_unique<b::DialogueOwner>(root, std::move(*key.key), descriptors(), 4);
@@ -2936,7 +2944,7 @@ int main(int argc, char** argv) {
                            {std::move(sample.policy), std::move(sample.surface), sample.limits, std::move(cold), std::move(warm), sample.timeout_ms, false},
                            std::make_unique<Sink>(results, root));
       }
-      void shutdown() noexcept override { closure = port.detach(); }
+      void shutdown() noexcept { closure = port.detach(); }
     } service(effects, results, directory, mount(argv[1], argv[2]));
     auto created = n::Resident::create({8, 16, 2}, {effects.bind_effects(), trace.bind_observer(), {}, service.bind_service()});
     auto resident = take<std::unique_ptr<n::Resident>>(std::move(created));

@@ -20,11 +20,14 @@ inline constexpr std::size_t kMaxFixtureInputs = 65536;
 // Forwards every native observation once while its Trace is valid, and keeps the
 // typed rejected reductions the scripted programs must rendezvous with. Observation is
 // out of band: it neither drives a transition nor becomes L1.
-class TraceForwarder final : public Observer {
+class TraceForwarder final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TraceForwarder> observer_slot_{this};
 public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
   explicit TraceForwarder(PythonEdge& edge) noexcept : edge_{edge} {}
 
-  void observe(Trace trace) noexcept override {
+  void observe(Trace trace) noexcept {
     edge_.observe_native(trace);
     receipts_.observe(trace.observation);
     if(std::holds_alternative<TraceEvent<Mark::released, Lease>>(trace.observation)) {

@@ -10,14 +10,26 @@ namespace h = pal::native_v1::http;
 void check(bool ok) {
   if(!ok) std::abort();
 }
-struct Port final : EffectPort {
-  Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket) noexcept override {}
+struct Port final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  Enqueue submit(Effect) noexcept { return Enqueue::closed; }
+  void cancel_generation(Ticket) noexcept {}
 };
-struct TraceSink final : Observer {
-  void observe(Trace) noexcept override {}
+struct TraceSink final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TraceSink> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+  void observe(Trace) noexcept {}
 };
-struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Service> {
+struct Service final : h::Receiver, std::enable_shared_from_this<Service> {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, Service> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
   explicit Service(std::string u, bool c) : url(std::move(u)), cancel(c) {}
   std::string url;
   bool cancel, attached = false, done = false, success = false;
@@ -26,7 +38,7 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
   std::unique_ptr<h::Pool> pool;
   h::RequestId id{0};
   std::string body;
-  bool attach(uv_loop_s* loop) noexcept override {
+  bool attach(uv_loop_s* loop) noexcept {
     try {
       auto initialized = h::Pool::create(loop, 2, std::nullopt, h::ProxyPolicy::direct);
       if(!initialized) return false;
@@ -46,7 +58,7 @@ struct Service final : LoopService, h::Receiver, std::enable_shared_from_this<Se
       return true;
     } catch(...) { return false; }
   }
-  void shutdown() noexcept override { pool.reset(); }
+  void shutdown() noexcept { pool.reset(); }
   void resume(h::Observation value) noexcept {
     if(auto* c = std::get_if<h::Chunk>(&value)) body += c->bytes;
     if(std::holds_alternative<h::End>(value) || std::holds_alternative<h::Cancelled>(value) || std::holds_alternative<h::Failure>(value)) {

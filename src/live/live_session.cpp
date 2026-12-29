@@ -416,11 +416,15 @@ template <class Op> OwnerTerminal<Op> decode_owner(Op const& op, std::string_vie
 
 #ifdef PAL_NATIVE_HTTP
 namespace {
-struct TransportServices final : LoopService {
+struct TransportServices final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, TransportServices> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
   http::Bridge http;
   ws::Bridge websocket;
-  bool attach(uv_loop_s* loop) noexcept override { return http.attach(loop) && websocket.attach(loop); }
-  void shutdown() noexcept override {
+  bool attach(uv_loop_s* loop) noexcept { return http.attach(loop) && websocket.attach(loop); }
+  void shutdown() noexcept {
     websocket.shutdown();
     http.shutdown();
   }
@@ -428,8 +432,15 @@ struct TransportServices final : LoopService {
 }
 #endif
 
-class LiveSession::State final : public EffectPort, public Observer, public OwnerWorkPort {
+class LiveSession::State final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, State> effects_slot_{this};
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, State> observer_slot_{this};
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::OwnerWorkPort, State> work_slot_{this};
 public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+  [[nodiscard]] auto bind_work() { return work_slot_.bind_work(); }
   State(unsigned users, unsigned events, bool owner_work, bool persistence_required, ForegroundPin foreground)
       : background_capacity_(static_cast<std::size_t>(events) * 2), timer_capacity_(events), persistence_required_(persistence_required) {
     if(!users || !events || std::size_t(events) > (std::numeric_limits<std::size_t>::max() - 12) / 7)
@@ -451,7 +462,7 @@ public:
                                std::to_string(failure->system));
     resident_ = std::move(std::get<std::unique_ptr<Resident>>(created));
   }
-  ~State() override { abandon_owner(); }
+  ~State() { abandon_owner(); }
   void abandon_owner() {
     // Lifetime teardown is an external boundary. Fence producers before
     // moving the accepted but not-yet-exposed owning effects.
@@ -481,8 +492,8 @@ public:
     if(resident_) (void)resident_->stop_and_join();
   }
   int fd() const { return wake_.read_fd(); }
-  bool supports_compaction() const noexcept override { return true; }
-  bool requires_persistence() const noexcept override { return persistence_required_; }
+  bool supports_compaction() const noexcept { return true; }
+  bool requires_persistence() const noexcept { return persistence_required_; }
 #ifdef PAL_NATIVE_HTTP
   http::Bridge& http_bridge() { return transport_->http; }
   ws::Bridge& ws_bridge() { return transport_->websocket; }
@@ -503,7 +514,7 @@ public:
     if(result != AdmissionSubmission::queued) user_admissions_.erase(reference);
     return result;
   }
-  Enqueue submit(Effect effect) noexcept override {
+  Enqueue submit(Effect effect) noexcept {
     if(!producer_gate_.try_acquire()) return Enqueue::closed;
     ProducerCredit participant{producer_gate_};
     if(effect_credit_.exchange(true, std::memory_order_acq_rel)) return Enqueue::full;
@@ -515,7 +526,7 @@ public:
     publish(MailboxTransfer(Pending{attempt, std::move(effect)}));
     return Enqueue::queued;
   }
-  Enqueue submit_owner_work(OwnerWork work) noexcept override {
+  Enqueue submit_owner_work(OwnerWork work) noexcept {
     if(!producer_gate_.try_acquire()) return Enqueue::closed;
     ProducerCredit participant{producer_gate_};
     if(owner_credit_.exchange(true, std::memory_order_acq_rel)) return Enqueue::full;
@@ -523,17 +534,17 @@ public:
     publish(MailboxTransfer(PendingOwner{attempt, std::move(work)}));
     return Enqueue::queued;
   }
-  void discard_owner_event(OwnerEventRef event) noexcept override { (void)push(DiscardOwner{event}); }
-  void discard_timer_callback(std::uint64_t reference) noexcept override { (void)push(DiscardTimer{reference}); }
-  void cancel_generation(Ticket ticket) noexcept override { (void)push(Cancel{ticket}); }
-  void stop_latched(Lease owner) noexcept override { (void)push(StopLatched{owner}); }
-  void observe(Trace) noexcept override {} // no synthetic evidence lane
-  void view_changed() noexcept override {
+  void discard_owner_event(OwnerEventRef event) noexcept { (void)push(DiscardOwner{event}); }
+  void discard_timer_callback(std::uint64_t reference) noexcept { (void)push(DiscardTimer{reference}); }
+  void cancel_generation(Ticket ticket) noexcept { (void)push(Cancel{ticket}); }
+  void stop_latched(Lease owner) noexcept { (void)push(StopLatched{owner}); }
+  void observe(Trace) noexcept {} // no synthetic evidence lane
+  void view_changed() noexcept {
     if(!producer_gate_.try_acquire()) return;
     ProducerCredit participant{producer_gate_};
     if(!changed_pending_.exchange(true, std::memory_order_acq_rel)) wake_.notify();
   }
-  void stopped() noexcept override {
+  void stopped() noexcept {
     stopped_.store(true, std::memory_order_release);
     if(!producer_gate_.try_acquire()) return;
     ProducerCredit participant{producer_gate_};

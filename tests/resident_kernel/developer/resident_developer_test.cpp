@@ -48,8 +48,12 @@ void check(bool ok, char const* expression, char const* file, int line) {
         return *request_;                                                         \
     }()
 
-struct Recorder final : Observer {
-    void observe(Trace trace) noexcept override {
+struct Recorder final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Recorder> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+    void observe(Trace trace) noexcept {
         std::lock_guard<std::mutex> lock{mu_};
         traces.push_back(trace);
     }
@@ -93,8 +97,12 @@ struct BackgroundReceipts {
     std::vector<BackgroundReceipt> receipts;
 };
 
-struct Port final : EffectPort {
-    Enqueue submit(Effect effect) noexcept override {
+struct Port final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+    Enqueue submit(Effect effect) noexcept {
         std::lock_guard<std::mutex> lock{mu_};
         if (reject != Enqueue::queued) return reject;
         queue.push_back(std::move(effect));
@@ -102,7 +110,7 @@ struct Port final : EffectPort {
         return Enqueue::queued;
     }
 
-    void cancel_generation(Ticket ticket) noexcept override {
+    void cancel_generation(Ticket ticket) noexcept {
         std::lock_guard<std::mutex> lock{mu_};
         cancelled.push_back(ticket);
     }
@@ -1131,23 +1139,27 @@ void test_background_stale_reference_does_not_close_unopened_l1() {
     CHECK(resident.stop_and_join().clean);
 }
 
-struct OwnerPort final : OwnerWorkPort {
+struct OwnerPort final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::OwnerWorkPort, OwnerPort> work_slot_{this};
+public:
+  [[nodiscard]] auto bind_work() { return work_slot_.bind_work(); }
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<OwnerWork> pending;
     std::vector<std::uint64_t> events_discarded, timers_discarded;
-    Enqueue submit_owner_work(OwnerWork work) noexcept override {
+    Enqueue submit_owner_work(OwnerWork work) noexcept {
         std::lock_guard lock{mutex};
         pending.push_back(std::move(work));
         changed.notify_all();
         return Enqueue::queued;
     }
-    void discard_owner_event(OwnerEventRef event) noexcept override {
+    void discard_owner_event(OwnerEventRef event) noexcept {
         std::lock_guard lock{mutex};
         events_discarded.push_back(event.reference);
         changed.notify_all();
     }
-    void discard_timer_callback(std::uint64_t reference) noexcept override {
+    void discard_timer_callback(std::uint64_t reference) noexcept {
         std::lock_guard lock{mutex};
         timers_discarded.push_back(reference);
         changed.notify_all();

@@ -29,19 +29,31 @@ static std::unique_ptr<b::Lifetime> acquire() {
   return std::get<std::unique_ptr<b::Lifetime>>(std::move(result));
 }
 #ifdef PAL_NATIVE_NOTICE_KERNEL_TIMER_TEST
-struct NoEffects final : p::EffectPort {
-  p::Enqueue submit(p::Effect) noexcept override { return p::Enqueue::closed; }
-  void cancel_generation(p::Ticket) noexcept override {}
+struct NoEffects final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, NoEffects> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  p::Enqueue submit(p::Effect) noexcept { return p::Enqueue::closed; }
+  void cancel_generation(p::Ticket) noexcept {}
 };
-struct Trace final : p::Observer {
-  void observe(p::Trace) noexcept override {}
+struct Trace final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, Trace> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+  void observe(p::Trace) noexcept {}
 };
-struct TimerService final : p::LoopService {
+struct TimerService final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, TimerService> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
   std::unique_ptr<b::Lifetime> notice;
   std::optional<b::Observation> observed;
   std::atomic<bool> due_seen{false}, joined_seen{false};
   static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-  bool attach(uv_loop_s*) noexcept override {
+  bool attach(uv_loop_s*) noexcept {
     auto current = now();
     auto value = plan();
     value.notice_at = current;
@@ -69,7 +81,7 @@ struct TimerService final : p::LoopService {
     joined_seen.store(true, std::memory_order_release);
     return p::ReceiptDelivery::delivered;
   }
-  void shutdown() noexcept override {
+  void shutdown() noexcept {
     REQUIRE(notice && notice->joined());
     notice.reset();
   }

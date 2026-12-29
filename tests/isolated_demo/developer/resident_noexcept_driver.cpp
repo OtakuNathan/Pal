@@ -20,14 +20,22 @@ void check(bool value, std::source_location where = std::source_location::curren
     std::abort();
   }
 }
-struct Port final : EffectPort {
-  Enqueue submit(Effect) noexcept override { return Enqueue::closed; }
-  void cancel_generation(Ticket) noexcept override {}
+struct Port final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, Port> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  Enqueue submit(Effect) noexcept { return Enqueue::closed; }
+  void cancel_generation(Ticket) noexcept {}
 };
-struct LatePort final : EffectPort {
+struct LatePort final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, LatePort> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
   std::function<void(Terminal<Open>)> duplicate;
   std::atomic<bool> opened{false};
-  Enqueue submit(Effect effect) noexcept override {
+  Enqueue submit(Effect effect) noexcept {
     if(auto* open = std::get_if<Request<Open>>(&effect)) {
       duplicate = open->finish;
       open->finish(Fault{FaultKind::unavailable, Extent::not_applied, "offline"});
@@ -40,26 +48,34 @@ struct LatePort final : EffectPort {
     }
     return Enqueue::closed;
   }
-  void cancel_generation(Ticket) noexcept override {}
+  void cancel_generation(Ticket) noexcept {}
 };
-struct TraceSink final : Observer {
+struct TraceSink final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TraceSink> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
   std::atomic<unsigned> stopped_count{0};
   std::atomic<bool> hold{false}, entered{false}, resume{false};
-  void observe(Trace) noexcept override {}
-  void view_changed() noexcept override {
+  void observe(Trace) noexcept {}
+  void view_changed() noexcept {
     if(!hold.exchange(false)) return;
     entered.store(true);
     while(!resume.load()) std::this_thread::yield();
   }
-  void stopped() noexcept override { ++stopped_count; }
+  void stopped() noexcept { ++stopped_count; }
 };
-struct BadService final : LoopService {
+struct BadService final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, BadService> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
   bool attached = false, closed = false;
-  bool attach(uv_loop_s*) noexcept override {
+  bool attach(uv_loop_s*) noexcept {
     attached = true;
     return false;
   }
-  void shutdown() noexcept override { closed = true; }
+  void shutdown() noexcept { closed = true; }
 };
 template <class Predicate> void wait(Predicate ready) {
   auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
@@ -68,14 +84,18 @@ template <class Predicate> void wait(Predicate ready) {
 }
 void check_user_transfer_capacity() {
   // Pause only the verifier observer at the exact FF-to-ready-queue handoff.
-  struct TransferObserver final : Observer {
+  struct TransferObserver final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, TransferObserver> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
     std::atomic<bool> entered{false}, resume{false};
-    void observe(Trace trace) noexcept override {
+    void observe(Trace trace) noexcept {
       using Queued = TraceEvent<Mark::queued_user, std::monostate, std::string>;
       if(std::holds_alternative<Queued>(trace.observation) && !entered.exchange(true))
         while(!resume.load()) std::this_thread::yield();
     }
-    void stopped() noexcept override {}
+    void stopped() noexcept {}
   } trace;
   Port port;
   auto created = Resident::create({2, 4, 1}, {port.bind_effects(), trace.bind_observer()});
@@ -119,14 +139,18 @@ void check_user_transfer_capacity() {
   check(resident.stop_and_join().clean);
 }
 void check_stop_during_view_publication() {
-  struct ShutdownOrder final : LoopService {
+  struct ShutdownOrder final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, ShutdownOrder> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
     uv_loop_t* loop{};
     bool open_timer = false, stopped = false;
-    bool attach(uv_loop_t* owner) noexcept override {
+    bool attach(uv_loop_t* owner) noexcept {
       loop = owner;
       return true;
     }
-    void shutdown() noexcept override {
+    void shutdown() noexcept {
       stopped = true;
       uv_walk(
           loop,
@@ -151,13 +175,17 @@ void check_stop_during_view_publication() {
 // A direct native effect port must obey the same ordered receipt contract
 // as Portal, including a mismatching call ID after a real invocation.
 void check_native_positions(bool wrong_id) {
-  struct PositionPort final : EffectPort {
+  struct PositionPort final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, PositionPort> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
     bool wrong;
     unsigned round = 0, invoked = 0, seals = 0, replies = 0;
     std::atomic<bool> closed{false};
     std::optional<ExitKind> exit;
     explicit PositionPort(bool bad) : wrong(bad) {}
-    Enqueue submit(Effect effect) noexcept override {
+    Enqueue submit(Effect effect) noexcept {
       if(auto* open = std::get_if<Request<Open>>(&effect)) open->finish(Point{Persistence::saved});
       else if(auto* preflight = std::get_if<Request<Preflight>>(&effect)) preflight->finish(Preflight::Result{Prepared{}});
       else if(auto* generate = std::get_if<Request<Generate>>(&effect)) generate->finish(Generate::Result{DraftRef{++round}});
@@ -187,7 +215,7 @@ void check_native_positions(bool wrong_id) {
       } else return Enqueue::closed;
       return Enqueue::queued;
     }
-    void cancel_generation(Ticket) noexcept override {}
+    void cancel_generation(Ticket) noexcept {}
   } port(wrong_id);
   TraceSink trace;
   auto created = Resident::create({2, 8, 1}, {port.bind_effects(), trace.bind_observer()});
@@ -308,10 +336,14 @@ int main() {
   check(trace.stopped_count == 5);
   // POSIX thread IDs may be recycled immediately after join. The unique
   // owner must remain destructible from another worker that reuses the ID.
-  struct WorkerTrace final : Observer {
+  struct WorkerTrace final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, WorkerTrace> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
     pthread_t thread{};
-    void observe(Trace) noexcept override {}
-    void stopped() noexcept override { thread = pthread_self(); }
+    void observe(Trace) noexcept {}
+    void stopped() noexcept { thread = pthread_self(); }
   } physical;
   for(unsigned attempt = 0; attempt != 16; ++attempt) {
     auto value = Resident::create({2, 4, 1}, {port.bind_effects(), physical.bind_observer()});

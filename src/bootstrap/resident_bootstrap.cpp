@@ -93,13 +93,18 @@ public:
     return step;
   }
 };
-class CommonTextTrace final : public Observer {
+class CommonTextTrace final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, CommonTextTrace> observer_slot_{this};
+public:
+  [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+private:
   // Resident emits stopped once after joining its loop. Startup failure never waits here.
   std::latch done_{1};
 
 public:
-  void observe(Trace) noexcept override {}
-  void stopped() noexcept override { done_.count_down(); }
+  void observe(Trace) noexcept {}
+  void stopped() noexcept { done_.count_down(); }
   void wait() noexcept { done_.wait(); }
 };
 class CommonTextService final {
@@ -1647,21 +1652,28 @@ public:
   // Reuse the service's single write lineage. The resident owns only the
   // two grants on this forwarding endpoint, never new roots on the service
   // or on its dialogue owner (also used by the isolated text path).
-  class ResidentEndpoint final : public EffectPort, public LoopService {
+  class ResidentEndpoint final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, ResidentEndpoint> effects_slot_{this};
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, ResidentEndpoint> service_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
+private:
     lease::access::shared_access<ServicePort const> service_;
 
   public:
     explicit ResidentEndpoint(lease::access::shared_access<ServicePort const> service) noexcept : service_(transfer::move(service)) {}
-    bool supports_compaction() const noexcept override { return service_->owner->effects_.supports_compaction(); }
-    bool requires_persistence() const noexcept override { return service_->owner->effects_.requires_persistence(); }
-    Enqueue submit(Effect effect) noexcept override { return service_->owner->effects_.submit(transfer::move(effect)); }
-    void cancel_generation(Ticket ticket) noexcept override { service_->owner->effects_.cancel_generation(transfer::move(ticket)); }
-    void stop_latched(Lease value) noexcept override { service_->owner->effects_.stop_latched(transfer::move(value)); }
-    bool attach(uv_loop_s*) noexcept override { return false; }
-    bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept override {
+    bool supports_compaction() const noexcept { return service_->owner->effects_.supports_compaction(); }
+    bool requires_persistence() const noexcept { return service_->owner->effects_.requires_persistence(); }
+    Enqueue submit(Effect effect) noexcept { return service_->owner->effects_.submit(transfer::move(effect)); }
+    void cancel_generation(Ticket ticket) noexcept { service_->owner->effects_.cancel_generation(transfer::move(ticket)); }
+    void stop_latched(Lease value) noexcept { service_->owner->effects_.stop_latched(transfer::move(value)); }
+    bool attach(uv_loop_s*) noexcept { return false; }
+    bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept {
       return service_->owner->attach(loop, transfer::move(ingress), transfer::move(background));
     }
-    void shutdown() noexcept override { service_->owner->shutdown(); }
+    void shutdown() noexcept { service_->owner->shutdown(); }
   };
   ResidentEndpoint endpoint() { return ResidentEndpoint(callback_); }
   bool report(Json value) { return output_ && output_(transfer::move(value)); }

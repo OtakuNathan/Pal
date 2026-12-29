@@ -22,7 +22,8 @@
 
 namespace pal::native_v1::http {
 namespace {
-Failure unavailable(FailureKind kind = FailureKind::unavailable) noexcept { return {kind, SubmissionExtent::not_connected}; }
+Failure unavailable(FailureKind kind) noexcept { return {kind, SubmissionExtent::not_connected}; }
+Failure unavailable() noexcept { return unavailable(FailureKind::unavailable); }
 bool terminal(Observation const* v) noexcept {
   return std::holds_alternative<End>(*v) || std::holds_alternative<Cancelled>(*v) || std::holds_alternative<Failure>(*v);
 }
@@ -361,7 +362,7 @@ bool Bridge::attach(uv_loop_s* loop) noexcept {
     s->publish_phase();
     return false;
   }
-  s->wake.data = state_.get();
+  uv_handle_set_data(interop::uv_handle(&s->wake), state_.get());
   s->wake_anchor.emplace(state_);
   s->executor.emplace(std::nothrow, loop, 4096, 32);
   if(s->executor->error()) {
@@ -409,16 +410,16 @@ std::optional<PoolId> Bridge::open_pool(ProxyPolicy proxy, std::optional<std::st
   if(!s || s->status() != State::Phase::Open) return {};
   if(s->on_owner()) return s->open_pool(proxy, transfer::move(ca));
   auto reply = s->enqueue(
-      s, [proxy, ca = transfer::move(ca)](Pin owner, auto result) mutable noexcept { owner->deliver(result, owner->open_pool(proxy, std::exchange(ca, {}))); });
+      s, [proxy](Pin owner, auto result, std::optional<std::string> ca) noexcept { owner->deliver(result, owner->open_pool(proxy, transfer::move(ca))); },
+      transfer::move(ca));
   return reply ? s->take<std::optional<PoolId>>(*reply) : std::nullopt;
 }
 Admission Bridge::submit(PoolId pool, Request r) noexcept {
   auto s = state_;
   if(!s || s->status() != State::Phase::Open) return unavailable(FailureKind::closed);
   if(s->on_owner()) return s->submit(pool, transfer::move(r));
-  auto reply = s->enqueue(s, [pool, request = transfer::move(r)](Pin owner, auto result) mutable noexcept {
-    owner->deliver(result, owner->submit(pool, std::exchange(request, {})));
-  });
+  auto reply = s->enqueue(
+      s, [pool](Pin owner, auto result, Request request) noexcept { owner->deliver(result, owner->submit(pool, transfer::move(request))); }, transfer::move(r));
   return reply ? s->take<Admission>(*reply) : unavailable(s->status() == State::Phase::Open ? FailureKind::unavailable : FailureKind::closed);
 }
 Observation Bridge::next(RequestId id) noexcept {

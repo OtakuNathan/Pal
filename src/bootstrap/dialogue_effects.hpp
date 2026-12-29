@@ -218,7 +218,13 @@ struct DialogueTextDetach {
   // checkpoint but still require recovery before it is semantically ready.
   std::optional<DialogueCode> unresolved_control;
 };
-class DialogueTextEffects final : public EffectPort {
+class DialogueTextEffects final {
+private:
+  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, DialogueTextEffects> effects_slot_{this};
+public:
+  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+  bool requires_persistence() const noexcept { return true; }
+private:
   struct Output {
     std::unique_ptr<DialogueTextSink> sink;
     template <class Sink> auto command_port() const { return lease::access::make_ro(*static_cast<Sink const*>(sink.get())); }
@@ -272,9 +278,9 @@ public:
   [[nodiscard]] bool bind_auto_profile(AutoProfilePort);
   [[nodiscard]] prompt::ToolGuidance tool_guidance() const;
   [[nodiscard]] bool bind_tool_port(std::unique_ptr<ToolExecutionPort>);
-  bool supports_compaction() const noexcept override;
-  Enqueue submit(Effect) noexcept override;
-  void cancel_generation(Ticket) noexcept override;
-  void stop_latched(Lease) noexcept override;
+  bool supports_compaction() const noexcept;
+  Enqueue submit(Effect) noexcept;
+  void cancel_generation(Ticket) noexcept;
+  void stop_latched(Lease) noexcept;
 };
 }

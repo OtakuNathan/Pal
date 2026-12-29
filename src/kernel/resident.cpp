@@ -42,6 +42,7 @@
 
 #include <algorithm>
 #include "pal_native/interop/uv/handle.hpp"
+#include "pal_native/interop/uv/thread/start.hpp"
 #include "pal_native/variant_access.hpp"
 #include <cstdint>
 #include <deque>
@@ -282,19 +283,26 @@ ControlFacts control_facts_for(View const* v) {
 }
 class Resident::State {
   struct Deadline;
+  static void run_worker(State* state) noexcept { state->enter_loop(); }
   using QueuedTask = flux_foundry::task_wrapper_sbo;
   // FF owns synchronization. Producers can enqueue only, never dispatch
   // inline (including a synchronous completion during submit).
   class LoopQueue {
-    mutable flux_foundry::uv_executor executor_;
+    flux_foundry::uv_executor executor_;
 
   public:
+    struct Sender {
+      flux_foundry::uv_executor* const queue;
+      bool enqueue(QueuedTask task) const noexcept { return queue->try_dispatch_batch(&task, 1) == 1; }
+    };
+    Sender const sender{&executor_};
+
     LoopQueue(uv_loop_t* loop, std::size_t capacity, std::size_t budget) noexcept : executor_(std::nothrow, loop, capacity, budget) {}
     int error() const noexcept { return executor_.error(); }
-    bool enqueue(QueuedTask task) const noexcept { return executor_.try_dispatch_batch(&task, 1) == 1; }
+    bool enqueue(QueuedTask task) noexcept { return sender.enqueue(transfer::move(task)); }
     void close() noexcept { executor_.close(); }
   };
-  using Inbox = lease::access::shared_access<LoopQueue const, lease::access::shared>;
+  using Inbox = lease::access::shared_access<LoopQueue::Sender const, lease::access::shared>;
   // Late receipts pin only this gate. It borrows the owner's queue until
   // close drains its last producer. No completion retains the resident.
 
@@ -350,13 +358,7 @@ public:
       return worker_started_ ? 0 : EBUSY;
     }
     uv_thread_t thread{};
-    auto code = uv_thread_create(
-        &thread,
-        [](void* opaque) noexcept {
-          auto* state = static_cast<State*>(opaque);
-          state->enter_loop();
-        },
-        this);
+    auto code = interop::start_thread<State, run_worker>(&thread, this);
     worker_started_ = code == 0;
     if(worker_started_) worker_.emplace(thread);
     // Retain the constructor's positive POSIX system error convention.
@@ -369,6 +371,14 @@ public:
     return startup_failure_;
   }
 
+  template <class Value, class Action> struct Pending {
+    flux_foundry::inplace_t<Value> value;
+    Action action;
+    void operator()() noexcept { action(value.steal()); }
+  };
+  template <class Value, class Action> static auto pending(Value value, Action action) noexcept {
+    return Pending<Value, Action>{flux_foundry::inplace_t<Value>(transfer::move(value)), transfer::move(action)};
+  }
   template <class Deliver> static flux_foundry::task_wrapper_sbo ingress_task(Deliver deliver) {
     using Task = flux_foundry::task_wrapper_sbo;
     static_assert(std::is_nothrow_move_constructible_v<Deliver>);
@@ -385,7 +395,7 @@ public:
     if(std::holds_alternative<UserInput>(event)) return post_user_sync(std::get<UserInput>(transfer::move(event)));
     if(closing_.sent()) return Enqueue::closed;
     if(!reserve_event()) return Enqueue::full;
-    auto task = ingress_task([this, value = flux_foundry::inplace_t<Event>(transfer::move(event))]() mutable noexcept { ingest(value.steal()); });
+    auto task = ingress_task(pending(transfer::move(event), [this](Event value) noexcept { ingest(transfer::move(value)); }));
     return enqueue_event(transfer::move(task));
   }
 
@@ -428,8 +438,7 @@ public:
     if(!receive || !valid_user(&input)) return AdmissionSubmission::invalid;
     if(closing_.sent()) return AdmissionSubmission::closed;
     if(!reserve_event()) return AdmissionSubmission::full;
-    auto task = ingress_task([this, pending = flux_foundry::inplace_t<UserInput>(transfer::move(input)), receive = transfer::move(receive)]() mutable noexcept {
-      auto input = pending.steal();
+    auto task = ingress_task(pending(transfer::move(input), [this, receive = transfer::move(receive)](UserInput input) noexcept {
       auto outcome = admit_user(input.message_id);
       auto delivered = receive(UserAdmissionReceipt{outcome});
       if(delivered != ReceiptDelivery::delivered) {
@@ -444,7 +453,7 @@ public:
       // A refused user did not free any actual user capacity. Do not
       // advance the retry epoch and spin a blocked owner dispatch.
       after_item();
-    });
+    }));
     auto result = enqueue_event(transfer::move(task));
     return result == Enqueue::queued ? AdmissionSubmission::queued : result == Enqueue::closed ? AdmissionSubmission::closed : AdmissionSubmission::full;
   }
@@ -460,8 +469,7 @@ public:
         return Enqueue::full;
       }
       auto identity = input.message_id;
-      auto task =
-          ingress_task([this, pending = flux_foundry::inplace_t<UserInput>(transfer::move(input))]() mutable noexcept { ingest(Event(pending.steal())); });
+      auto task = ingress_task(pending(transfer::move(input), [this](UserInput value) noexcept { ingest(Event(transfer::move(value))); }));
       result = enqueue_event(transfer::move(task));
       if(result != Enqueue::queued) rollback_user(&identity);
       return result;
@@ -583,10 +591,10 @@ public:
   template <class F> AdmissionSubmission enqueue_timer_command(F fn, TimerIngress ingress) noexcept {
     if(loop_done_.sent()) return AdmissionSubmission::closed;
     if(!timer_credits(ingress)->acquire()) return AdmissionSubmission::full;
-    auto task = ingress_task([this, fn = transfer::move(fn), ingress]() mutable noexcept {
+    auto task = ingress_task(pending(transfer::move(fn), [this, ingress](F fn) noexcept {
       timer_credits(ingress)->release();
       fn();
-    });
+    }));
     if(task && executor_ready_.sent() && executor_ && executor_->enqueue(transfer::move(task))) return AdmissionSubmission::queued;
     timer_credits(ingress)->release();
     return closing_.sent() ? AdmissionSubmission::closed : AdmissionSubmission::full;
@@ -608,23 +616,21 @@ public:
     auto expires = expiry(&offer);
     if(!receive || !expires) return AdmissionSubmission::invalid;
     if(closing_.sent()) return AdmissionSubmission::closed;
-    return enqueue_timer_command(
-        [this, pending = flux_foundry::inplace_t<TimerOffer>(transfer::move(offer)), expires = *expires, receive = transfer::move(receive)]() mutable noexcept {
-          auto offer = pending.steal();
-          auto id = offer.identity;
-          auto outcome = stage_timer(transfer::move(offer), expires);
-          auto previous = last_timer_id_;
-          if(outcome == Enqueue::queued) last_timer_id_ = id;
-          if(receive(TimerAdmissionReceipt{outcome}) != ReceiptDelivery::delivered) {
-            if(outcome == Enqueue::queued) {
-              timers_.erase(id);
-              if(last_timer_id_ == id) last_timer_id_ = previous;
-            }
-            unresolved_.push_back({FaultKind::transport, Extent::not_applied, "timer admission receiver refused"});
-          } else if(outcome == Enqueue::queued) arm_timer(id);
-          after_item();
-        },
-        TimerIngress::admit);
+    auto admit = [this, expires = *expires, receive = transfer::move(receive)](TimerOffer offer) noexcept {
+      auto id = offer.identity;
+      auto outcome = stage_timer(transfer::move(offer), expires);
+      auto previous = last_timer_id_;
+      if(outcome == Enqueue::queued) last_timer_id_ = id;
+      if(receive(TimerAdmissionReceipt{outcome}) != ReceiptDelivery::delivered) {
+        if(outcome == Enqueue::queued) {
+          timers_.erase(id);
+          if(last_timer_id_ == id) last_timer_id_ = previous;
+        }
+        unresolved_.push_back({FaultKind::transport, Extent::not_applied, "timer admission receiver refused"});
+      } else if(outcome == Enqueue::queued) arm_timer(id);
+      after_item();
+    };
+    return enqueue_timer_command(pending(transfer::move(offer), transfer::move(admit)), TimerIngress::admit);
   }
   Enqueue schedule_timer(TimerOffer offer) {
     auto expires = expiry(&offer);
@@ -676,7 +682,7 @@ public:
   AdmissionSubmission cancel_timer_async(std::uint64_t identity, ReceiptSink<TimerCancellationReceipt> receive) {
     if(!identity || !receive) return AdmissionSubmission::invalid;
     return enqueue_timer_command(
-        [this, identity, receive = transfer::move(receive)]() mutable noexcept {
+        [this, identity, receive = transfer::move(receive)]() noexcept {
           auto accepted = cancel_timer_owner(identity);
           if(receive(TimerCancellationReceipt{accepted}) != ReceiptDelivery::delivered)
             unresolved_.push_back({FaultKind::transport, accepted ? Extent::uncertain : Extent::not_applied, "timer cancellation receiver refused"});
@@ -853,7 +859,7 @@ private:
   };
 
   // ---- turn ingress shared with producers ----
-  mutable detail::Notification closing_;
+  detail::Notification closing_;
   std::latch join_finished_{1};
   detail::Notification executor_ready_;
   detail::Notification loop_done_;
@@ -882,7 +888,7 @@ private:
 
   Limits const limits_;
   const bool has_work_;
-  mutable std::optional<ResidentPorts> ports_;
+  std::optional<ResidentPorts> ports_;
   flux_foundry::lite_ptr<ReceiptRoute> receipt_route_;
   bool service_shutdown_ = false;
   // Set only on the owner stack. A queued receipt resolves its destination
@@ -987,7 +993,10 @@ private:
   }
 
   // ---- observation ----
-  template <Mark M, class Subject, class Status> void emit(TraceEvent<M, Subject, Status> event, std::optional<std::uint64_t> round, std::string detail = {}) {
+  template <Mark M, class Subject, class Status> void emit(TraceEvent<M, Subject, Status> event, std::optional<std::uint64_t> round) {
+    emit(transfer::move(event), round, {});
+  }
+  template <Mark M, class Subject, class Status> void emit(TraceEvent<M, Subject, Status> event, std::optional<std::uint64_t> round, std::string detail) {
     ports_->observer->observe(Trace{TraceObservation{transfer::move(event)}, round, transfer::move(detail)});
   }
 
@@ -1003,7 +1012,8 @@ private:
 
   void emit_reserved(Lease const lease) { emit(TraceEvent<Mark::reserved, Lease>{lease, std::monostate{}}, std::nullopt); }
 
-  void emit_refused(Admission reason, TurnKind kind = TurnKind::chat) {
+  void emit_refused(Admission reason) { emit_refused(reason, TurnKind::chat); }
+  void emit_refused(Admission reason, TurnKind kind) {
     // The blocker is never the subject of the refusal.
     emit(TraceEvent<Mark::admission_refused, std::monostate, AdmissionDenied>{std::monostate{}, AdmissionDenied{kind, reason}}, std::nullopt,
          admission_name(reason));
@@ -1161,7 +1171,8 @@ private:
     start_program(lease, transfer::move(opening));
   }
 
-  void start_program(Lease const lease, std::variant<UserInput, BackgroundInput> opening, ReceiptSink<BackgroundReceipt> receive = {}) {
+  void start_program(Lease const lease, std::variant<UserInput, BackgroundInput> opening) { start_program(lease, transfer::move(opening), {}); }
+  void start_program(Lease const lease, std::variant<UserInput, BackgroundInput> opening, ReceiptSink<BackgroundReceipt> receive) {
     if(!apply(Reduction::admit, &lease)) {
       if(lease.kind == TurnKind::chat) release_user_identity(&lease.turn_id);
       emit_failure(std::monostate{}, FaultKind::unavailable, Extent::not_applied, std::nullopt, "admission_transition_rejected");
@@ -1173,7 +1184,10 @@ private:
     if(program_->background_receipt) { notify_background(&program_->background_receipt, BackgroundAdmitted{lease}, lease); }
   }
 
-  void notify_background(ReceiptSink<BackgroundReceipt> const* receive, BackgroundReceipt receipt, TraceIdentity owner = std::monostate{}) {
+  void notify_background(ReceiptSink<BackgroundReceipt> const* receive, BackgroundReceipt receipt) {
+    notify_background(receive, transfer::move(receipt), std::monostate{});
+  }
+  void notify_background(ReceiptSink<BackgroundReceipt> const* receive, BackgroundReceipt receipt, TraceIdentity owner) {
     if((*receive)(transfer::move(receipt)) != ReceiptDelivery::delivered) {
       // A source violating its notification contract cannot interrupt
       // the reducer or silently release another lease.
@@ -1236,7 +1250,8 @@ private:
   }
 
   // The only release boundary: the matching joined task receipt.
-  void release(Lease lease, std::optional<CloseCode> close = std::nullopt) {
+  void release(Lease lease) { release(transfer::move(lease), std::nullopt); }
+  void release(Lease lease, std::optional<CloseCode> close) {
     if(!program_ || !program_->closing() || !same_lease(&program_->lease, &lease) || !apply(Reduction::task_finished, &lease)) std::terminate();
     program_->advance<ProgramEvent::Release>();
     auto receive = std::exchange(program_->background_receipt, {});
@@ -1972,11 +1987,11 @@ private:
   }
 
   template <class Op> static QueuedTask deliver_owner_work(std::uint64_t attempt, OwnerTerminal<Op> terminal) {
-    return ingress_task([attempt, value = flux_foundry::inplace_t<OwnerTerminal<Op>>(transfer::move(terminal))]() mutable noexcept {
+    return ingress_task(pending(transfer::move(terminal), [attempt](OwnerTerminal<Op> value) noexcept {
       if(!active_owner_) std::terminate();
-      active_owner_->settle_owner_work<Op>(attempt, value.steal());
+      active_owner_->settle_owner_work<Op>(attempt, transfer::move(value));
       active_owner_->after_item();
-    });
+    }));
   }
 
   template <class Op> void settle_owner_work(std::uint64_t attempt, OwnerTerminal<Op> terminal) {
@@ -2245,10 +2260,10 @@ private:
     } else {
       done.value.emplace<typename Op::Result>(std::get<typename Op::Result>(transfer::move(terminal)));
     }
-    return ingress_task([value = flux_foundry::inplace_t<Completion>(transfer::move(done))]() mutable noexcept {
+    return ingress_task(pending(transfer::move(done), [](Completion value) noexcept {
       if(!active_owner_) std::terminate();
-      active_owner_->ingest_completion(value.steal());
-    });
+      active_owner_->ingest_completion(transfer::move(value));
+    }));
   }
 
   // ---- owner-loop entry points ----
@@ -2395,8 +2410,8 @@ private:
       mark_stopped();
       return;
     }
-    receipt_route_->bind(lease::access::make_ro<lease::access::shared>(std::as_const(*executor_)));
-    deadline_timer_.data = this;
+    receipt_route_->bind(lease::access::make_ro<lease::access::shared>(executor_->sender));
+    uv_handle_set_data(interop::uv_handle(&deadline_timer_), this);
     timer_initialized_ = true;
     if(ports_->service && !(*ports_->service)->attach(&loop_, human_loop_ingress(), [this](BackgroundOffer offer) {
          if(active_owner_ != this) return Enqueue::closed;

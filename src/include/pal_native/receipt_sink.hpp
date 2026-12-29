@@ -29,15 +29,19 @@ template <class F, class Receipt> ReceiptDelivery legacy(F*, Receipt) noexcept =
 template <class Receipt> class ReceiptSink {
   std::function<ReceiptDelivery(Receipt)> sink_;
 
+  template <class F> struct Receiver {
+    F fn;
+    ReceiptDelivery operator()(Receipt value) noexcept {
+      if constexpr(std::is_nothrow_invocable_v<F&, Receipt>) return receipt_detail::invoke(&fn, transfer::move(value));
+      else return receipt_detail::legacy(&fn, transfer::move(value));
+    }
+  };
   template <class F> static std::function<ReceiptDelivery(Receipt)> bind(F fn) {
     using Result = std::invoke_result_t<F&, Receipt>;
     static_assert(std::is_same_v<Result, void> || std::is_same_v<Result, ReceiptDelivery>, "receipt sink must return delivery evidence");
     if constexpr(std::is_pointer_v<F> || std::is_same_v<F, std::function<void(Receipt)>> || std::is_same_v<F, std::function<ReceiptDelivery(Receipt)>>)
       if(!fn) return {};
-    return [fn = transfer::move(fn)](Receipt value) mutable noexcept {
-      if constexpr(std::is_nothrow_invocable_v<F&, Receipt>) return receipt_detail::invoke(&fn, transfer::move(value));
-      else return receipt_detail::legacy(&fn, transfer::move(value));
-    };
+    return Receiver<F>{transfer::move(fn)};
   }
 
 public:

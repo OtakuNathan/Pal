@@ -5,6 +5,7 @@
 namespace pal::native_v1::posix {
 // open(2) and openat(2) take a variadic mode. Keep the exact flags, path,
 // descriptor, mode and errno at the ABI boundary. Never infer a creation mode.
+inline bool close_on_exec(int fd) noexcept { return ::fcntl(fd, F_SETFD, FD_CLOEXEC) == 0; }
 inline bool needs_mode(int flags) noexcept {
 #ifdef O_TMPFILE
   if((flags & O_TMPFILE) == O_TMPFILE) return true;
