@@ -8,6 +8,7 @@
 #include "../../../src/model/compact_admission.hpp"
 #ifdef PAL_NATIVE_TEST_TEXT_EFFECTS
 #include "../../../src/bootstrap/dialogue_effects.hpp"
+#include "fixture_text_sink.hpp"
 #endif
 #include "../../../src/checklist/owner.hpp"
 #include "../../../src/bootstrap/dialogue_session.hpp"
@@ -72,7 +73,7 @@ m::HostAccessSelection access(m::MountInput const& mount) {
 }
 const std::string digest(64, 'a');
 std::uint64_t configure(b::DialogueOwner& owner, m::MountInput config, bool vision = false) {
-  m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin"};
+  m::HostEndpointFacts endpoint{"endpoint", digest, "fixture-origin", false, false, false, {}, {}};
   endpoint.replay_policy = m::replay::Policy{{"openai_completion", "endpoint", "offline"},
                                              endpoint.replay_origin,
                                              {},
@@ -166,7 +167,7 @@ public:
       check(stopped && stopped->code == b::DialogueCode::busy);
     }
     uv_poll_t watch{};
-    Waiter pending{&owner, wait};
+    Waiter pending{&owner, wait, {}};
     check(uv_poll_init(&loop_, &watch, wait.fd) == 0);
     watch.data = &pending;
     check(uv_poll_start(&watch, UV_READABLE, [](uv_poll_t* handle, int status, int) {
@@ -335,7 +336,7 @@ std::string setting(std::string path, std::string key) {
 }
 constexpr std::string_view when = "2026-12-07T00:00:00+00:00";
 m::HostEndpointFacts facts(std::string id, std::string model, std::string shape, char digest_byte, std::string origin) {
-  m::HostEndpointFacts endpoint{id, std::string(64, digest_byte), std::move(origin)};
+  m::HostEndpointFacts endpoint{id, std::string(64, digest_byte), std::move(origin), false, false, false, {}, {}};
   endpoint.replay_policy = m::replay::Policy{
       {shape, id, model}, endpoint.replay_origin, {}, {}, {}, false, {}, m::replay::HistoryAdmission{false, false, false, false, false, false, false, false}};
   endpoint.replay_policy->accepted.insert(endpoint.replay_policy->target);
@@ -831,7 +832,7 @@ void human_session(std::string directory, m::MountInput config) {
 void check_text_portal(b::DialogueTextEffects& effects, uv_loop_t& loop, m::replay::CatalogBinding binding, std::string payload) {
   Py_Initialize();
   auto* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
-  auto* value = PyUnicode_FromStringAndSize(payload.data(), payload.size());
+  auto* value = PyUnicode_FromStringAndSize(payload.data(), static_cast<Py_ssize_t>(payload.size()));
   check(value && PyDict_SetItemString(globals, "payload", value) == 0);
   Py_DECREF(value);
   check(PyRun_SimpleString(R"PY(
@@ -930,19 +931,19 @@ token, descriptor = ready.get(timeout=5)
 #endif
 void check_private_effects(std::unique_ptr<b::DialogueOwner> owner, std::uint64_t generation) {
   namespace n = pal::native_v1;
-  struct PrivateSink final : b::DialogueTextSink {
-    n::Reply::Result enqueue(b::DialogueTextDelivery) noexcept override {
+  struct PrivateSink final {
+    n::Reply::Result enqueue(b::DialogueTextDelivery) noexcept {
       check(false);
       return n::DeliveryRejected{"unexpected private delivery"};
     }
-    void preview(b::DialogueTextDelivery) noexcept override { check(false); }
-    void diagnose(b::DialogueTextDiagnostic) noexcept override { check(false); }
-    void settled(b::DialogueTextSettlement) noexcept override { check(false); }
+    void preview(b::DialogueTextDelivery) noexcept { check(false); }
+    void diagnose(b::DialogueTextDiagnostic) noexcept { check(false); }
+    void settled(b::DialogueTextSettlement) noexcept { check(false); }
   };
   uv_loop_t loop{};
   check(uv_loop_init(&loop) == 0);
   b::DialogueTextEffects port;
-  check(port.attach(&loop, std::move(owner), generation, {}, std::make_unique<PrivateSink>()));
+  check(port.attach(&loop, std::move(owner), generation, {}, b::fixture::text_sink<PrivateSink>()));
   unsigned calls = 0;
   check(port.capture_text_endpoint({}, {}) == n::Enqueue::invalid);
   std::optional<b::IsolatedText> captured;
@@ -2229,7 +2230,8 @@ void inline_history_compact_source() {
     return ir::Message{ir::Role::assistant, {ir::ToolCall{std::move(id), "read_checklist"}}, std::move(message)};
   };
   auto result = [](std::string id, std::string message, std::string name = "read_checklist") {
-    return ir::Message{ir::Role::tool, {ir::ToolResult{std::move(id), std::move(name), "inert historical note"}}, std::move(message)};
+    return ir::Message{
+        ir::Role::tool, {ir::ToolResult{std::move(id), std::move(name), "inert historical note", true, "ok", {}, {}, {}, {}, {}}}, std::move(message)};
   };
   auto admitted = [](ir::FrozenInput input) { return m::replay::compact_source_issue(input).empty(); };
   auto good = frozen({call("a", "a-call"), result("a", "a-result")});
@@ -2252,7 +2254,7 @@ void inline_history_compact_source() {
   auto batch = take<ir::MessageBatch>(ir::NativeValues::seal_messages({removed, jpeg}));
   h::FrozenSpanProof proof;
   ir::Json metadata = {{"prompt_context_state", {{"excluded", {"withdrawn"}}}}};
-  proof.turns.push_back({"history", {h::MessageSeries(batch), 0, 2}, h::FrozenTurnHeader{h::TurnState::settled, 1, metadata}});
+  proof.turns.push_back({"history", {h::MessageSeries(batch), 0, 2, {}}, h::FrozenTurnHeader{h::TurnState::settled, 1, metadata}});
   h::FrozenSpanPin pin{flux_foundry::make_lite_ptr<const h::FrozenSpanProof>(std::move(proof)), pal::native_v1::ThreadAffinity{}, "fixture"};
   auto visible = h::project_owned_frozen_compact(pin, fixed, true, m::replay::window_schema);
   check(visible.outcome && visible.ids == std::vector<std::string>{"system", "jpeg"});
@@ -2889,11 +2891,11 @@ int main(int argc, char** argv) {
       std::vector<std::uint64_t> round_sequences;
       unsigned offers = 0;
     } results;
-    struct Sink final : b::DialogueTextSink {
-      Results& results;
+    struct Sink final {
+      Results* results;
       std::string root;
-      Sink(Results& value, std::string directory) : results(value), root(std::move(directory)) {}
-      n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept override {
+      Sink(Results* value, std::string directory) : results(value), root(std::move(directory)) {}
+      n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept {
         auto observed = b::read_cold_restore(root, descriptors());
         check(observed.code == b::ColdRestoreCode::prepared && observed.memory && observed.memory->records->is_active(delivery.message).seen);
         auto messages =
@@ -2906,14 +2908,14 @@ int main(int argc, char** argv) {
           if(auto* text = std::get_if<ir::Text>(&part)) durable_text += text->text;
         check(durable_text == delivery.text && messages->back()->replay && messages->back()->replay->shape.value == "openai_completion" &&
               messages->back()->replay->endpoint_id == "endpoint");
-        results.round_sequences.push_back(observed.sequence);
-        ++results.offers;
+        results->round_sequences.push_back(observed.sequence);
+        ++results->offers;
         if(delivery.binding == "rejected-binding") return n::DeliveryRejected{"private outbox refusal"};
         auto id = "private-local-" + delivery.message;
-        results.outbox.push_back(std::move(delivery));
+        results->outbox.push_back(std::move(delivery));
         return n::OutboxAccepted{std::move(id)};
       }
-      void diagnose(b::DialogueTextDiagnostic value) noexcept override { results.diagnostics.push_back(std::move(value)); }
+      void diagnose(b::DialogueTextDiagnostic value) noexcept { results->diagnostics.push_back(std::move(value)); }
     };
     struct Service final {
     private:
@@ -2945,7 +2947,7 @@ int main(int argc, char** argv) {
         for(auto& contribution : warm) contribution.text.reset();
         return port.attach(loop, std::move(owner),
                            {std::move(sample.policy), std::move(sample.surface), sample.limits, std::move(cold), std::move(warm), sample.timeout_ms, false},
-                           std::make_unique<Sink>(results, root));
+                           b::fixture::text_sink<Sink>(&results, root));
       }
       void shutdown() noexcept { closure = port.detach(); }
     } service(effects, results, directory, mount(argv[1], argv[2]));

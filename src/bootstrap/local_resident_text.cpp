@@ -2116,6 +2116,8 @@ CacheNoticeSubmission LocalResidentTextChannel::cache_hot_result(channel::UserRo
   return impl_->cache_hot_result(transfer::move(route), transfer::move(value), transfer::move(proposal), transfer::move(done));
 }
 void LocalResidentTextChannel::quiesce() noexcept { impl_->quiesce(); }
-void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) noexcept { impl_->begin_shutdown(transfer::move(done)); }
+void LocalResidentTextChannel::begin_shutdown(std::function<void(LocalResidentChannelReport)> done) const noexcept {
+  impl_->begin_shutdown(transfer::move(done));
+}
 LocalResidentChannelReport LocalResidentTextChannel::report() const { return impl_->report(); }
 }

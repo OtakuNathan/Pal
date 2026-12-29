@@ -99,7 +99,7 @@ struct PreferenceReceipt {
 };
 using PreferenceDone = std::function<void(PreferenceReceipt)>;
 using AttachmentReady = std::function<void(PreparedAttachment)>;
-class LocalResidentTextChannel final : public DialogueTextSink {
+class LocalResidentTextChannel final {
   class Impl;
   std::unique_ptr<Impl> impl_;
 
@@ -107,7 +107,7 @@ public:
   [[nodiscard]] int bind_tool_observations(port::Owner<TaskEventSource>) const noexcept;
   void wake_observations() const noexcept;
   void bind_observations(BackgroundIngress, LocalObservationSource) const;
-  std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept override;
+  std::optional<ObservationOpening> take_observation(BackgroundInput) noexcept;
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
@@ -146,26 +146,26 @@ public:
   void save_endpoint(std::string, std::string, ToolPluginAction, PreferenceDone) const;
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) const noexcept;
   [[nodiscard]] int change_events(port::Owner<TaskEventSource>) const noexcept;
-  Reply::Result enqueue(DialogueTextDelivery) noexcept override;
-  OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override;
-  bool compact_pending(std::string_view, std::string_view) const noexcept override;
-  void compact_settled(std::string_view, std::string_view, DialogueCompactReport) noexcept override;
-  void interject(std::string_view, std::string_view, InterjectionAccess) noexcept override;
-  void preview(DialogueTextDelivery) noexcept override;
-  bool tool_activity(std::string_view, std::string_view) const noexcept override;
-  void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept override;
-  bool finish_tool_message(DialogueTextDelivery) noexcept override;
-  void diagnose(DialogueTextDiagnostic) noexcept override;
-  void settled(DialogueTextSettlement) noexcept override;
-  Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept override;
-  Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()>) noexcept override;
-  bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept override;
-  CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept override;
-  CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult, std::optional<CompactProposalDraft>, std::function<void(bool)>) noexcept override;
-  void quiesce() noexcept override;
+  Reply::Result enqueue(DialogueTextDelivery) noexcept;
+  OpeningContext take_opening_context(std::string_view, std::string_view) noexcept;
+  bool compact_pending(std::string_view, std::string_view) const noexcept;
+  void compact_settled(std::string_view, std::string_view, DialogueCompactReport) noexcept;
+  void interject(std::string_view, std::string_view, InterjectionAccess) noexcept;
+  void preview(DialogueTextDelivery) noexcept;
+  bool tool_activity(std::string_view, std::string_view) const noexcept;
+  void tool_echo(std::string_view, std::string_view, channel::ToolEcho) noexcept;
+  bool finish_tool_message(DialogueTextDelivery) noexcept;
+  void diagnose(DialogueTextDiagnostic) noexcept;
+  void settled(DialogueTextSettlement) noexcept;
+  Enqueue stage_compact_proposal(std::string binding, std::string message, CompactProposalDraft, std::function<void()>) noexcept;
+  Enqueue retry_compact_proposals(std::string binding, std::string message, std::function<void()>) noexcept;
+  bool maintenance_notice(channel::UserRoute, std::function<void(bool)>) noexcept;
+  CacheNoticeSubmission cache_notice(channel::UserRoute, CacheNoticeProjection, std::function<void(bool)>) noexcept;
+  CacheNoticeSubmission cache_hot_result(channel::UserRoute, CacheHotResult, std::optional<CompactProposalDraft>, std::function<void(bool)>) noexcept;
+  void quiesce() noexcept;
   // Called on the owner loop. Physical outbox receipts and socket
   // retirement drain asynchronously; the channel outlives loop join.
-  void begin_shutdown(std::function<void(LocalResidentChannelReport)>) noexcept;
+  void begin_shutdown(std::function<void(LocalResidentChannelReport)>) const noexcept;
   void begin_shutdown() noexcept { return begin_shutdown({}); }
 
   [[nodiscard]] LocalResidentChannelReport report() const;

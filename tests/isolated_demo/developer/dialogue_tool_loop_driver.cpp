@@ -1,3 +1,4 @@
+#include "fixture_text_sink.hpp"
 #include <utility>
 #include "../../../src/bootstrap/dialogue.hpp"
 #include "../../../src/bootstrap/dialogue_effects.hpp"
@@ -373,33 +374,33 @@ public:
 };
 
 constexpr char observation_id[] = "package:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:completed";
-struct TestSink final : b::DialogueTextSink {
+struct TestSink final {
   bool taken{};
-  std::optional<b::ObservationOpening> take_observation(n::BackgroundInput input) noexcept override {
+  std::optional<b::ObservationOpening> take_observation(n::BackgroundInput input) noexcept {
     if(input.turn_id == observation_id && input.reference == 40)
       return b::ObservationOpening{"denied-binding", "not admitted", n::channel::UserRoute{"fixture", "local", "private-destination", "denied", {}}};
     if(input.turn_id != observation_id || input.reference != 42 || std::exchange(taken, true)) return {};
     return b::ObservationOpening{"original-binding", "Background package result for demo",
                                  n::channel::UserRoute{"fixture", "local", "private-destination", "initiating-scope", {}}};
   }
-  void interject(std::string_view, std::string_view message, b::InterjectionAccess) noexcept override { check(message != observation_id); }
-  ScenarioResult& result;
-  explicit TestSink(ScenarioResult& r) : result(r) {}
-  b::OpeningContext take_opening_context(std::string_view, std::string_view) noexcept override {
+  void interject(std::string_view, std::string_view message, b::InterjectionAccess) noexcept { check(message != observation_id); }
+  ScenarioResult* result;
+  explicit TestSink(ScenarioResult* r) : result(r) {}
+  b::OpeningContext take_opening_context(std::string_view, std::string_view) noexcept {
     return {n::channel::UserRoute{"fixture", "local", "{}", "scope-a", {}}, {}, {}};
   }
-  n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept override {
+  n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept {
     auto id = "local-" + delivery.message;
-    result.outbox.push_back(std::move(delivery));
+    result->outbox.push_back(std::move(delivery));
     return n::OutboxAccepted{std::move(id)};
   }
-  bool finish_tool_message(b::DialogueTextDelivery delivery) noexcept override {
-    result.tool_messages.push_back(std::move(delivery));
+  bool finish_tool_message(b::DialogueTextDelivery delivery) noexcept {
+    result->tool_messages.push_back(std::move(delivery));
     return true;
   }
-  void preview(b::DialogueTextDelivery delivery) noexcept override { result.previews.push_back(std::move(delivery)); }
-  void diagnose(b::DialogueTextDiagnostic value) noexcept override { result.diagnostics.push_back(std::move(value)); }
-  void settled(b::DialogueTextSettlement value) noexcept override { result.settlements.push_back(std::move(value)); }
+  void preview(b::DialogueTextDelivery delivery) noexcept { result->previews.push_back(std::move(delivery)); }
+  void diagnose(b::DialogueTextDiagnostic value) noexcept { result->diagnostics.push_back(std::move(value)); }
+  void settled(b::DialogueTextSettlement value) noexcept { result->settlements.push_back(std::move(value)); }
 };
 
 ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root, std::string const& server_url, bool tools_enabled,
@@ -469,7 +470,7 @@ ScenarioResult run_scenario(std::string const& lib_dir, std::string const& root,
           false,
           tools_enabled ? make_echo_tools() : ir::ToolBatch{},
           tools_enabled};
-      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<TestSink>(out)));
+      check(port.attach(loop, std::move(owner), std::move(recipe), b::fixture::text_sink<TestSink>(&out)));
       if(tools_enabled) {
         auto tp = std::make_unique<FixtureToolPort>(loop, make_echo_tools(), tool_fn, delay_ms, hold_tools);
         raw_port = tp.get();

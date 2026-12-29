@@ -366,7 +366,8 @@ class CommonTextService final {
   LocalConfigurationDone configuration_done_;
   std::optional<memory::l3_inventory::SwapStatusQuery> status_recheck_;
   bool attached_ = false;
-  std::unique_ptr<DialogueTextSink> retired_sink_;
+  port::Owner<DialogueTextSink> retired_sink_;
+  std::optional<lease::access::shared_access<LocalResidentTextChannel const>> shutdown_port_;
   review_work::Slot review_slot_;
   review_work::Port review_receipt_ = review_slot_.port();
   PluginHub plugins_;
@@ -1956,14 +1957,15 @@ public:
     }
     ticket_.emplace(transferred->ticket);
     port::Owner<TaskEventSource> events, observations;
-    auto attachment = effects_.attach_sink(loop, std::exchange(transferred->owner, {}), transferred->generation, std::exchange(transferred->recipe, {}),
-                                           storage::try_owner<LocalResidentTextChannel>());
+    auto attachment = effects_.attach_sink<LocalResidentTextChannel>(loop, std::exchange(transferred->owner, {}), transferred->generation,
+                                                                     std::exchange(transferred->recipe, {}));
     if(!attachment) {
       lease::access::make_rw(dialogue_).assign(decltype(dialogue_){false, DialogueFault{DialogueCode::invariant}});
       return false;
     }
     attached_ = true;
     auto socket = transfer::move(attachment).value();
+    shutdown_port_.emplace(socket);
     if(!effects_.bind_auto_profile([this](AutoProfileInput input) { return host_->text_auto_profile(*ticket_, transfer::move(input)); })) return false;
     // A registry can contain only disabled providers. Obtaining an
     // observation port initializes the language image, so only bind one
@@ -2529,11 +2531,8 @@ public:
       lease::access::make_rw(retired_sink_).assign(std::exchange(detached.sink, {}));
       attached_ = false;
       if(retired_sink_) {
-        // This composition installed exactly LocalResidentTextChannel.
-        // The stable service retains it until the actual callback join.
-        static_cast<LocalResidentTextChannel*>(retired_sink_.get())->begin_shutdown([this](LocalResidentChannelReport receipt) {
-          join_host(transfer::move(receipt));
-        });
+        // Use the same command lineage as startup through the physical join.
+        (*shutdown_port_)->begin_shutdown([this](LocalResidentChannelReport receipt) { join_host(transfer::move(receipt)); });
         return;
       }
     }

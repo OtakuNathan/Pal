@@ -1,3 +1,4 @@
+#include "fixture_text_sink.hpp"
 #include <utility>
 #include <fcntl.h>
 #include "../../../src/bootstrap/tool_group_abort.hpp"
@@ -259,17 +260,17 @@ public:
   }
 };
 
-struct Sink final : b::DialogueTextSink {
-  RunOut& out;
-  explicit Sink(RunOut& o) : out(o) {}
-  n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept override {
+struct Sink final {
+  RunOut* out;
+  explicit Sink(RunOut* o) : out(o) {}
+  n::Reply::Result enqueue(b::DialogueTextDelivery delivery) noexcept {
     auto id = "local-" + delivery.message;
-    out.outbox.push_back(std::move(delivery));
+    out->outbox.push_back(std::move(delivery));
     return n::OutboxAccepted{std::move(id)};
   }
-  void preview(b::DialogueTextDelivery) noexcept override {}
-  void diagnose(b::DialogueTextDiagnostic d) noexcept override { out.diagnostics.push_back(std::move(d)); }
-  void settled(b::DialogueTextSettlement s) noexcept override { out.settlements.push_back(std::move(s)); }
+  void preview(b::DialogueTextDelivery) noexcept {}
+  void diagnose(b::DialogueTextDiagnostic d) noexcept { out->diagnostics.push_back(std::move(d)); }
+  void settled(b::DialogueTextSettlement s) noexcept { out->settlements.push_back(std::move(s)); }
 };
 
 RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::string const& server_url,
@@ -319,7 +320,7 @@ RunOut run_with_host(std::string const& lib_dir, std::string const& root, std::s
           5000,
           "UTC",
           false};
-      check(port.attach(loop, std::move(owner), std::move(recipe), std::make_unique<Sink>(out)));
+      check(port.attach(loop, std::move(owner), std::move(recipe), b::fixture::text_sink<Sink>(&out)));
       auto host = take<std::unique_ptr<b::NativeToolExecutionHost>>(b::NativeToolExecutionHost::create(loop, build_options(std::this_thread::get_id())));
       check(host->has_tools());
       check(port.bind_tool_port(b::NativeToolExecutionHost::publish(n::transfer::move(host))));
