@@ -174,6 +174,9 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                    OR target STREQUAL "native_http_bridge_driver" OR target STREQUAL "native_ws_bridge_driver")
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/include/pal_native/interop/uv/thread")
                 endif()
+                if(target STREQUAL "native_resident_noexcept_driver")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi/walk")
+                endif()
                 # Only the private libcurl ABI has access to erased native handles,
                 # variadic option pairs and the tagged CURLMSG_DONE union.
                 if(target STREQUAL "pal_native_http" OR target STREQUAL "native_http_noexcept_driver"
