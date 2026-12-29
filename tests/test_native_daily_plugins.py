@@ -574,7 +574,8 @@ def test_installed_complete_daily_roster(sources):
                     previous = len(seen)
                     tag = "warm" if restart else "cold"
                     queue.extend([
-                        (tag + "-shell", "run_shell", {"cmd": "printf DAILY_SHELL_OK"}),
+                        # Probe the enhanced shell directly, including after restart.
+                        (tag + "-shell", "run_shell", {"tty": True, "cmd": "test -t 1 && printf 'DAILY_%s' SHELL_OK"}),
                         (tag + "-expression", "show_emotion", {"emotion": "happy"}),
                         (tag + "-swap", "call_tool", {"alias": "manage_plugin",
                                                       "arguments": {"name": "skill", "operation": "reload"}}),
@@ -586,7 +587,7 @@ def test_installed_complete_daily_roster(sources):
                     assert "Roster checked." in str(frames) and not queue, frames
                     assert len(seen) == previous + 7
                     for req, markers in zip(seen[previous + 1:], (
-                        ("DAILY_SHELL_OK", "target_name"), ("desktop_avatar:avatar", "accepted"),
+                        ("DAILY_SHELL_OK",), ("desktop_avatar:avatar", "accepted"),
                         ('"logical_unload_committed":true',), ("guide-from-skill-617",),
                         ('"fact_count":2',), ('"items":[]',),
                     ), strict=True):

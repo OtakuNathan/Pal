@@ -206,7 +206,9 @@ def test_observation_snapshot_survives_restart(tmp_path, active, compact):
 
     def endpoint(conn):
         if compact:
-            conn.execute("UPDATE llm_endpoints SET context_window=9200")
+            # Leave enough room for the closed source plus summary instructions,
+            # but less than the cost of appending the 5,000-character preview.
+            conn.execute("UPDATE llm_endpoints SET context_window=8500")
 
     def model(req):
         messages = req["messages"]
