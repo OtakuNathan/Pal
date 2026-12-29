@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "generation_import.hpp"
 #include "catalogue_metadata.hpp"
@@ -40,21 +41,21 @@ struct Files {
   Descriptor root, memory, generations, directory, reader, writer;
   std::string path;
   int open(std::string base, std::string id, bool create) {
-    root.reset(Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    root.reset(Descriptor(::pal::native_v1::posix::open_file(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!root.valid()) return errno;
-    memory.reset(Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    memory.reset(Descriptor(::pal::native_v1::posix::open_at(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!memory.valid()) return errno;
-    generations.reset(Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    generations.reset(Descriptor(::pal::native_v1::posix::open_at(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!generations.valid()) return errno;
     if(create && ::mkdirat(generations.get(), id.c_str(), 0700) && errno != EEXIST) return errno;
-    directory.reset(Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    directory.reset(Descriptor(::pal::native_v1::posix::open_at(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     path.assign(base + "/memory/generations/" + id + "/memory.sqlite3");
     if(!create && !fence::detail::regular(directory.get(), "memory.sqlite3")) return errno;
     return 0;
   }
   int lock(Descriptor* value, char const* name, bool exclusive, bool create) {
-    value->reset(Descriptor(::openat(directory.get(), name, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+    value->reset(Descriptor(::pal::native_v1::posix::open_at(directory.get(), name, (create ? O_RDWR | O_CREAT : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
     if(!value->valid()) return errno;
     struct stat held{}, named{};
     if(::fstat(value->get(), &held) || !S_ISREG(held.st_mode)) return EINVAL;
@@ -70,7 +71,7 @@ struct Files {
        destination.find('\0') != destination.npos)
       return EINVAL;
     auto parent = destination.substr(0, slash);
-    directory.reset(Descriptor(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    directory.reset(Descriptor(::pal::native_v1::posix::open_file(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     path.assign(transfer::move(destination));
     return lock(&writer, "source.snapshot.lock", true, true);
@@ -496,13 +497,13 @@ inline Receipt run(std::string root, unsigned action, std::string source_id, std
   }
   if(snapshot) {
     auto name = workspace && !preview ? "source.sqlite3" : "memory.sqlite3";
-    Descriptor file(::openat(tx.candidate_files.directory.get(), name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    Descriptor file(::pal::native_v1::posix::open_at(tx.candidate_files.directory.get(), name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if(file.valid()) tx.result.created = true;
     else if(workspace && !preview && errno == EEXIST) {
       // Dreaming can recapture the same private run after a source change.
       // SQLite backup replaces its own committed private database, not
       // the registered generation. An alias to the source is refused.
-      file.reset(Descriptor(::openat(tx.candidate_files.directory.get(), name, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)));
+      file.reset(Descriptor(::pal::native_v1::posix::open_at(tx.candidate_files.directory.get(), name, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)));
       if(!file.valid()) return tx.finish(Stage::generation, errno);
       struct stat target{}, origin{};
       if(::fstat(file.get(), &target) || ::fstatat(tx.source_files.directory.get(), "memory.sqlite3", &origin, AT_SYMLINK_NOFOLLOW))

@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -53,7 +54,7 @@ Directory directory_kind(fs::path path, Source source) {
   return {false, {}};
 }
 File bounded_file(fs::path path, Source source, RosterStage stage) {
-  int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  int fd = ::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if(fd < 0) return RosterFault{stage, source, {}, errno};
   auto fail = [fd, source, stage](int system) -> File {
     ::close(fd);

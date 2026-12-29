@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "io.hpp"
 #include "background_inbox.hpp"
 #include "history_patch.hpp"
@@ -140,7 +141,7 @@ template <class Sync = HeadSync> class JournalOwner {
   Failure verify_current(int dir, bool force) {
     if(!cursor_) return verify_absent(dir);
     auto name = log_name(cursor_->generation);
-    Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+    Descriptor file(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
     if(!file.valid()) return io_failure();
     auto stamp = fingerprint(file.get(), cursor_->extent);
     if(!stamp.failure.ok()) return stamp.failure;

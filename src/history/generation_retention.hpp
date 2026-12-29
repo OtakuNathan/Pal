@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -387,7 +388,7 @@ inline bool same_inode(int parent, char const* name, int fd) noexcept {
   return ::fstat(fd, &held) == 0 && ::fstatat(parent, name, &named, AT_SYMLINK_NOFOLLOW) == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino;
 }
 inline int remove_contents(int directory, dev_t device, bool top, bool* changed) {
-  auto fd = ::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  auto fd = ::pal::native_v1::posix::open_at(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if(fd < 0) return errno;
   auto* entries = ::fdopendir(fd);
   if(!entries) {
@@ -415,7 +416,7 @@ inline int remove_contents(int directory, dev_t device, bool top, bool* changed)
         error = EXDEV;
         break;
       }
-      Descriptor child(::openat(directory, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+      Descriptor child(::pal::native_v1::posix::open_at(directory, entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
       if(!child.valid()) {
         error = errno;
         break;
@@ -485,7 +486,7 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
       if(auto* error = std::get_if<int>(&frozen)) return finish(Stage::read, 0, *error);
       auto selection = std::get<fence::detail::Selection>(transfer::move(frozen));
       if(selection.frozen) protected_ids.insert(std::exchange(selection.generation, {}));
-      directory.reset(Descriptor(::openat(connection.directory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+      directory.reset(Descriptor(::pal::native_v1::posix::open_at(connection.directory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
       if(!directory.valid()) return finish(Stage::open, errno);
       std::vector<std::string> marked;
       for(auto row : transfer::Drain{std::get<std::vector<GenerationRow>>(transfer::move(rows))}) {
@@ -499,7 +500,7 @@ inline CollectReceipt collect(std::string root, Cutoff cutoff) {
         if(auto* error = std::get_if<int>(&pinned)) return finish(Stage::read, 0, *error);
         if(std::get<bool>(pinned)) continue;
         data::detail::Files files;
-        files.directory.reset(Descriptor(::openat(directory.get(), row.id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+        files.directory.reset(Descriptor(::pal::native_v1::posix::open_at(directory.get(), row.id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
         if(!files.directory.valid()) {
           if(errno != ENOENT) return finish(Stage::open, errno);
           // A previous pass may have removed the directory but failed before

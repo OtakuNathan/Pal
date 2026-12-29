@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "runtime_root_lease.hpp"
@@ -109,7 +110,7 @@ int inspect_embedding_migration(std::string root, std::optional<std::string> pat
   if(patch) {
 #ifdef PAL_NATIVE_EMBEDDING_PLAN
     constexpr std::size_t limit = 1024 * 1024;
-    persistence::Descriptor file(::open(patch->c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    persistence::Descriptor file(::pal::native_v1::posix::open_file(patch->c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if(!file.valid()) {
       auto error = errno;
       return fail("patch_open", 0, error, lease.close());

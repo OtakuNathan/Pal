@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "snapshot_file_io.hpp"
@@ -83,7 +84,7 @@ inline Opened append_streams(Writer writer, std::vector<StreamRange> streams) {
        stream->path.find('\0') != std::string::npos)
       return fail_stream(std::exchange(writer, {}), {FileCode::invalid, FileStage::source_range});
     if(auto status = writer->write_chunk(std::exchange(stream->label, {}) + ":\n"); !status.ok()) return {status};
-    Descriptor source(::open(stream->path.c_str(), O_RDONLY | O_CLOEXEC));
+    Descriptor source(::pal::native_v1::posix::open_file(stream->path.c_str(), O_RDONLY | O_CLOEXEC));
     if(source.get() < 0) return fail_stream(std::exchange(writer, {}), system_failure(FileStage::source_open));
     std::string trailing;
     for(auto offset = stream->begin; offset < stream->end;) {
@@ -127,10 +128,10 @@ inline Outcome<std::string> preview_bytes(int descriptor, std::uint64_t offset, 
 }
 inline Outcome<PreviewChunks> preview_snapshot(std::string root, Ref ref, std::uint64_t budget) {
   if(!valid_identity(ref.id) || ref.path != root + "/" + ref.id + ".txt") return {{FileCode::invalid, FileStage::preview_open}};
-  Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(directory.get() < 0) return {system_failure(FileStage::directory)};
   auto name = ref.id + ".txt";
-  Descriptor file(::openat(directory.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor file(::pal::native_v1::posix::open_at(directory.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
   if(file.get() < 0) return {system_failure(FileStage::preview_open)};
   struct stat details{};
   if(::fstat(file.get(), &details) != 0) return {system_failure(FileStage::preview_size)};

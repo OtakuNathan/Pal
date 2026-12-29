@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -29,7 +30,7 @@ struct Registry {
   std::vector<ReviewProviderRegistration> reviews;
 };
 std::optional<std::string> read_descriptor(std::string path) noexcept {
-  persistence::Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+  persistence::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
   struct stat info{};
   if(!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > max_descriptor)
     return {};
@@ -150,7 +151,7 @@ class DynamicLanguagePorts final : public LanguagePortFactory {
     if(ports_) return true;
     if(failed_) return false;
     failed_ = true;
-    persistence::Descriptor pinned(::open(image_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
+    persistence::Descriptor pinned(::pal::native_v1::posix::open_file(image_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW));
     struct stat before{};
     if(!pinned.valid() || ::fstat(pinned.get(), &before) || !S_ISREG(before.st_mode) || before.st_size <= 0) return refuse("image missing or not regular");
     // CPython extension modules resolve libpython symbols through the

@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "package_prepare.hpp"
 #include "../persistence/io.hpp"
@@ -12,11 +13,11 @@ ManifestResult distribution_manifest(DistributionRoot source, std::string name) 
   if(source.path.empty() || source.path.front() != '/' || source.path.find('\0') != source.path.npos)
     return Failure{"Invalid builtin distribution root", EINVAL};
   constexpr int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
-  Descriptor root(::open(source.path.c_str(), flags));
+  Descriptor root(::pal::native_v1::posix::open_file(source.path.c_str(), flags));
   if(!root.valid()) return Failure{"Builtin distribution unavailable", errno};
-  Descriptor folder(::openat(root.get(), name.c_str(), flags));
+  Descriptor folder(::pal::native_v1::posix::open_at(root.get(), name.c_str(), flags));
   if(!folder.valid()) return Failure{"Unknown builtin package", errno};
-  Descriptor file(::openat(folder.get(), "plugin.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(folder.get(), "plugin.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return Failure{"Builtin manifest unavailable", errno};
   struct stat info{};
   if(::fstat(file.get(), &info)) return Failure{"Builtin manifest stat failed", errno};

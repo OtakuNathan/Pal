@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/archive_range.hpp"
 #include "io.hpp"
@@ -41,7 +42,7 @@ bool valid_digest(std::string_view value) noexcept {
 Outcome<Descriptor> archive_directory(std::string root, bool write) noexcept {
   using StorageCode = ::pal::native_v1::persistence::Code;
   if(root.empty() || root.find('\0') != std::string::npos) return {{StorageCode::invalid}};
-  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!parent.valid()) return errno == ENOENT && !write ? Outcome<Descriptor>{} : Outcome<Descriptor>{io_failure()};
   auto data = open_child(parent.get(), "data", write);
   if(!data.failure.ok() || !data.value.valid()) return data;
@@ -85,7 +86,7 @@ Receipt current_boundary(int fd) noexcept {
 Receipt probe_opened(int dir, std::string day) noexcept {
   if(dir < 0) return boundary(-1, {}, 0);
   auto name = transfer::move(day) + ".jsonl";
-  Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return errno == ENOENT ? boundary(-1, {}, 0) : refused(Code::io, errno);
   return current_boundary(file.get());
 }
@@ -112,11 +113,11 @@ Receipt publish_opened(int dir, Partition value) noexcept {
   auto start = value.base.stamp ? value.base.stamp->size : 0;
   auto end = start + value.content.size();
   auto name = value.day + ".jsonl";
-  Descriptor file(::openat(dir, name.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) {
     if(errno != ENOENT) return refused(Code::io, errno);
     if(value.base.stamp) return refused(Code::conflict);
-    file.reset(Descriptor(::openat(dir, name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
+    file.reset(Descriptor(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
     if(!file.valid()) return refused(errno == EEXIST ? Code::conflict : Code::io, errno);
   }
   auto info = fingerprint(file.get(), 0);
@@ -163,7 +164,7 @@ Receipt publish_opened(int dir, Partition value) noexcept {
 }
 
 Outcome<Descriptor> cursor_directory(std::string root, bool write) noexcept {
-  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!parent.valid()) return errno == ENOENT && !write ? Outcome<Descriptor>{} : Outcome<Descriptor>{io_failure()};
   auto data = open_child(parent.get(), "data", write);
   if(!data.failure.ok() || !data.value.valid()) return data;
@@ -200,7 +201,7 @@ Outcome<std::optional<Boundary>> read_cursor(std::string root, std::string day) 
   auto directory = cursor_directory(transfer::move(root), false);
   if(!directory.failure.ok() || !directory.value.valid()) return {directory.failure, {}};
   auto name = transfer::move(day) + ".json";
-  Descriptor file(::openat(directory.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(directory.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return errno == ENOENT ? Outcome<std::optional<Boundary>>{} : Outcome<std::optional<Boundary>>{io_failure()};
   auto info = fingerprint(file.get(), 0);
   if(!info.failure.ok()) return {info.failure};
@@ -320,7 +321,7 @@ Failure write_cursor(int dir, std::string day, Boundary value) noexcept {
   if(!nonce.failure.ok()) return nonce.failure;
   auto name = transfer::move(day) + ".json";
   auto temporary = "." + name + "." + hex(nonce.value) + ".tmp";
-  Descriptor output(::openat(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return io_failure();
   std::optional<Failure> result;
   if(!write_text(output.get(), payload, 0) || ::fsync(output.get()) != 0) result.emplace(io_failure());
@@ -347,7 +348,7 @@ MembershipReceipt verify_membership(MembershipQuery value) noexcept {
   if(!opened.value.valid()) return {{}, false};
   for(auto day = value.days.cbegin(); day != value.days.cend(); ++day) {
     auto name = day->day + ".jsonl";
-    Descriptor file(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor file(::pal::native_v1::posix::open_at(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if(!file.valid()) return {errno == ENOENT ? Receipt{} : refused(Code::io, errno), false};
     auto first = fingerprint(file.get(), 0);
     if(!first.failure.ok()) return {failure(first.failure), false};
@@ -360,7 +361,7 @@ MembershipReceipt verify_membership(MembershipQuery value) noexcept {
     if(stamp(first.value) != stamp(last.value)) return {refused(Code::conflict), false};
     // Rejoin the named file, not merely a descriptor that may have become
     // detached by a non-cooperating rename during this read.
-    Descriptor named(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor named(::pal::native_v1::posix::open_at(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if(!named.valid()) return {refused(errno == ENOENT ? Code::conflict : Code::io, errno), false};
     auto current = fingerprint(named.get(), 0);
     if(!current.failure.ok()) return {failure(current.failure), false};
@@ -395,7 +396,7 @@ Receipt prepare_boundary(Probe value) noexcept {
   if(!opened.failure.ok()) return failure(opened.failure);
   if(!opened.value.valid()) return boundary(-1, {}, 0);
   auto name = value.day + ".jsonl";
-  Descriptor file(::openat(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(opened.value.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return errno == ENOENT ? boundary(-1, {}, 0) : refused(Code::io, errno);
   auto current = current_boundary(file.get());
   if(current.code != Code::ok) return current;

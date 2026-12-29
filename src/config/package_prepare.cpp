@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -79,11 +80,11 @@ Outcome builtin(int dir, std::string root, std::string name, PreparePorts ports,
 publication::Admission publication::acquire(std::string root, std::stop_token stop) {
   if(root.empty() || root.find('\0') != root.npos) return Failure{"Invalid runtime root", EINVAL};
   if(stop.stop_requested()) return cancelled();
-  Descriptor base(::open(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
   if(!base.valid()) return Failure{"Package root unavailable", errno};
   auto packages = persistence::open_child(base.get(), "packages", true);
   if(!packages.failure.ok()) return Failure{"Package directory unavailable", packages.failure.system};
-  Descriptor lock(::openat(packages.value.get(), ".install.lock", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600));
+  Descriptor lock(::pal::native_v1::posix::open_at(packages.value.get(), ".install.lock", O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600));
   if(!lock.valid()) return Failure{"Package lock unavailable", errno};
   struct stat info{};
   if(::fstat(lock.get(), &info)) return Failure{"Package lock stat failed", errno};

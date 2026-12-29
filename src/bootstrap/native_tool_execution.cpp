@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include <utility>
@@ -1395,7 +1396,7 @@ struct NativeToolExecutionHost::Impl {
 
     if(snapshot_root_.empty()) return make_error_result({req.call_id, req.tool_name}, "unavailable", "result snapshot storage unavailable", "inspect_storage");
     auto path = (std::filesystem::path(snapshot_root_) / (id + ".txt")).string();
-    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int fd = ::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if(fd < 0 && errno != ENOENT) return make_error_result({req.call_id, req.tool_name}, "io_error", snapshot_io_reason("open", errno), "inspect_storage");
     if(fd < 0) return make_error_result({req.call_id, req.tool_name}, "not_found", "snapshot not found: " + id);
     struct stat st{};

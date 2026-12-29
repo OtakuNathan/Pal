@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/drain.hpp"
 #include <utility>
@@ -37,7 +38,7 @@ using Names = std::variant<std::vector<std::string>, Failure>;
 Names entries(int fd) {
   std::vector<std::string> names;
   if(fd < 0) return names;
-  int copy = ::openat(fd, ".", flags);
+  int copy = ::pal::native_v1::posix::open_at(fd, ".", flags);
   if(copy < 0) return Failure{"Package listing unavailable", errno};
   auto* stream = ::fdopendir(copy);
   if(!stream) {
@@ -67,7 +68,7 @@ Names entries(int fd) {
 }
 Outcome manifest(int fd, std::string expected) {
   if(fd < 0) return Json(nullptr);
-  Descriptor file(::openat(fd, "plugin.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(fd, "plugin.toml", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) {
     if(errno == ENOENT) return Json(nullptr);
     return Failure{"Plugin manifest unavailable", errno};
@@ -175,7 +176,7 @@ Error Transaction::validate_ownership() {
       if(::fstatat(folder, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) return Failure{"Plugin ownership lookup failed", errno};
       if(S_ISLNK(st.st_mode)) return Failure{"Plugin ownership directory is a symlink", EINVAL};
       if(!S_ISDIR(st.st_mode)) continue;
-      Descriptor child(::openat(folder, name.c_str(), flags));
+      Descriptor child(::pal::native_v1::posix::open_at(folder, name.c_str(), flags));
       if(!child.valid()) return Failure{"Plugin directory unavailable", errno};
       auto result = manifest(child.get(), {});
       if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
@@ -187,7 +188,7 @@ Error Transaction::validate_ownership() {
   auto builtins = directory(base.get(), "plugins/_builtin");
   if(std::holds_alternative<Failure>(builtins)) return std::get<Failure>(transfer::move(builtins));
   if(auto error = scan(std::get<Descriptor>(builtins).get(), false)) return Failure{error->diagnostic, error->system};
-  Descriptor distribution(::open((source + "/pal/plugins_builtin").c_str(), flags));
+  Descriptor distribution(::pal::native_v1::posix::open_file((source + "/pal/plugins_builtin").c_str(), flags));
   if(!distribution.valid()) return Failure{"Builtin ownership unavailable", errno};
   if(auto error = scan(distribution.get(), false)) return Failure{error->diagnostic, error->system};
   auto names = entries(fence.records.get());
@@ -221,7 +222,7 @@ Opened open(std::string root, std::string source, job::Launch launch, std::stop_
   if(std::holds_alternative<InstallBusy>(admission)) return InstallBusy{};
   Transaction tx{.fence = std::get<publication::Fence>(transfer::move(admission)), .root = root, .source = source, .id = op->name, .job = launch.id};
   auto id = tx.id;
-  tx.base.reset(Descriptor(::open(root.c_str(), flags)));
+  tx.base.reset(Descriptor(::pal::native_v1::posix::open_file(root.c_str(), flags)));
   if(!tx.base.valid()) return Failure{"Runtime root unavailable", errno};
   auto builtin = directory(tx.base.get(), "plugins/_builtin/" + id);
   if(std::holds_alternative<Failure>(builtin)) return std::get<Failure>(transfer::move(builtin));

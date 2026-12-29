@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "pal_native/interop/posix/unix_address.hpp"
 #include <utility>
@@ -141,7 +142,7 @@ Read read_exact(int fd, std::size_t size, Clock::time_point deadline) {
 // a closed enum; cache parameters are built only from a typed patch.
 Reply exchange(std::string root, ConfigurationQuery query, std::uint32_t timeout_ms, Json params = Json::object()) {
   auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-  Descriptor base(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!base.valid() || !owned_directory(base.get(), 0077)) return Failure{"private_root", EACCES};
   auto data = persistence::open_child(base.get(), "data", false);
   if(!data.failure.ok() || !data.value.valid() || !owned_directory(data.value.get(), 0)) return Failure{"configuration_directory", EACCES};

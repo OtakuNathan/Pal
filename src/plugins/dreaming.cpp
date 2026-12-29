@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -229,7 +230,7 @@ static Receipt preview_candidate(J request) noexcept {
   };
   // A dry run never publishes a head. Its one private candidate and catalogue
   // are exclusive to the new run directory, even if an earlier attempt failed.
-  persistence::Descriptor directory(::open(target.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  persistence::Descriptor directory(::pal::native_v1::posix::open_file(target.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!directory.valid() || ::mkdirat(directory.get(), "memory", 0700) || ::mkdirat(directory.get(), "memory/generations", 0700))
     return {Status::unavailable, "Dreaming preview directory creation failed " + std::to_string(errno)};
   if(auto code = directory.close()) return {Status::unavailable, "Dreaming preview directory close failed " + std::to_string(code)};

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/octets/character.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -78,7 +79,7 @@ inline bool unchanged(int directory, Source const* source) {
 }
 inline std::variant<Source, Receipt> read(int directory) {
   constexpr std::size_t limit = 16 * 1024 * 1024;
-  p::Descriptor file(::openat(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  p::Descriptor file(::pal::native_v1::posix::open_at(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
   if(!file.valid()) {
     if(errno == ENOENT) return Source{};
     return Receipt{Stage::open, errno};
@@ -137,7 +138,7 @@ inline Receipt settle(int directory, Edits edits, std::string before, std::strin
   auto nonce = p::random_hash();
   if(!nonce.failure.ok()) return {Stage::write, nonce.failure.system};
   auto temporary = ".embedding-config-" + p::hex(nonce.value);
-  p::Descriptor output(::openat(directory, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  p::Descriptor output(::pal::native_v1::posix::open_at(directory, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return {Stage::write, errno};
   Receipt outcome;
   auto bytes = std::span(interop::octets(std::as_const(candidate.text).data()), candidate.text.size());
@@ -186,7 +187,7 @@ inline Receipt run(std::string root, std::string patch, std::string before, std:
   if(root.empty() || root.find('\0') != root.npos || !valid_digest(before)) return {Stage::input};
   auto edits = decode(transfer::move(patch));
   if(!edits) return {Stage::input};
-  p::Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!directory.valid()) return {Stage::open, errno};
   auto receipt = target ? settle(directory.get(), *transfer::move(edits), transfer::move(before), *transfer::move(target))
                         : preview(directory.get(), *transfer::move(edits), transfer::move(before));

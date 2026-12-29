@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -147,9 +148,9 @@ std::vector<std::string> child_environment(Child const* child) {
   return values;
 }
 Outcome invoke(Child child_spec, std::string cwd, std::stop_token stop, unsigned timeout_ms) {
-  Descriptor dir(::open(cwd.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor dir(::pal::native_v1::posix::open_file(cwd.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
   if(!dir.valid()) return Failure{"Child directory open failed", errno};
-  Descriptor output(::openat(dir.get(), "output", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(dir.get(), "output", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
   if(!output.valid()) return Failure{"Hook output open failed", errno};
   if(::unlinkat(dir.get(), "output", 0)) return Failure{"Hook output unlink failed", errno};
   SpawnSettings spawn;
@@ -191,7 +192,7 @@ bool leaf(std::string_view name) {
          ir::valid_utf8(name);
 }
 std::optional<Failure> write_private(int parent, std::string name, std::string_view bytes) {
-  Descriptor output(::openat(parent, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(parent, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return Failure{"Package workspace file unavailable", errno};
   if(!persistence::write_text(output.get(), bytes, 0) || ::fsync(output.get())) return Failure{"Package workspace file write failed", errno};
   if(auto rc = output.close()) return Failure{"Package workspace file close failed", rc};
@@ -216,7 +217,7 @@ Outcome run_hook(Distribution distribution, std::variant<HookRequest, FileHook> 
   if(stop.stop_requested()) return Failure{"Package preparation cancelled", ECANCELED};
   if(!absolute(distribution.python) || !absolute(distribution.source_root)) return Failure{"Invalid hook distribution", EINVAL};
   return workspace([host = transfer::move(distribution), op = transfer::move(operation), stop](std::string path) mutable -> Outcome {
-    Descriptor dir(::open(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+    Descriptor dir(::pal::native_v1::posix::open_file(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if(!dir.valid()) return Failure{"Hook workspace unavailable", errno};
     Json context;
     Child child;
@@ -250,7 +251,7 @@ std::optional<Failure> install_wheel(Distribution host, BackendWheel wheel, Envi
   if(!absolute(env.root) || !absolute(host.python) || !leaf(wheel.identity.filename) || !wheel.identity.filename.ends_with(".whl"))
     return Failure{"Invalid backend wheel destination", EINVAL};
   auto result = workspace([host = transfer::move(host), wheel = transfer::move(wheel), env, stop](std::string path) -> Outcome {
-    Descriptor dir(::open(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+    Descriptor dir(::pal::native_v1::posix::open_file(path.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if(!dir.valid()) return Failure{"Backend wheel workspace unavailable", errno};
     if(auto failure = write_private(dir.get(), wheel.identity.filename, wheel.bytes)) return *transfer::move(failure);
     auto create = invoke({{host.python, "-I", "-B", "-m", "venv", env.root}, {}, "venv", false, true}, path, stop, host.timeout_ms);
@@ -266,7 +267,7 @@ std::optional<Failure> install_wheel(Distribution host, BackendWheel wheel, Envi
     auto check = invoke({{env.python(), "-I", "-B", "-m", "pip", "check"}, env, "pip check", false, true}, path, stop, host.timeout_ms);
     if(std::holds_alternative<Failure>(check)) return check;
     if(stop.stop_requested()) return Failure{"Package preparation cancelled", ECANCELED};
-    Descriptor root(::open(env.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+    Descriptor root(::pal::native_v1::posix::open_file(env.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
     if(!root.valid()) return Failure{"Backend environment unavailable", errno};
     if(auto failure = write_private(root.get(), ".wheel-installed", wheel.identity.sha256)) return *transfer::move(failure);
     if(::fsync(root.get())) return Failure{"Environment receipt sync failed", errno};
@@ -290,7 +291,7 @@ EnvironmentResult reserve_environment(Distribution host, BackendIdentity wheel, 
   auto end = text.find('.', 9);
   if(end == text.npos || end == 9 || text.find_first_not_of("0123456789", 9) != end) return Failure{"Invalid backend interpreter version", EINVAL};
   std::string name = wheel.sha256 + "-py" + text.substr(7, end - 7);
-  Descriptor base(::open(wheel.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+  Descriptor base(::pal::native_v1::posix::open_file(wheel.root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
   if(!base.valid()) return Failure{"Backend root unavailable", errno};
   auto parent = wheel.root;
   for(auto component : {"packages", "environments", wheel.target.kind == Kind::plugin ? "plugin" : "provider", wheel.target.id.c_str()}) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../history/turn_table.hpp"
 #include "../persistence/io.hpp"
@@ -21,7 +22,7 @@ inline void report(Result result, std::size_t turns = 0) {
 }
 inline Result publish(std::string root, std::string token) {
   using persistence::Descriptor;
-  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+  Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   if(!parent.valid()) return {"root", errno};
   auto data = persistence::open_child(parent.get(), "data", false);
   if(!data.value.valid()) return {"data", data.failure.system ? data.failure.system : ENOENT};
@@ -29,7 +30,7 @@ inline Result publish(std::string root, std::string token) {
   if(!dir.value.valid()) return {"directory", dir.failure.system};
   auto fd = dir.value.get();
   auto name = ".resident-l1." + std::to_string(::getpid()) + "." + std::to_string(uv_hrtime());
-  Descriptor file(::openat(fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+  Descriptor file(::pal::native_v1::posix::open_at(fd, name.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
   if(!file.valid()) return {"open", errno};
   int error = 0;
   if(!persistence::write_bytes(file.get(), std::as_bytes(std::span(token)), 0) || ::fsync(file.get())) error = errno ? errno : EIO;

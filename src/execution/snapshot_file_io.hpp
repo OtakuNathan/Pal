@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "snapshot_ledger.hpp"
 #include "pal_native/transfer.hpp"
 #include "snapshot_file_failure.hpp"
@@ -136,7 +137,7 @@ public:
     std::filesystem::create_directories(std::filesystem::path(request.root).parent_path(), parents_error);
     if(parents_error) return {system_failure(FileStage::directory, parents_error.value())};
     if(::mkdir(request.root.c_str(), 0700) != 0 && errno != EEXIST) return {system_failure(FileStage::directory)};
-    Descriptor directory(::open(request.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    Descriptor directory(::pal::native_v1::posix::open_file(request.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if(directory.get() < 0) return {system_failure(FileStage::directory)};
     return open_in(transfer::move(directory), transfer::move(request));
   }
@@ -145,7 +146,7 @@ public:
     Digest digest(EVP_MD_CTX_new());
     if(!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) return {crypto_failure()};
     auto pending = request.identity + ".pending";
-    Descriptor file(::openat(directory.get(), pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    Descriptor file(::pal::native_v1::posix::open_at(directory.get(), pending.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if(file.get() < 0) return {system_failure(FileStage::open)};
     return {{}, std::make_unique<OpenWriter>(OpenedFile{}, transfer::move(directory), transfer::move(file), transfer::move(digest), transfer::move(request))};
   }
@@ -209,7 +210,7 @@ public:
 // caller settles the exact ticket on the FF ledger after observing this.
 inline Failure remove_snapshot(std::string root, Ref ref) {
   if(!valid_identity(ref.id) || ref.path != root + "/" + ref.id + ".txt" || root.find('\0') != std::string::npos) return {FileCode::invalid, FileStage::unlink};
-  Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(directory.get() < 0) return errno == ENOENT ? Failure{} : system_failure(FileStage::directory);
   auto name = ref.id + ".txt";
   struct stat details{};

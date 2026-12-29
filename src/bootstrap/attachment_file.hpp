@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "local_resident_text.hpp"
 #include <openssl/evp.h>
@@ -88,7 +89,7 @@ inline PreparedAttachment prepare(TaskAttachment file) {
   struct stat before{};
   if(::stat(file.path.c_str(), &before)) return F::io;
   if(!S_ISREG(before.st_mode)) return F::missing;
-  int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  int fd = ::pal::native_v1::posix::open_file(file.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if(fd < 0) return F::io;
   auto result = digest(fd, before, transfer::move(file));
   if(::close(fd) != 0) return F::io;

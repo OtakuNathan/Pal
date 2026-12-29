@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -45,12 +46,12 @@ std::optional<std::string> stamp() noexcept {
   return std::string(buffer);
 }
 l3::Outcome status(std::string root, std::string id, l3::SwapControl action = l3::SwapControl::inspect, std::string timestamp = {}) {
-  auto directory = persistence::Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  auto directory = persistence::Descriptor(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!directory.valid()) return l3::Fault{l3::Stage::catalogue, 0, errno};
   return l3::swap_status(transfer::move(root), transfer::move(directory), {transfer::move(id), action, transfer::move(timestamp)});
 }
 bool observed_binding(memory::index_refresh::Binding expected) {
-  auto observed = l3::providers(expected.root, persistence::Descriptor(::open(expected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+  auto observed = l3::providers(expected.root, persistence::Descriptor(::pal::native_v1::posix::open_file(expected.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   auto* binding = std::get_if<l3::ProviderSnapshot>(&observed);
   return binding && binding->provider == expected.provider && binding->generation == expected.generation;
 }

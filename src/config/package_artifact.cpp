@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_artifact.hpp"
@@ -98,10 +99,10 @@ struct Tree {
         break;
       }
       if(S_ISDIR(info.st_mode)) {
-        if(auto nested = read(Descriptor(::openat(folder.get(), name.c_str(), dir_flags)), prefix + name + "/", depth + 1))
+        if(auto nested = read(Descriptor(::pal::native_v1::posix::open_at(folder.get(), name.c_str(), dir_flags)), prefix + name + "/", depth + 1))
           error.emplace(*transfer::move(nested));
       } else if(S_ISREG(info.st_mode)) {
-        auto result = read_file(Descriptor(::openat(folder.get(), name.c_str(), file_flags)), remaining, stop);
+        auto result = read_file(Descriptor(::pal::native_v1::posix::open_at(folder.get(), name.c_str(), file_flags)), remaining, stop);
         if(std::holds_alternative<Failure>(result)) {
           error.emplace(std::get<Failure>(transfer::move(result)));
           break;
@@ -293,10 +294,10 @@ Result cached(CachedArtifact request) {
   if(request.root.empty() || request.root.front() != '/' || request.root.find('\0') != request.root.npos) return Failure{"Invalid package root", EINVAL};
   while(request.root.size() > 1 && request.root.back() == '/') request.root.pop_back();
   if(request.path != request.root + "/packages/artifacts/" + request.sha256) return Failure{"Cached package location mismatch", EINVAL};
-  Descriptor folder(::open(request.root.c_str(), dir_flags));
+  Descriptor folder(::pal::native_v1::posix::open_file(request.root.c_str(), dir_flags));
   if(!folder.valid()) return Failure{"Package root unavailable", errno};
   for(auto name : {"packages", "artifacts", request.sha256.c_str()}) {
-    Descriptor next(::openat(folder.get(), name, dir_flags));
+    Descriptor next(::pal::native_v1::posix::open_at(folder.get(), name, dir_flags));
     if(!next.valid()) return Failure{"Cached package directory unavailable", errno};
     folder.reset(transfer::move(next));
   }
@@ -307,7 +308,7 @@ Result cached(CachedArtifact request) {
 Result archive_file(std::string path, std::stop_token stop) {
   if(stop.stop_requested()) return cancelled();
   if(path.find('\0') != path.npos || !path.ends_with(".palpkg")) return Failure{"Expected a .palpkg", EINVAL};
-  auto result = read_file(Descriptor(::open(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
+  auto result = read_file(Descriptor(::pal::native_v1::posix::open_file(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
   if(std::holds_alternative<Failure>(result)) return std::get<Failure>(transfer::move(result));
   auto bytes = std::get<std::string>(transfer::move(result));
   auto sha = digest(bytes);
@@ -329,7 +330,7 @@ std::string trim_value(std::string_view input) {
 std::variant<ProviderWheel, Failure> provider_wheel(std::string path, std::stop_token stop) {
   if(stop.stop_requested()) return cancelled();
   if(!path.ends_with(".whl") || path.find('\0') != path.npos || !ir::valid_utf8(path)) return Failure{"Invalid provider wheel path", EINVAL};
-  auto input = read_file(Descriptor(::open(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
+  auto input = read_file(Descriptor(::pal::native_v1::posix::open_file(path.c_str(), file_flags)), max_bytes + 16 * 1024 * 1024, stop);
   if(std::holds_alternative<Failure>(input)) return std::get<Failure>(transfer::move(input));
   auto bytes = std::get<std::string>(transfer::move(input));
   auto sha = digest(bytes);

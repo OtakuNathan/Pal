@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "catalogue_init.hpp"
@@ -26,12 +27,12 @@ struct Connection {
   sqlite::Database db;
   int system = 0, code = 0;
   bool open(std::string path, bool writable) {
-    root.reset(Descriptor(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    root.reset(Descriptor(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!root.valid()) {
       system = errno;
       return false;
     }
-    directory.reset(Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    directory.reset(Descriptor(::pal::native_v1::posix::open_at(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) {
       system = errno;
       return false;

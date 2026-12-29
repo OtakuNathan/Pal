@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -213,7 +214,7 @@ struct ResumeOperation {
     if(!head || (*head != journal.draft.source && (!journal.draft.candidate || *head != *journal.draft.candidate)))
       return refuse(Stage::observation, "Current memory generation changed; migration cannot overwrite it");
     auto before = journal.draft.value["config_before_digest"].get<std::string>(), target = journal.draft.value["config_target_digest"].get<std::string>();
-    auto directory = p::Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    auto directory = p::Descriptor(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if(!directory.valid()) return refuse(Stage::observation, "Native runtime configuration unavailable", 0, errno);
     auto config = cfg::read(directory.get());
     auto* configuration = std::get_if<cfg::Source>(&config);

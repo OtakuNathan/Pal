@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "../persistence/io.hpp"
 #include <sys/file.h>
@@ -34,18 +35,18 @@ public:
         return {code, system, a ? a : b ? b : c};
       }
     };
-    Acquisition files{persistence::Descriptor(::open(root_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)), {}, {}};
+    Acquisition files{persistence::Descriptor(::pal::native_v1::posix::open_file(root_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)), {}, {}};
     if(!files.root.valid()) return files.fail(RoleLeaseCode::inspection, errno);
-    files.data.reset(persistence::Descriptor(::openat(files.root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    files.data.reset(persistence::Descriptor(::pal::native_v1::posix::open_at(files.root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!files.data.valid() && errno == ENOENT) {
       if(::mkdirat(files.root.get(), "data", 0700) != 0 && errno != EEXIST) return files.fail(RoleLeaseCode::inspection, errno);
-      files.data.reset(persistence::Descriptor(::openat(files.root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+      files.data.reset(persistence::Descriptor(::pal::native_v1::posix::open_at(files.root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     }
     if(!files.data.valid()) return files.fail(RoleLeaseCode::inspection, errno);
     // The existing Manager/cutover lifecycle fence; holding it neither
     // starts nor stops a process and grants no execution authority.
     files.lock.reset(persistence::Descriptor(
-        ::openat(files.data.get(), ".bunshin-lifecycle.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+        ::pal::native_v1::posix::open_at(files.data.get(), ".bunshin-lifecycle.lock", O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
     if(!files.lock.valid()) return files.fail(RoleLeaseCode::lock, errno);
     struct stat lock_info{}, data_info{}, path_lock{}, path_data{}, role{};
     if(::fstat(files.lock.get(), &lock_info) || ::fstat(files.data.get(), &data_info)) return files.fail(RoleLeaseCode::inspection, errno);

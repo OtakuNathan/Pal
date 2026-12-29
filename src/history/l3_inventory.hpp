@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "../persistence/io.hpp"
@@ -26,7 +27,7 @@ inline bool same_entry(int directory, char const* name, int fd) {
   return ::fstat(fd, &a) == 0 && ::fstatat(directory, name, &b, AT_SYMLINK_NOFOLLOW) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 inline p::Descriptor regular(int directory, char const* name) {
-  p::Descriptor file(::openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  p::Descriptor file(::pal::native_v1::posix::open_at(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   struct stat info{};
   if(!file.valid() || ::fstat(file.get(), &info) || !S_ISREG(info.st_mode)) return {};
   return file;
@@ -134,7 +135,7 @@ inline std::optional<std::string> migration_public(std::string data) {
 inline std::variant<std::string, Fault> migration(int memory_dir) {
   constexpr char name[] = "embedding-migration.json";
   constexpr std::size_t limit = 16 * 1024 * 1024;
-  p::Descriptor file(::openat(memory_dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  p::Descriptor file(::pal::native_v1::posix::open_at(memory_dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid())
     return errno == ENOENT ? std::variant<std::string, Fault>(std::string("{}")) : std::variant<std::string, Fault>(Fault{Stage::migration, 0, errno});
   struct stat info{};
@@ -171,7 +172,7 @@ inline std::optional<Fault> close_read(sqlite::Database db) {
 // projection. It does not read the generation or require it to exist.
 inline std::variant<std::string, Fault> migration_status(p::Descriptor directory) {
   if(!directory.valid()) return Fault{Stage::migration, 0, EBADF};
-  p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor memory(::pal::native_v1::posix::open_at(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid() && errno != ENOENT) return Fault{Stage::migration, 0, errno};
   auto result = memory.valid() ? detail::migration(memory.get()) : std::variant<std::string, Fault>(std::string("{}"));
   if(auto* fault = std::get_if<Fault>(&result)) return *fault;
@@ -183,7 +184,7 @@ inline std::variant<std::string, Fault> migration_status(p::Descriptor directory
 // Provider roster observation does not read generation contents, embedding
 // vectors or migration reports. It needs only the committed binding.
 inline Outcome providers(std::string root, p::Descriptor directory, int busy_ms = 0) {
-  p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor memory(::pal::native_v1::posix::open_at(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
   if(!catalog_file.valid()) return Fault{Stage::catalogue};
@@ -248,7 +249,7 @@ struct GenerationInventory {
 };
 inline std::variant<GenerationInventory, Fault> inspect_generation(std::string root, p::Descriptor directory, std::optional<EmbeddingIdentity> target) {
   bool maintenance = !target;
-  p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor memory(::pal::native_v1::posix::open_at(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
   if(!catalog_file.valid()) return Fault{Stage::catalogue};
@@ -258,9 +259,9 @@ inline std::variant<GenerationInventory, Fault> inspect_generation(std::string r
   auto binding = detail::committed(db.get());
   if(auto* fault = std::get_if<Fault>(&binding)) return *fault;
   auto generation = std::get<std::string>(transfer::move(binding));
-  p::Descriptor generations(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor generations(::pal::native_v1::posix::open_at(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!generations.valid()) return Fault{Stage::generation, 0, errno};
-  p::Descriptor selected(::openat(generations.get(), generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor selected(::pal::native_v1::posix::open_at(generations.get(), generation.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!selected.valid()) return Fault{Stage::generation, 0, errno};
   auto readers = detail::regular(selected.get(), "readers.lock");
   if(!readers.valid()) return Fault{Stage::readers};

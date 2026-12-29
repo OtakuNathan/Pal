@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -108,7 +109,7 @@ OpenResult open_review(OpenJob job) {
     // Observe the actual selected provider on the FF storage worker;
     // the committed review source never chooses its own provider.
     namespace l3 = memory::l3_inventory;
-    auto observed = l3::providers(job.root, persistence::Descriptor(::open(job.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    auto observed = l3::providers(job.root, persistence::Descriptor(::pal::native_v1::posix::open_file(job.root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     auto* selected = std::get_if<l3::ProviderSnapshot>(&observed);
     if(!selected) return {OpenCode::storage, "Native memory proposal has no admitted committed provider."};
     stage_provider.assign(std::exchange(selected->provider, {}));

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -9,7 +10,7 @@ namespace detail {
 inline std::variant<std::string, Receipt> read_patch(std::string path) {
   constexpr std::uint64_t limit = 1024 * 1024;
   if(path.empty() || path.find('\0') != path.npos) return Receipt{Stage::input, {}, "Embedding patch path invalid"};
-  p::Descriptor file(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  p::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
   if(!file.valid()) return Receipt{Stage::input, {}, "Embedding patch unavailable", 0, errno};
   auto stamp = p::fingerprint(file.get(), 0);
   if(!stamp.failure.ok() || stamp.value.size > limit) return Receipt{Stage::input, {}, "Embedding patch invalid or too large", 0, stamp.failure.system};
@@ -33,7 +34,7 @@ struct Declaration {
   Receipt declare(std::string root, Json patch, std::string expected, bool remote_only) {
     auto source = current(root);
     if(!source) return {Stage::observation, {}, "Native current memory generation unavailable"};
-    p::Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    p::Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if(!directory.valid()) return {Stage::observation, {}, "Native runtime directory unavailable", 0, errno};
     auto opened = cfg::read(directory.get());
     auto* current_config = std::get_if<cfg::Source>(&opened);
@@ -106,7 +107,7 @@ inline std::variant<bool, int> table(sqlite3* db, std::string name) {
   return code == SQLITE_DONE ? std::variant<bool, int>(true) : std::variant<bool, int>(SQLITE_CORRUPT);
 }
 inline std::variant<LegacyFacts, int> legacy_facts(std::string path) {
-  p::Descriptor file(::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+  p::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
   if(!file.valid() || !p::fingerprint(file.get(), 0).failure.ok()) return SQLITE_CANTOPEN;
   auto opened = data::detail::open(transfer::move(path), true);
   if(auto* error = std::get_if<int>(&opened)) return *error;

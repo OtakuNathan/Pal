@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "l3_inventory.hpp"
@@ -10,7 +11,7 @@ namespace pal::native_v1::memory::l3_inventory {
 inline Outcome swap_status(std::string root, p::Descriptor directory, SwapStatusQuery query) {
   if((query.action != SwapControl::inspect && query.action != SwapControl::pause) || !catalogue::detail::identifier(query.job_id))
     return Fault{Stage::swap_job, SQLITE_MISUSE};
-  p::Descriptor memory(::openat(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor memory(::pal::native_v1::posix::open_at(directory.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!memory.valid()) return Fault{Stage::catalogue, 0, errno};
   auto catalog_file = detail::regular(memory.get(), "archive.sqlite3");
   if(!catalog_file.valid()) return Fault{Stage::catalogue};

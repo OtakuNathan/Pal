@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "catalogue_schema.hpp"
 #include "../persistence/io.hpp"
@@ -173,7 +174,7 @@ inline Receipt initialize(std::string root) {
     }
   } tx;
   if(root.empty() || root.find('\0') != root.npos) return tx.finish(Stage::root, EINVAL);
-  tx.base.reset(Descriptor(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+  tx.base.reset(Descriptor(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
   if(!tx.base.valid()) return tx.finish(Stage::root, errno);
   auto directory = persistence::open_child(tx.base.get(), "memory", true);
   if(!directory.failure.ok() || !directory.value.valid()) return tx.finish(Stage::directory, directory.failure.system);

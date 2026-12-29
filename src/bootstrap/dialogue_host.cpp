@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "dialogue_host.hpp"
@@ -35,7 +36,7 @@ struct Descriptor {
 std::optional<std::string> read_manifest(std::string path) {
   // A cold control reads only a bounded regular manifest. A replaced
   // FIFO/device must not block the resident waiting for input.
-  Descriptor file{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+  Descriptor file{::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
   struct stat info{};
   if(file.fd < 0 || ::fstat(file.fd, &info) || !S_ISREG(info.st_mode) || info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > max_line) return {};
   std::string data;

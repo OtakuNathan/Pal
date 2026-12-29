@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "pal_native/read_range.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -264,7 +265,7 @@ struct LaunchPaths {
 };
 }
 static std::optional<std::string> read_resource(std::string path) noexcept {
-  persistence::Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  persistence::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   struct stat meta{};
   if(!file.valid() || ::fstat(file.get(), &meta) || !S_ISREG(meta.st_mode) || meta.st_size <= 0 || static_cast<std::uint64_t>(meta.st_size) > bound) return {};
   std::string raw(static_cast<size_t>(meta.st_size), '\0');

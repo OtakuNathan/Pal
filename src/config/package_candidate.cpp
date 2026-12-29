@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/variant_access.hpp"
 #include <utility>
@@ -127,7 +128,7 @@ CandidateResult prepare_candidate(Distribution host, std::string root, artifact:
   std::string kind = plugin ? "plugin" : "provider";
   auto target = root + (plugin ? "/plugins/community/" : "/channel/providers/") + identity.id;
   if(auto error = target_admission(root, host, identity, target)) return *transfer::move(error);
-  Descriptor base(::open(root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_DIRECTORY | O_CLOEXEC | O_RDONLY | O_NOFOLLOW));
   if(!base.valid()) return Failure{"Package root unavailable", errno};
   auto packages = persistence::open_child(base.get(), "packages", true);
   if(!packages.failure.ok()) return Failure{"Package directory unavailable", packages.failure.system};

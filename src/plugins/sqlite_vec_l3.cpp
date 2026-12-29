@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -30,7 +31,7 @@ template <class Read, class... Payload> ReviewBindingProof inspect(ReviewProvide
   if(input.provider != "sqlite_vec_l3" || input.root.empty() || input.root.find('\0') != std::string::npos ||
      (!input.generation.empty() && !db::generation_name(input.generation)))
     return refused;
-  auto observe = [root = &input.root] { return l3::providers(*root, Descriptor(::open(root->c_str(), directory_flags)), observation_ms); };
+  auto observe = [root = &input.root] { return l3::providers(*root, Descriptor(::pal::native_v1::posix::open_file(root->c_str(), directory_flags)), observation_ms); };
   auto first = observe();
   auto* selected = std::get_if<l3::ProviderSnapshot>(&first);
   if(!selected) return unknown;
@@ -39,10 +40,10 @@ template <class Read, class... Payload> ReviewBindingProof inspect(ReviewProvide
     return {ReviewBindingCode::complete, input.provider, {}, {}, false, {}};
   }
   if(selected->provider != input.provider || selected->generation != input.generation) return refused;
-  Descriptor root(::open(input.root.c_str(), directory_flags));
-  Descriptor memory(::openat(root.get(), "memory", directory_flags));
-  Descriptor generations(::openat(memory.get(), "generations", directory_flags));
-  Descriptor directory(::openat(generations.get(), input.generation.c_str(), directory_flags));
+  Descriptor root(::pal::native_v1::posix::open_file(input.root.c_str(), directory_flags));
+  Descriptor memory(::pal::native_v1::posix::open_at(root.get(), "memory", directory_flags));
+  Descriptor generations(::pal::native_v1::posix::open_at(memory.get(), "generations", directory_flags));
+  Descriptor directory(::pal::native_v1::posix::open_at(generations.get(), input.generation.c_str(), directory_flags));
   if(!directory.valid()) return unknown;
   auto readers = db::regular(directory.get(), "readers.lock");
   if(!readers.valid() || ::flock(readers.get(), LOCK_SH | LOCK_NB)) return unknown;
@@ -52,7 +53,7 @@ template <class Read, class... Payload> ReviewBindingProof inspect(ReviewProvide
   auto path = input.root + "/memory/generations/" + input.generation + "/memory.sqlite3";
   std::optional<sqlite::Database> connection;
   if(write) {
-    writer.reset(Descriptor(::openat(directory.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600)));
+    writer.reset(Descriptor(::pal::native_v1::posix::open_at(directory.get(), "writer.lock", O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW, 0600)));
     struct stat lock{};
     if(!writer.valid() || ::fstat(writer.get(), &lock) || !S_ISREG(lock.st_mode) || ::flock(writer.get(), LOCK_EX | LOCK_NB) ||
        !db::same_entry(directory.get(), "writer.lock", writer.get()))
@@ -310,11 +311,11 @@ ix::Receipt apply(ReviewProviderSelection input, RefreshBatch batch, RefreshVect
 namespace change = memory::changes;
 namespace mut = memory::mutation;
 bool clean_runs(std::string root) noexcept {
-  Descriptor base(::open(root.c_str(), directory_flags));
-  Descriptor memory_dir(::openat(base.get(), "memory", directory_flags));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), directory_flags));
+  Descriptor memory_dir(::pal::native_v1::posix::open_at(base.get(), "memory", directory_flags));
   if(!memory_dir.valid()) return false;
   for(auto name : {"runs", "dry_runs"}) {
-    Descriptor directory(::openat(memory_dir.get(), name, directory_flags));
+    Descriptor directory(::pal::native_v1::posix::open_at(memory_dir.get(), name, directory_flags));
     if(!directory.valid()) {
       if(errno == ENOENT) continue;
       return false;
@@ -428,7 +429,7 @@ sf::Reply generation(ReviewProviderSelection input, sf::Source source, sf::Reque
      (request.kind == Kind::describe ? !request.candidate.empty() : !db::generation_name(request.candidate) || request.candidate == source.generation))
     return fail("Invalid physical generation request.");
   auto expected = request.kind == Kind::bind ? request.candidate : source.generation;
-  auto head = l3::providers(input.root, Descriptor(::open(input.root.c_str(), directory_flags)), observation_ms);
+  auto head = l3::providers(input.root, Descriptor(::pal::native_v1::posix::open_file(input.root.c_str(), directory_flags)), observation_ms);
   auto* current = std::get_if<l3::ProviderSnapshot>(&head);
   if(!current || current->generation != expected || current->provider != (request.kind == Kind::bind ? input.provider : source.provider))
     return fail("Physical generation head changed.");

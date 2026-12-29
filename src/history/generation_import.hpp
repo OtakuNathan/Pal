@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "catalogue_init.hpp"
@@ -298,13 +299,13 @@ struct Candidate {
   Descriptor root, memory, generations, directory, writer, readers;
   std::string path;
   int open(std::string base, std::string id) {
-    root.reset(Descriptor(::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    root.reset(Descriptor(::pal::native_v1::posix::open_file(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!root.valid()) return errno;
-    memory.reset(Descriptor(::openat(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    memory.reset(Descriptor(::pal::native_v1::posix::open_at(root.get(), "memory", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!memory.valid()) return errno;
-    generations.reset(Descriptor(::openat(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    generations.reset(Descriptor(::pal::native_v1::posix::open_at(memory.get(), "generations", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!generations.valid()) return errno;
-    directory.reset(Descriptor(::openat(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
+    directory.reset(Descriptor(::pal::native_v1::posix::open_at(generations.get(), id.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)));
     if(!directory.valid()) return errno;
     if(!::pal::native_v1::memory::fence::detail::regular(directory.get(), "memory.sqlite3")) return errno;
     path.assign(base + "/memory/generations/" + id + "/memory.sqlite3");
@@ -312,7 +313,7 @@ struct Candidate {
   }
   int lock() {
     for(auto item : {std::pair{&writer, "writer.lock"}, std::pair{&readers, "readers.lock"}}) {
-      item.first->reset(Descriptor(::openat(directory.get(), item.second, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
+      item.first->reset(Descriptor(::pal::native_v1::posix::open_at(directory.get(), item.second, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)));
       if(!item.first->valid()) return errno;
       struct stat st{}, named{};
       if(::fstat(item.first->get(), &st) || !S_ISREG(st.st_mode)) return EINVAL;
@@ -402,7 +403,7 @@ inline Receipt seal_locked(Candidate* candidate, bool clear_log) {
   code = sqlite3_wal_checkpoint_v2(tx.db.get(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, &log, &checkpoint);
   if(code != SQLITE_OK || log != checkpoint) return tx.finish(Stage::checkpoint, 0, code == SQLITE_OK ? SQLITE_BUSY : code);
   if((code = close(&tx.db)) != SQLITE_OK) return tx.finish(Stage::checkpoint, 0, code);
-  Descriptor file(::openat(candidate->directory.get(), "memory.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor file(::pal::native_v1::posix::open_at(candidate->directory.get(), "memory.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
   if(!file.valid() || ::fsync(file.get()) || ::fsync(candidate->directory.get()) || ::fsync(candidate->generations.get()))
     return tx.finish(Stage::durability, errno);
   if(auto error = file.close()) return tx.finish(Stage::durability, error);

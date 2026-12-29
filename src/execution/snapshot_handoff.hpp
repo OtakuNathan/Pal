@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/transfer.hpp"
 #include "snapshot_exact_io.hpp"
@@ -27,7 +28,7 @@ inline Failure retract_files(RetractBatch request) noexcept {
 
 inline Outcome<Ref> copy_staged(int directory, int target, std::string root, Ref expected) noexcept {
   if(!valid_identity(expected.id)) return {{FileCode::invalid, FileStage::identity}};
-  Descriptor input(::openat(directory, (expected.id + ".txt").c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor input(::pal::native_v1::posix::open_at(directory, (expected.id + ".txt").c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW));
   if(input.get() < 0) return {system_failure(FileStage::source_open)};
   struct stat st{};
   if(::fstat(input.get(), &st)) return {system_failure(FileStage::source_open)};
@@ -71,18 +72,18 @@ inline Outcome<RetractBatch> adopt_files(AdoptBatch batch) noexcept {
   constexpr int flags = O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | O_RDONLY;
   auto owned = exact_io::open_directory(batch.runtime);
   if(!owned.failure.ok()) return {owned.failure};
-  Descriptor base(::openat(owned.value.get(), "sidecars", flags));
+  Descriptor base(::pal::native_v1::posix::open_at(owned.value.get(), "sidecars", flags));
   if(base.get() < 0) return {system_failure(FileStage::directory)};
-  Descriptor state(::openat(base.get(), batch.provider.c_str(), flags));
+  Descriptor state(::pal::native_v1::posix::open_at(base.get(), batch.provider.c_str(), flags));
   if(state.get() < 0) return {system_failure(FileStage::directory)};
-  Descriptor data(::openat(state.get(), "data", flags));
+  Descriptor data(::pal::native_v1::posix::open_at(state.get(), "data", flags));
   if(data.get() < 0) return {system_failure(FileStage::directory)};
-  Descriptor staged(::openat(data.get(), "result-snapshots", flags));
+  Descriptor staged(::pal::native_v1::posix::open_at(data.get(), "result-snapshots", flags));
   if(staged.get() < 0) return {system_failure(FileStage::directory)};
   if(::mkdirat(owned.value.get(), "data", 0700) && errno != EEXIST) return {system_failure(FileStage::directory)};
-  Descriptor host(::openat(owned.value.get(), "data", flags));
+  Descriptor host(::pal::native_v1::posix::open_at(owned.value.get(), "data", flags));
   if(host.get() < 0 || (::mkdirat(host.get(), "result-snapshots", 0700) && errno != EEXIST)) return {system_failure(FileStage::directory)};
-  Descriptor target(::openat(host.get(), "result-snapshots", flags));
+  Descriptor target(::pal::native_v1::posix::open_at(host.get(), "result-snapshots", flags));
   if(target.get() < 0) return {system_failure(FileStage::directory)};
   RetractBatch receipt{batch.runtime, {}};
   receipt.files.reserve(batch.expected.size());

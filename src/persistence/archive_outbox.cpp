@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/archive_outbox.hpp"
@@ -56,7 +57,7 @@ struct Directory {
 };
 Outcome<Directory> directory(std::string root, bool write, bool create) noexcept {
   if(!valid_root(root)) return {{StorageCode::invalid}};
-  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!parent.valid()) return errno == ENOENT && !create ? Outcome<Directory>{} : Outcome<Directory>{io_failure()};
   auto data = open_child(parent.get(), "data", create);
   if(!data.failure.ok() || !data.value.valid()) return {data.failure};
@@ -70,7 +71,7 @@ Outcome<Directory> directory(std::string root, bool write, bool create) noexcept
 }
 Inventory inventory_opened(int dir) noexcept {
   if(dir < 0) return {};
-  int duplicate = ::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  int duplicate = ::pal::native_v1::posix::open_at(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if(duplicate < 0) return {io(), {}};
   auto* stream = ::fdopendir(duplicate);
   if(!stream) {
@@ -98,7 +99,7 @@ Inventory inventory_opened(int dir) noexcept {
 ReadReceipt read_opened(int dir, std::string name, KeyRead key) noexcept {
   if(!valid_name(name)) return {{Code::invalid}, {}};
   if(dir < 0) return {{Code::missing}, {}};
-  Descriptor file(::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return errno == ENOENT ? ReadReceipt{{Code::missing}, {}} : ReadReceipt{io(), {}};
   auto info = fingerprint(file.get(), 0);
   if(!info.failure.ok()) return {failure(info.failure), {}};
@@ -133,7 +134,7 @@ Receipt write_opened(OpenDirectories dirs, std::string name, std::string token) 
   if(!nonce.failure.ok()) return failure(nonce.failure);
   auto temporary = "." + name + "." + hex(nonce.value) + ".tmp";
   auto dir = dirs.outbox;
-  Descriptor output(::openat(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return io();
   std::optional<Receipt> result;
   if(!write_text(output.get(), payload, 0) || ::fsync(output.get()) != 0) result.emplace(io());
@@ -419,7 +420,7 @@ bool same_authored(std::string_view left, std::span<const MemberSpan> left_field
   return true;
 }
 std::variant<bool, Receipt> layout_ready(int core) noexcept {
-  Descriptor marker(::openat(core, "history-layout.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor marker(::pal::native_v1::posix::open_at(core, "history-layout.json", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!marker.valid()) {
     if(errno == ENOENT) return false;
     return io();
@@ -450,7 +451,7 @@ Receipt ensure_current_layout(std::string const root) noexcept {
     if(!found.failure.ok()) return failure(found.failure);
     if(found.value) return {Code::invalid};
   }
-  Descriptor data(::openat(core.value.get(), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor data(::pal::native_v1::posix::open_at(core.value.get(), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!data.valid()) return io();
   for(auto name : {"conversation-history", "history-backups"}) {
     auto found = entry_exists(data.get(), name);
@@ -458,7 +459,7 @@ Receipt ensure_current_layout(std::string const root) noexcept {
     if(found.value) return {Code::invalid};
   }
   auto scan = [](int dir, bool all) -> Receipt {
-    int copy = ::openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int copy = ::pal::native_v1::posix::open_at(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if(copy < 0) return io();
     auto* stream = ::fdopendir(copy);
     if(!stream) {
@@ -505,7 +506,7 @@ Receipt ensure_current_layout(std::string const root) noexcept {
   if(!nonce.failure.ok()) return failure(nonce.failure);
   auto temporary = ".history-layout." + hex(nonce.value) + ".tmp";
   auto dir = core.value.get();
-  Descriptor output(::openat(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(dir, temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return io();
   std::optional<Receipt> result;
   if(!write_text(output.get(), marker, 0) || ::fsync(output.get()) != 0) result.emplace(io());
@@ -1081,7 +1082,7 @@ Receipt Owner::retire_expected(ExpectedRecord value) const noexcept {
 Receipt prepare_daily_reader(std::string root) noexcept {
   auto layout = ensure_current_layout(root);
   if(layout.code != Code::ok) return layout;
-  Descriptor parent(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor parent(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!parent.valid()) return io();
   auto data = open_child(parent.get(), "data", false);
   if(!data.failure.ok()) return failure(data.failure);

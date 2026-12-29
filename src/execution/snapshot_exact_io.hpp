@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "snapshot_file_io.hpp"
 #include <optional>
 
@@ -16,14 +17,14 @@ struct Receipt {
 inline files::Outcome<files::Descriptor> open_directory(std::string path) {
   if(path.empty() || path.front() != '/' || path.back() == '/' || path.find('\0') != std::string::npos)
     return {{files::FileCode::invalid, files::FileStage::directory}};
-  std::optional<files::Descriptor> current(std::in_place, ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  std::optional<files::Descriptor> current(std::in_place, ::pal::native_v1::posix::open_file("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
   if(current->get() < 0) return {files::system_failure(files::FileStage::directory)};
   std::size_t begin = 1;
   while(begin < path.size()) {
     auto end = path.find('/', begin);
     auto component = path.substr(begin, end == std::string::npos ? end : end - begin);
     if(component.empty() || component == "." || component == "..") return {{files::FileCode::invalid, files::FileStage::directory}};
-    auto child = ::openat(current->get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    auto child = ::pal::native_v1::posix::open_at(current->get(), component.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if(child < 0) return {files::system_failure(files::FileStage::directory)};
     // Transfer ownership without allowing an implicit descriptor copy.
     files::Descriptor next(child);
@@ -48,9 +49,9 @@ inline Receipt retire(std::string runtime_root, Ref ref) {
     if(::fsync(fd) != 0) return {files::system_failure(FileStage::sync_directory), removed};
     return {{}, removed};
   };
-  files::Descriptor data(::openat(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  files::Descriptor data(::pal::native_v1::posix::open_at(root.get(), "data", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(data.get() < 0) return errno == ENOENT ? sync(root.get()) : Receipt{files::system_failure(FileStage::directory)};
-  files::Descriptor directory(::openat(data.get(), "result-snapshots", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  files::Descriptor directory(::pal::native_v1::posix::open_at(data.get(), "result-snapshots", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(directory.get() < 0) return errno == ENOENT ? sync(data.get()) : Receipt{files::system_failure(FileStage::directory)};
   auto name = ref.id + ".txt";
   struct stat initial{};
@@ -58,7 +59,7 @@ inline Receipt retire(std::string runtime_root, Ref ref) {
     return errno == ENOENT ? sync(directory.get()) : Receipt{files::system_failure(FileStage::identity)};
   if(!S_ISREG(initial.st_mode) || initial.st_size < 0 || static_cast<std::uint64_t>(initial.st_size) != ref.size)
     return {{FileCode::invalid, FileStage::identity}};
-  files::Descriptor file(::openat(directory.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  files::Descriptor file(::pal::native_v1::posix::open_at(directory.get(), name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(file.get() < 0) return {files::system_failure(FileStage::open)};
   struct stat actual{};
   if(::fstat(file.get(), &actual) != 0) return {files::system_failure(FileStage::identity)};

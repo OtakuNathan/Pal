@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -24,7 +25,7 @@ Error write_entry(int parent, std::string_view name, std::string_view bytes) {
     parent = child.get();
     name.remove_prefix(slash + 1);
   }
-  Descriptor output(::openat(parent, std::string(name).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(parent, std::string(name).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
   if(!output.valid()) return Failure{"Package entry staging failed", errno};
   if(!persistence::write_text(output.get(), bytes, 0) || ::fsync(output.get())) return Failure{"Package entry write failed", errno};
   if(int rc = output.close()) return Failure{"Package entry close failed", rc};
@@ -32,7 +33,7 @@ Error write_entry(int parent, std::string_view name, std::string_view bytes) {
   return {};
 }
 Error stage(int parent, std::string name, Snapshot const* value, std::stop_token stop) {
-  Descriptor folder(::openat(parent, name.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
+  Descriptor folder(::pal::native_v1::posix::open_at(parent, name.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW));
   if(!folder.valid()) return Failure{"Package staging directory unavailable", errno};
   for(auto file = value->files.cbegin(); file != value->files.cend(); ++file) {
     if(stop.stop_requested()) return Failure{"Package installation cancelled", ECANCELED};
@@ -58,7 +59,7 @@ Result admit(std::string root, std::string path, std::stop_token stop) {
   auto* value = &std::get<Snapshot>(result);
   if(root.empty() || root.front() != '/' || root.find('\0') != root.npos) return Failure{"Invalid package root", EINVAL};
   while(root.size() > 1 && root.back() == '/') root.pop_back();
-  Descriptor base(::open(root.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY));
   if(!base.valid()) return Failure{"Package root unavailable", errno};
   auto packages = persistence::open_child(base.get(), "packages", true);
   if(!packages.failure.ok()) return Failure{"Package directory unavailable", packages.failure.system};
@@ -107,7 +108,7 @@ bool matches(int parent, std::string_view name, int pinned) {
 }
 int clear_directory(int fd, unsigned remaining) {
   if(!remaining) return ELOOP;
-  int copy = ::openat(fd, ".", directory);
+  int copy = ::pal::native_v1::posix::open_at(fd, ".", directory);
   if(copy < 0) return errno;
   auto* stream = ::fdopendir(copy);
   if(!stream) {
@@ -132,7 +133,7 @@ int clear_directory(int fd, unsigned remaining) {
     }
     bool folder = S_ISDIR(st.st_mode);
     if(folder) {
-      Descriptor child(::openat(fd, entry->d_name, directory));
+      Descriptor child(::pal::native_v1::posix::open_at(fd, entry->d_name, directory));
       if(!child.valid()) {
         rc = errno;
         break;
@@ -179,7 +180,7 @@ Staged stage_files(Input value, std::stop_token stop) {
   auto kind = plugin ? "plugin" : "provider";
   if(receipt["kind"] != kind || receipt["id"] != id || ir::validate_wire_json(&receipt)) return Failure{"Invalid package receipt", EINVAL};
   if(!value.host.emplace(".pal-package.json", receipt.dump(2) + "\n").second) return Failure{"Reserved package receipt", EINVAL};
-  Descriptor base(::open(value.root.c_str(), directory));
+  Descriptor base(::pal::native_v1::posix::open_file(value.root.c_str(), directory));
   if(!base.valid()) return Failure{"Package root unavailable", errno};
   Files files;
   files.id.assign(id);
@@ -201,14 +202,14 @@ Staged stage_files(Input value, std::stop_token stop) {
   auto dest = plugin ? descend({"plugins", "community"}) : descend({"channel", "providers"});
   if(!dest.failure.ok()) return Failure{"Package destination unavailable", dest.failure.system};
   files.destination.reset(transfer::move(dest).value);
-  files.prior.reset(Descriptor(::openat(files.destination.get(), id.c_str(), directory)));
+  files.prior.reset(Descriptor(::pal::native_v1::posix::open_at(files.destination.get(), id.c_str(), directory)));
   if(!files.prior.valid() && errno != ENOENT) return Failure{"Invalid package target", errno};
   auto token = persistence::random_hash();
   if(!token.failure.ok()) return Failure{"Package staging name unavailable", EIO};
   files.name.assign(persistence::hex(token.value).substr(0, 32));
   int parent = files.archive.get();
   if(::mkdirat(parent, files.name.c_str(), 0700)) return Failure{"Package staging failed", errno};
-  files.candidate.reset(Descriptor(::openat(parent, files.name.c_str(), directory)));
+  files.candidate.reset(Descriptor(::pal::native_v1::posix::open_at(parent, files.name.c_str(), directory)));
   if(!files.candidate.valid()) {
     int rc = errno;
     if(::unlinkat(parent, files.name.c_str(), AT_REMOVEDIR)) return Failure{"Cannot open or remove package staging directory", errno};
@@ -270,7 +271,7 @@ Error Transaction::cleanup(std::string relative) {
   bool dir = S_ISDIR(st.st_mode);
   if(!dir && !S_ISREG(st.st_mode)) return Failure{"Unsafe plugin cleanup target", EINVAL};
   if(dir) {
-    persistence::Descriptor target(::openat(parent, relative.c_str(), publication::directory));
+    persistence::Descriptor target(::pal::native_v1::posix::open_at(parent, relative.c_str(), publication::directory));
     if(!target.valid()) return Failure{"Plugin cleanup directory unavailable", errno};
     if(auto rc = publication::clear_directory(target.get(), 256)) return Failure{"Plugin data cleanup failed", rc};
     if(!publication::matches(parent, relative, target.get())) return Failure{"Plugin cleanup target changed", ESTALE};

@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "runtime_root_lease.hpp"
@@ -27,7 +28,7 @@ struct Result {
 };
 enum class Contents { root, packages, staging };
 int only_entries(int directory, Contents expected) {
-  int fd = ::openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+  int fd = ::pal::native_v1::posix::open_at(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if(fd < 0) return errno;
   auto* entries = ::fdopendir(fd);
   if(!entries) {
@@ -140,7 +141,7 @@ Result initialize(std::string root, p::Descriptor directory) {
   struct stat info{};
   if(!directory.valid() || ::fstat(directory.get(), &info) || info.st_uid != geteuid() || (info.st_mode & 0077)) return {"private_root", EACCES};
   if(auto code = only_entries(directory.get(), Contents::root)) return {"not_pristine", code};
-  p::Descriptor packages(::openat(directory.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor packages(::pal::native_v1::posix::open_at(directory.get(), "packages", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!packages.valid()) return {"packages", errno};
   if(auto code = only_entries(packages.get(), Contents::packages)) return {"not_pristine", code};
   if(auto code = packages.close()) return {"packages_close", code};
@@ -169,10 +170,10 @@ Result initialize(std::string root, p::Descriptor directory) {
       return result;
     }
   };
-  p::Descriptor stage(::openat(directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor stage(::pal::native_v1::posix::open_at(directory.get(), stage_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   Staging pending{transfer::move(directory), transfer::move(stage), {}};
   if(!pending.stage.valid()) return pending.finish({"stage_open", errno});
-  pending.file.reset(p::Descriptor(::openat(pending.stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
+  pending.file.reset(p::Descriptor(::pal::native_v1::posix::open_at(pending.stage.get(), database_name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600)));
   if(!pending.file.valid()) return pending.finish({"database_create", errno});
   auto path = root + "/" + stage_name + "/" + database_name;
   auto result = prepare(transfer::move(path), *transfer::move(stamp));
@@ -180,7 +181,7 @@ Result initialize(std::string root, p::Descriptor directory) {
   if(auto code = only_entries(pending.stage.get(), Contents::staging)) return pending.finish({"unsettled_database", code});
   // The SQLite handles have all closed. Publish exactly the prepared
   // private file, never overwrite, and settle the directory entry.
-  p::Descriptor named_root(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  p::Descriptor named_root(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   struct stat named{}, held{};
   if(!named_root.valid() || ::fstat(named_root.get(), &named) || ::fstat(pending.directory.get(), &held) || named.st_dev != held.st_dev ||
      named.st_ino != held.st_ino || !same_entry(pending.directory.get(), stage_name, pending.stage.get()) ||
@@ -213,7 +214,7 @@ int initialize_storage(std::string path) {
   if(ec || !std::filesystem::is_directory(root, ec) || ec) return report({"root", ec.value()});
   // Avoid even creating the lease file in a non-private runtime root.
   {
-    p::Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    p::Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     struct stat info{};
     if(!directory.valid() || ::fstat(directory.get(), &info) || info.st_uid != geteuid() || (info.st_mode & 0077)) return report({"private_root", EACCES});
     if(auto code = directory.close()) return report({"root_close", code});

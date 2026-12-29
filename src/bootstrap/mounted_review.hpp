@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
 #include "../include/pal_native/storage/owner.hpp"
 #include <utility>
@@ -49,7 +50,7 @@ public:
       : pin_(transfer::move(pin)), api_(api), selection_(transfer::move(selection)) {}
   ReviewBindingProof invoke() noexcept override { return api_.binding(std::exchange(selection_, {})); }
   static std::unique_ptr<ImageBinding> load(std::string path, ReviewProviderSelection selection) noexcept {
-    persistence::Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    persistence::Descriptor file(::pal::native_v1::posix::open_file(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     struct stat initial{}, after{}, named{};
     if(!file.valid() || ::fstat(file.get(), &initial) || !S_ISREG(initial.st_mode)) return {};
     ImagePin pin(path, RTLD_NOW | RTLD_LOCAL);

@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
@@ -24,7 +25,7 @@ inline ObservationPayload present(std::optional<Snapshot> view, std::string root
   if(!view->active.empty()) {
     namespace l3 = memory::l3_inventory;
     if(view->active == "sqlite_vec_l3") {
-      persistence::Descriptor directory(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+      persistence::Descriptor directory(::pal::native_v1::posix::open_file(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
       if(!directory.valid()) return ObservationFailure{"memory_storage_unavailable", "Memory root unavailable", errno};
       auto target = memory::embedding_identity::from_configuration(std::exchange(view->embedding, {}));
       if(!target) return ObservationFailure{"memory_configuration_unavailable", "Embedding identity unavailable"};

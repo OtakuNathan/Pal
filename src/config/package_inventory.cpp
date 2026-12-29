@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include "../include/pal_native/drain.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include "../include/pal_native/transfer.hpp"
@@ -69,7 +70,7 @@ std::variant<Files, Failure> files(int directory, bool jobs, std::optional<std::
     else if(errno != ENOENT) return Failure{"package record lookup failed", errno};
     return rows;
   }
-  int copy = ::openat(directory, ".", folder_flags);
+  int copy = ::pal::native_v1::posix::open_at(directory, ".", folder_flags);
   if(copy < 0) return Failure{"package directory open failed", errno};
   auto* stream = ::fdopendir(copy);
   if(!stream) {
@@ -119,7 +120,7 @@ std::variant<Files, Failure> files(int directory, bool jobs, std::optional<std::
 }
 Outcome storage::read(int directory, std::string name) {
   if(name.find('/') != name.npos || name.find('\0') != name.npos || !name.ends_with(".json")) return Failure{"invalid package record name", EINVAL};
-  Descriptor file(::openat(directory, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+  Descriptor file(::pal::native_v1::posix::open_at(directory, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
   if(!file.valid()) return Failure{"package record open failed", errno};
   struct stat info{};
   if(::fstat(file.get(), &info)) return Failure{"package record stat failed", errno};
@@ -161,16 +162,16 @@ Outcome inspect(std::string root, std::variant<Record, Jobs> query, std::optiona
     if(!package_id(target->id)) return Failure{"invalid package name"};
     exact.emplace(std::string(target->kind == Kind::builtin ? "builtin-" : target->kind == Kind::provider ? "provider-" : "plugin-") + target->id + ".json");
   } else if(jobs->id && !job_id(*jobs->id)) return Failure{"invalid job id"};
-  Descriptor base(::open(root.c_str(), folder_flags));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), folder_flags));
   if(!base.valid()) return Failure{"runtime directory unavailable", errno};
-  Descriptor packages(::openat(base.get(), "packages", folder_flags));
+  Descriptor packages(::pal::native_v1::posix::open_at(base.get(), "packages", folder_flags));
   if(!packages.valid()) {
     if(errno == ENOENT) return result;
     return Failure{"package directory unavailable", errno};
   }
   for(bool history : {false, true}) {
     if(history && !jobs) break;
-    Descriptor directory(::openat(packages.get(), history ? "jobs" : "records", folder_flags));
+    Descriptor directory(::pal::native_v1::posix::open_at(packages.get(), history ? "jobs" : "records", folder_flags));
     if(!directory.valid()) {
       if(errno == ENOENT) continue;
       return Failure{"package inventory unavailable", errno};

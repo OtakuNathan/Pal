@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "endpoint_migration_fence.hpp"
@@ -111,7 +112,7 @@ int inspect_endpoints(std::string root, bool all, bool json) {
   std::error_code ec;
   auto directory = std::filesystem::canonical(transfer::move(root), ec);
   if(ec) return error("root", 1, ec.value());
-  persistence::Descriptor descriptor(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+  persistence::Descriptor descriptor(::pal::native_v1::posix::open_file(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
   if(!descriptor.valid()) return error("root", 1, errno);
   if(auto marker = inspect_endpoint_migration_marker(descriptor.get())) return error("endpoint_migration", static_cast<int>(marker->code), marker->system);
   auto database = directory / "pal.sqlite3";

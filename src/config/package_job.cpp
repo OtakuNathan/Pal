@@ -1,3 +1,4 @@
+#include "../include/pal_native/interop/posix/open/file.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "package_storage.hpp"
@@ -17,7 +18,7 @@ Stored persist(std::string root, Write request) {
   if(!object || !object->is_object() || !object->contains("job_id") || (*object)["job_id"] != request.id || !object->contains("status") ||
      !(*object)["status"].is_string() || ir::validate_wire_json(&*object))
     return request.failed("invalid job record", EINVAL);
-  Descriptor base(::open(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  Descriptor base(::pal::native_v1::posix::open_file(root.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
   if(!base.valid()) return request.failed("package root unavailable", errno);
   auto packages = persistence::open_child(base.get(), "packages", true);
   if(!packages.failure.ok()) return request.failed("package directory unavailable", packages.failure.system);
@@ -29,7 +30,7 @@ Stored persist(std::string root, Write request) {
   if(::flock(dir, LOCK_EX | LOCK_NB)) return request.failed("package job directory busy", errno);
   auto name = request.id + ".json";
   if(!request.previous.empty()) {
-    Descriptor prior(::openat(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    Descriptor prior(::pal::native_v1::posix::open_at(dir, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if(!prior.valid()) return request.failed("job predecessor unavailable", errno);
     struct stat info{};
     if(::fstat(prior.get(), &info)) return request.failed("job predecessor stat failed", errno);
@@ -60,7 +61,7 @@ std::optional<PublicationError> publish(int dir, std::string name, std::string_v
     temp += digits[byte >> 4];
     temp += digits[byte & 15];
   }
-  Descriptor output(::openat(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+  Descriptor output(::pal::native_v1::posix::open_at(dir, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
   if(!output.valid()) return fail("package stage open failed", errno);
   int error = 0;
   if(!persistence::write_text(output.get(), content, 0) || ::fsync(output.get())) error = errno;
