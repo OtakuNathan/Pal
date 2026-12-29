@@ -13,10 +13,13 @@ namespace {
 const portal::image::Module definition{"_pal_bunshin_guards", nullptr, 0};
 }
 PyMODINIT_FUNC PyInit__pal_bunshin_guards() {
-  return portal::image::create<portal::exports::RoleCheckpointAuthentication, portal::exports::RoleMemorySourceValidation>(
-      portal::image::instantiate<&definition>(), [](PyObject* module) {
-        namespace h = pal::native_v1::history;
-        return PyModule_AddIntConstant(module, "ROLE_CHECKPOINT_AUTH_ENABLED", h::role_checkpoint_auth::contract_version) == 0 &&
-               PyModule_AddIntConstant(module, "ROLE_MEMORY_SOURCE_ENABLED", h::role_memory_source::contract_version) == 0;
-      });
+    return portal::image::create<portal::exports::RoleCheckpointAuthentication,
+                                 portal::exports::RoleMemorySourceValidation>(
+        portal::image::instantiate<&definition>(), [](PyObject* module) {
+            namespace h = pal::native_v1::history;
+            return PyModule_AddIntConstant(module, "ROLE_CHECKPOINT_AUTH_ENABLED",
+                                           h::role_checkpoint_auth::contract_version) == 0 &&
+                   PyModule_AddIntConstant(module, "ROLE_MEMORY_SOURCE_ENABLED",
+                                           h::role_memory_source::contract_version) == 0;
+        });
 }
