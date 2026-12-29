@@ -26,7 +26,7 @@ directory unset retains a normal C++ build without the SDK.
 For a full check, configure another native bootstrap build with both
 `-DPAL_NATIVE_LIMITED_CPP_DIR=/absolute/path/to/limited_cpp` and
 `-DPAL_NATIVE_LIMITED_CPP_ALL=ON`. This mode is experimental. It enables
-the plugin and all four strict warnings across Pal targets. CCTZ is built
+the plugin and the SDK warning policy with `-Werror` across Pal targets. CCTZ is built
 as an external dependency. Full checks grant allocation and construction
 only to the fallible unique-owner factories in `include/pal_native/storage`.
 The remaining reinterpretation sites are confined to the SQLite, byte
@@ -56,14 +56,16 @@ target ownership, exception flags, Lease checks and assertion settings.
 It checks multiplicity so compiling a different source twice cannot replace
 a missing unit.
 
-The all-target option requires a Limited C++ checkout with **LCPP019**.
+The all-target option requires a Limited C++ checkout through **LCPP031**.
 The SDK checks for discarded `std::exchange` results in the same pass as
 object assignment. Use extraction to take a pending value or call a detached
 callback. For replacement alone, construct a new value, fill a vacant slot
 or use the owning type's state transition. Both the strict build and the
 audit compile [positive and negative examples](../scripts/native/limited_cpp/contract.cpp)
-with Clang's diagnostic verifier. If the expected LCPP019 errors are missing,
-point `PAL_NATIVE_LIMITED_CPP_DIR` at an SDK containing that rule.
+with Clang's diagnostic verifier. The probe also checks LCPP020–031,
+including nested void pointers and dependent overload resolution. Use an SDK
+with the dependent member-call fix. The audit checks the expanded flags
+from the SDK's `cmake/warnings.rsp` against the minimum policy.
 
 The first command compiles each production translation unit in the bundle
 graph even if one of its link dependencies fails. It requires a freshly

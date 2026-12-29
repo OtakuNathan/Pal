@@ -28,3 +28,36 @@ void unqualified(Value* v) {
   using std::exchange;
   exchange(*v, {}); // expected-error {{[LCPP019]}}
 }
+
+// Probe the business restrictions with the production exception policy.
+#include <exception>
+#include <typeinfo>
+void jump() {
+  goto exit; // expected-error {{[LCPP020]}}
+exit:;
+}
+struct Pointers {
+  void* (*slots)[4]; // expected-error {{[LCPP021]}}
+};
+int global_count; // expected-error {{[LCPP022]}}
+struct Abstract {
+  virtual void invoke() = 0; // expected-error {{[LCPP023]}}
+};
+auto type_name() { return typeid(int).name(); } // expected-error {{[LCPP024]}}
+void propagate(std::exception_ptr e) { std::rethrow_exception(e); } // expected-error {{[LCPP025]}}
+void* operator new(std::size_t, int); // expected-error {{[LCPP026]}}
+struct Hidden {
+  mutable int n; // expected-error {{[LCPP027]}}
+};
+void implicit_arg(int n = 0); // expected-error {{[LCPP028]}}
+void unchecked(int, ...); // expected-error {{[LCPP029]}}
+union Untagged { int i; float f; }; // expected-error {{[LCPP030]}}
+int* remove_const(int const* p) { return const_cast<int*>(p); } // expected-error {{[LCPP031]}}
+
+// Dependent overload sets have no bound type until substitution.
+struct Concrete {
+  void invoke(int);
+  void invoke(double);
+};
+template<class T> void apply(Concrete impl, T value) { impl.invoke(value); }
+void valid_call() { apply(Concrete{}, 1); }

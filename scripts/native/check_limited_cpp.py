@@ -12,7 +12,7 @@ def check_policies(build: Path, compiler: str, lcpp: str, sdk: str) -> None:
     """Verify the plugin and SDK flags used by the actual production commands."""
     probe = Path(__file__).resolve().parent / "limited_cpp" / "contract.cpp"
     subprocess.run(
-        [compiler, "-std=c++20", "-fsyntax-only", "-fno-exceptions",
+        [compiler, "-std=c++20", "-fsyntax-only", "-fno-exceptions", "-ferror-limit=0",
          lcpp, sdk, "-Xclang", "-add-plugin", "-Xclang", "lcpp",
          f"-fplugin-arg-lcpp-roots={probe.parent}", "-Xclang", "-verify",
          "-Xclang", "-verify-ignore-unexpected=note", str(probe)],
@@ -63,6 +63,15 @@ def main() -> int:
         if not expected or expected != actual:
             parser.error(f"Bundle contract differs. Missing {expected - actual}, added {actual - expected}")
         print(f"Matched {actual.total()} Pal compile commands with {reference}", flush=True)
+    cache = (build / "CMakeCache.txt").read_text().splitlines()
+    (sdk_root,) = (Path(line.split("=", 1)[1]) for line in cache if line.startswith("PAL_NATIVE_LIMITED_CPP_DIR:"))
+    warning_file = sdk_root / "cmake/warnings.rsp"
+    warnings = set(shlex.split(warning_file.read_text(), comments=True))
+    minimum = {"-Werror", "-Wreturn-stack-address", "-Wunsequenced", "-Wdangling-gsl", "-Wconversion",
+               "-Wuninitialized", "-Wsometimes-uninitialized", "-Wunused-result", "-Wimplicit-fallthrough",
+               "-Wvla", "-Wparentheses", "-Wreturn-type", "-Wcast-qual"}
+    if not minimum <= warnings:
+        parser.error(f"Incomplete Limited C++ warning policy in {warning_file}: {sorted(minimum - warnings)}")
     jobs = []
     stamps = set()
     policies = set()
@@ -73,8 +82,7 @@ def main() -> int:
         required = {
             f"-fplugin-arg-lcpp-roots={root.parent / 'tests'}",
             "-DPAL_LIMITED_CPP=1", "-fno-exceptions", f"-fplugin-arg-lcpp-roots={root}",
-            "-Werror=return-stack-address", "-Werror=unsequenced",
-            "-Werror=dangling-gsl", "-Werror=conversion",
+            *warnings,
         }
         loaded = [argv[i + 3] for i in range(len(argv) - 3)
                   if argv[i:i + 3] == ["-Xclang", "-add-plugin", "-Xclang"]]

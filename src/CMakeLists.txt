@@ -139,18 +139,18 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
     endif()
     set(pal_checked_roots "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
     if(PAL_NATIVE_LIMITED_CPP_ALL)
-        # Check actual diagnostics, including LCPP019, before compiling any
+        # Check actual diagnostics, including LCPP020–031, before compiling any
         # strict target. Loading an older lcpp.so alone would silently pass.
         file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/native/limited_cpp" probe_dir)
         set(policy_stamp "${CMAKE_CURRENT_BINARY_DIR}/pal-lcpp-policy.stamp")
         add_custom_command(OUTPUT "${policy_stamp}"
-            COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 -fsyntax-only -fno-exceptions
+            COMMAND "${CMAKE_CXX_COMPILER}" -std=c++20 -fsyntax-only -fno-exceptions -ferror-limit=0
                 "-fplugin=$<TARGET_FILE:lcpp_plugin>" -Xclang -add-plugin -Xclang lcpp
                 "-fplugin-arg-lcpp-sdk=${PAL_NATIVE_LIMITED_CPP_DIR}/include"
                 "-fplugin-arg-lcpp-roots=${probe_dir}"
                 -Xclang -verify -Xclang -verify-ignore-unexpected=note "${probe_dir}/contract.cpp"
             COMMAND "${CMAKE_COMMAND}" -E touch "${policy_stamp}"
-            COMMENT "Checking Limited C++ assignment and discarded exchange rules (LCPP005, LCPP019)"
+            COMMENT "Checking Limited C++ business rules (LCPP005, LCPP019–031)"
             DEPENDS lcpp_plugin "${probe_dir}/contract.cpp" VERBATIM)
         add_custom_target(pal_lcpp_policy DEPENDS "${policy_stamp}")
         # Defer until all targets exist, including the shapes-only configuration.
