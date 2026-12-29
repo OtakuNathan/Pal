@@ -8,10 +8,7 @@
 namespace pal::native_v1::bootstrap::ollama_query {
 namespace o = memory::ollama;
 using Json = ir::Json;
-struct Reply {
-  virtual void finish(VectorSnapshot) noexcept = 0;
-  virtual ~Reply() = default;
-};
+using Reply = port::Completion<VectorSnapshot>;
 inline std::string reason(o::Outcome const* outcome) noexcept {
   if(auto error = std::get_if<o::Failure>(outcome)) {
     if(error->code == o::Error::http_status) return "Ollama HTTP status " + std::to_string(error->status);
@@ -30,18 +27,18 @@ inline std::string label(o::Route const* route, std::size_t index) noexcept {
 }
 struct Work {
   std::unique_ptr<http::Pool> owner;
-  std::unique_ptr<Reply> reply;
+  port::Owner<Reply> reply;
   o::Routes routes;
   std::string text;
   Json providers = Json::array();
 };
-struct Embedded final : o::RouteReply {
+struct Embedded final {
   std::unique_ptr<http::Pool> owner;
-  std::unique_ptr<Reply> reply;
+  port::Owner<Reply> reply;
   Json health;
   explicit Embedded(Work work, Json summary) noexcept
       : owner(std::exchange(work.owner, {})), reply(std::exchange(work.reply, {})), health(transfer::move(summary)) {}
-  void finish(o::PoolAccess access, o::Delivery value) noexcept override {
+  void finish(o::PoolAccess access, o::Delivery value) noexcept {
     access->shutdown();
     if(std::holds_alternative<o::Cancelled>(value.result) || std::holds_alternative<o::PullRefusal>(value.result)) return reply->finish({});
     Json vector = Json::array();
@@ -56,10 +53,10 @@ struct Embedded final : o::RouteReply {
   }
 };
 inline void next(o::PoolAccess, Work) noexcept;
-struct Inspected final : o::Completion {
+struct Inspected final {
   flux_foundry::inplace_t<Work> pending;
   explicit Inspected(Work input) noexcept : pending(transfer::move(input)) {}
-  void finish(o::PoolAccess pool, o::Outcome value) noexcept override {
+  void finish(o::PoolAccess pool, o::Outcome value) noexcept {
     auto work = pending.steal();
     if(std::holds_alternative<o::Cancelled>(value) || std::holds_alternative<o::PullRefusal>(value)) return work.reply->finish({});
     auto index = work.providers.size();
@@ -84,7 +81,7 @@ inline void next(o::PoolAccess pool, Work work) noexcept {
   auto index = work.providers.size();
   if(index < work.routes.targets.size()) {
     auto endpoint = work.routes.targets[index].endpoint;
-    return o::health(transfer::move(pool), transfer::move(endpoint), std::make_unique<Inspected>(transfer::move(work)));
+    return o::health(transfer::move(pool), transfer::move(endpoint), port::make<o::Completion, Inspected>(transfer::move(work)));
   }
   Json summary;
   if(index == 1) wire_json::replace(&summary, std::exchange(work.providers.front(), {}));
@@ -116,7 +113,7 @@ inline void next(o::PoolAccess pool, Work work) noexcept {
   std::vector<std::string> batch;
   batch.push_back(std::exchange(work.text, {}));
   o::submit(transfer::move(pool), transfer::move(routes), transfer::move(batch), {}, 0,
-            std::make_unique<Embedded>(transfer::move(work), transfer::move(summary)));
+            port::make<o::RouteReply, Embedded>(transfer::move(work), transfer::move(summary)));
 }
 inline auto plan_for(ReviewEmbeddingConfiguration settings) noexcept {
   config::RuntimeConfig config;
@@ -129,7 +126,7 @@ inline auto plan_for(ReviewEmbeddingConfiguration settings) noexcept {
   config.embedding_ollama_fallback_cooldown_seconds = settings.cooldown;
   return o::routes(transfer::move(config));
 }
-inline void start(uv_loop_s* loop, ReviewEmbeddingConfiguration settings, std::string text, std::unique_ptr<Reply> reply) noexcept {
+inline void start(uv_loop_s* loop, ReviewEmbeddingConfiguration settings, std::string text, port::Owner<Reply> reply) noexcept {
   auto plan = plan_for(transfer::move(settings));
   if(!std::holds_alternative<o::Routes>(plan)) return reply->finish({});
   auto initialized = http::Pool::create(loop, 1, {}, http::ProxyPolicy::direct);

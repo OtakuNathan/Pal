@@ -89,8 +89,8 @@ inline Receipt execute(Action action, Json request) noexcept {
     if(batch->rows.empty()) return {Status::ok, {}};
     std::vector<std::string> inputs;
     for(auto row = batch->rows.begin(); row != batch->rows.end(); ++row) inputs.push_back(std::exchange(row->text, {}));
-    auto response = oe::drive(ff_static::bind_once(
-        [dimension = batch->dimension](auto delivery, auto texts, o::PoolAccess pool, std::unique_ptr<oe::Receiver> reply) {
+    auto response = oe::drive<o::RouteReply>(ff_static::bind_once(
+        [dimension = batch->dimension](auto delivery, auto texts, o::PoolAccess pool, port::Owner<o::RouteReply> reply) {
           o::submit(transfer::move(pool), transfer::move(delivery), transfer::move(texts), {}, dimension, transfer::move(reply));
         },
         routes.steal(), transfer::move(inputs)));

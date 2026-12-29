@@ -2,18 +2,11 @@
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
 #include "ollama_query.hpp"
+#include "review_binding.hpp"
 namespace pal::native_v1::bootstrap {
 namespace refresh = memory::index_refresh;
-struct RefreshImage {
-  virtual std::unique_ptr<RefreshImage> pin(std::string) const noexcept = 0;
-  virtual refresh::Receipt describe() const noexcept = 0;
-  virtual RefreshPlan prepare(refresh::Request) noexcept = 0;
-  virtual refresh::Receipt apply(RefreshBatch, RefreshVectors, std::string, bool) noexcept = 0;
-  virtual ReviewEmbeddingConfiguration settings() const = 0;
-  virtual ~RefreshImage() = default;
-};
 struct IndexDispatch final : refresh::Dispatch {
-  std::unique_ptr<RefreshImage> image;
+  std::unique_ptr<mounted_review::ImageBinding> image;
   static std::string status_name(unsigned status) noexcept {
     switch(status) {
     case 400:
@@ -101,24 +94,24 @@ struct IndexDispatch final : refresh::Dispatch {
     }
   }
   struct Publication final : refresh::Publication {
-    std::unique_ptr<RefreshImage> image;
+    std::unique_ptr<mounted_review::ImageBinding> image;
     RefreshBatch batch;
     bool migration;
     std::optional<RefreshVectors> vectors;
     std::string error;
-    Publication(std::unique_ptr<RefreshImage> source, RefreshBatch prepared, bool swap)
+    Publication(std::unique_ptr<mounted_review::ImageBinding> source, RefreshBatch prepared, bool swap)
         : image(transfer::move(source)), batch(transfer::move(prepared)), migration(swap) {}
     refresh::Receipt apply() noexcept override {
       return image->apply(std::exchange(batch, {}), vectors ? *std::exchange(vectors, {}) : RefreshVectors{}, std::exchange(error, {}), migration);
     }
   };
-  struct Resume final : memory::ollama::RouteReply {
+  struct Resume final {
     std::unique_ptr<Publication> effect;
     std::unique_ptr<refresh::Reply> reply;
     std::unique_ptr<http::Pool> pool;
     Resume(std::unique_ptr<Publication> value, std::unique_ptr<refresh::Reply> sink, std::unique_ptr<http::Pool> owner)
         : effect(transfer::move(value)), reply(transfer::move(sink)), pool(transfer::move(owner)) {}
-    void finish(memory::ollama::PoolAccess access, memory::ollama::Delivery response) noexcept override {
+    void finish(memory::ollama::PoolAccess access, memory::ollama::Delivery response) noexcept {
       access->shutdown();
       auto error = ollama_query::reason(&response.result);
       if(auto* f = std::get_if<memory::ollama::Failure>(&response.result)) {
@@ -136,7 +129,7 @@ struct IndexDispatch final : refresh::Dispatch {
   };
   RefreshPlan prepared;
   bool migration;
-  IndexDispatch(std::unique_ptr<RefreshImage> source, refresh::Request request, bool swap)
+  IndexDispatch(std::unique_ptr<mounted_review::ImageBinding> source, refresh::Request request, bool swap)
       : image(transfer::move(source)),
         prepared(image ? image->prepare(transfer::move(request)) : RefreshPlan{refresh::Receipt{refresh::Code::refused, {}, {}, "Index image retired"}}),
         migration(swap) {}
@@ -157,24 +150,25 @@ struct IndexDispatch final : refresh::Dispatch {
     texts.reserve(batch.rows.size());
     for(auto row = batch.rows.begin(); row != batch.rows.end(); ++row) texts.push_back(std::exchange(row->text, {}));
     auto effect = std::make_unique<Publication>(std::exchange(image, {}), transfer::move(batch), migration);
-    auto resume = std::make_unique<Resume>(transfer::move(effect), transfer::move(reply), transfer::move(initialized).pool);
-    auto access = lease::access::make_rw(*resume->pool);
+    auto access = lease::access::make_rw(*initialized.pool);
+    auto resume = port::make<memory::ollama::RouteReply, Resume>(transfer::move(effect), transfer::move(reply), std::exchange(initialized.pool, {}));
     memory::ollama::submit(transfer::move(access), std::get<memory::ollama::Routes>(transfer::move(plan)), transfer::move(texts), {}, 0,
                            std::exchange(resume, {}));
   }
 };
 struct MountedIndex final : refresh::Operation {
   refresh::Binding target;
-  std::unique_ptr<RefreshImage> image;
+  std::unique_ptr<mounted_review::ImageBinding> image;
   std::string path;
-  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> source, std::string location)
+  MountedIndex(refresh::Binding value, std::unique_ptr<mounted_review::ImageBinding> source, std::string location)
       : target(transfer::move(value)), image(transfer::move(source)), path(transfer::move(location)) {}
-  MountedIndex(refresh::Binding value, std::unique_ptr<RefreshImage> source) : MountedIndex(transfer::move(value), transfer::move(source), {}) {}
+  MountedIndex(refresh::Binding value, std::unique_ptr<mounted_review::ImageBinding> source)
+      : MountedIndex(transfer::move(value), transfer::move(source), {}) {}
 
   refresh::Binding binding() const noexcept override { return target; }
   std::unique_ptr<refresh::Dispatch> detach(refresh::Request request) noexcept override {
     if(path.empty()) return std::make_unique<IndexDispatch>(std::exchange(image, {}), transfer::move(request), false);
-    return std::make_unique<IndexDispatch>(image->pin(path), transfer::move(request), true);
+    return std::make_unique<IndexDispatch>(image->operation(path), transfer::move(request), true);
   }
   refresh::Receipt invoke(refresh::Request request) noexcept override {
     if(!path.empty() && request.provider == target.provider && !request.limit && request.retry_failed) return image->describe();

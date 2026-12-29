@@ -28,19 +28,19 @@ int main() {
   if(!fails(request(endpoint, std::vector<std::string>{}), Error::invalid_input) ||
      !fails(request(endpoint, std::vector<std::string>{"\xff"}), Error::invalid_input))
     return 4;
-  if(!fails(vectors(200, R"({"embeddings":[[1]]})", 2), Error::invalid_rows) ||
-     !fails(vectors(200, R"({"embeddings":[[],[]]})", 2), Error::invalid_dimension) ||
-     !fails(vectors(200, R"({"embeddings":[[1],[1,2]]})", 2), Error::invalid_dimension) ||
+  if(!fails(vectors(200, R"({"embeddings":[[1]]})", 2, 0), Error::invalid_rows) ||
+     !fails(vectors(200, R"({"embeddings":[[],[]]})", 2, 0), Error::invalid_dimension) ||
+     !fails(vectors(200, R"({"embeddings":[[1],[1,2]]})", 2, 0), Error::invalid_dimension) ||
      !fails(vectors(200, R"({"embeddings":[[1]]})", 1, 2), Error::invalid_dimension) ||
-     !fails(vectors(200, R"({"embeddings":[[true]]})", 1), Error::invalid_number) ||
-     !fails(vectors(200, R"({"embeddings":[[1e80]]})", 1), Error::invalid_number) ||
-     !fails(vectors(200, R"({"embeddings":[[0]],"embeddings":[[1]]})", 1), Error::invalid_rows) || !fails(vectors(200, "{", 1), Error::invalid_json))
+     !fails(vectors(200, R"({"embeddings":[[true]]})", 1, 0), Error::invalid_number) ||
+     !fails(vectors(200, R"({"embeddings":[[1e80]]})", 1, 0), Error::invalid_number) ||
+     !fails(vectors(200, R"({"embeddings":[[0]],"embeddings":[[1]]})", 1, 0), Error::invalid_rows) || !fails(vectors(200, "{", 1, 0), Error::invalid_json))
     return 5;
   std::string body;
   if(!std::getline(std::cin, body)) return 6;
-  auto decoded = vectors(200, std::move(body), 3, 2);
+  auto decoded = vectors(200, pal::native_v1::transfer::move(body), 3, 2);
   auto* rows = std::get_if<Vectors>(&decoded);
   if(!rows) return 7;
   std::cout.precision(17);
-  for(auto const& row : *rows) std::cout << row.front() << ' ' << row.back() << '\n';
+  for(auto row = rows->cbegin(); row != rows->cend(); ++row) std::cout << row->front() << ' ' << row->back() << '\n';
 }
