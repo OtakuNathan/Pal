@@ -3,6 +3,7 @@
 #include "journal.hpp"
 #include "runtime_key.hpp"
 #include <cstdio>
+#include <string>
 
 #if defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #error Native checkpoint inspection must compile without exceptions
@@ -39,7 +40,7 @@ constexpr char const* spelling(Code code) noexcept {
   return "unknown";
 }
 int failure(Failure value) noexcept {
-  std::printf("checkpoint: refused (%s)\n", spelling(value.code));
+  std::puts((std::string("checkpoint: refused (") + spelling(value.code) + ")").c_str());
   return 1;
 }
 }
@@ -63,7 +64,7 @@ int check_checkpoint(std::string root) {
     std::puts("checkpoint: absent");
     return 0;
   }
-  std::printf("checkpoint: authenticated\nsequence: %llu\n", static_cast<unsigned long long>(receipt.sequence));
+  std::puts(("checkpoint: authenticated\nsequence: " + std::to_string(receipt.sequence)).c_str());
   return 0;
 }
 }

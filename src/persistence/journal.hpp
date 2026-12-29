@@ -99,7 +99,9 @@ template <class Sync = HeadSync> class JournalOwner {
   Json indexed_;
   std::optional<HistoryCursor> history_{std::in_place};
   bool read_only_;
-  Reply reply(Failure failure = {}, bool changed = false, std::uint64_t bytes = 0, Bytes snapshot = {}) const {
+  Reply reply() const { return reply({}); }
+  Reply reply(Failure failure) const { return reply(failure, false, 0, {}); }
+  Reply reply(Failure failure, bool changed, std::uint64_t bytes, Bytes snapshot) const {
     return {failure, cursor_ ? cursor_->sequence : 0, bytes, cursor_ ? spec(&indexed_) : std::string{}, changed, transfer::move(snapshot)};
   }
   Reply failed_read(Failure failure) {
@@ -198,7 +200,8 @@ template <class Sync = HeadSync> class JournalOwner {
 
 public:
   JournalOwner(std::string root, Key key, bool read_only) : root_(transfer::move(root)), key_(transfer::move(key)), read_only_(read_only) {}
-  [[nodiscard]] Reply read(SnapshotReadView view = SnapshotReadView::durable) {
+  [[nodiscard]] Reply read() { return read(SnapshotReadView::durable); }
+  [[nodiscard]] Reply read(SnapshotReadView view) {
     auto dir = directory(root_, false);
     if(!dir.failure.ok()) return failed_read(dir.failure);
     auto head = read_head(dir.value.get(), &key_);
@@ -236,9 +239,12 @@ public:
       indexed_.swap(candidate.value);
       history_.emplace();
     }
-    return reply(publication.failure, publication.applied, publication.bytes);
+    return reply(publication.failure, publication.applied, publication.bytes, {});
   }
-  [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase, std::optional<memory_metadata::WriteQuery> metadata = {}) {
+  [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase) {
+    return save_history(transfer::move(shell), transfer::move(capture), rebase, {});
+  }
+  [[nodiscard]] Reply save_history(HistoryShellValue shell, PackedValue capture, bool rebase, std::optional<memory_metadata::WriteQuery> metadata) {
     if(read_only_ || phase_.state() == JournalMachine::State::Closed) return reply({Code::unavailable});
     if(phase_.state() == JournalMachine::State::Faulted) return reply(*fault_);
     auto raw = decode_history_shell(transfer::move(shell));
@@ -278,7 +284,7 @@ public:
       history_.emplace(std::exchange(patch.cursor, {}));
       install_history(&indexed_, &patch);
     }
-    return reply(publication.failure, publication.applied, publication.bytes);
+    return reply(publication.failure, publication.applied, publication.bytes, {});
   }
   // A separately authorized operator reset may replace an invalid head
   // or log, but never treats its unauthenticated payload as a recovery point.
@@ -318,7 +324,7 @@ public:
     stamp_.emplace(result.value.fingerprint);
     indexed_.swap(candidate.value);
     history_.emplace();
-    return reply(result.failure, true, result.value.bytes);
+    return reply(result.failure, true, result.value.bytes, {});
   }
   // An archive effect may depend on exactly the last authenticated
   // checkpoint. Keep the existing shared core-directory fence alive

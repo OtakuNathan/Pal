@@ -43,6 +43,6 @@ template <class Sync> snapshot_retirement::Settlement JournalOwner<Sync>::settle
   }
   auto publication = commit_record(directory.value.get(), transfer::move(encoded).value, false);
   if(publication.applied) (*execution)["payload"]["result_snapshots"].swap(prepared.value.snapshots);
-  return {reply(publication.failure, publication.applied, publication.bytes), {}, confirmed, requested};
+  return {reply(publication.failure, publication.applied, publication.bytes, {}), {}, confirmed, requested};
 }
 }
