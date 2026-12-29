@@ -20,24 +20,31 @@ using Reply = std::optional<std::string>;
 using DeviceDone = Once<Reply>;
 using DevicePost = std::function<bool(DeviceCall, DeviceDone)>;
 class Rendezvous final {
-  mutable std::binary_semaphore ready_{0};
-  mutable Reply reply_;
-  using Port = lease::access::shared_access<Rendezvous const, lease::access::shared>;
-  Port self_ = lease::access::make_ro<lease::access::shared>(std::as_const(*this));
-  void deliver(Reply result, std::optional<Port>* loan) const noexcept {
-    if(result) reply_.emplace(*transfer::move(result));
-    // The waiting frame owns this object. Drop the sender's loan before
-    // releasing it, without letting a pointer to its semaphore escape.
-    loan->reset();
-    ready_.release();
-  }
+  // Synchronous lifecycle calls only. A single cross-thread writer is
+  // handed over at admission and must be released before waking the caller.
+  std::binary_semaphore ready_{0};
+  struct Publication {
+    std::binary_semaphore* const ready;
+    Reply reply;
+  } publication_{&ready_, {}};
+  struct Sender {
+    std::optional<lease::access::exclusive_access<Publication, lease::access::shared>> writer;
+    void operator()(Reply value) noexcept {
+      if(value) (*writer)->reply.emplace(*transfer::move(value));
+      // The caller holds its semaphore until acquire returns. Only the
+      // publication lease crosses the FF boundary.
+      auto* ready = (*writer)->ready;
+      writer.reset();
+      ready->release();
+    }
+  };
 
 public:
-  Reply call(DevicePost const* post, DeviceCall message) const noexcept {
-    if(!(*post)(transfer::move(message), DeviceDone{[wait = std::optional{self_}](Reply reply) mutable { (*wait)->deliver(transfer::move(reply), &wait); }}))
-      return {};
+  Reply call(DevicePost const* post, DeviceCall message) noexcept {
+    DeviceDone done{Sender{lease::access::make_rw<lease::access::shared>(publication_)}};
+    if(!(*post)(transfer::move(message), transfer::move(done))) return {};
     ready_.acquire();
-    return std::exchange(reply_, {});
+    return std::exchange(publication_.reply, {});
   }
 };
 inline Reply lifecycle_request(DevicePost const* post, DeviceCall message) noexcept { return Rendezvous{}.call(post, transfer::move(message)); }
