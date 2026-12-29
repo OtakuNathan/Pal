@@ -134,7 +134,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
     std::string active_access_binding;
     std::uint64_t socket_epoch = 0;
     std::optional<SocketReusePolicy> reuse;
-    std::unique_ptr<ContinuationPolicy> parents;
+    ContinuationOwner parents;
     bool current_socket(Clock::time_point created, std::uint64_t epoch) const noexcept {
       return reuse && active_timeout && epoch == socket_epoch && Clock::now() - created < std::chrono::milliseconds(reuse->max_age_ms);
     }
@@ -164,7 +164,7 @@ template <class Converter> struct SocketGenerationBackend : portal::backend_base
       idle.reset();
       return true;
     }
-    context(EndpointConfig c, IoPort<WebSocketIo> p, IoPort<WireStorage> s, std::unique_ptr<ContinuationPolicy> continuation)
+    context(EndpointConfig c, IoPort<WebSocketIo> p, IoPort<WireStorage> s, ContinuationOwner continuation)
         : config(transfer::move(c)), io(transfer::move(p)), storage(transfer::move(s)), reuse((*config.wire_policy)->socket_reuse()),
           parents(transfer::move(continuation)) {}
     bool quiescent() const noexcept { return streams.empty(); }

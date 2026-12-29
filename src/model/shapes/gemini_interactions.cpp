@@ -183,7 +183,7 @@ struct GeminiConverter {
     return render(config, std::get<0>(transfer::move(body_result)), {}, {}, streaming, {});
   }
   struct GenerationState {
-    std::unique_ptr<ContinuationPolicy> parents;
+    ContinuationOwner parents;
   };
   struct GenerationAttempt {
     std::optional<CacheDigest> input;

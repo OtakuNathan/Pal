@@ -40,16 +40,9 @@ public:
   bool requires_completed_event() const noexcept override { return true; }
   std::optional<SocketReusePolicy> socket_reuse() const noexcept override { return SocketReusePolicy{55ull * 60 * 1000}; }
 };
-class ResponseParents final : public ParentBook {
-public:
-  bool stale(ParentRejection failure) const noexcept override {
-    return failure.status == 0 && !failure.parent_id.empty() && failure.error_status == "previous_response_not_found";
-  }
-};
-class ResponseParentFactory final : public ContinuationFactory {
-public:
-  std::unique_ptr<ContinuationPolicy> create() const noexcept override { return std::make_unique<ResponseParents>(); }
-};
+bool stale(ParentRejection failure) noexcept {
+  return failure.status == 0 && !failure.parent_id.empty() && failure.error_status == "previous_response_not_found";
+}
 class SubscriptionAssembler final : public ModelAssembler {
 public:
   BindingPolicy describe_binding(BindingPolicyQuery query) const noexcept override { return assembly::binding::compile(transfer::move(query), true, false); }
@@ -92,9 +85,8 @@ public:
       config.model_options.erase(mode);
     }
     if(continuation && config.generation_transport == GenerationTransport::websocket) {
-      static const ResponseParentFactory parents;
-      ContinuationFactory const* parents_view = &parents;
-      static const auto parents_root = lease::access::make_ro(*parents_view);
+      static constexpr auto parents = ContinuationFactory::bind<ParentBook<stale>>();
+      static const auto parents_root = lease::access::make_ro(parents);
       config.continuation.emplace(parents_root);
     }
     std::optional<flux_foundry::lite_ptr<subscription::SubscriptionAccess>> access;

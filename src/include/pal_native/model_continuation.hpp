@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/model_instance.hpp"
 #include <lease/lease.hpp>
 #include <memory>
 #include <optional>
@@ -32,18 +33,61 @@ struct ParentRejection {
 // Lane-owned model state. The codec supplies exact coordinates; the
 // model policy selects only a previously witnessed provider parent.
 class ContinuationPolicy {
+  using Self = ContinuationPolicy;
+  struct Operations {
+    std::vector<std::string> (*known)(Self const*, std::string) noexcept;
+    std::optional<ParentChoice> (*choose)(Self const*, ParentQuery) noexcept;
+    bool (*remember)(Self*, ParentRecord) noexcept;
+    bool (*stale)(Self const*, ParentRejection) noexcept;
+    void (*retire)(Self*, std::string) noexcept;
+    void (*destroy)(Self*) noexcept;
+  };
+  template <class, class> friend class image::Instance;
+  friend struct image::Release<Self>;
+  Operations const* const ops_;
+  explicit ContinuationPolicy(Operations const* ops) noexcept : ops_(ops) {}
+  ~ContinuationPolicy() = default;
+  template <class Box> static consteval Operations bind() {
+    return {[](Self const* self, std::string scope) noexcept {
+              static_assert(noexcept(Box::get(self)->known(std::string{})));
+              return Box::get(self)->known(transfer::move(scope));
+            },
+            [](Self const* self, ParentQuery query) noexcept {
+              static_assert(noexcept(Box::get(self)->choose(ParentQuery{})));
+              return Box::get(self)->choose(transfer::move(query));
+            },
+            [](Self* self, ParentRecord record) noexcept {
+              static_assert(noexcept(Box::get(self)->remember(ParentRecord{})));
+              return Box::get(self)->remember(transfer::move(record));
+            },
+            [](Self const* self, ParentRejection rejection) noexcept {
+              static_assert(noexcept(Box::get(self)->stale(ParentRejection{})));
+              return Box::get(self)->stale(transfer::move(rejection));
+            },
+            [](Self* self, std::string id) noexcept {
+              static_assert(noexcept(Box::get(self)->retire(std::string{})));
+              return Box::get(self)->retire(transfer::move(id));
+            },
+            Box::destroy};
+  }
+
 public:
-  virtual std::vector<std::string> known(std::string scope) const noexcept = 0;
-  virtual std::optional<ParentChoice> choose(ParentQuery) const noexcept = 0;
-  virtual bool remember(ParentRecord) noexcept = 0;
-  virtual bool stale(ParentRejection) const noexcept = 0;
-  virtual void retire(std::string provider_id) noexcept = 0;
-  virtual ~ContinuationPolicy() = default;
+  ContinuationPolicy(ContinuationPolicy const&) = delete;
+  ContinuationPolicy& operator=(ContinuationPolicy const&) = delete;
+  auto known(std::string scope) const noexcept { return ops_->known(this, transfer::move(scope)); }
+  auto choose(ParentQuery query) const noexcept { return ops_->choose(this, transfer::move(query)); }
+  bool remember(ParentRecord record) noexcept { return ops_->remember(this, transfer::move(record)); }
+  bool stale(ParentRejection rejection) const noexcept { return ops_->stale(this, transfer::move(rejection)); }
+  void retire(std::string id) noexcept { ops_->retire(this, transfer::move(id)); }
 };
-class ContinuationFactory {
+using ContinuationOwner = image::Owner<ContinuationPolicy>;
+class ContinuationFactory final {
+  using Create = ContinuationOwner (*)() noexcept;
+  explicit constexpr ContinuationFactory(Create make) noexcept : create(make) {}
+
 public:
-  virtual std::unique_ptr<ContinuationPolicy> create() const noexcept = 0;
-  virtual ~ContinuationFactory() = default;
+  Create const create;
+  template <class Impl> static consteval ContinuationFactory bind() noexcept { return ContinuationFactory(&image::create<ContinuationPolicy, Impl>); }
 };
 using ContinuationAccess = lease::access::shared_access<ContinuationFactory const>;
 }
