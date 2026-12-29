@@ -156,6 +156,7 @@ class MemoryCheckpoint final {
   // yet joined as durable. Kept separate from the durable joined cursor.
   std::optional<history::CheckpointCursor> capture_cursor_;
   std::optional<history::CheckpointCursor> queued_cursor_;
+  std::optional<history::RoundCapture> round_capture_;
   std::optional<history::OwnerStamp> queued_cut_;
   RoundQueuePhaseMachine round_phase_;
   bool round_queue_active_ = false;
