@@ -942,7 +942,7 @@ public:
     static_assert(!std::is_pointer_v<R> && !std::is_reference_v<R> && !std::ranges::borrowed_range<R>);
     if(!visible(key)) return absent;
     return read_fields(
-        [key, fn = transfer::move(fn)](auto fields, R fallback) mutable -> R {
+        [key, fn = transfer::move(fn)](auto fields, R fallback) -> R {
           auto it = fields->find(key);
           if(it == fields->end()) return fallback;
           return fn(&*it);
@@ -972,7 +972,9 @@ struct MessageView {
   // The metadata projection retains the shared seal or a scoped local
   // message authority. Span/string views above are bounded by this pin.
   MetadataView const metadata;
-  explicit MessageView(MetadataView::LocalRead m, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
+  explicit MessageView(MetadataView::LocalRead m) noexcept : MessageView(transfer::move(m), MetadataSelection::all, {}) {}
+  MessageView(MetadataView::LocalRead m, MetadataSelection selection) noexcept : MessageView(transfer::move(m), selection, {}) {}
+  explicit MessageView(MetadataView::LocalRead m, MetadataSelection selection, std::optional<Region> region) noexcept
       : role(m->role), parts(m->parts), message_id(m->message_id), state(m->state), semantic_kind(m->semantic_kind),
         prompt_region(region.value_or(m->prompt_region)), replay(bool(m->replay)), instruction_scope(m->instruction_scope),
         metadata(transfer::move(m), selection) {}
@@ -982,7 +984,7 @@ struct MessageView {
     return metadata.read_message([](auto m, F visitor) -> R { return m->query_replay(transfer::move(visitor)); }, transfer::move(fn));
   }
   template <class F> auto read_replay(F fn) const {
-    return read_optional_replay([fn = transfer::move(fn)](std::optional<Replay> const* value) mutable {
+    return read_optional_replay([fn = transfer::move(fn)](std::optional<Replay> const* value) {
       if(!*value) std::terminate(); // callers must first test replay presence
       return fn(&**value);
     });
@@ -1073,7 +1075,7 @@ struct MessageView {
 
 private:
   friend struct ReadMessage;
-  MessageView(MessageBatch batch, std::size_t index, MetadataSelection selection, std::optional<Region> region = {}) noexcept
+  MessageView(MessageBatch batch, std::size_t index, MetadataSelection selection, std::optional<Region> region) noexcept
       : role((*batch.get())[index].role), parts((*batch.get())[index].parts), message_id((*batch.get())[index].message_id), state((*batch.get())[index].state),
         semantic_kind((*batch.get())[index].semantic_kind), prompt_region(region.value_or((*batch.get())[index].prompt_region)),
         replay(bool((*batch.get())[index].replay)), instruction_scope((*batch.get())[index].instruction_scope),
@@ -1094,13 +1096,13 @@ class MessageRange : private std::ranges::transform_view<MessageIndices, ReadMes
   using View = std::ranges::transform_view<MessageIndices, ReadMessage>;
   // The transform functor pins the seal and its existing read lineage.
   friend class MessageSlice;
-  MessageRange(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection = MetadataSelection::all,
-               std::optional<Region> region = {}) noexcept
+  MessageRange(MessageBatch batch, std::size_t first, std::size_t count, MetadataSelection selection, std::optional<Region> region) noexcept
       : View(MessageIndices(first, first + batch.span(first, count).size()), ReadMessage{selection, region, batch}) {}
 
 public:
-  explicit MessageRange(MessageBatch batch) noexcept : MessageRange(transfer::move(batch), 0, std::dynamic_extent) {}
-  explicit MessageRange(std::span<Message const> values, MetadataSelection selection = MetadataSelection::all, std::optional<Region> region = {}) noexcept
+  explicit MessageRange(MessageBatch batch) noexcept : MessageRange(transfer::move(batch), 0, std::dynamic_extent, MetadataSelection::all, {}) {}
+  explicit MessageRange(std::span<Message const> values) noexcept : MessageRange(values, MetadataSelection::all, {}) {}
+  explicit MessageRange(std::span<Message const> values, MetadataSelection selection, std::optional<Region> region) noexcept
       : View(MessageIndices(std::size_t{}, values.size()), ReadMessage{selection, region, {}, values}) {}
   MessageRange(std::vector<Message>) = delete;
   // Transform iterators borrow the range as well as its pinned messages.
@@ -1149,8 +1151,7 @@ class MessageSlice {
   std::size_t first_, count_;
   std::optional<Region> region_;
   MetadataSelection metadata_ = MetadataSelection::all;
-  MessageSlice(MessageBatch batch, std::size_t first, std::size_t count, std::optional<Region> region = {},
-               MetadataSelection metadata = MetadataSelection::all) noexcept
+  MessageSlice(MessageBatch batch, std::size_t first, std::size_t count, std::optional<Region> region, MetadataSelection metadata) noexcept
       : batch_(transfer::move(batch)), first_(first), count_(count), region_(region), metadata_(metadata) {}
   MetadataSelection effective(MetadataSelection selection) const noexcept {
     return metadata_ == MetadataSelection::model ? MetadataSelection::model : selection;
@@ -1188,13 +1189,13 @@ public:
     [[nodiscard]] MessageRange messages() const& noexcept { return {batch_, first_, count_, selection_, region_}; }
     [[nodiscard]] MessageRange messages() && noexcept { return {std::exchange(batch_, {}), first_, count_, selection_, region_}; }
   };
-  [[nodiscard]] View view(MetadataSelection selection = MetadataSelection::all) const& noexcept {
-    return {batch_, first_, count_, effective(selection), region_};
-  }
-  View view(MetadataSelection = MetadataSelection::all) const&& = delete;
+  [[nodiscard]] View view(MetadataSelection selection) const& noexcept { return {batch_, first_, count_, effective(selection), region_}; }
+  [[nodiscard]] View view() const& noexcept { return view(MetadataSelection::all); }
+  View view() const&& = delete;
+  View view(MetadataSelection) const&& = delete;
   [[nodiscard]] static Result<MessageSlice> select(MessageBatch const batch, std::size_t first, std::size_t count) {
     if(!batch || first > batch->size() || count > batch->size() - first) return Error{ErrorKind::schema, "invalid frozen input range"};
-    return MessageSlice(batch, first, count);
+    return MessageSlice(batch, first, count, {}, MetadataSelection::all);
   }
   [[nodiscard]] bool extend(MessageBatch const owner, std::size_t index) noexcept {
     if(!batch_ || owner != batch_ || region_ || metadata_ != MetadataSelection::all || index != first_ + count_ || index >= batch_->size()) return false;
@@ -1396,7 +1397,10 @@ public:
   [[nodiscard]] static Result<FrozenInput> insert_input(FrozenInput const, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> splice_input(FrozenInput const, std::size_t, MessageBatch);
   [[nodiscard]] static Result<FrozenInput> model_input(FrozenInput const);
-  [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent = {});
+  [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp, MessageBatch, FrozenLeftRef parent);
+  [[nodiscard]] static Result<FrozenLeftRef> seal_left(LeftStamp stamp, MessageBatch segment) {
+    return seal_left(transfer::move(stamp), transfer::move(segment), {});
+  }
   [[nodiscard]] static Result<RequestRef> seal_request(Request);
   [[nodiscard]] static Result<ResponseRef> seal_response(Response);
   [[nodiscard]] static Result<WireUnitBatchRef> seal_wire_units(std::vector<WireUnit>);
@@ -1416,16 +1420,24 @@ public:
 [[nodiscard]] Result<Json> encode_message(Message const*);
 [[nodiscard]] Result<Json> encode_message(MessageView);
 [[nodiscard]] Result<Json> encode_semantic_message(MessageView);
-[[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<MessageBatch> decode_messages(Json, std::size_t reserve_hint);
+[[nodiscard]] inline Result<MessageBatch> decode_messages(Json input) { return decode_messages(transfer::move(input), 0); }
 [[nodiscard]] Result<Json> encode_messages(MessageBatch const);
-[[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint = 0);
+[[nodiscard]] Result<RequestRef> decode_request(Json, std::size_t reserve_hint);
+[[nodiscard]] inline Result<RequestRef> decode_request(Json input) { return decode_request(transfer::move(input), 0); }
 // The JSON envelope carries only externally authored suffix messages.
 // A sealed owner batch is consumed directly, never serialized through it.
-[[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint = 0);
-[[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>,
-                                                            std::size_t reserve_hint = 0, ActiveInput active = {});
+[[nodiscard]] Result<RequestRef> decode_request_with_prefix(Json, MessageBatch, std::size_t reserve_hint);
+[[nodiscard]] inline Result<RequestRef> decode_request_with_prefix(Json input, MessageBatch prefix) {
+  return decode_request_with_prefix(transfer::move(input), transfer::move(prefix), 0);
+}
+[[nodiscard]] Result<RequestRef> decode_request_with_tools(Json, MessageBatch, ToolBatch, std::size_t reserve_hint);
+[[nodiscard]] inline Result<RequestRef> decode_request_with_tools(Json input, MessageBatch prefix, ToolBatch tools) {
+  return decode_request_with_tools(transfer::move(input), transfer::move(prefix), transfer::move(tools), 0);
+}
+[[nodiscard]] Result<RequestRef> decode_request_with_input(Json, MessageBatch, ToolBatch, FrozenInput, std::size_t reserve_hint);
+[[nodiscard]] Result<RequestRef> decode_request_with_policy(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>, std::size_t reserve_hint,
+                                                            ActiveInput active);
 // A pinned replay tail has already been decoded. No wire suffix may accompany it.
 [[nodiscard]] Result<RequestRef> decode_request_with_tail(Json, MessageBatch, ToolBatch, FrozenInput, std::optional<ResolvedPolicy>, ActiveInput);
 [[nodiscard]] Result<Json> encode_request(Request const*);
@@ -1510,7 +1522,7 @@ template <class Consume>
     return Error{ErrorKind::schema, "invalid accepted response pin"};
   auto reason = finish_name(response->finish_reason);
   if(!reason) return Error{ErrorKind::schema, "invalid accepted finish reason"};
-  return read_terminal_text<Text>(transfer::move(response), bytes, [terminal, reason, consume = transfer::move(consume)](std::string_view text) mutable {
+  return read_terminal_text<Text>(transfer::move(response), bytes, [terminal, reason, consume = transfer::move(consume)](std::string_view text) {
     if(terminal && text.empty()) return consume("The LLM completed this turn without producing a final answer.", "fallback");
     return consume(text, terminal ? *reason : std::string_view("tool_calls"));
   });

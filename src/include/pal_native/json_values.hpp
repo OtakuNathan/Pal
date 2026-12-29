@@ -6,7 +6,7 @@ namespace pal::native_v1::ir {
 // JSON_NOEXCEPTION must not turn malformed native producer values into aborts
 // or replacement characters. Validate the exact wire value before serialization.
 using ::pal::native_v1::utf8::valid_utf8;
-inline Status validate_wire_json(Json const* value, std::size_t depth = 0) {
+inline Status validate_wire_json(Json const* value, std::size_t depth) {
   if(depth >= 128) return Error{ErrorKind::limit, "wire JSON depth limit"};
   if(value->is_string()) {
     if(!valid_utf8(*value->get_ptr<std::string const*>())) return Error{ErrorKind::schema, "invalid wire UTF-8"};
@@ -23,4 +23,5 @@ inline Status validate_wire_json(Json const* value, std::size_t depth = 0) {
   } else if(value->is_binary() || value->is_discarded()) return Error{ErrorKind::schema, "unsupported wire JSON value"};
   return {};
 }
+inline Status validate_wire_json(Json const* value) { return validate_wire_json(value, 0); }
 }

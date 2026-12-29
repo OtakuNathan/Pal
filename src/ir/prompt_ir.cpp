@@ -42,6 +42,7 @@ namespace {
 // The SAX parser owns parser progress. The sink retains order and refuses
 // bounds/duplicate fields with the SAX boolean contract. No throw on input.
 struct Builder final {
+  Status scan(std::string_view input, JsonScanMode mode) { return scan_json(input, lease::access::make_rw(*this), mode); }
   Json root;
   struct Frame {
     Json* value;
@@ -163,7 +164,8 @@ Result<std::uint64_t> natural_value(Json* v) {
 struct RecordReader {
   Json source;
   Json take(char const* key) { return std::exchange(*field(key), {}); }
-  Status fields(std::initializer_list<std::string_view> required, std::initializer_list<std::string_view> optional = {}) {
+  Status fields(std::initializer_list<std::string_view> required) { return fields(required, {}); }
+  Status fields(std::initializer_list<std::string_view> required, std::initializer_list<std::string_view> optional) {
     IR_STATUS(object(&source));
     for(auto key : required) IR_REQUIRE(source.contains(key), "missing IR field");
     for(auto it = source.begin(); it != source.end(); ++it)
@@ -203,7 +205,7 @@ struct RecordReader {
     IR_REQUIRE(v->is_boolean(), "expected IR boolean");
     return v->get<bool>();
   }
-  Result<std::uint64_t> natural(char const* k, bool positive = false) {
+  Result<std::uint64_t> natural(char const* k, bool positive) {
     IR_TRY(n, natural_value(field(k)));
     IR_REQUIRE(!positive || n, "nonpositive IR bound");
     return n;
@@ -243,7 +245,7 @@ Result<SnapshotRef> snapshot(Json document) {
   IR_TRY(snapshot_id, v.id("snapshot_id"));
   IR_TRY(path, v.text("path"));
   IR_TRY(digest, v.text("digest"));
-  IR_TRY(size, v.natural("size_bytes"));
+  IR_TRY(size, v.natural("size_bytes", false));
   IR_TRY(origin, v.text("origin_call_id"));
   IR_TRY(coverage, v.text("coverage"));
   return SnapshotRef{transfer::move(snapshot_id), transfer::move(path), transfer::move(digest), size, transfer::move(origin), transfer::move(coverage)};
@@ -430,7 +432,7 @@ Status validate_message_record(MessageView m) {
   IR_REQUIRE(m.valid_legacy_continuity_spelling(), "legacy continuity spelling differs from its cache boundary");
   return validate_message(m);
 }
-Result<Policy> decode_policy(Json document, std::optional<ResolvedPolicy> resolved = {}) {
+Result<Policy> decode_policy(Json document, std::optional<ResolvedPolicy> resolved) {
   RecordReader v{transfer::move(document)};
   Policy p;
   if(resolved) {
@@ -509,7 +511,7 @@ Json encode_policy(Policy const* p) {
 } // namespace
 Result<Json> parse_json(std::string_view input, JsonScanMode mode) {
   Builder builder;
-  if(auto error = scan_json(input, lease::access::make_rw(builder), mode)) return *error;
+  if(auto error = builder.scan(input, mode)) return *error;
   if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
   return transfer::move(builder).root;
 }
@@ -567,7 +569,7 @@ struct AuthoredResultReader {
     Builder builder;
     builder.nodes = nodes;
     builder.depth_offset = 1;
-    if(auto error = scan_json(**payload, lease::access::make_rw(builder), JsonScanMode::automatic)) return error;
+    if(auto error = builder.scan(**payload, JsonScanMode::automatic)) return error;
     if(!builder.have_root || !builder.stack.empty()) return Error{ErrorKind::syntax, "invalid canonical IR JSON"};
     IR_REQUIRE(builder.root.is_object(), "expected IR object");
     nodes = builder.nodes;
@@ -815,8 +817,7 @@ enum class PartsEncoding { full, omitted };
 // Private encoder for a value that was just checked, or belongs to an
 // immutable native seal. Public authored encoders still validate first.
 enum class OwnerEncoding { record, semantic };
-Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full,
-                              OwnerEncoding owner_encoding = OwnerEncoding::record) {
+Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, PartsEncoding parts_encoding, OwnerEncoding owner_encoding) {
   Json parts = Json::array();
   if(parts_encoding == PartsEncoding::full)
     for(auto it = m.parts.begin(); it != m.parts.end(); ++it) parts.push_back(encode_part(&*it));
@@ -842,7 +843,7 @@ Json encode_validated_message(MessageView m, ReplayEncoding replay_encoding, Par
 Result<Json> encode_message(Message const* m) { return encode_message(MessageView(lease::access::make_ro(std::as_const(*m)))); }
 Result<Json> encode_message(MessageView m) {
   IR_STATUS(validate_message_record(m));
-  return encode_validated_message(m, ReplayEncoding::full);
+  return encode_validated_message(m, ReplayEncoding::full, PartsEncoding::full, OwnerEncoding::record);
 }
 Result<Json> encode_semantic_message(MessageView m) {
   IR_STATUS(validate_message(m));
@@ -1112,7 +1113,7 @@ Result<FrozenInput> NativeValues::splice_input(FrozenInput const source, std::si
     ranges.push_back(*at);
   }
   if(position) ranges.push_back(at->subrange(0, position, {}, source->selection_));
-  ranges.push_back(MessageSlice(addition, 0, addition->size()));
+  ranges.push_back(MessageSlice(addition, 0, addition->size(), {}, MetadataSelection::all));
   if(position) {
     ranges.push_back(at->subrange(position, at->count_ - position, {}, source->selection_));
     ++at;
@@ -1223,7 +1224,7 @@ Result<RequestRef> decode_request_with_tools(Json v, MessageBatch prefix, ToolBa
   return decode_request_with_input(transfer::move(v), transfer::move(prefix), transfer::move(frozen), {}, hint);
 }
 Result<RequestRef> decode_request_with_input(Json v, MessageBatch prefix, ToolBatch frozen, FrozenInput input, std::size_t hint) {
-  return decode_request_with_policy(transfer::move(v), transfer::move(prefix), transfer::move(frozen), transfer::move(input), {}, hint);
+  return decode_request_with_policy(transfer::move(v), transfer::move(prefix), transfer::move(frozen), transfer::move(input), {}, hint, {});
 }
 namespace {
 Result<MessageBatch> decode_suffix(Json suffix, MessageBatch prefix, std::size_t hint) {
@@ -1517,7 +1518,7 @@ Result<ResponseRef> decode_response(Json document) {
   IR_TRY(message, decode_message(v.take("message")));
   IR_TRY(finish_reason, parse_enum(v.field("finish_reason"), Finish_names));
   IR_TRY(usage, decode_usage(v.take("usage")));
-  IR_TRY(provider_response_count, v.natural("provider_response_count"));
+  IR_TRY(provider_response_count, v.natural("provider_response_count", false));
   IR_TRY(provider_generation_id, v.text("provider_generation_id"));
   IR_TRY(returned_model, v.text("returned_model"));
   IR_TRY(actual_provider, v.text("actual_provider"));
@@ -1529,8 +1530,8 @@ Result<ResponseRef> decode_response(Json document) {
                                               transfer::move(service_tier), transfer::move(attempt_ids), transfer::move(reasoning_context)});
 }
 namespace {
-Json encode_validated_response(Response const* r, ReplayEncoding replay_encoding, PartsEncoding parts_encoding = PartsEncoding::full) {
-  auto message = encode_validated_message(MessageView(lease::access::make_ro(r->message)), replay_encoding, parts_encoding);
+Json encode_validated_response(Response const* r, ReplayEncoding replay_encoding, PartsEncoding parts_encoding) {
+  auto message = encode_validated_message(MessageView(lease::access::make_ro(r->message)), replay_encoding, parts_encoding, OwnerEncoding::record);
   return Json{{"message", transfer::move(message)},
               {"finish_reason", *name(r->finish_reason, Finish_names)},
               {"usage", encode_usage(&r->usage)},
@@ -1545,11 +1546,11 @@ Json encode_validated_response(Response const* r, ReplayEncoding replay_encoding
 }
 Result<Json> encode_response(Response const* r) {
   IR_STATUS(validate_response(r));
-  return encode_validated_response(r, ReplayEncoding::full);
+  return encode_validated_response(r, ReplayEncoding::full, PartsEncoding::full);
 }
 Result<ResponseFacts> encode_response_facts(ResponseRef response) {
   IR_REQUIRE(response && response->message.replay, "missing response replay facts");
-  auto semantic = encode_validated_response(response.get(), ReplayEncoding::omitted);
+  auto semantic = encode_validated_response(response.get(), ReplayEncoding::omitted, PartsEncoding::full);
   auto const* replay = &*response->message.replay;
   return ResponseFacts{transfer::move(semantic), {replay->shape, replay->endpoint_id, replay->model_id, replay->source_payload.has_value()}};
 }

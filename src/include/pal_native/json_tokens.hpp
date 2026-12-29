@@ -244,7 +244,7 @@ template <JsonTokenSink T> [[nodiscard]] Status scan_json(std::string_view input
 template <JsonTokenSink T> [[nodiscard]] Status scan_json(std::string_view input, lease::access::exclusive_access<T> sink, JsonScanMode mode) {
   if(mode == JsonScanMode::reference) return scan_json(input, transfer::move(sink));
   auto classifier = json_detail::select_classifier(input, mode);
-  if(auto failure = std::get_if<Error>(&classifier)) return *failure;
+  if(std::holds_alternative<Error>(classifier)) return std::get<Error>(classifier);
   return json_detail::Scanner<decltype(sink)>(input, std::get<json_detail::Classifier>(classifier), transfer::move(sink)).run();
 }
 }
