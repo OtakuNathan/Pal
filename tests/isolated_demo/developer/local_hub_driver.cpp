@@ -195,9 +195,18 @@ void observation_routing() {
                               [] { return std::optional<n::Lease>{}; }, [](auto) { return n::Enqueue::closed; }, [&] { return view; }, [] { std::abort(); }};
   auto refuse = [](auto...) { return n::Enqueue::closed; };
   auto frames = [](auto...) { return c::HumanFrames{}; };
-  assert(channel.start(
-      &loop.loop, root.path(), {{{root.path(), "first", root.socket()}}}, lease::access::make_rw(directory), std::move(ingress), refuse, refuse,
-      [](auto) { return b::HumanControlPlan{}; }, [](auto) { return true; }, frames, {refuse, [](auto...) { return false; }}, refuse, frames));
+  b::LocalResidentTextChannel::ControlPorts controls{.catalogue = refuse,
+                                                     .review = refuse,
+                                                     .classify = [](auto) { return b::HumanControlPlan{}; },
+                                                     .retire_advice = [](auto) { return true; },
+                                                     .status = frames,
+                                                     .side_port = {refuse, [](auto...) { return false; }},
+                                                     .configuration_port = refuse,
+                                                     .terminal_render = frames,
+                                                     .panel = {},
+                                                     .panel_view = {}};
+  assert(channel.start(&loop.loop, root.path(), {{{root.path(), "first", root.socket()}}}, lease::access::make_rw(directory), n::transfer::move(ingress),
+                       n::transfer::move(controls), {}, {}));
   auto until = [&](auto ready) {
     for(unsigned i = 0; i < 3000 && !ready(); ++i) {
       uv_run(&loop.loop, UV_RUN_NOWAIT);

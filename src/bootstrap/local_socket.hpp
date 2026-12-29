@@ -151,9 +151,15 @@ public:
   LocalHumanSocket(uv_loop_t*, channel::HubDirectoryAccess);
   ~LocalHumanSocket();
   LocalHumanSocket(LocalHumanSocket const&) = delete;
-  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured = {});
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root, std::optional<channel::LocalSocketDeclaration> configured);
+  [[nodiscard]] std::optional<LocalHubFailure> start(std::string root) { return start(transfer::move(root), {}); }
+
   [[nodiscard]] std::optional<LocalHubFailure> start_group(std::string root, channel::LocalSocketPlan declarations);
-  [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations, ExternalChannelFactory = {});
+  [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations, ExternalChannelFactory);
+  [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations) {
+    return start_provider_group(transfer::move(root), transfer::move(declarations), {});
+  }
+
   [[nodiscard]] std::optional<std::string> endpoint(HumanReplyRoute route) const;
   [[nodiscard]] bool interaction_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool model_confirmation_capable(HumanReplyRoute route) const noexcept;
@@ -162,7 +168,11 @@ public:
   [[nodiscard]] bool control_panel_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_notice_capable(HumanReplyRoute route) const noexcept;
   [[nodiscard]] bool cache_hot_result_capable(HumanReplyRoute route) const noexcept;
-  [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember = false);
+  [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute, std::string request, std::string session, bool remember);
+  [[nodiscard]] std::optional<channel::UserRoute> user_route(HumanReplyRoute route, std::string request, std::string session) {
+    return user_route(transfer::move(route), transfer::move(request), transfer::move(session), false);
+  }
+
   [[nodiscard]] bool refresh_menu(channel::CommandMenu) noexcept;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone);
   [[nodiscard]] std::string auth_fields(std::string) const;
@@ -175,7 +185,11 @@ public:
   // Explicit human controls and one independent side question may use
   // separate peer reply routes. Ordinary FIFO input remains deferred.
   [[nodiscard]] std::vector<LocalDeliveryAdmission> interject(HumanReplyRoute, InterjectionAccess);
-  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed = false, HumanImmediateResolver resolver = {});
+  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver);
+  [[nodiscard]] std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed) {
+    return take_immediate(interrupt_allowed, side_allowed, {});
+  }
+
   [[nodiscard]] std::size_t buffered_messages() const;
   [[nodiscard]] LocalDeliveryAdmission deliver_immediate(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   // Admission transfers one bounded batch into the exact peer outbox.
@@ -189,8 +203,8 @@ public:
   [[nodiscard]] LocalDeliveryAdmission present_delta(HumanReplyRoute, std::string text);
   [[nodiscard]] LocalDeliveryAdmission deliver(HumanReplyRoute, std::string request_id, channel::HumanFrames frames);
   [[nodiscard]] std::optional<LocalDeliveryReceipt> take_delivery();
-  [[nodiscard]] channel::HubObservation channel_inventory(std::string detail = {}) const;
-  [[nodiscard]] channel::TaskDestinations task_destinations(bool include_unbound = false) const noexcept;
+  [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
+  [[nodiscard]] channel::TaskDestinations task_destinations(bool include_unbound) const noexcept;
   [[nodiscard]] LocalDeliveryAdmission task_notice(channel::UserRoute, std::string delivery_id, TaskContent content) noexcept;
   [[nodiscard]] LocalDeliveryCode maintenance_notice(channel::UserRoute, MaintenanceNoticeDone) noexcept;
   [[nodiscard]] LocalDeliveryCode cache_notice(channel::UserRoute, CacheNoticeProjection, CacheNoticeDone) noexcept;

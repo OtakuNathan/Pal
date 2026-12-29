@@ -111,15 +111,32 @@ public:
   LocalResidentTextChannel();
   ~LocalResidentTextChannel();
   LocalResidentTextChannel(LocalResidentTextChannel const&) = delete;
-  [[nodiscard]] bool start(uv_loop_s*, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, LocalCataloguePort,
-                           LocalReviewPort, LocalControlResolver, LocalHumanBoundary, LocalStatusPort, LocalSidePort, LocalConfigurationPort,
-                           LocalTurnSettlementRender, ExternalChannelFactory = {}, LocalCacheReminderPort = {}, LocalPanelResolver = {},
-                           LocalPanelView = {}) const noexcept;
+  // A single registration. Draining the last immediate route retires
+  // this whole set, including the optional panel hooks.
+  struct ControlPorts {
+    LocalCataloguePort catalogue;
+    LocalReviewPort review;
+    LocalControlResolver classify;
+    LocalHumanBoundary retire_advice;
+    LocalStatusPort status;
+    LocalSidePort side_port;
+    LocalConfigurationPort configuration_port;
+    LocalTurnSettlementRender terminal_render;
+    LocalPanelResolver panel;
+    LocalPanelView panel_view;
+    [[nodiscard]] bool connected() const noexcept {
+      return catalogue && review && classify && retire_advice && status && side_port.begin && side_port.interrupt && configuration_port && terminal_render;
+    }
+  };
+  [[nodiscard]] bool start(uv_loop_s*, std::string root, channel::ConfiguredChannelPlan, channel::HubDirectoryAccess, HumanLoopIngress, ControlPorts,
+                           ExternalChannelFactory, LocalCacheReminderPort) const noexcept;
   // A null source requests withdrawal at the route publication boundary.
   void prepare_attachment(std::string turn, TaskAttachment, AttachmentReady) const;
   [[nodiscard]] LocalDeliveryCode send_attachment(std::string turn, std::string id, TaskAttachment) const;
   [[nodiscard]] channel::MessageAdmission send_message(channel::ActiveMessage) const;
-  [[nodiscard]] channel::HubObservation channel_inventory(std::string detail = {}) const;
+  [[nodiscard]] channel::HubObservation channel_inventory(std::string detail) const;
+  [[nodiscard]] channel::HubObservation channel_inventory() const { return channel_inventory({}); }
+
   [[nodiscard]] channel::TaskDestinations task_destinations() const noexcept;
   void bind_plugin_control(LocalPluginControl) const;
   void change_provider(std::string, ToolPluginAction, PluginChangeDone) const;
@@ -148,7 +165,9 @@ public:
   void quiesce() noexcept override;
   // Called on the owner loop. Physical outbox receipts and socket
   // retirement drain asynchronously; the channel outlives loop join.
-  void begin_shutdown(std::function<void(LocalResidentChannelReport)> = {}) noexcept;
+  void begin_shutdown(std::function<void(LocalResidentChannelReport)>) noexcept;
+  void begin_shutdown() noexcept { return begin_shutdown({}); }
+
   [[nodiscard]] LocalResidentChannelReport report() const;
 };
 }

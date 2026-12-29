@@ -96,8 +96,10 @@ public:
 class CommonTextTrace final {
 private:
   ::pal::native_v1::ResidentSlot<::pal::native_v1::Observer, CommonTextTrace> observer_slot_{this};
+
 public:
   [[nodiscard]] auto bind_observer() { return observer_slot_.bind_observer(); }
+
 private:
   // Resident emits stopped once after joining its loop. Startup failure never waits here.
   std::latch done_{1};
@@ -525,7 +527,7 @@ class CommonTextService final {
   struct DisplayBatch {
     mutable std::vector<DisplayEvent> events;
     void append(DisplayKind kind, Json body) const { events.push_back({kind, transfer::move(body)}); }
-    auto sink(bool cache_mounted = false) const {
+    auto sink(bool cache_mounted) const {
       return [batch = lease::access::make_ro(*this), cache_mounted](DisplayKind kind, Json body) {
         if(cache_mounted && body.value("event", std::string{}) == "cache_policy") cache_presentation(&body, true);
         batch->append(kind, transfer::move(body));
@@ -572,7 +574,7 @@ class CommonTextService final {
       wire_json::put(value, "timer_owner", "paid_heartbeat_and_compact");
     }
   }
-  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool reset_interactive, bool cache_mounted = false) {
+  static channel::HumanFrames control_frames(HumanResidentReply value, bool interactive, bool reset_interactive, bool cache_mounted) {
     auto menu = std::exchange(value.menu, {});
     std::optional<HumanModelChoice> card;
     std::string back_token;
@@ -682,9 +684,9 @@ class CommonTextService final {
                                  {"diagnostic", std::exchange(fault->diagnostic, {})}}});
         shown = DisplayResult::failed;
       } else {
-        shown =
-            present(batch.sink(), std::holds_alternative<DialogueSideNoModel>(receipt) ? HumanReply{HumanRefused{HumanRefusal::no_active_model}}
-                                                                                       : human_text_result(std::get<DialogueStep>(transfer::move(receipt))));
+        shown = present(batch.sink(false), std::holds_alternative<DialogueSideNoModel>(receipt)
+                                               ? HumanReply{HumanRefused{HumanRefusal::no_active_model}}
+                                               : human_text_result(std::get<DialogueStep>(transfer::move(receipt))));
       }
       // All domain and DSO-backed values are consumed above. The local
       // channel applies its own accepted prefix to these detached events.
@@ -702,7 +704,7 @@ class CommonTextService final {
       join_host(*transfer::move(receipt));
     }
   }
-  void finish_configuration(ConfigurationReply reply, swap_work::GenerationBackground::Notice notice = {}) {
+  void finish_configuration(ConfigurationReply reply, swap_work::GenerationBackground::Notice notice) {
     configuration_wait_.reset();
     auto recheck = std::exchange(status_recheck_, {});
     if(auto* inspection = std::get_if<MemoryInspectionReceipt>(&reply))
@@ -758,6 +760,8 @@ class CommonTextService final {
     else if(notice) notice(false);
     finish_deferred_close();
   }
+  void finish_configuration(ConfigurationReply reply) { return finish_configuration(transfer::move(reply), {}); }
+
   void configuration_wake(ConfigurationReadWake wake) {
     if(!configuration_wait_ || *configuration_wait_ != wake.wait || !host_ || !ticket_) return;
     configuration_wait_.reset();
@@ -990,7 +994,7 @@ class CommonTextService final {
     if(failure) report({{"event", "memory_review_failed"}, {"run", run}, {"work_error", work_error}, {"released", released}});
     done(transfer::move(failure));
   }
-  void start_generation(ConfigurationQuery query, swap_work::Command command, std::string id = {}) {
+  void start_generation(ConfigurationQuery query, swap_work::Command command, std::string id) {
     auto admitted =
         generation_background_
             ? generation_background_->start(
@@ -1025,8 +1029,10 @@ class CommonTextService final {
     if(create) {
       auto facet = generation_facet(swap.provider);
       if(!facet) return background_reply(query, l3::SwapWorkerFault{"Native migration target provider unavailable"});
-      return start_generation(query, swap_work::AdmitNewGeneration{{root_, review_selection_->generation, review_selection_->provider,
-                                                                    std::exchange(swap.provider, {}), transfer::move(facet)}});
+      return start_generation(query,
+                              swap_work::AdmitNewGeneration{
+                                  {root_, review_selection_->generation, review_selection_->provider, std::exchange(swap.provider, {}), transfer::move(facet)}},
+                              {});
     }
     auto done = [this, query, resume](swap_work::Receipt receipt) {
       background_reply(query, resume ? swap_work::launch_outcome(transfer::move(receipt)) : swap_work::pause_outcome(transfer::move(receipt)));
@@ -1062,9 +1068,13 @@ class CommonTextService final {
     if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
   }
   void lifecycle_reply(ProviderLifecycleReceipt receipt) { finish_configuration(host_->finish_text_memory_effect(*ticket_, transfer::move(receipt))); }
-  void lifecycle_refused(std::string provider, std::string diagnostic, ProviderLifecycleCode code = ProviderLifecycleCode::refused) {
+  void lifecycle_refused(std::string provider, std::string diagnostic, ProviderLifecycleCode code) {
     lifecycle_reply({code, transfer::move(provider), false, transfer::move(diagnostic)});
   }
+  void lifecycle_refused(std::string provider, std::string diagnostic) {
+    return lifecycle_refused(transfer::move(provider), transfer::move(diagnostic), ProviderLifecycleCode::refused);
+  }
+
   void failed_review_retirement(std::string provider) {
     review_retirement_failed_ = true;
     lifecycle_refused(transfer::move(provider), "Exact Memory provider retirement unconfirmed", ProviderLifecycleCode::unconfirmed);
@@ -1504,7 +1514,7 @@ class CommonTextService final {
     }
     return effects_.cancel_hot_compact(transfer::move(permit));
   }
-  void cache_tick(bool idle, bool demand = false) {
+  void cache_tick(bool idle, bool demand) {
     if(!cache_owner_) return;
     cache_owner_->pump(idle && cache_ready(), demand);
     if(cache_stop_wait_ && cache_owner_->drained()) {
@@ -1642,24 +1652,29 @@ public:
   std::uint64_t remaining_hubs = 0;
   int signal_cleanup = 0;
   std::optional<DialogueCode> unresolved_control;
-  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                    ExternalChannelFactory factory, std::optional<LanguageComposition> language, std::optional<InstalledComposition> installed,
+  CommonTextService(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode, ResidentProviders providers,
                     bool enable_tools)
-      : output_(transfer::move(output)), root_(transfer::move(root)), deployment_(transfer::move(deployment)), mount_mode_(mode),
-        external_factory_(transfer::move(factory)), language_(transfer::move(language)), installed_(transfer::move(installed)), enable_tools_(enable_tools) {
-    if(language_) lease::access::make_rw(external_factory_.kinds).assign(std::exchange(language_->kinds, {}));
+      : output_(transfer::move(output)), root_(transfer::move(root)), deployment_(transfer::move(deployment)), mount_mode_(mode), enable_tools_(enable_tools) {
+    if(std::holds_alternative<LanguageComposition>(providers)) {
+      language_.emplace(std::get<LanguageComposition>(transfer::move(providers)));
+      lease::access::make_rw(external_factory_.kinds).assign(std::exchange(language_->kinds, {}));
+    } else if(std::holds_alternative<InstalledComposition>(providers)) {
+      installed_.emplace(std::get<InstalledComposition>(transfer::move(providers)));
+    } else lease::access::make_rw(external_factory_).assign(std::get<ExternalChannelFactory>(transfer::move(providers)));
   }
   // Reuse the service's single write lineage. The resident owns only the
   // two grants on this forwarding endpoint, never new roots on the service
   // or on its dialogue owner (also used by the isolated text path).
   class ResidentEndpoint final {
-private:
-  ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, ResidentEndpoint> effects_slot_{this};
-  ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, ResidentEndpoint> service_slot_{this};
-public:
-  [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
-  [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
-private:
+  private:
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, ResidentEndpoint> effects_slot_{this};
+    ::pal::native_v1::ResidentSlot<::pal::native_v1::LoopService, ResidentEndpoint> service_slot_{this};
+
+  public:
+    [[nodiscard]] auto bind_effects() { return effects_slot_.bind_effects(); }
+    [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
+
+  private:
     lease::access::shared_access<ServicePort const> service_;
 
   public:
@@ -1677,6 +1692,43 @@ private:
   };
   ResidentEndpoint endpoint() { return ResidentEndpoint(callback_); }
   bool report(Json value) { return output_ && output_(transfer::move(value)); }
+  [[nodiscard]] LocalResidentTextChannel::ControlPorts control_ports() {
+    return {
+        .catalogue = [this](HumanLine line, LocalCatalogueDone done) { return catalogue(transfer::move(line), transfer::move(done)); },
+        .review = [this](ReviewRequest request, channel::UserRoute route,
+                         LocalReviewDone done) { return review(transfer::move(request), transfer::move(route), transfer::move(done)); },
+        .classify =
+            [this](std::string text) {
+              return host_ && ticket_ ? host_->classify_text_control(*ticket_, transfer::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
+            },
+        .retire_advice =
+            [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
+        .status = [this](LocalStatusFacts facts) { return status(facts); },
+        .side_port =
+            LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(transfer::move(input), transfer::move(done)); },
+                          [this](std::string binding, std::string message) { return effects_.stop_side(transfer::move(binding), transfer::move(message)); }},
+        .configuration_port =
+            [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
+                   std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool idle,
+                   LocalConfigurationDone done) {
+              return configuration(query, transfer::move(patch), transfer::move(refresh), transfer::move(swap), transfer::move(provider), idle,
+                                   transfer::move(done));
+            },
+        .terminal_render = terminal_frames,
+        .panel = [this](HumanMenuChoice choice, std::uint64_t scope) -> LocalPanelResult {
+          auto selected =
+              host_ && ticket_ ? host_->select_text_panel(*ticket_, transfer::move(choice), scope) : HumanPanelSelection{HumanFailed{HumanError::not_ready}};
+          if(std::holds_alternative<HumanControlPlan>(selected)) return std::get<HumanControlPlan>(transfer::move(selected));
+          if(std::holds_alternative<HumanRefused>(selected))
+            return control_frames(HumanResidentReply{std::get<HumanRefused>(transfer::move(selected))}, false, false, false);
+          return control_frames(HumanResidentReply{std::get<HumanFailed>(transfer::move(selected))}, false, false, false);
+        },
+        .panel_view =
+            [this] {
+              auto reply = host_ && ticket_ ? host_->active_text_panel(*ticket_) : HumanReply{HumanFailed{HumanError::not_ready}};
+              return control_frames(HumanResidentReply{transfer::move(reply)}, false, false, bool(cache_owner_));
+            }};
+  }
   bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept {
     // Cold startup only: the same existing native host composition and
     // its actual identity/settings/checkpoint joins. No independent turn
@@ -1756,9 +1808,10 @@ private:
       if(ready.tool_ports) lease::access::make_rw(tool_language_ports_).assign(std::exchange(ready.tool_ports, {}));
     }
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
-    auto startup =
-        HumanDialogueHost::open(root_, std::exchange(deployment_, {}), &cold, true, mount_mode_, external_factory_.kinds, external_factory_.source, true,
-                                transfer::move(admitted), transfer::move(owners), [port = callback_] { return port->owner->effects_.tool_guidance(); });
+    auto startup = HumanDialogueHost::open(
+        root_, std::exchange(deployment_, {}), &cold, HumanDialogueHost::Channels{mount_mode_, external_factory_.kinds, external_factory_.source},
+        HumanDialogueHost::Session{.stream = true, .review = true, .tool_guidance = [port = callback_] { return port->owner->effects_.tool_guidance(); }},
+        transfer::move(admitted), transfer::move(owners));
     if(std::holds_alternative<HumanStartupFailure>(startup)) {
       (void)startup_error(std::get<HumanStartupFailure>(transfer::move(startup)), output_);
       return false;
@@ -2249,62 +2302,42 @@ private:
                                            return cache_selection(transfer::move(selection), transfer::move(route), scope, transfer::move(done));
                                          }});
     }
+    using Generation = swap_work::GenerationBackground;
     lease::access::make_rw(generation_background_)
-        .assign(std::make_unique<swap_work::GenerationBackground>(
-            loop, root_, ingress.claim_memory, ingress.release_memory,
-            [this] {
-              return !side_active_ && !review_slot_.busy() && !continuation_ && !configuration_done_ && (!cache_owner_ || !cache_owner_->observing()) &&
-                     resident_view_ && resident_view_().serving && !resident_view_().quiescing;
+        .assign(std::make_unique<Generation>(
+            loop, root_,
+            Generation::Control{.claim = ingress.claim_memory,
+                                .release = ingress.release_memory,
+                                .ready =
+                                    [this] {
+                                      return !side_active_ && !review_slot_.busy() && !continuation_ && !configuration_done_ &&
+                                             (!cache_owner_ || !cache_owner_->observing()) && resident_view_ && resident_view_().serving &&
+                                             !resident_view_().quiescing;
+                                    },
+                                .closing = [this] { return !resident_view_ || resident_view_().quiescing; }},
+            Generation::Publication{
+                .deliver_notice =
+                    [this](channel::UserRoute route, swap_work::GenerationBackground::Notice done) {
+                      return effects_.maintenance_notice(transfer::move(route), transfer::move(done));
+                    },
+                .mount = [this](Generation::Published value) { return mount_generation(transfer::move(value)); },
+                .final = [this](std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released,
+                                bool skip) { generation_final(transfer::move(id), transfer::move(value), mounted, released, skip); },
             },
-            [this] { return !resident_view_ || resident_view_().quiescing; },
-            [this](channel::UserRoute route, swap_work::GenerationBackground::Notice done) {
-              return effects_.maintenance_notice(transfer::move(route), transfer::move(done));
-            },
-            [this](swap_work::GenerationBackground::Published value) { return mount_generation(transfer::move(value)); },
-            [this](std::string id, std::optional<memory::swap_generation::Result> value, bool mounted, bool released, bool skip) {
-              generation_final(transfer::move(id), transfer::move(value), mounted, released, skip);
-            },
-            [this] { finish_deferred_close(); },
-            [this] {
-              if(stop_) stop_();
-            },
-            [this](std::string component, bool sleeping) {
-              effects_.fire_core_event("memory.sleep", {{"subsystem", "memory"}, {"component", transfer::move(component)}, {"sleeping", sleeping}});
-            }));
+            Generation::Lifecycle{.idle = [this] { finish_deferred_close(); },
+                                  .fatal =
+                                      [this] {
+                                        if(stop_) stop_();
+                                      },
+                                  .observe_sleep =
+                                      [this](std::string component, bool sleeping) {
+                                        effects_.fire_core_event("memory.sleep",
+                                                                 {{"subsystem", "memory"}, {"component", transfer::move(component)}, {"sleeping", sleeping}});
+                                      }}));
     if(!generation_background_->valid()) return false;
     channel_directory_.emplace();
-    if(!socket->start(
-           loop, root_, transfer::move(declarations), lease::access::make_rw(*channel_directory_), transfer::move(ingress),
-           [this](HumanLine line, LocalCatalogueDone done) { return catalogue(transfer::move(line), transfer::move(done)); },
-           [this](ReviewRequest request, channel::UserRoute route, LocalReviewDone done) {
-             return review(transfer::move(request), transfer::move(route), transfer::move(done));
-           },
-           [this](std::string text) {
-             return host_ && ticket_ ? host_->classify_text_control(*ticket_, transfer::move(text)) : HumanControlPlan{HumanControlRoute::unavailable, {}};
-           },
-           [this](std::uint64_t scope) { return host_ && ticket_ && host_->retire_text_advice(*ticket_, scope) && effects_.retire_reset_offer(); },
-           [this](LocalStatusFacts facts) { return status(facts); },
-           LocalSidePort{[this](DialogueTextDelivery input, LocalSideDone done) { return side_question(transfer::move(input), transfer::move(done)); },
-                         [this](std::string binding, std::string message) { return effects_.stop_side(transfer::move(binding), transfer::move(message)); }},
-           [this](ConfigurationQuery query, std::optional<m::cache_configuration::Patch> patch, std::optional<memory::index_refresh::Request> refresh,
-                  std::optional<memory::l3_inventory::SwapStatusQuery> swap, std::optional<ProviderLifecycleRequest> provider, bool idle,
-                  LocalConfigurationDone done) {
-             return configuration(query, transfer::move(patch), transfer::move(refresh), transfer::move(swap), transfer::move(provider), idle,
-                                  transfer::move(done));
-           },
-           terminal_frames, std::exchange(external_factory_, {}), transfer::move(cache_port),
-           [this](HumanMenuChoice choice, std::uint64_t scope) -> LocalPanelResult {
-             auto selected =
-                 host_ && ticket_ ? host_->select_text_panel(*ticket_, transfer::move(choice), scope) : HumanPanelSelection{HumanFailed{HumanError::not_ready}};
-             if(std::holds_alternative<HumanControlPlan>(selected)) return std::get<HumanControlPlan>(transfer::move(selected));
-             if(std::holds_alternative<HumanRefused>(selected))
-               return control_frames(HumanResidentReply{std::get<HumanRefused>(transfer::move(selected))}, false, false);
-             return control_frames(HumanResidentReply{std::get<HumanFailed>(transfer::move(selected))}, false, false);
-           },
-           [this] {
-             auto reply = host_ && ticket_ ? host_->active_text_panel(*ticket_) : HumanReply{HumanFailed{HumanError::not_ready}};
-             return control_frames(HumanResidentReply{transfer::move(reply)}, false, false, bool(cache_owner_));
-           })) {
+    if(!socket->start(loop, root_, transfer::move(declarations), lease::access::make_rw(*channel_directory_), transfer::move(ingress), control_ports(),
+                      std::exchange(external_factory_, {}), transfer::move(cache_port))) {
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
@@ -2483,7 +2516,7 @@ private:
       if(cache_owner_) {
         cache_owner_->stop();
         cache_stop_wait_ = true;
-        cache_tick(false);
+        cache_tick(false, false);
       } else effects_.quiesce([this] { finish_effect_shutdown(); });
       return;
     }
@@ -2511,18 +2544,18 @@ private:
 };
 }
 ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, DiagnosticSink output, channel::LocalMountMode mode,
-                                          ExternalChannelFactory factory, std::optional<LanguageComposition> language,
-                                          std::optional<InstalledComposition> installed, bool enable_tools) {
+                                          ResidentProviders providers, bool enable_tools) {
   if(!output) return ResidentBootstrapCode::output_failed;
-  if(installed && (language || mode != channel::LocalMountMode::configured || factory.port || !factory.kinds.empty()))
-    return ResidentBootstrapCode::startup_failed;
-  if(language && (mode != channel::LocalMountMode::configured || !language->ports || factory.port || !factory.kinds.empty()))
-    return ResidentBootstrapCode::startup_failed;
-  if(!factory.kinds.empty() && (!factory.port || mode != channel::LocalMountMode::configured))
-    return output({{"event", "error"}, {"stage", "external_channel_factory"}}) ? ResidentBootstrapCode::startup_failed : ResidentBootstrapCode::output_failed;
+  const bool configured = mode == channel::LocalMountMode::configured;
+  if(auto const* factory = std::get_if<ExternalChannelFactory>(&providers)) {
+    if(!factory->kinds.empty() && (!factory->port || !configured))
+      return output({{"event", "error"}, {"stage", "external_channel_factory"}}) ? ResidentBootstrapCode::startup_failed : ResidentBootstrapCode::output_failed;
+  } else {
+    if(!configured) return ResidentBootstrapCode::startup_failed;
+    if(auto const* language = std::get_if<LanguageComposition>(&providers); language && !language->ports) return ResidentBootstrapCode::startup_failed;
+  }
   CommonTextTrace trace;
-  CommonTextService service(transfer::move(root), transfer::move(deployment), transfer::move(output), mode, transfer::move(factory), transfer::move(language),
-                            transfer::move(installed), enable_tools);
+  CommonTextService service(transfer::move(root), transfer::move(deployment), transfer::move(output), mode, transfer::move(providers), enable_tools);
   auto endpoint = service.endpoint();
   auto created = Resident::create({64, 128, 2}, {endpoint.bind_effects(), trace.bind_observer(), {}, endpoint.bind_service()});
   if(auto* failure = std::get_if<ResidentCreateFailure>(&created)) {

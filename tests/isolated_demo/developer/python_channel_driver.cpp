@@ -102,35 +102,35 @@ int swap_worker(std::string root, std::string id, std::string mode) {
       std::uint64_t ticket = 0;
       std::optional<Owner::ReviewResult> result;
       std::vector<std::pair<std::string, bool>> sleep;
-      Owner owner(
-          &loop, root,
-          [&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
-            if(++claims == 1) return n::Enqueue::full;
-            held = true;
-            if(sink(n::ControlClaimed{{71, n::ControlWorkKind::memory_maintenance}}) != n::ReceiptDelivery::delivered) broken = true;
-            return n::Enqueue::queued;
-          },
-          [&](n::ControlLease hold, n::ReceiptSink<n::ControlReleaseDisposition> sink) {
-            if(!held || hold.reference != 71) broken = true;
-            if(++releases == 1) return n::Enqueue::full;
-            held = false;
-            if(sink(n::ControlReleaseDisposition::released) != n::ReceiptDelivery::delivered) broken = true;
-            return n::Enqueue::queued;
-          },
-          [] { return true; }, [] { return false; },
-          [&](auto, auto) {
-            broken = true;
-            return false;
-          },
-          [&](auto const&) {
-            ++mounts;
-            return held;
-          },
-          [&](auto...) { broken = true; }, [] {}, [&] { broken = true; },
-          [&](std::string component, bool active) {
-            if(held != active) broken = true;
-            sleep.emplace_back(std::move(component), active);
-          });
+      Owner owner(&loop, root,
+                  Owner::Control{[&](n::ReceiptSink<n::ControlClaimReceipt> sink) {
+                                   if(++claims == 1) return n::Enqueue::full;
+                                   held = true;
+                                   if(sink(n::ControlClaimed{{71, n::ControlWorkKind::memory_maintenance}}) != n::ReceiptDelivery::delivered) broken = true;
+                                   return n::Enqueue::queued;
+                                 },
+                                 [&](n::ControlLease hold, n::ReceiptSink<n::ControlReleaseDisposition> sink) {
+                                   if(!held || hold.reference != 71) broken = true;
+                                   if(++releases == 1) return n::Enqueue::full;
+                                   held = false;
+                                   if(sink(n::ControlReleaseDisposition::released) != n::ReceiptDelivery::delivered) broken = true;
+                                   return n::Enqueue::queued;
+                                 },
+                                 [] { return true; }, [] { return false; }},
+                  Owner::Publication{[&](auto, auto) {
+                                       broken = true;
+                                       return false;
+                                     },
+                                     [&](auto const&) {
+                                       ++mounts;
+                                       return held;
+                                     },
+                                     [&](auto...) { broken = true; }},
+                  Owner::Lifecycle{[] {}, [&] { broken = true; },
+                                   [&](std::string component, bool active) {
+                                     if(held != active) broken = true;
+                                     sleep.emplace_back(std::move(component), active);
+                                   }});
       auto run = candidate.evidence.run;
       if(owner.schedule_review({run, selected->generation, std::move(facet),
                                 [&](std::uint64_t key) {
@@ -568,7 +568,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto* thread = PyEval_SaveThread();
-  auto code = b::run_common_resident(argv[1], {}, output, c::LocalMountMode::configured, {}, std::get<b::LanguageComposition>(std::move(factory)));
+  auto code = b::run_common_resident(argv[1], {}, output, c::LocalMountMode::configured, std::get<b::LanguageComposition>(std::move(factory)), false);
   PyEval_RestoreThread(thread);
   auto final = Py_FinalizeEx();
   return code == b::ResidentBootstrapCode::clean && final == 0 ? 0 : 1;

@@ -95,14 +95,22 @@ public:
   ~HumanDialogueHost();
   HumanDialogueHost(HumanDialogueHost const&) = delete;
   HumanDialogueHost& operator=(HumanDialogueHost const&) = delete;
+  struct Channels {
+    channel::LocalMountMode mode;
+    std::vector<channel::ExternalChannelKind> external;
+    channel::ExternalProviderSource source;
+  };
+  struct Session {
+    bool stream;
+    bool review;
+    prompt::ToolGuidanceSource tool_guidance;
+  };
   // Only a complete startup may publish an owning host. A refusal retains
   // the failed operation evidence and the physical cleanup result.
-  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner*, bool stream = false,
-                                             channel::LocalMountMode mode = channel::LocalMountMode::recovery,
-                                             std::vector<channel::ExternalChannelKind> external = {},
-                                             channel::ExternalProviderSource source = channel::ExternalProviderSource::declared_manifest, bool review = false,
-                                             std::optional<RuntimeRootLease> admitted = {}, std::optional<InstalledOwnerRoster> installed = {},
-                                             prompt::ToolGuidanceSource tool_guidance = {});
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner*);
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner*, bool stream);
+  [[nodiscard]] static HumanHostStartup open(std::string root, std::optional<std::string> manifest, DialogueJoiner*, Channels, Session,
+                                             std::optional<RuntimeRootLease> admitted, std::optional<InstalledOwnerRoster> installed);
   [[nodiscard]] HumanDelivery consume(DialogueJoiner*, HumanEnvelope);
   // Resume only an exact, previously admitted side receipt after the
   // ordinary reply has been independently published.
@@ -113,7 +121,7 @@ public:
   // The retained human controller is reachable only through the exact
   // owner-loop graph loan; no second command registry is constructed.
   [[nodiscard]] AutoProfileResult text_auto_profile(std::uint64_t ticket, AutoProfileInput);
-  [[nodiscard]] PluginCommandReceipt publish_text_commands(std::uint64_t ticket, PluginCommands, PluginPublishBarrier = {});
+  [[nodiscard]] PluginCommandReceipt publish_text_commands(std::uint64_t ticket, PluginCommands, PluginPublishBarrier);
   [[nodiscard]] PluginActionResolution resolve_text_action(std::uint64_t ticket, PluginActionQuery) const;
   [[nodiscard]] std::optional<channel::CommandMenu> text_command_menu(std::uint64_t ticket);
   [[nodiscard]] HumanReply active_text_panel(std::uint64_t ticket);
@@ -125,11 +133,14 @@ public:
   [[nodiscard]] bool abandon_text_control(std::uint64_t ticket);
   [[nodiscard]] bool retire_text_advice(std::uint64_t ticket, std::uint64_t scope);
   [[nodiscard]] ConfigurationStep begin_text_configuration(std::uint64_t ticket, ConfigurationQuery, std::optional<model::cache_configuration::Patch>,
-                                                           bool cache_idle, std::optional<memory::index_refresh::Request> = {},
-                                                           std::unique_ptr<memory::index_refresh::Operation> = {},
-                                                           std::optional<memory::l3_inventory::SwapStatusQuery> = {});
-  [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery, bool cache_idle,
-                                                                           bool joined_pause = false);
+                                                           bool cache_idle, std::optional<memory::index_refresh::Request>,
+                                                           std::unique_ptr<memory::index_refresh::Operation>,
+                                                           std::optional<memory::l3_inventory::SwapStatusQuery>);
+  [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery, bool cache_idle, bool joined_pause);
+  [[nodiscard]] std::optional<ConfigurationReply> begin_text_memory_effect(std::uint64_t ticket, ConfigurationQuery query, bool cache_idle) {
+    return begin_text_memory_effect(ticket, transfer::move(query), cache_idle, false);
+  }
+
   [[nodiscard]] ConfigurationReply finish_text_memory_effect(std::uint64_t ticket, ConfigurationReply);
   [[nodiscard]] std::optional<config::plugins::Roster> plugin_declarations(std::uint64_t ticket) const;
   [[nodiscard]] std::optional<ConfigurationReply> begin_text_plugin_inspection(std::uint64_t ticket);

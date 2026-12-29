@@ -130,7 +130,7 @@ class SocketReplyOutbox {
     }
     return result;
   }
-  void finish(LocalDeliveryCode code, int system = 0) noexcept {
+  void finish(LocalDeliveryCode code, int system) noexcept {
     if(phase_.state() != S::Writing) std::terminate();
     auto cleanup = disarm();
     if(code == LocalDeliveryCode::ok && cleanup) code = LocalDeliveryCode::cleanup;
@@ -172,7 +172,7 @@ class SocketReplyOutbox {
       finish(LocalDeliveryCode::io, count < 0 ? errno : EPIPE);
       return;
     }
-    if(offset_ == current_->bytes.size()) finish(LocalDeliveryCode::ok);
+    if(offset_ == current_->bytes.size()) finish(LocalDeliveryCode::ok, 0);
     else arm();
   }
 
@@ -201,7 +201,7 @@ public:
   }
   [[nodiscard]] bool available() const noexcept { return phase_.state() == S::Idle && !receipt_.has_value() && terminals_.empty(); }
   [[nodiscard]] bool pending() const noexcept { return phase_.state() == S::Writing || receipt_.has_value() || !terminals_.empty(); }
-  LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes, LocalDeliveryKind kind = LocalDeliveryKind::terminal) {
+  LocalDeliveryAdmission begin(HumanReplyRoute route, WireBatch bytes, LocalDeliveryKind kind) {
     if(!terminals_.empty()) return {LocalDeliveryCode::busy, route, 0, kind};
     return start_write(route, transfer::move(bytes), kind);
   }
@@ -219,7 +219,7 @@ private:
     // Even timer/poll failure is a physical failure receipt after local
     // admission, not an instruction to resubmit the human turn.
     auto result = uv_timer_start(
-        &timer_, [](uv_timer_t* handle) { static_cast<SocketReplyOutbox*>(handle->data)->finish(LocalDeliveryCode::timeout); }, write_timeout_ms, 0);
+        &timer_, [](uv_timer_t* handle) { static_cast<SocketReplyOutbox*>(handle->data)->finish(LocalDeliveryCode::timeout, 0); }, write_timeout_ms, 0);
     if(result) finish(LocalDeliveryCode::setup, result);
     else {
       timing_ = true;
@@ -273,7 +273,7 @@ public:
     if(!pending()) current_.reset();
     return receipt;
   }
-  void begin_close(std::function<void()> wake = {}) noexcept {
+  void begin_close(std::function<void()> wake) noexcept {
     if(phase_.state() == S::Closed || phase_.state() == S::Closing) return;
     lease::access::make_rw(close_wake_).assign(transfer::move(wake));
     close_ok_ = !pending();
@@ -298,7 +298,7 @@ public:
     return close_ok_;
   }
   bool close() noexcept {
-    begin_close();
+    begin_close({});
     for(;;) {
       if(auto joined = finish_close()) return *joined;
       if(!uv_run(loop_, UV_RUN_ONCE) && !close_ready()) std::terminate();
@@ -490,7 +490,7 @@ struct Peer {
   std::optional<Parsed> deferred;
   std::optional<HumanImmediateControl> deferred_control;
   Peer(uv_loop_t* loop, int source, std::uint64_t id) : fd(source), scope(id), ingress(loop, InputFormat::frames), outbox(loop, source) {}
-  void begin_close(std::function<void()> wake = {}) noexcept {
+  void begin_close(std::function<void()> wake) noexcept {
     outbox.begin_close(wake);
     ingress.begin_close(transfer::move(wake));
   }
@@ -509,7 +509,7 @@ struct Peer {
     return closed_;
   }
   [[nodiscard]] bool close() noexcept {
-    begin_close();
+    begin_close({});
     // Only detached/legacy destruction may drive the input loop here.
     bool ok = outbox.close();
     ok = ingress.close() && ok;
@@ -563,16 +563,18 @@ class LocalFramedSocket {
   template <E event> void move() noexcept {
     if(!phase_.dispatch<event>()) std::terminate();
   }
-  void fail(char const* reason = "socket", int code = 0, std::source_location site = std::source_location::current()) noexcept {
+  void fail(char const* reason, int code, std::source_location site) noexcept {
     if(phase_.state() != S::Failed) std::fprintf(stderr, "native socket failure reason=%s code=%d line=%u\n", reason, code, static_cast<unsigned>(site.line()));
     if(phase_.state() == S::Reading && uv_poll_stop(&poll_)) std::terminate();
     if(phase_.state() != S::Failed) move<E::Fail>();
   }
+  void fail() noexcept { return fail("socket", 0, std::source_location::current()); }
+
   void arm() noexcept {
     if(uv_poll_start(&poll_, UV_READABLE, [](uv_poll_t* h, int status, int) {
          auto* self = static_cast<LocalFramedSocket*>(h->data);
          if(status < 0) {
-           self->fail("poll", status);
+           self->fail("poll", status, std::source_location::current());
            return;
          }
          if(uv_poll_stop(h)) std::terminate();
@@ -613,7 +615,7 @@ class LocalFramedSocket {
       do { fd = ::accept(fd_, nullptr, nullptr); } while(fd < 0 && errno == EINTR);
       if(fd < 0) {
         if(errno != EAGAIN && errno != EWOULDBLOCK) {
-          fail("accept", errno);
+          fail("accept", errno, std::source_location::current());
           return;
         }
         move<E::Resume>();
@@ -656,13 +658,14 @@ class LocalFramedSocket {
   }
 
 public:
-  explicit LocalFramedSocket(uv_loop_t* loop, SocketProfile profile, std::uint64_t slot = 0)
-      : loop_(loop), profile_(profile), scope_(slot << human_scope_bits) {}
+  explicit LocalFramedSocket(uv_loop_t* loop, SocketProfile profile, std::uint64_t slot) : loop_(loop), profile_(profile), scope_(slot << human_scope_bits) {}
+  LocalFramedSocket(uv_loop_t* loop, SocketProfile profile) : LocalFramedSocket(loop, transfer::move(profile), 0) {}
+
   ~LocalFramedSocket() {
     if(!close()) std::fputs("native local socket cleanup failed\n", stderr);
   }
   [[nodiscard]] bool fresh() const noexcept { return phase_.state() == S::Fresh; }
-  bool start(std::string root, std::optional<std::string> binding = {}) {
+  bool start(std::string root, std::optional<std::string> binding) {
     if(phase_.state() != S::Fresh || !loop_) return false;
     std::error_code ec;
     root.assign(std::filesystem::canonical(root, ec).string());
@@ -770,7 +773,7 @@ public:
       }
     return value;
   }
-  LocalDeliveryAdmission enqueue(Peer* peer, HumanReplyRoute route, std::string id, std::vector<Json> frames, WireBatch joined = {}) {
+  LocalDeliveryAdmission enqueue(Peer* peer, HumanReplyRoute route, std::string id, std::vector<Json> frames, WireBatch joined) {
     auto packed = encode_batch(profile_, transfer::move(id), transfer::move(frames));
     if(auto* error = std::get_if<LocalDeliveryCode>(&packed)) return {*error, route};
     auto bytes = std::get<WireBatch>(transfer::move(packed));
@@ -778,9 +781,13 @@ public:
       if(bytes.size() > max_wire + 64 * 1024 - joined.size()) return {LocalDeliveryCode::frame_limit, route};
       bytes.insert(bytes.begin(), joined.begin(), joined.end());
     }
-    if(peer->outbox.available()) return peer->outbox.begin(route, transfer::move(bytes));
+    if(peer->outbox.available()) return peer->outbox.begin(route, transfer::move(bytes), LocalDeliveryKind::terminal);
     return peer->outbox.append_terminal(route, transfer::move(bytes));
   }
+  LocalDeliveryAdmission enqueue(Peer* peer, HumanReplyRoute route, std::string id, std::vector<Json> frames) {
+    return enqueue(peer, transfer::move(route), transfer::move(id), transfer::move(frames), {});
+  }
+
   bool control_cards() const noexcept { return outstanding_ && control_cards_; }
   bool remember_session(HumanReplyRoute route, std::string session) noexcept {
     if(outstanding_ != route && immediate_route_ != route && side_route_ != route && !compact_routes_.contains({route.scope, route.request})) return false;
@@ -859,7 +866,7 @@ public:
     }
     return {LocalDeliveryCode::wrong_route, route, 0, kind};
   }
-  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver, bool group_busy = false) {
+  std::optional<LocalImmediateRequest> take_immediate(bool interrupt_allowed, bool side_allowed, HumanImmediateResolver resolver, bool group_busy) {
     if((!group_busy && !outstanding_ && !side_route_) || immediate_route_) return {};
     accept_ready();
     if(phase_.state() == S::Failed) return {};
@@ -1014,7 +1021,7 @@ public:
         // The original peer can have an in-flight preview. Its acknowledgements
         // share its terminal write and physical receipt, with distinct IDs.
         joined_ack_.insert(joined_ack_.end(), prefix->ack.begin(), prefix->ack.end());
-      } else results.push_back(peer->outbox.begin({peer->scope, ++request_}, std::exchange(prefix->ack, {})));
+      } else results.push_back(peer->outbox.begin({peer->scope, ++request_}, std::exchange(prefix->ack, {}), LocalDeliveryKind::terminal));
     }
     return results;
   }
@@ -1543,10 +1550,10 @@ public:
     return add_socket(transfer::move(root), {});
   }
   [[nodiscard]] std::optional<LocalHubFailure> start_group(std::string root, channel::LocalSocketPlan declarations) {
-    return start_provider_group(transfer::move(root), {transfer::move(declarations), {}, 0});
+    return start_provider_group(transfer::move(root), {transfer::move(declarations), {}, 0}, {});
   }
   [[nodiscard]] std::optional<LocalHubFailure> start_provider_group(std::string root, channel::ConfiguredChannelPlan declarations,
-                                                                    ExternalChannelFactory factory = {}) {
+                                                                    ExternalChannelFactory factory) {
     if(!on_owner()) return LocalHubFailure{LocalHubStage::discover, C::foreign_owner};
     if(!slots_.empty() || !sinks_.empty()) return LocalHubFailure{LocalHubStage::discover, C::busy};
     if((declarations.sockets.empty() && declarations.external.empty()) || declarations.sinks.size() > 1 ||
@@ -1710,7 +1717,7 @@ public:
     }
     return {};
   }
-  void complete_provider(bool attached, std::string error = {}) {
+  void complete_provider(bool attached, std::string error) {
     auto change = std::exchange(changing_, {}).value();
     auto* revision = &revisions_.find(change.id)->second;
     bool changed = change.unloaded || attached;
@@ -1787,7 +1794,7 @@ public:
         break;
       }
     }
-    if(change->failure.empty()) return complete_provider(true);
+    if(change->failure.empty()) return complete_provider(true, {});
     withdraw_provider();
     // Allocation or setup may fail before a single libuv handle exists.
     if(close_wake_) close_wake_();
@@ -1812,7 +1819,7 @@ public:
     if(cleanup_failed_.contains(change->id)) complete_provider(false, "Channel cleanup failed; reconciliation required");
     else if(!change->failure.empty()) complete_provider(false, std::exchange(change->failure, {}));
     else if(change->reconnect) mount_provider();
-    else complete_provider(false);
+    else complete_provider(false, {});
     return !changing_;
   }
   bool refresh_menu(channel::CommandMenu menu) noexcept {
@@ -2328,7 +2335,7 @@ LocalHubCloseReceipt LocalHumanSocket::poll_close() noexcept { return impl_->pol
 std::optional<LocalHubFailure> LocalHumanSocket::close() noexcept { return impl_->close(); }
 LocalConfigurationSocket::LocalConfigurationSocket(uv_loop_t* loop) : impl_(std::make_unique<LocalFramedSocket>(loop, SocketProfile::configuration)) {}
 LocalConfigurationSocket::~LocalConfigurationSocket() = default;
-bool LocalConfigurationSocket::start(std::string root) { return impl_->start(transfer::move(root)); }
+bool LocalConfigurationSocket::start(std::string root) { return impl_->start(transfer::move(root), {}); }
 bool LocalConfigurationSocket::ready() const noexcept { return impl_->ready(); }
 LocalConfigurationInput LocalConfigurationSocket::take() {
   return std::visit(

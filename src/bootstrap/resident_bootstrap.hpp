@@ -15,8 +15,8 @@ struct InstalledComposition {
   std::unique_ptr<LanguagePortFactory> ports{};
   std::string python, source_root;
 };
+// Exactly one declaration authority supplies the resident's physical providers.
+using ResidentProviders = std::variant<ExternalChannelFactory, LanguageComposition, InstalledComposition>;
 [[nodiscard]] ResidentBootstrapCode run_common_resident(std::string root, std::optional<std::string> deployment, presentation::DiagnosticSink output,
-                                                        channel::LocalMountMode mode = channel::LocalMountMode::recovery, ExternalChannelFactory factory = {},
-                                                        std::optional<LanguageComposition> language = {}, std::optional<InstalledComposition> installed = {},
-                                                        bool enable_tools = false);
+                                                        channel::LocalMountMode mode, ResidentProviders providers, bool enable_tools);
 }

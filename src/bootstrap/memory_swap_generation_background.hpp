@@ -43,7 +43,24 @@ public:
   using Idle = std::function<void()>;
   using SleepObserver = std::function<void(std::string, bool)>;
   using Fatal = std::function<void()>;
-  GenerationBackground(uv_loop_s*, std::string root, Claim, Release, Ready, Closing, DeliverNotice, Mount, Final, Idle, Fatal, SleepObserver = {});
+  struct Control {
+    Claim claim;
+    Release release;
+    Ready ready;
+    Closing closing;
+    [[nodiscard]] bool connected() const noexcept { return claim && release && ready && closing; }
+  };
+  struct Publication {
+    DeliverNotice deliver_notice;
+    Mount mount;
+    Final final;
+  };
+  struct Lifecycle {
+    Idle idle;
+    Fatal fatal;
+    SleepObserver observe_sleep;
+  };
+  GenerationBackground(uv_loop_s*, std::string root, Control, Publication, Lifecycle);
   ~GenerationBackground();
   GenerationBackground(GenerationBackground const&) = delete;
   GenerationBackground& operator=(GenerationBackground const&) = delete;

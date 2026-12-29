@@ -344,13 +344,13 @@ public:
     }
     return watch.take();
   }
-  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override { return join(owner, transfer::move(step), {}); }
+  std::optional<DialogueStep> finish(DialogueOwner* owner, DialogueStep step) override { return join(owner, transfer::move(step), {}, nullptr, false); }
   std::optional<DialogueStep> finish_with_configuration(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration) override {
-    return join(owner, transfer::move(step), configuration);
+    return join(owner, transfer::move(step), configuration, nullptr, false);
   }
   std::optional<DialogueStep> finish_text_with_configuration(DialogueOwner* owner, DialogueStep step, HumanSideIngress* ingress,
                                                              ConfigurationAccess* configuration) override {
-    return join(owner, transfer::move(step), configuration, socket_ ? ingress : nullptr);
+    return join(owner, transfer::move(step), configuration, socket_ ? ingress : nullptr, false);
   }
   std::optional<DialogueStep> finish_side_with_configuration(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration) override {
     return join(owner, transfer::move(step), configuration, nullptr, true);
@@ -365,8 +365,7 @@ public:
     complete_side(transfer::move(result));
     return presentation_ok_;
   }
-  std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration, HumanSideIngress* ingress = nullptr,
-                                   bool side_only = false) {
+  std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, ConfigurationAccess* configuration, HumanSideIngress* ingress, bool side_only) {
     if(!ready_) return {};
     ReceiptWatch main_watch(&loop_), side_watch(&loop_);
     for(;;) {
@@ -594,8 +593,7 @@ int run_dialogue(std::string root, std::optional<std::string> manifest, bool soc
 #ifdef PAL_NATIVE_COMMON_TEXT
 int run_common_dialogue(std::string root, std::optional<std::string> deployment, channel::LocalMountMode mode, std::optional<std::string> language,
                         std::optional<std::string> installed_python, std::vector<std::string> installed_paths, bool enable_tools) {
-  std::optional<LanguageComposition> composition;
-  std::optional<InstalledComposition> installed;
+  ResidentProviders providers{ExternalChannelFactory{}};
 #ifdef PAL_NATIVE_PHYSICAL_LANGUAGE
   if(language) {
     auto loaded = load_physical_language_registry(transfer::move(language).value());
@@ -603,7 +601,7 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
       emit({{"event", "error"}, {"stage", "physical_language_registry"}, {"code", static_cast<int>(*failure)}});
       return 1;
     }
-    composition.emplace(std::get<LanguageComposition>(transfer::move(loaded)));
+    providers.emplace<LanguageComposition>(std::get<LanguageComposition>(transfer::move(loaded)));
   } else if(installed_python) {
     auto installed_ports = make_sidecar_ports({*installed_python, installed_paths});
     if(!installed_ports) return 1;
@@ -618,13 +616,14 @@ int run_common_dialogue(std::string root, std::optional<std::string> deployment,
         return 1;
       }
     }
-    installed.emplace(InstalledComposition{transfer::move(installed_ports), transfer::move(installed_python).value(), transfer::move(source)});
+    providers.emplace<InstalledComposition>(
+        InstalledComposition{transfer::move(installed_ports), transfer::move(installed_python).value(), transfer::move(source)});
   }
 #else
   if(language || installed_python || !installed_paths.empty()) return 2;
 #endif
-  return run_common_resident(transfer::move(root), transfer::move(deployment), emit, mode, {}, transfer::move(composition), transfer::move(installed),
-                             enable_tools) == ResidentBootstrapCode::clean
+  return run_common_resident(transfer::move(root), transfer::move(deployment), emit, mode, transfer::move(providers), enable_tools) ==
+                 ResidentBootstrapCode::clean
              ? 0
              : 1;
 }

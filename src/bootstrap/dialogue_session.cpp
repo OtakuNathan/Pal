@@ -955,7 +955,7 @@ private:
     return discard_menu();
   }
   [[nodiscard]] control::PendingCode publish(DraftKind kind, std::string request, DialogueTicket ticket, control::PendingStage stage,
-                                             std::string choice_token = {}) {
+                                             std::string choice_token) {
     if(draft_ || menu_) return control::PendingCode::busy;
     // Reset keeps its own domain permit. Only a pending model confirmation
     // needs a clock here. Never time out work after accepting the choice.
@@ -1044,7 +1044,7 @@ private:
     return {options_.fallback_output,         {}, {}, {}, ir::ThinkingSelection::configured, {m::policy::Configured::unresolved, {}},
             m::policy::OutputSource::fallback};
   }
-  static m::budget::Surface surface(bool advice = false) {
+  static m::budget::Surface surface(bool advice) {
     ir::Policy value;
     value.tool_choice.assign("none");
     return {transfer::move(value), {}, advice ? "" : "pal:resident", "", ""};
@@ -1072,7 +1072,7 @@ private:
       if(auto code = discard(DraftKind::reset); code != control::PendingCode::ok) return {pending_failure(code), true};
       auto id = identifier();
       if(!id) return {HumanFailed{HumanError::reset_prepare}, true};
-      auto code = publish(DraftKind::reset, "reset_" + *transfer::move(id), offer.ticket, control::PendingStage::waiting);
+      auto code = publish(DraftKind::reset, "reset_" + *transfer::move(id), offer.ticket, control::PendingStage::waiting, {});
       if(code != control::PendingCode::ok) return {pending_failure(code), true};
       draft_->clear_personal = offer.clear_personal;
     }
@@ -1208,7 +1208,7 @@ private:
     auto work = switch_payload(transfer::move(endpoint), std::exchange(args[1], {}), transfer::move(exchange), owner->epoch());
     if(std::holds_alternative<HumanFailed>(work)) return std::get<HumanFailed>(transfer::move(work));
     if(std::holds_alternative<HumanRefused>(work)) return std::get<HumanRefused>(transfer::move(work));
-    return switch_result(control(owner, joiner, std::get<DialogueSwitchRequest>(transfer::move(work))));
+    return switch_result(control(owner, joiner, std::get<DialogueSwitchRequest>(transfer::move(work))), false);
   }
 
   using EpochResult = std::variant<prompt::EpochObservation, DialogueFault>;
@@ -1235,7 +1235,7 @@ private:
                                  limits(),
                                  transfer::move(fixed)};
   }
-  HumanReply switch_result(HumanControlEvidence exchange, bool model_menu = false) {
+  HumanReply switch_result(HumanControlEvidence exchange, bool model_menu) {
     auto* assessed = receipt<m::HostCatalogueSwitchReceipt>(&exchange);
     if(!assessed || assessed->admission.code != m::HostCatalogCode::ok || !assessed->admission.storage ||
        assessed->admission.result.decision.code != m::policy::Code::ok || !assessed->admission.replay_pin || !assessed->assessment ||
@@ -1412,7 +1412,7 @@ public:
     auto binding = std::exchange(route->binding, {}).value();
     auto cold = epoch.cold() ? configured_authors(true) : std::vector<prompt::EpochContribution>{};
     return PreparedText{{{std::exchange(binding.endpoint, {}), std::exchange(binding.digest, {}), generation_, policy(), {}, false, {}},
-                         surface(),
+                         surface(false),
                          limits(),
                          transfer::move(cold),
                          configured_authors(false),
@@ -1467,12 +1467,22 @@ public:
       identity_->retire_cold();
     return reply;
   }
-  HumanResidentReply resident_finish(HumanReply result, DialogueRecipeChange change = KeepDialogueRecipe{}, std::optional<HumanReply> followup = {},
-                                     std::optional<Fault> transport = {}, std::optional<std::uint64_t> generation = {}) {
+  HumanResidentReply resident_finish(HumanReply result, DialogueRecipeChange change, std::optional<HumanReply> followup, std::optional<Fault> transport,
+                                     std::optional<std::uint64_t> generation) {
     if(resident_phase_.state() != RS::Idle && !resident_phase_.dispatch<RE::Finish>()) return {HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
     if(!phase_.dispatch<E::Finish>()) return {HumanFailed{HumanError::not_ready}, DropDialogueRecipe{}};
     return {transfer::move(result), transfer::move(change), transfer::move(followup), transfer::move(transport), generation};
   }
+  HumanResidentReply resident_finish(HumanReply result) { return resident_finish(transfer::move(result), KeepDialogueRecipe{}, {}, {}, {}); }
+
+  HumanResidentReply resident_finish(HumanReply result, DialogueRecipeChange change) {
+    return resident_finish(transfer::move(result), transfer::move(change), {}, {}, {});
+  }
+
+  HumanResidentReply resident_finish(HumanReply result, DialogueRecipeChange change, std::optional<HumanReply> followup) {
+    return resident_finish(transfer::move(result), transfer::move(change), transfer::move(followup), {}, {});
+  }
+
   bool retire_resident_advice(std::uint64_t scope) {
     if(!on_owner() || phase_.state() != S::Ready || !scope) return false;
     if(discard_all() != control::PendingCode::ok) return false;
@@ -1482,7 +1492,7 @@ public:
   bool abandon_resident_control() {
     return on_owner() && phase_.state() == S::Consuming && resident_phase_.dispatch<RE::Finish>() && phase_.dispatch<E::Finish>();
   }
-  HumanReply command_catalogue(bool public_panel = false) {
+  HumanReply command_catalogue(bool public_panel) {
     auto snapshot = routes_.command_catalogue();
     if(snapshot.code != execution::GateCode::ok) return HumanFailed{HumanError::not_ready};
     HumanCommandCatalog catalog;
@@ -1787,7 +1797,7 @@ public:
     if(std::holds_alternative<HumanRefreshReadCompletion>(continuation)) {
       if(std::holds_alternative<Fault>(result))
         return resident_finish(HumanRefreshSourceRefused{HumanRefreshSourceError::unavailable}, KeepDialogueRecipe{}, {},
-                               std::get<Fault>(transfer::move(result)));
+                               std::get<Fault>(transfer::move(result)), {});
       auto* source = std::get_if<RefreshSourceObserved>(&result);
       if(!source) return resident_finish(HumanFailed{HumanError::refresh_wait});
       if(auto* refused = std::get_if<HumanRefreshSourceError>(&source->value)) return resident_finish(HumanRefreshSourceRefused{*refused});
@@ -1892,7 +1902,7 @@ public:
       return resident_finish(HumanFailed{stage},
                              selection || compaction || reset || refresh ? DialogueRecipeChange{DropDialogueRecipe{}}
                                                                          : DialogueRecipeChange{KeepDialogueRecipe{}},
-                             {}, std::get<Fault>(transfer::move(result)));
+                             {}, std::get<Fault>(transfer::move(result)), {});
     }
     if(std::holds_alternative<HumanResetCompletion>(continuation))
       if(std::holds_alternative<ResetAdmissionRefused>(result))
@@ -2087,7 +2097,7 @@ private:
         }
         return HumanRefused{HumanRefusal::log_usage};
       case Command::control:
-        if(args.empty()) { return command_catalogue(); }
+        if(args.empty()) { return command_catalogue(false); }
         break;
       case Command::status:
         if(args.empty()) {

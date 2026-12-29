@@ -111,7 +111,7 @@ class QueuedTransport final : public HumanPhysicalTransport {
     listener_error_reported_ = true;
     return LocalSocketError::listener_failed;
   }
-  void fault(char const* reason, bool ingress_only = false, int code = 0) noexcept {
+  void fault(char const* reason, bool ingress_only, int code) noexcept {
     if(!failure_)
       std::fprintf(stderr, "native queue fault provider=%s kind=%s reason=%s code=%d pending=%zu receipts=%zu active=%zu\n", declaration_.provider.c_str(),
                    declaration_.kind.c_str(), reason, code, pending_.size(), receipts_.size(), active_.size());
@@ -122,6 +122,8 @@ class QueuedTransport final : public HumanPhysicalTransport {
     fail_notices(LocalDeliveryCode::io);
     notify();
   }
+  void fault(char const* reason) noexcept { return fault(reason, false, 0); }
+
   // Return one outcome per admitted credit. A lost ACK cannot establish
   // refusal, so pending effects remain uncertain. Keep already known results.
   void receipt_failure(char const* reason) noexcept {
@@ -182,12 +184,12 @@ class QueuedTransport final : public HumanPhysicalTransport {
     for(unsigned i = 0; i < limit && input_.size() < limit; ++i) {
       auto taken = port_->take_input();
       if(auto* error = std::get_if<QueueRead>(&taken)) {
-        if(*error == QueueRead::failed) fault("ingress_read", true);
+        if(*error == QueueRead::failed) fault("ingress_read", true, 0);
         break;
       }
       auto message = std::get<QueuedHumanInput>(transfer::move(taken));
       if(!field(message.actor) || !field(message.request) || message.route_token <= last_route_token_) {
-        fault("ingress_identity", true);
+        fault("ingress_identity", true, 0);
         break;
       }
       last_route_token_ = message.route_token;
@@ -202,11 +204,11 @@ class QueuedTransport final : public HumanPhysicalTransport {
           !field(message.interaction->token) || message.interaction->id.size() > 256 || message.interaction->token.size() > 256 ||
           (message.interaction->input &&
            (message.interaction->input->size() > history::human_text_limit || message.interaction->input->find('\0') != std::string::npos)))) {
-        fault("interaction", true);
+        fault("interaction", true, 0);
         break;
       }
       if(auto* plain = std::get_if<std::string>(&message.body); plain && plain->size() > history::human_text_limit) {
-        fault("text_limit", true);
+        fault("text_limit", true, 0);
         break;
       }
       input_.push_back(transfer::move(message));

@@ -340,7 +340,9 @@ public:
   [[nodiscard]] bool initialize_identity(bool cold, IdentityReceiptJoiner*);
   [[nodiscard]] bool configure_refresh(std::unique_ptr<HumanModelRefreshSource>);
   [[nodiscard]] bool activate(std::uint64_t catalogue_generation);
-  [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands, PluginPublishBarrier = {});
+  [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands, PluginPublishBarrier);
+  [[nodiscard]] PluginCommandReceipt publish_plugin_commands(PluginCommands commands) { return publish_plugin_commands(transfer::move(commands), {}); }
+
   [[nodiscard]] bool admits_plugin_command(PluginCommandCall) const;
   [[nodiscard]] PluginActionResolution resolve_plugin_action(PluginActionQuery) const;
   [[nodiscard]] bool close();
