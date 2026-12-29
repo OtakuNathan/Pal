@@ -11,7 +11,7 @@
 namespace pal::native_v1::dreaming::batch {
 // One plan owns the ordered identities of one level and at most one
 // normalized batch. Source documents and provider text never survive resume.
-class Plan final : public BatchPlan {
+class Plan final {
   using J = nlohmann::json;
   struct Range {
     std::size_t first, last;
@@ -139,7 +139,7 @@ class Plan final : public BatchPlan {
   }
 
 public:
-  Receipt resume(std::string wire) noexcept override {
+  Receipt resume(std::string wire) noexcept {
     auto value = J::parse(wire, nullptr, false);
     if(!value.is_object() || !value["ticket"].is_number_unsigned() || value["ticket"] != ticket_ || !value["event"].is_string()) return invalid();
     auto event = value["event"].get<std::string>();
@@ -213,5 +213,5 @@ public:
     }
   }
 };
-inline std::unique_ptr<BatchPlan> make_plan() noexcept { return std::make_unique<Plan>(); }
+inline PlanOwner make_plan() noexcept { return storage::try_opaque<Plan>(); }
 }

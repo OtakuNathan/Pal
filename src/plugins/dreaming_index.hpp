@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/bind_once.hpp"
 #include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/interop/posix/symbol.hpp"
 #include <utility>
@@ -88,10 +89,11 @@ inline Receipt execute(Action action, Json request) noexcept {
     if(batch->rows.empty()) return {Status::ok, {}};
     std::vector<std::string> inputs;
     for(auto row = batch->rows.begin(); row != batch->rows.end(); ++row) inputs.push_back(std::exchange(row->text, {}));
-    auto response = oe::drive([delivery = ff_static::pending(routes.steal()), texts = ff_static::pending(transfer::move(inputs)),
-                               dimension = batch->dimension](o::PoolAccess pool, std::unique_ptr<oe::Receiver> reply) mutable {
-      o::submit(transfer::move(pool), delivery.steal(), texts.steal(), {}, dimension, transfer::move(reply));
-    });
+    auto response = oe::drive(ff_static::bind_once(
+        [dimension = batch->dimension](auto delivery, auto texts, o::PoolAccess pool, std::unique_ptr<oe::Receiver> reply) {
+          o::submit(transfer::move(pool), transfer::move(delivery), transfer::move(texts), {}, dimension, transfer::move(reply));
+        },
+        routes.steal(), transfer::move(inputs)));
     if(!response.routes || !response.result) return failure("Dreaming embedding transport receipt unavailable");
     routes.emplace(*std::exchange(response.routes, std::nullopt));
     auto* vectors = std::get_if<b::RefreshVectors>(&*response.result);

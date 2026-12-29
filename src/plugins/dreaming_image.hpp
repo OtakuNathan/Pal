@@ -1,4 +1,5 @@
 #pragma once
+#include "../include/pal_native/storage/opaque_owner.hpp"
 #include <cstdint>
 #include <string>
 #include <memory>
@@ -49,22 +50,23 @@ struct Receipt {
   Status status;
   std::string text;
 };
-class BatchPlan {
-public:
-  virtual Receipt resume(std::string) noexcept = 0;
-  virtual ~BatchPlan() = default;
-};
-class CandidatePin {
-public:
-  virtual Receipt close() noexcept = 0;
-  virtual ~CandidatePin() = default;
-};
-using PinResult = std::variant<std::unique_ptr<CandidatePin>, Receipt>;
+// The loader only sees identities. The image owns every allocation,
+// operation and deleter. A live plan or pin keeps the image mounted.
+namespace batch {
+class Plan;
+}
+class Reader;
+using PlanOwner = storage::OpaqueOwner<batch::Plan>;
+using ReaderOwner = storage::OpaqueOwner<Reader>;
+using PinResult = std::variant<ReaderOwner, Receipt>;
+inline constexpr std::uint32_t contract_version = 5;
 struct Contract {
   std::uint32_t version, size;
   Receipt (*invoke)(Action, std::string) noexcept;
-  std::unique_ptr<BatchPlan> (*plan)() noexcept;
+  PlanOwner (*plan)() noexcept;
   PinResult (*pin)(std::string) noexcept;
+  Receipt (*resume)(batch::Plan*, std::string) noexcept;
+  Receipt (*close)(Reader*) noexcept;
 };
 using Entry = const Contract* (*)() noexcept;
 }

@@ -463,6 +463,22 @@ def test_installed_dreaming_wakes_without_proactive(attempt_image):
         server.server_close()
 
 
+def test_dreaming_image_holds_credit_until_final_plan_release(dreaming_image):
+    factory, _ = dreaming_image
+    image = factory()
+    plans = [image.open_plan(), image.open_plan()]
+    for plan in plans:
+        with pytest.raises(RuntimeError, match="busy"):
+            image.close()
+        assert plan(None) is None
+        assert plan(None) is None
+        with pytest.raises(RuntimeError, match="retired"):
+            plan("{}")
+    image.close()
+    with pytest.raises(RuntimeError, match="retired"):
+        image.open_plan()
+
+
 def test_dreaming_image_lifetime(dreaming_image):
     from pal.memory.dreaming.clustering import Cluster
     factory, target = dreaming_image
