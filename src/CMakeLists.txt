@@ -168,6 +168,12 @@ if(PAL_NATIVE_LIMITED_CPP_DIR)
                     continue()
                 endif()
                 set(abi_headers "")
+                # Only the private libcurl ABI has access to erased native handles,
+                # variadic option pairs and the tagged CURLMSG_DONE union.
+                if(target STREQUAL "pal_native_http" OR target STREQUAL "native_http_noexcept_driver"
+                   OR target STREQUAL "native_http_pool_noexcept_driver")
+                    list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/transport/abi/curl")
+                endif()
                 if(target STREQUAL "native_responses_pipeline_benchmark")
                     list(APPEND abi_headers "${CMAKE_CURRENT_SOURCE_DIR}/../tests/isolated_demo/developer/abi")
                 endif()

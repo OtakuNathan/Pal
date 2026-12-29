@@ -46,14 +46,14 @@ public:
     return true;
   }
 };
-inline bool valid_headers(std::span<http::Header const> headers, bool chunked = false) noexcept {
+inline bool valid_headers(std::span<http::Header const> headers, bool chunked) noexcept {
   for(auto it = headers.begin(); it != headers.end(); ++it) {
     if(!token(it->name) || !clean(it->value)) return false;
     if(chunked && (same(it->name, "Content-Length") || same(it->name, "Transfer-Encoding"))) return false;
   }
   return true;
 }
-inline bool valid_url(std::string const* s, bool websocket = false) {
+inline bool valid_url(std::string const* s, bool websocket) {
   if(!clean(*s)) return false;
   auto u = std::unique_ptr<CURLU, decltype(&curl_url_cleanup)>(curl_url(), curl_url_cleanup);
   if(!u || curl_url_set(u.get(), CURLUPART_URL, s->c_str(), CURLU_DISALLOW_USER) != CURLUE_OK) return false;
@@ -70,7 +70,7 @@ inline CURLcode curl_init_status() noexcept {
       if(status == CURLE_OK) curl_global_cleanup();
     }
   };
-  static CurlGlobal global;
+  static const CurlGlobal global{};
   return global.status;
 }
 class Utf8Stream {

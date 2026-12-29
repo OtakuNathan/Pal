@@ -7,6 +7,7 @@
 #include "sse.hpp"
 #include "upload_cursor.hpp"
 #include "curl_common.hpp"
+#include "abi/curl/handles.hpp"
 #include <curl/curl.h>
 #include <sys/un.h>
 #include "pal_native/interop/uv/handle.hpp"
@@ -42,7 +43,7 @@ struct Pool::State {
     State* owner;
     Request request;
     std::optional<detail::UploadCursor> upload;
-    CURL* easy = nullptr;
+    CurlEasy<Transfer> easy;
     CurlHeaders outgoing;
     bool added = false, paused = false, received_head = false;
     std::optional<Head> head;
@@ -60,9 +61,7 @@ struct Pool::State {
     Transfer(State* o, Request r) noexcept : owner(o), request(transfer::move(r)), sse(request.max_event_bytes) {
       if(request.chunk_body) { upload.emplace(*std::exchange(request.chunk_body, {})); }
     }
-    ~Transfer() {
-      if(easy) curl_easy_cleanup(easy);
-    }
+    ~Transfer() { easy.reset(); }
     bool watches_idle() const noexcept { return request.timeout_mode == TimeoutMode::network_inactivity && added && !paused && !done; }
     void touch() noexcept { last_activity = uv_now(owner->loop); }
     SubmissionExtent extent() const noexcept { return received_head ? SubmissionExtent::headers_received : SubmissionExtent::unknown; }
@@ -80,7 +79,7 @@ struct Pool::State {
   const std::optional<std::string> ca_bundle;
   const ProxyPolicy proxy;
   const std::optional<std::string> unix_socket;
-  CURLM* multi = nullptr;
+  CurlMulti<State, Transfer> multi;
   uv_timer_t timer{}, idle_timer{};
   uv_async_t wake{};
   // The wrapper owns live state. If it leaves before the uv handle join,
@@ -96,7 +95,7 @@ struct Pool::State {
       : loop(l), capacity(c), ca_bundle(transfer::move(ca)), proxy(p), unix_socket(transfer::move(socket)) {}
   ~State() {
     if(handles || retired_owner) phase_invariant();
-    if(multi) curl_multi_cleanup(multi);
+    multi.reset();
   }
   bool on_owner() const noexcept { return thread.here(); }
   bool closing() const noexcept { return phase.state() == PoolMachine::State::Closing || phase.state() == PoolMachine::State::Closed; }
@@ -137,8 +136,7 @@ struct Pool::State {
     (void)uv_poll_stop(&p->handle);
     uv_close(interop::uv_handle(&p->handle), poll_closed);
   }
-  static int socket_cb(CURL*, curl_socket_t fd, int what, void* data, void*) noexcept {
-    auto* s = static_cast<State*>(data);
+  static int socket_cb(curl_socket_t fd, int what, State* s) noexcept {
     if(what == CURL_POLL_REMOVE || what == CURL_POLL_NONE) {
       s->remove_poll(fd);
       return 0;
@@ -156,7 +154,7 @@ struct Pool::State {
         s->polls.erase(where);
         return -1;
       }
-      p->handle.data = p;
+      uv_handle_set_data(interop::uv_handle(&p->handle), p);
       ++s->handles;
     }
     auto* active = s->polls.find(fd)->second.get();
@@ -170,8 +168,7 @@ struct Pool::State {
                ? -1
                : 0;
   }
-  static int timer_cb(CURLM*, long ms, void* data) noexcept {
-    auto* s = static_cast<State*>(data);
+  static int timer_cb(long ms, State* s) noexcept {
     if(ms < 0) return uv_timer_stop(&s->timer);
     return uv_timer_start(
         &s->timer, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->action(CURL_SOCKET_TIMEOUT, 0); }, static_cast<std::uint64_t>(ms), 0);
@@ -203,8 +200,7 @@ struct Pool::State {
         finish(it->second.get(), Failure{FailureKind::timeout, it->second->extent(), CURLE_OPERATION_TIMEDOUT});
     if(!arm_idle()) idle_timer_failure();
   }
-  static int progress_cb(void* data, curl_off_t, curl_off_t, curl_off_t, curl_off_t uploaded) noexcept {
-    auto* t = static_cast<Transfer*>(data);
+  static int progress_cb(Transfer* t, curl_off_t, curl_off_t, curl_off_t, curl_off_t uploaded) noexcept {
     if(uploaded > t->uploaded) t->touch();
     t->uploaded = uploaded;
     return 0;
@@ -220,34 +216,28 @@ struct Pool::State {
     auto* info = curl_version_info(CURLVERSION_NOW);
     if(!info || !(info->features & CURL_VERSION_ASYNCHDNS) || !info->ssl_version || !std::string_view(info->ssl_version).starts_with("OpenSSL/"))
       return fail({PoolInitCode::backend});
-    multi = curl_multi_init();
-    if(!multi) return fail({PoolInitCode::multi});
+    if(!multi.open()) return fail({PoolInitCode::multi});
     if(auto error = uv_timer_init(loop, &timer); error) return fail({PoolInitCode::timer, error});
     timer_ready = true;
-    timer.data = this;
+    uv_handle_set_data(interop::uv_handle(&timer), this);
     ++handles;
     if(auto error = uv_timer_init(loop, &idle_timer); error) return fail({PoolInitCode::timer, error});
     idle_timer_ready = true;
-    idle_timer.data = this;
+    uv_handle_set_data(interop::uv_handle(&idle_timer), this);
     ++handles;
     if(auto error = uv_async_init(loop, &wake, [](uv_async_t* h) noexcept { static_cast<State*>(h->data)->pump(); }); error)
       return fail({PoolInitCode::wake, error});
     wake_ready = true;
-    wake.data = this;
+    uv_handle_set_data(interop::uv_handle(&wake), this);
     ++handles;
-    CURLMcode option = CURLM_OK;
-    if((option = curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, socket_cb)) != CURLM_OK ||
-       (option = curl_multi_setopt(multi, CURLMOPT_SOCKETDATA, this)) != CURLM_OK ||
-       (option = curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb)) != CURLM_OK ||
-       (option = curl_multi_setopt(multi, CURLMOPT_TIMERDATA, this)) != CURLM_OK ||
-       (option = curl_multi_setopt(multi, CURLMOPT_PIPELINING, CURLPIPE_NOTHING)) != CURLM_OK ||
-       (option = curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, static_cast<long>(capacity))) != CURLM_OK)
+    auto option = multi.bind(this);
+    if(option != CURLM_OK || (option = multi.pipelining(CURLPIPE_NOTHING)) != CURLM_OK ||
+       (option = multi.max_connections(static_cast<long>(capacity))) != CURLM_OK)
       return fail({PoolInitCode::options, static_cast<int>(option)});
     if(!phase.dispatch<PoolMachine::Event::Ready>()) phase_invariant();
     return {};
   }
-  static size_t header_cb(char* ptr, size_t size, size_t count, void* data) noexcept {
-    auto* t = static_cast<Transfer*>(data);
+  static size_t header_cb(char* ptr, size_t size, size_t count, Transfer* t) noexcept {
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     size_t n = size * count;
     if(n && t->request.timeout_mode == TimeoutMode::network_inactivity) t->touch();
@@ -283,8 +273,7 @@ struct Pool::State {
     }
     return n;
   }
-  static size_t write_cb(char* ptr, size_t size, size_t count, void* data) noexcept {
-    auto* t = static_cast<Transfer*>(data);
+  static size_t write_cb(char* ptr, size_t size, size_t count, Transfer* t) noexcept {
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     size_t n = size * count;
     if(n && t->request.timeout_mode == TimeoutMode::network_inactivity) t->touch();
@@ -303,50 +292,40 @@ struct Pool::State {
     t->owner->notify();
     return n;
   }
-  static size_t read_cb(char* ptr, size_t size, size_t count, void* data) noexcept {
-    auto* t = static_cast<Transfer*>(data);
+  static size_t read_cb(char* ptr, size_t size, size_t count, Transfer* t) noexcept {
     if(!t->upload || (size && count > std::numeric_limits<size_t>::max() / size)) return CURL_READFUNC_ABORT;
     return t->upload->read({ptr, size * count});
   }
-  static int seek_cb(void* data, curl_off_t offset, int origin) noexcept {
-    auto* t = static_cast<Transfer*>(data);
+  static int seek_cb(Transfer* t, curl_off_t offset, int origin) noexcept {
     // Source prefixes can already have been released. Do not silently
     // resend a partially consumed upload if libcurl requests a rewind.
     return t->upload && !t->upload->consumed() && origin == SEEK_SET && offset == 0 ? CURL_SEEKFUNC_OK : CURL_SEEKFUNC_FAIL;
   }
   bool configure(Transfer* t) {
-    t->easy = curl_easy_init();
-    if(!t->easy) return false;
+    if(!t->easy.open()) return false;
     if(!t->outgoing.build(t->request.headers)) return false;
-    auto set = [t](CURLoption opt, auto v) { return curl_easy_setopt(t->easy, opt, v) == CURLE_OK; };
-    if(!set(CURLOPT_URL, t->request.url.c_str()) || !set(CURLOPT_CUSTOMREQUEST, t->request.method.c_str()) || !set(CURLOPT_PROTOCOLS_STR, "http,https") ||
-       !set(CURLOPT_FOLLOWLOCATION, 0L) || !set(CURLOPT_FAILONERROR, 0L) || !set(CURLOPT_SSL_VERIFYPEER, 1L) || !set(CURLOPT_SSL_VERIFYHOST, 2L) ||
-       !set(CURLOPT_NOSIGNAL, 1L) || !set(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) || !set(CURLOPT_HTTPHEADER, t->outgoing.get()) ||
-       !set(CURLOPT_HEADERFUNCTION, header_cb) || !set(CURLOPT_HEADERDATA, t) || !set(CURLOPT_WRITEFUNCTION, write_cb) || !set(CURLOPT_WRITEDATA, t) ||
-       !set(CURLOPT_PRIVATE, t))
+    if(!t->easy.url(t->request.url.c_str()) || !t->easy.customrequest(t->request.method.c_str()) || !t->easy.protocols_str("http,https") ||
+       !t->easy.followlocation(0L) || !t->easy.failonerror(0L) || !t->easy.ssl_verifypeer(1L) || !t->easy.ssl_verifyhost(2L) || !t->easy.nosignal(1L) ||
+       !t->easy.suppress_connect_headers(1L) || !t->easy.httpheader(t->outgoing.get()) || !t->easy.receive<header_cb, write_cb>(t))
       return false;
     // The file replaces every URL's host; the URL keeps its scheme, path and query.
-    if(unix_socket && !set(CURLOPT_UNIX_SOCKET_PATH, unix_socket->c_str())) return false;
+    if(unix_socket && !t->easy.unix_socket_path(unix_socket->c_str())) return false;
     if(t->request.timeout_mode == TimeoutMode::total) {
-      if(!set(CURLOPT_TIMEOUT_MS, static_cast<long>(t->request.timeout_ms))) return false;
-    } else if(!set(CURLOPT_CONNECTTIMEOUT_MS, static_cast<long>(t->request.timeout_ms)) || !set(CURLOPT_NOPROGRESS, 0L) ||
-              !set(CURLOPT_XFERINFOFUNCTION, progress_cb) || !set(CURLOPT_XFERINFODATA, t))
+      if(!t->easy.timeout_ms(static_cast<long>(t->request.timeout_ms))) return false;
+    } else if(!t->easy.connecttimeout_ms(static_cast<long>(t->request.timeout_ms)) || !t->easy.noprogress(0L) || !t->easy.watch<progress_cb>(t)) return false;
+    if(ca_bundle && !t->easy.cainfo(ca_bundle->c_str())) return false;
+    if(proxy == ProxyPolicy::direct && !t->easy.proxy("")) return false;
+    if(t->request.method == "HEAD" && !t->easy.nobody(1L)) return false;
+    if(t->request.body && (!t->easy.postfields(t->request.body->data()) || !t->easy.postfieldsize_large(static_cast<curl_off_t>(t->request.body->size()))))
       return false;
-    if(ca_bundle && !set(CURLOPT_CAINFO, ca_bundle->c_str())) return false;
-    if(proxy == ProxyPolicy::direct && !set(CURLOPT_PROXY, "")) return false;
-    if(t->request.method == "HEAD" && !set(CURLOPT_NOBODY, 1L)) return false;
-    if(t->request.body &&
-       (!set(CURLOPT_POSTFIELDS, t->request.body->data()) || !set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(t->request.body->size()))))
-      return false;
-    if(t->upload && (!set(CURLOPT_POST, 1L) || !set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(t->upload->size())) ||
-                     !set(CURLOPT_READFUNCTION, read_cb) || !set(CURLOPT_READDATA, t) || !set(CURLOPT_SEEKFUNCTION, seek_cb) || !set(CURLOPT_SEEKDATA, t)))
+    if(t->upload && (!t->easy.post(1L) || !t->easy.postfieldsize_large(static_cast<curl_off_t>(t->upload->size())) || !t->easy.upload<read_cb, seek_cb>(t)))
       return false;
     return true;
   }
   Admission submit(Request r) noexcept {
     if(!on_owner() || phase.state() != PoolMachine::State::Open) return Failure{FailureKind::closed, SubmissionExtent::not_connected};
     if(transfers.size() >= capacity || next_id == 0) return Failure{FailureKind::unavailable, SubmissionExtent::not_connected};
-    if(!token(r.method) || !valid_url(&r.url) || !r.timeout_ms || !r.max_response_bytes || !r.max_event_bytes ||
+    if(!token(r.method) || !valid_url(&r.url, false) || !r.timeout_ms || !r.max_response_bytes || !r.max_event_bytes ||
        (r.timeout_mode != TimeoutMode::total && r.timeout_mode != TimeoutMode::network_inactivity) ||
        (r.body && r.body->size() > static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max())) || (r.chunk_body && (r.body || same(r.method, "HEAD"))) ||
        (unix_socket && r.url.starts_with("https://")) || !valid_headers(r.headers, bool(r.chunk_body)))
@@ -362,8 +341,8 @@ struct Pool::State {
     auto [it, ok] = transfers.emplace(id, transfer::move(t));
     if(!ok) return Failure{FailureKind::internal, SubmissionExtent::not_connected};
     auto* tr = it->second.get();
-    if(curl_multi_add_handle(multi, tr->easy) != CURLM_OK) {
-      (void)curl_multi_remove_handle(multi, tr->easy);
+    if(multi.add(&tr->easy) != CURLM_OK) {
+      (void)multi.remove(&tr->easy);
       transfers.erase(it);
       return Failure{FailureKind::unavailable, SubmissionExtent::not_connected};
     }
@@ -381,7 +360,7 @@ struct Pool::State {
   }
   void detach(Transfer* t) noexcept {
     if(t->added) {
-      (void)curl_multi_remove_handle(multi, t->easy);
+      (void)multi.remove(&t->easy);
       t->added = false;
     }
     // The lower request cannot borrow any more source storage once the
@@ -397,20 +376,23 @@ struct Pool::State {
   void action(curl_socket_t fd, int bits) noexcept {
     if(closing()) return;
     int running = 0;
-    auto rc = curl_multi_socket_action(multi, fd, bits, &running);
+    auto rc = multi.action(fd, bits, &running);
     if(rc != CURLM_OK) {
       retire();
       for(auto it = transfers.begin(); it != transfers.end(); ++it)
         finish(it->second.get(), Failure{FailureKind::network, it->second->extent(), static_cast<int>(rc)});
       return;
     }
-    int left = 0;
-    while(auto* msg = curl_multi_info_read(multi, &left)) {
-      if(msg->msg != CURLMSG_DONE) continue;
-      Transfer* t = nullptr;
-      (void)curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &t);
-      if(!t || t->done) continue;
-      auto code = msg->data.result;
+    while(auto done = multi.next()) {
+      auto* t = done->receiver;
+      if(!t) {
+        retire();
+        for(auto it = transfers.begin(); it != transfers.end(); ++it)
+          finish(it->second.get(), Failure{FailureKind::internal, it->second->extent(), static_cast<int>(done->code)});
+        return;
+      }
+      if(t->done) continue;
+      auto code = done->code;
       if(code == CURLE_OK && t->received_head) finish(t, End{});
       else {
         auto extent = t->extent();
@@ -490,7 +472,7 @@ struct Pool::State {
           t->touch();
           resumed_idle = true;
         }
-        auto code = curl_easy_pause(t->easy, CURLPAUSE_CONT);
+        auto code = t->easy.resume();
         if(code != CURLE_OK) finish(t, Failure{FailureKind::network, t->extent(), static_cast<int>(code)});
       }
     }
@@ -509,10 +491,7 @@ struct Pool::State {
   void close_handles() noexcept {
     if(closing()) return;
     if(!phase.dispatch<PoolMachine::Event::CloseHandles>()) phase_invariant();
-    if(multi) {
-      curl_multi_cleanup(multi);
-      multi = nullptr;
-    }
+    multi.reset();
     while(!polls.empty()) remove_poll(polls.begin()->first);
     if(timer_ready) {
       (void)uv_timer_stop(&timer);

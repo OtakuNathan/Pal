@@ -5,6 +5,7 @@
 #include "../include/pal_native/transfer.hpp"
 #include "pal_native/websocket.hpp"
 #include "curl_common.hpp"
+#include "abi/curl/handles.hpp"
 #include "websocket_phase.hpp"
 #define SM_DEF "websocket_operation_phase.inc"
 #include "jacquard/machine.hpp"
@@ -51,8 +52,8 @@ struct Connection::State {
   using OpEvent = OperationPhase::Event;
   using HState = HandlePhase::State;
   using HEvent = HandlePhase::Event;
-  CURLM* multi = nullptr;
-  CURL* easy = nullptr;
+  CurlMulti<State, State> multi;
+  CurlEasy<State> easy;
   CurlHeaders headers;
   bool added = false, wake_ready = false, timer_ready = false, deadline_ready = false;
   uv_async_t wake{};
@@ -139,7 +140,7 @@ struct Connection::State {
         polls.erase(where);
         return false;
       }
-      p->handle.data = p;
+      uv_handle_set_data(interop::uv_handle(&p->handle), p);
       own_handle();
     }
     auto it = polls.find(fd);
@@ -155,8 +156,7 @@ struct Connection::State {
              }
            }) == 0;
   }
-  static int socket_cb(CURL*, curl_socket_t fd, int what, void* data, void*) noexcept {
-    auto* s = static_cast<State*>(data);
+  static int socket_cb(curl_socket_t fd, int what, State* s) noexcept {
     if(what == CURL_POLL_REMOVE || what == CURL_POLL_NONE) {
       s->remove_poll(fd);
       return 0;
@@ -166,8 +166,7 @@ struct Connection::State {
                ? 0
                : -1;
   }
-  static int timer_cb(CURLM*, long ms, void* data) noexcept {
-    auto* s = static_cast<State*>(data);
+  static int timer_cb(long ms, State* s) noexcept {
     if(ms < 0) return uv_timer_stop(&s->timer);
     return uv_timer_start(
         &s->timer, [](uv_timer_t* h) noexcept { static_cast<State*>(h->data)->multi_action(CURL_SOCKET_TIMEOUT, 0); }, static_cast<std::uint64_t>(ms), 0);
@@ -187,21 +186,21 @@ struct Connection::State {
       return InitFailure{InitCode::wake, status};
     }
     wake_ready = true;
-    wake.data = this;
+    uv_handle_set_data(interop::uv_handle(&wake), this);
     own_handle();
     if(auto status = uv_timer_init(loop, &timer); status) {
       close_handles();
       return InitFailure{InitCode::timer, status};
     }
     timer_ready = true;
-    timer.data = this;
+    uv_handle_set_data(interop::uv_handle(&timer), this);
     own_handle();
     if(auto status = uv_timer_init(loop, &deadline); status) {
       close_handles();
       return InitFailure{InitCode::deadline, status};
     }
     deadline_ready = true;
-    deadline.data = this;
+    uv_handle_set_data(interop::uv_handle(&deadline), this);
     own_handle();
     advance_handle<HEvent::Ready>();
     return {};
@@ -225,17 +224,11 @@ struct Connection::State {
     if(timer_ready) (void)uv_timer_stop(&timer);
     if(deadline_ready) (void)uv_timer_stop(&deadline);
     if(added) {
-      (void)curl_multi_remove_handle(multi, easy);
+      (void)multi.remove(&easy);
       added = false;
     }
-    if(easy) {
-      curl_easy_cleanup(easy);
-      easy = nullptr;
-    }
-    if(multi) {
-      curl_multi_cleanup(multi);
-      multi = nullptr;
-    }
+    easy.reset();
+    multi.reset();
     headers.reset();
     socket = CURL_SOCKET_BAD;
     while(!polls.empty()) remove_poll(polls.begin()->first);
@@ -251,7 +244,8 @@ struct Connection::State {
     advance_operation<OpEvent::Finish>();
     notify();
   }
-  void fail(FailureKind kind, int code = 0) noexcept {
+  void fail(FailureKind kind) noexcept { fail(kind, 0); }
+  void fail(FailureKind kind, int code) noexcept {
     auto extent =
         phase.state() == Phase::Open ? (action && std::holds_alternative<Send>(*action) ? Extent::send_uncertain : Extent::connected) : Extent::not_connected;
     Failure f{kind, extent, code};
@@ -259,8 +253,7 @@ struct Connection::State {
     terminal.emplace(f);
     finish(f);
   }
-  static size_t header_cb(char* ptr, size_t size, size_t count, void* data) noexcept {
-    auto* s = static_cast<State*>(data);
+  static size_t header_cb(char* ptr, size_t size, size_t count, State* s) noexcept {
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     size_t n = size * count;
     if(n > 65536 - s->header_bytes) {
@@ -282,8 +275,7 @@ struct Connection::State {
     }
     return n;
   }
-  static size_t body_cb(char* ptr, size_t size, size_t count, void* data) noexcept {
-    auto* s = static_cast<State*>(data);
+  static size_t body_cb(char* ptr, size_t size, size_t count, State* s) noexcept {
     if(size && count > std::numeric_limits<size_t>::max() / size) return 0;
     auto n = size * count;
     if(n > std::min<std::size_t>(s->config.max_message_bytes, 1024 * 1024) - s->rejection_body.size()) {
@@ -294,28 +286,22 @@ struct Connection::State {
     return n;
   }
   bool configure() {
-    multi = curl_multi_init();
-    easy = curl_easy_init();
-    if(!multi || !easy) return false;
+    if(!multi.open() || !easy.open()) return false;
     if(!headers.build(config.headers)) return false;
-    auto set = [this](CURLoption op, auto value) { return curl_easy_setopt(easy, op, value) == CURLE_OK; };
-    if(!set(CURLOPT_URL, config.url.c_str()) || !set(CURLOPT_CONNECT_ONLY, 2L) || !set(CURLOPT_PROTOCOLS_STR, "ws,wss") || !set(CURLOPT_FOLLOWLOCATION, 0L) ||
-       !set(CURLOPT_SSL_VERIFYPEER, 1L) || !set(CURLOPT_SSL_VERIFYHOST, 2L) || !set(CURLOPT_NOSIGNAL, 1L) ||
-       !set(CURLOPT_TIMEOUT_MS, static_cast<long>(config.timeout_ms)) || !set(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L) ||
-       !set(CURLOPT_HTTPHEADER, headers.get()) || !set(CURLOPT_HEADERFUNCTION, header_cb) || !set(CURLOPT_HEADERDATA, this) ||
-       !set(CURLOPT_WRITEFUNCTION, body_cb) || !set(CURLOPT_WRITEDATA, this))
+    if(!easy.url(config.url.c_str()) || !easy.connect_only(2L) || !easy.protocols_str("ws,wss") || !easy.followlocation(0L) || !easy.ssl_verifypeer(1L) ||
+       !easy.ssl_verifyhost(2L) || !easy.nosignal(1L) || !easy.timeout_ms(static_cast<long>(config.timeout_ms)) || !easy.suppress_connect_headers(1L) ||
+       !easy.httpheader(headers.get()) || !easy.receive<header_cb, body_cb>(this))
       return false;
-    if(config.ca_bundle && !set(CURLOPT_CAINFO, config.ca_bundle->c_str())) return false;
-    if(config.proxy == http::ProxyPolicy::direct && !set(CURLOPT_PROXY, "")) return false;
-    return curl_multi_setopt(multi, CURLMOPT_SOCKETFUNCTION, socket_cb) == CURLM_OK && curl_multi_setopt(multi, CURLMOPT_SOCKETDATA, this) == CURLM_OK &&
-           curl_multi_setopt(multi, CURLMOPT_TIMERFUNCTION, timer_cb) == CURLM_OK && curl_multi_setopt(multi, CURLMOPT_TIMERDATA, this) == CURLM_OK;
+    if(config.ca_bundle && !easy.cainfo(config.ca_bundle->c_str())) return false;
+    if(config.proxy == http::ProxyPolicy::direct && !easy.proxy("")) return false;
+    return multi.bind(this) == CURLM_OK;
   }
   void begin_open() noexcept {
     if(phase.state() != Phase::Fresh) {
       finish(Failure{FailureKind::invalid_request, Extent::not_connected});
       return;
     }
-    if(!config.timeout_ms || !config.max_message_bytes || !valid_url(&config.url, true) || !valid_headers(config.headers)) {
+    if(!config.timeout_ms || !config.max_message_bytes || !valid_url(&config.url, true) || !valid_headers(config.headers, false)) {
       fail(FailureKind::invalid_request);
       return;
     }
@@ -327,8 +313,8 @@ struct Connection::State {
       fail(FailureKind::unavailable);
       return;
     }
-    if(curl_multi_add_handle(multi, easy) != CURLM_OK) {
-      (void)curl_multi_remove_handle(multi, easy);
+    if(multi.add(&easy) != CURLM_OK) {
+      (void)multi.remove(&easy);
       fail(FailureKind::unavailable);
       return;
     }
@@ -337,17 +323,19 @@ struct Connection::State {
   void multi_action(curl_socket_t fd, int bits) noexcept {
     if(phase.state() != Phase::Upgrading) return;
     int running = 0;
-    auto rc = curl_multi_socket_action(multi, fd, bits, &running);
+    auto rc = multi.action(fd, bits, &running);
     if(rc != CURLM_OK) {
       fail(FailureKind::network, static_cast<int>(rc));
       return;
     }
-    int left = 0;
-    while(auto* msg = curl_multi_info_read(multi, &left)) {
-      if(msg->msg != CURLMSG_DONE) continue;
-      auto code = msg->data.result;
+    while(auto done = multi.next()) {
+      if(done->receiver != this) {
+        fail(FailureKind::internal, static_cast<int>(done->code));
+        return;
+      }
+      auto code = done->code;
       bool active_socket = false;
-      if(code == CURLE_OK && status == 101) active_socket = curl_easy_getinfo(easy, CURLINFO_ACTIVESOCKET, &socket) == CURLE_OK && socket != CURL_SOCKET_BAD;
+      if(code == CURLE_OK && status == 101) active_socket = easy.active_socket(&socket) == CURLE_OK && socket != CURL_SOCKET_BAD;
       if(phase.dispatch(phase_detail::ConnectionPhase::UpgradeEvidence{code == CURLE_OK, status, active_socket, added})) {
         // Keep the connect-only easy handle added to multi for its
         // entire connection lifetime. The handshake poll is retired.
@@ -411,7 +399,7 @@ struct Connection::State {
         return;
       }
       std::size_t n = 0;
-      auto rc = curl_ws_send(easy, bytes.data() + sent, bytes.size() - sent, &n, 0, flags);
+      auto rc = easy.send(bytes.data() + sent, bytes.size() - sent, &n, flags);
       if(n > bytes.size() - sent) {
         fail(FailureKind::protocol);
         return;
@@ -453,7 +441,7 @@ struct Connection::State {
     // One nonblocking close echo. Detachment is the authoritative
     // local terminal even if the peer cannot receive the echo.
     size_t n = 0;
-    (void)curl_ws_send(easy, payload.data(), payload.size(), &n, 0, CURLWS_CLOSE);
+    (void)easy.send(payload.data(), payload.size(), &n, CURLWS_CLOSE);
     if(!detach()) {
       fail(FailureKind::internal);
       return;
@@ -471,7 +459,7 @@ struct Connection::State {
     for(unsigned i = 0; i < 8; ++i) {
       size_t n = 0;
       const curl_ws_frame* meta = nullptr;
-      auto rc = curl_ws_recv(easy, buffer.data(), buffer.size(), &n, &meta);
+      auto rc = easy.read(buffer.data(), buffer.size(), &n, &meta);
       if(rc == CURLE_AGAIN) {
         if(!watch(socket, UV_READABLE)) fail(FailureKind::internal);
         return;
@@ -607,7 +595,7 @@ struct Connection::State {
     if(was_open && (!action || !std::holds_alternative<Send>(*action))) {
       size_t n = 0;
       const char bytes[] = {3, static_cast<char>(232)};
-      (void)curl_ws_send(easy, bytes, sizeof(bytes), &n, 0, CURLWS_CLOSE);
+      (void)easy.send(bytes, sizeof(bytes), &n, CURLWS_CLOSE);
     }
     const bool detached = detach();
     if(receiver && !result) {
