@@ -1,3 +1,4 @@
+#include "pal_native/bind_once.hpp"
 #pragma once
 #include "../include/pal_native/static_flow.hpp"
 #include "../include/pal_native/json_write.hpp"
@@ -15,18 +16,21 @@ struct Rotation {
   void saved(PreferenceReceipt result) const {
     if(!result.saved) return op.failure("channel_auth_write_failed", "Channel credential update failed", result.uncertain, result.system);
     if(!result.undo) return success();
-    op.owner->change_endpoint(
-        op.name, A::reload, [self = *this, pending = ff_static::pending(transfer::move(result).undo.value())](ToolPluginReceipt activation) mutable {
-          if(activation.ok && activation.attached) return self.success();
-          self.op.owner->save_auth(self.op.name, self.op.kind, pending.steal(), [self, attached = activation.attached](PreferenceReceipt rollback) {
-            if(!rollback.saved) return self.reconcile();
-            if(attached) return self.restored();
-            self.op.owner->change_endpoint(self.op.name, A::attach, [self](ToolPluginReceipt recovered) {
-              if(!recovered.ok || !recovered.attached) return self.reconcile();
-              self.restored();
-            });
-          });
-        });
+    op.owner->change_endpoint(op.name, A::reload,
+                              ff_static::bind_once(
+                                  [self = *this](auto pending, ToolPluginReceipt activation) {
+                                    if(activation.ok && activation.attached) return self.success();
+                                    self.op.owner->save_auth(self.op.name, self.op.kind, transfer::move(pending),
+                                                             [self, attached = activation.attached](PreferenceReceipt rollback) {
+                                                               if(!rollback.saved) return self.reconcile();
+                                                               if(attached) return self.restored();
+                                                               self.op.owner->change_endpoint(self.op.name, A::attach, [self](ToolPluginReceipt recovered) {
+                                                                 if(!recovered.ok || !recovered.attached) return self.reconcile();
+                                                                 self.restored();
+                                                               });
+                                                             });
+                                  },
+                                  transfer::move(result).undo.value()));
   }
   void start(Json args) {
     if(!args.contains("name")) return op.reject("invalid_arguments", "name is required");

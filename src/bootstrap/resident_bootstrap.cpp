@@ -1,3 +1,6 @@
+#include "pal_native/bind_once.hpp"
+#include "pal_native/loop_commands.hpp"
+#include "pal_native/loop_inbox.hpp"
 #include "../include/pal_native/stdio_line.hpp"
 #include "pal_native/interop/uv/walk/handles.hpp"
 #include <utility>
@@ -74,18 +77,15 @@ public:
   }
   std::optional<swap_work::Receipt> memory_work(swap_work::Command command) noexcept {
     if(!ready_) return {};
-    struct Join {
-      mutable std::optional<swap_work::Receipt> result;
-      void post(swap_work::Receipt value) const { result.emplace(transfer::move(value)); }
-    } joined;
+    LoopInbox<swap_work::Receipt> joined;
     // This cold join scope owns both the callback and the destination
     // until the one FF receiver on this loop has completed.
     swap_work::Lane work(&loop_);
-    auto receive = [port = lease::access::make_ro(std::as_const(joined))](swap_work::Receipt value) { port->post(transfer::move(value)); };
+    auto receive = [port = joined.route()](swap_work::Receipt value) { port->send(transfer::move(value)); };
     if(swap_work::submit(work.port(), transfer::move(command), transfer::move(receive)) != Enqueue::queued) return {};
-    while(!joined.result)
-      if(!uv_run(&loop_, UV_RUN_ONCE) && !joined.result) std::terminate();
-    return std::exchange(joined.result, {});
+    while(!joined.ready())
+      if(!uv_run(&loop_, UV_RUN_ONCE) && !joined.ready()) std::terminate();
+    return joined.take();
   }
   std::optional<DialogueStep> join(DialogueOwner* owner, DialogueStep step, JoinScope) {
     if(!ready_) return {};
@@ -115,9 +115,7 @@ public:
 class CommonTextService final {
   // One service write lineage. Facet callbacks borrow the same stable
   // loop-local port until their shutdown continuations have joined.
-  struct ServicePort {
-    mutable lease::access::exclusive_access<CommonTextService> owner;
-  };
+  using ServicePort = LoopCommands<CommonTextService>;
   // ServicePort exposes only a stable lineage. Apply the full operation on
   // the loop owner so a nested callback never borrows a member through it.
   void review_reply(std::uint64_t ticket, std::string run, swap_work::GenerationBackground::ReviewReply reply) {
@@ -178,10 +176,10 @@ class CommonTextService final {
     }
     std::stop_source stop;
     auto execute = [port = callback_, token = stop.get_token()](config::packages::job::Launch launch, plugin_inventory_work::PrepareDone finish) {
-      return port->owner->submit_package(transfer::move(launch), token, transfer::move(finish));
+      return port->call<&CommonTextService::submit_package>(transfer::move(launch), token, transfer::move(finish));
     };
     return package_jobs_->start(
-        {std::exchange(request.operation, {}), request.wait, transfer::move(execute), transfer::move(notify), [stop]() mutable { stop.request_stop(); }},
+        {std::exchange(request.operation, {}), request.wait, transfer::move(execute), transfer::move(notify), [stop]() { stop.request_stop(); }},
         transfer::move(done));
   }
   void package_status(package_observation::Query query, package_runtime::Done done) {
@@ -294,13 +292,16 @@ class CommonTextService final {
     if(!package_jobs_) return {};
     auto stamp = package_jobs_->next_notice();
     if(!stamp) return {};
-    return [port = callback_, key = *transfer::move(stamp)]() -> std::optional<ObservationOpening> {
-      auto record = port->owner->package_jobs_->claim_notice(key);
-      if(!record || record->message.parts.size() != 1) return {};
-      auto* text = std::get_if<ir::Text>(&record->message.parts.front());
-      if(!text) return {};
-      return ObservationOpening{"package:" + key.job + ":completed", std::exchange(text->text, {}), std::exchange(record->origin.route, {})};
-    };
+    return
+        [port = callback_, key = *transfer::move(stamp)]() -> std::optional<ObservationOpening> { return port->call<&CommonTextService::claim_package>(key); };
+  }
+  std::optional<ObservationOpening> claim_package(package_completion::Stamp key) {
+    if(!package_jobs_) return {};
+    auto record = package_jobs_->claim_notice(key);
+    if(!record || record->message.parts.size() != 1) return {};
+    auto* text = std::get_if<ir::Text>(&record->message.parts.front());
+    if(!text) return {};
+    return ObservationOpening{"package:" + key.job + ":completed", std::exchange(text->text, {}), std::exchange(record->origin.route, {})};
   }
   std::optional<core_observation::Snapshot> observe() {
     if(!resident_view_) return {};
@@ -320,7 +321,7 @@ class CommonTextService final {
   failure_observation::Owner failure_reports_;
   DialogueTextEffects effects_;
   ServicePort service_port_{lease::access::make_rw(*this)};
-  lease::access::shared_access<ServicePort const> callback_ = lease::access::make_ro(std::as_const(service_port_));
+  ServicePort::Route callback_ = service_port_.port();
   DiagnosticSink output_;
   std::uint64_t observation_id_{};
   std::string root_;
@@ -354,7 +355,7 @@ class CommonTextService final {
   std::optional<m::budget::PaidHotCompact> active_hot_;
   struct ConfigurationWatch {
     uv_poll_t handle{};
-    lease::access::shared_access<ServicePort const> service;
+    ServicePort::Route service;
     int fd;
     ConfigurationWatch(decltype(service) callback, int descriptor) : service(transfer::move(callback)), fd(descriptor) {}
   };
@@ -398,8 +399,9 @@ class CommonTextService final {
       return;
     }
     scan_attempt_.emplace(*transfer::move(request));
-    auto code = plugin_inventory_work::submit(loop_work_->port(), inventory_port_, root_,
-                                              [port = callback_](InstalledRegistryObservation value) { port->owner->scanned(transfer::move(value)); });
+    auto code = plugin_inventory_work::submit(loop_work_->port(), inventory_port_, root_, [port = callback_](InstalledRegistryObservation value) {
+      port->call<&CommonTextService::scanned>(transfer::move(value));
+    });
     if(code != Enqueue::queued) scanned(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
   }
   void finish_scan(bool committed) {
@@ -422,7 +424,7 @@ class CommonTextService final {
   void advance_scan(plugin_rescan::batch::Step step) {
     if(plugin_rescan::advance(lease::access::make_rw(*scan_attempt_), transfer::move(step), attach_plugin_,
                               [port = callback_](plugin_rescan::batch::Step target, ToolPluginReceipt receipt) {
-                                port->owner->scan_attached(transfer::move(target), transfer::move(receipt));
+                                port->call<&CommonTextService::scan_attached>(transfer::move(target), transfer::move(receipt));
                               }))
       finish_scan(true);
   }
@@ -525,12 +527,27 @@ class CommonTextService final {
   DialogueClose dialogue_{true, {}};
 
   struct DisplayBatch {
-    mutable std::vector<DisplayEvent> events;
-    void append(DisplayKind kind, Json body) const { events.push_back({kind, transfer::move(body)}); }
+    std::vector<DisplayEvent> events;
+    LoopCommands<DisplayBatch> commands{lease::access::make_rw(*this)};
+    void append(DisplayKind kind, Json body) { events.push_back({kind, transfer::move(body)}); }
     auto sink(bool cache_mounted) const {
-      return [batch = lease::access::make_ro(*this), cache_mounted](DisplayKind kind, Json body) {
+      return [batch = commands.port(), cache_mounted](DisplayKind kind, Json body) {
         if(cache_mounted && body.value("event", std::string{}) == "cache_policy") cache_presentation(&body, true);
-        batch->append(kind, transfer::move(body));
+        batch->call<&DisplayBatch::append>(kind, transfer::move(body));
+        return true;
+      };
+    }
+    auto terminal_sink() const {
+      return [sink = commands.port()](DisplayKind kind, Json event) {
+        // An unanswered common route may be terminated by the actual
+        // domain settlement, not by re-materializing a successful answer
+        // that the common Reply effect never admitted.
+        if(kind == DisplayKind::reply) {
+          sink->call<&DisplayBatch::append>(DisplayKind::failure,
+                                            Json{{"event", "native_reply_effect_missing"}, {"checkpoint", std::exchange(event["checkpoint"], {})}});
+          return false;
+        }
+        sink->call<&DisplayBatch::append>(kind, transfer::move(event));
         return true;
       };
     }
@@ -538,19 +555,7 @@ class CommonTextService final {
   };
   static channel::HumanFrames terminal_frames(DialogueTurn value, std::string prefix) {
     DisplayBatch batch;
-    auto shown = present(
-        [sink = lease::access::make_ro(std::as_const(batch))](DisplayKind kind, Json event) {
-          // An unanswered common route may be terminated by the actual
-          // domain settlement, not by re-materializing a successful answer
-          // that the common Reply effect never admitted.
-          if(kind == DisplayKind::reply) {
-            sink->append(DisplayKind::failure, {{"event", "native_reply_effect_missing"}, {"checkpoint", std::exchange(event["checkpoint"], {})}});
-            return false;
-          }
-          sink->append(kind, transfer::move(event));
-          return true;
-        },
-        HumanReply{transfer::move(value)});
+    auto shown = present(batch.terminal_sink(), HumanReply{transfer::move(value)});
     return human_frames(batch.take(), shown, transfer::move(prefix));
   }
   struct Presentation {
@@ -672,7 +677,7 @@ class CommonTextService final {
   Enqueue side_question(DialogueTextDelivery input, LocalSideDone done) noexcept {
     if(!done || side_active_ || (resident_view_ && resident_view_().barriers.contains("memory_maintenance"))) return Enqueue::invalid;
     side_active_ = true;
-    auto accepted = effects_.begin_side(transfer::move(input), [this, done = transfer::move(done)](DialogueSideReceipt receipt) mutable {
+    auto accepted = effects_.begin_side(transfer::move(input), [this, done = transfer::move(done)](DialogueSideReceipt receipt) {
       side_active_ = false;
       DisplayBatch batch;
       DisplayResult shown;
@@ -690,10 +695,8 @@ class CommonTextService final {
       }
       // All domain and DSO-backed values are consumed above. The local
       // channel applies its own accepted prefix to these detached events.
-      done([pending_events = ff_static::pending(batch.take()), shown](std::string prefix) mutable {
-        auto events = pending_events.steal();
-        return human_frames(transfer::move(events), shown, transfer::move(prefix));
-      });
+      done(ff_static::bind_once([shown](auto events, std::string prefix) { return human_frames(transfer::move(events), shown, transfer::move(prefix)); },
+                                batch.take()));
     });
     if(accepted != Enqueue::queued) side_active_ = false;
     return accepted;
@@ -785,7 +788,7 @@ class CommonTextService final {
     auto status = uv_poll_start(&slot->value().handle, UV_READABLE, [](uv_poll_t* handle, int status, int) {
       auto* watch = static_cast<ConfigurationWatch*>(handle->data);
       auto stopped = uv_poll_stop(handle);
-      watch->service->owner->configuration_ready(watch->fd, stopped ? stopped : status);
+      watch->service->call<&CommonTextService::configuration_ready>(watch->fd, stopped ? stopped : status);
     });
     if(status) configuration_wake({wait, status});
   }
@@ -796,17 +799,19 @@ class CommonTextService final {
     if(std::holds_alternative<ConfigurationReply>(step)) return finish_configuration(std::get<ConfigurationReply>(transfer::move(step)));
     if(auto* wait = std::get_if<ConfigurationReadWait>(&step)) return watch_configuration(*wait);
     auto command = std::get<m::cache_configuration::Command>(transfer::move(step));
-    auto admitted = effects_.catalogue(
-        CatalogueControlInput{transfer::move(command)}, [this](CatalogueControlResult result, DialogueEpochResult) -> CatalogueControlProgress {
-          auto reply = host_->finish_text_cache(*ticket_, transfer::move(result));
-          // Cache settings are on-start policy; no model recipe change.
-          return DialogueControlPublication{
-              KeepDialogueRecipe{}, {}, [this, pending_reply = ff_static::pending(transfer::move(reply))](std::optional<DialogueCode> failed) mutable {
-                auto reply = pending_reply.steal();
-                if(failed) finish_configuration(ConfigurationUnavailable{});
-                else finish_configuration(transfer::move(reply));
-              }};
-        });
+    auto admitted = effects_.catalogue(CatalogueControlInput{transfer::move(command)},
+                                       [this](CatalogueControlResult result, DialogueEpochResult) -> CatalogueControlProgress {
+                                         auto reply = host_->finish_text_cache(*ticket_, transfer::move(result));
+                                         // Cache settings are on-start policy; no model recipe change.
+                                         return DialogueControlPublication{KeepDialogueRecipe{},
+                                                                           {},
+                                                                           ff_static::bind_once(
+                                                                               [this](auto reply, std::optional<DialogueCode> failed) {
+                                                                                 if(failed) finish_configuration(ConfigurationUnavailable{});
+                                                                                 else finish_configuration(transfer::move(reply));
+                                                                               },
+                                                                               transfer::move(reply))};
+                                       });
     if(admitted != Enqueue::queued)
       finish_configuration(host_->finish_text_cache(*ticket_, Fault{FaultKind::unavailable, Extent::not_applied, "native cache admission refused"}));
   }
@@ -954,25 +959,24 @@ class CommonTextService final {
     auto profile =
         ir::Json::array({e->model, e->revision, e->processing, e->keep_alive, e->local_url, e->remote_urls, e->local_timeout, e->remote_timeout, e->cooldown})
             .dump();
-    auto launch = [port = callback_, run, start = transfer::move(start),
-                   pending_profile = ff_static::pending(transfer::move(profile))](std::uint64_t ticket) mutable {
-      auto profile = pending_profile.steal();
-      return start(transfer::move(profile), [port, run, ticket](ControlReviewReply result) {
-        Background::ReviewReply reply = Background::Unchanged{};
-        if(auto* failure = std::get_if<ControlTextFault>(&result)) reply.emplace<Background::ReviewFailure>(std::exchange(failure->diagnostic, {}));
-        if(auto* item = std::get_if<ControlReviewEvidence>(&result))
-          reply.emplace<Background::Candidate>(
-              Background::Candidate{std::exchange(item->generation, {}),
-                                    {run, std::exchange(item->report, {}), std::exchange(item->before, {}), std::exchange(item->after, {}), item->cursor}});
-        port->owner->review_reply(ticket, run, transfer::move(reply));
-      });
-    };
-    auto finish = [port = callback_, pending_run = ff_static::pending(run),
-                   pending_done = ff_static::pending(transfer::move(done))](Background::ReviewResult result) mutable {
-      auto run = pending_run.steal();
-      auto done = pending_done.steal();
-      port->owner->review_finished(transfer::move(run), transfer::move(done), transfer::move(result));
-    };
+    auto launch = ff_static::bind_once(
+        [port = callback_, run](auto start, auto profile, std::uint64_t ticket) {
+          return start(transfer::move(profile), [port, run, ticket](ControlReviewReply result) {
+            Background::ReviewReply reply = Background::Unchanged{};
+            if(auto* failure = std::get_if<ControlTextFault>(&result)) reply.emplace<Background::ReviewFailure>(std::exchange(failure->diagnostic, {}));
+            if(auto* item = std::get_if<ControlReviewEvidence>(&result))
+              reply.emplace<Background::Candidate>(
+                  Background::Candidate{std::exchange(item->generation, {}),
+                                        {run, std::exchange(item->report, {}), std::exchange(item->before, {}), std::exchange(item->after, {}), item->cursor}});
+            port->call<&CommonTextService::review_reply>(ticket, run, transfer::move(reply));
+          });
+        },
+        transfer::move(start), transfer::move(profile));
+    auto finish = ff_static::bind_once(
+        [port = callback_](auto run, auto done, Background::ReviewResult result) {
+          port->call<&CommonTextService::review_finished>(transfer::move(run), transfer::move(done), transfer::move(result));
+        },
+        run, transfer::move(done));
     return generation_background_->schedule_review(
         {transfer::move(run), transfer::move(source), transfer::move(facet), transfer::move(launch), transfer::move(finish)});
   }
@@ -1042,24 +1046,25 @@ class CommonTextService final {
       auto request = id;
       auto submitted = swap_work::submit(
           swap_lane_->port(), swap_work::Probe{root_, transfer::move(request)},
-          [this, query, pending_id = ff_static::pending(transfer::move(id)),
-           pending_done = ff_static::pending(transfer::move(done))](swap_work::Receipt receipt) mutable {
-            auto id = pending_id.steal();
-            auto done = pending_done.steal();
-            auto* status = receipt.status ? std::get_if<l3::SwapStatusSnapshot>(&*receipt.status) : nullptr;
-            if(!status)
-              return background_reply(query, receipt.status ? *std::exchange(receipt.status, {}) : l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_IOERR}});
-            auto job = memory::swap::detail::decode_job(status->job);
-            if(job && memory::swap::precommit(job->phase) && !status->activated && job->source == status->generation && job->dreaming.empty() &&
-               review_bound() && job->source_provider == review_selection_->provider && job->source == review_selection_->generation) {
-              auto facet = generation_facet(job->target_provider);
-              if(!facet)
-                return background_reply(query, l3::SwapWorkerFault{"Native committed migration provider unavailable; prepublication target not mounted"});
-              return start_generation(query, swap_work::AdmitGeneration{{root_, id, transfer::move(facet)}}, id);
-            }
-            auto admitted = swap_background_->start(transfer::move(id), review_bound() ? review_provider_->make_swap_index() : nullptr, transfer::move(done));
-            if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
-          });
+          ff_static::bind_once(
+              [this, query](auto id, auto done, swap_work::Receipt receipt) {
+                auto* status = receipt.status ? std::get_if<l3::SwapStatusSnapshot>(&*receipt.status) : nullptr;
+                if(!status)
+                  return background_reply(query,
+                                          receipt.status ? *std::exchange(receipt.status, {}) : l3::Outcome{l3::Fault{l3::Stage::swap_job, SQLITE_IOERR}});
+                auto job = memory::swap::detail::decode_job(status->job);
+                if(job && memory::swap::precommit(job->phase) && !status->activated && job->source == status->generation && job->dreaming.empty() &&
+                   review_bound() && job->source_provider == review_selection_->provider && job->source == review_selection_->generation) {
+                  auto facet = generation_facet(job->target_provider);
+                  if(!facet)
+                    return background_reply(query, l3::SwapWorkerFault{"Native committed migration provider unavailable; prepublication target not mounted"});
+                  return start_generation(query, swap_work::AdmitGeneration{{root_, id, transfer::move(facet)}}, id);
+                }
+                auto admitted =
+                    swap_background_->start(transfer::move(id), review_bound() ? review_provider_->make_swap_index() : nullptr, transfer::move(done));
+                if(admitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
+              },
+              transfer::move(id), transfer::move(done)));
       if(submitted != Enqueue::queued) background_reply(query, l3::Fault{l3::Stage::swap_job, SQLITE_BUSY});
       return;
     }
@@ -1154,21 +1159,22 @@ class CommonTextService final {
     if(auto refusal = host_->begin_text_memory_effect(*ticket_, query, idle)) return finish_configuration(*transfer::move(refusal));
     if(installed_ && request.action == ProviderLifecycleAction::attach && review_bound() && language_ && language_->ports) {
       if(!host_->physical_admission_current()) return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory root admission changed");
-      auto done = [this, pending_request = ff_static::pending(transfer::move(request))](swap_work::Receipt receipt) mutable {
-        auto request = pending_request.steal();
-        if(!resident_view_ || resident_view_().quiescing)
-          return lifecycle_refused(std::exchange(request.provider, {}), "Native Resident closing before installed Memory attachment");
-        if(!host_->physical_admission_current())
-          return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory root admission changed");
-        auto* observed = receipt.declarations ? std::get_if<std::vector<ReviewProviderRegistration>>(&*receipt.declarations) : nullptr;
-        if(receipt.work_error || !observed)
-          return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory declaration observation refused");
-        if(!reconcile_review_declarations(std::exchange(*observed, {})))
-          return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory declaration lineage changed or mounted provider missing");
-        provider_lifecycle_admitted(transfer::move(request));
-      };
+      auto done = ff_static::bind_once(
+          [this](auto request, swap_work::Receipt receipt) {
+            if(!resident_view_ || resident_view_().quiescing)
+              return lifecycle_refused(std::exchange(request.provider, {}), "Native Resident closing before installed Memory attachment");
+            if(!host_->physical_admission_current())
+              return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory root admission changed");
+            auto* observed = receipt.declarations ? std::get_if<std::vector<ReviewProviderRegistration>>(&*receipt.declarations) : nullptr;
+            if(receipt.work_error || !observed)
+              return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory declaration observation refused");
+            if(!reconcile_review_declarations(std::exchange(*observed, {})))
+              return lifecycle_refused(std::exchange(request.provider, {}), "Native installed Memory declaration lineage changed or mounted provider missing");
+            provider_lifecycle_admitted(transfer::move(request));
+          },
+          transfer::move(request));
       auto admitted = swap_work::submit(swap_lane_->port(), swap_work::ObserveReviewRegistry{root_}, done);
-      if(admitted != Enqueue::queued) done({{}, {}, UV_EBUSY});
+      if(admitted != Enqueue::queued) done(swap_work::Receipt{{}, {}, UV_EBUSY});
       return;
     }
     return provider_lifecycle_admitted(transfer::move(request));
@@ -1214,19 +1220,20 @@ class CommonTextService final {
       auto pin = begin_review_binding(*review_selection_, *review_mount_);
       if(pin.code != memory::BindingCode::ok || !pin.operation)
         return lifecycle_refused(std::exchange(request.provider, {}), "Native active Memory binding unavailable");
-      auto checked = [this, pending_pin = ff_static::pending(pin)](swap_work::Receipt receipt) mutable {
-        auto pin = pending_pin.steal();
-        auto provider = pin.provider;
-        auto proof = !receipt.work_error && receipt.binding ? *std::exchange(receipt.binding, {}) : ReviewBindingProof{};
-        if(!settle_review_binding(transfer::move(pin), transfer::move(proof))) {
-          auto remaining = review_directory_->binding();
-          if(remaining.code != memory::BindingCode::ok || remaining.operation) return failed_review_retirement(transfer::move(provider));
-          return lifecycle_refused(transfer::move(provider), "Native active Memory binding observation refused");
-        }
-        lifecycle_reply({ProviderLifecycleCode::complete, transfer::move(provider), true});
-      };
+      auto checked = ff_static::bind_once(
+          [this](auto pin, swap_work::Receipt receipt) {
+            auto provider = pin.provider;
+            auto proof = !receipt.work_error && receipt.binding ? *std::exchange(receipt.binding, {}) : ReviewBindingProof{};
+            if(!settle_review_binding(transfer::move(pin), transfer::move(proof))) {
+              auto remaining = review_directory_->binding();
+              if(remaining.code != memory::BindingCode::ok || remaining.operation) return failed_review_retirement(transfer::move(provider));
+              return lifecycle_refused(transfer::move(provider), "Native active Memory binding observation refused");
+            }
+            lifecycle_reply({ProviderLifecycleCode::complete, transfer::move(provider), true});
+          },
+          pin);
       auto admitted = swap_work::submit(swap_lane_->port(), swap_work::BindReview{*review_selection_, review_provider_->make_binding()}, checked);
-      if(admitted != Enqueue::queued) checked({{}, {}, UV_EBUSY});
+      if(admitted != Enqueue::queued) checked(swap_work::Receipt{{}, {}, UV_EBUSY});
       return;
     }
     auto found = std::ranges::find(detached_review_mounts_, request.provider, &DetachedReviewMount::provider);
@@ -1236,25 +1243,27 @@ class CommonTextService final {
       // any membership mutation. An already attached request is idempotent.
       std::optional<memory::ModuleReceipt> expected;
       if(found != detached_review_mounts_.end()) expected.emplace(found->membership);
-      auto finish = [this, request = transfer::move(request), expected, anchor](swap_work::Receipt receipt) mutable {
-        if(receipt.work_error || receipt.catalogue_binding != anchor)
-          return lifecycle_refused(std::exchange(request.provider, {}), "Native committed Memory binding changed");
-        auto at = std::ranges::find(detached_review_mounts_, request.provider, &DetachedReviewMount::provider);
-        if(expected) {
-          if(at == detached_review_mounts_.end() || at->membership.ticket != expected->ticket || at->membership.payload != expected->payload ||
-             !exact_review_mount(request.provider, *expected))
-            return failed_review_retirement(std::exchange(request.provider, {}));
-        } else if(at != detached_review_mounts_.end()) return failed_review_retirement(std::exchange(request.provider, {}));
-        if(request.action == ProviderLifecycleAction::attach)
-          return lifecycle_reply({ProviderLifecycleCode::complete, std::exchange(request.provider, {}), true});
-        if(expected) {
-          if(!retire_review_mount(request.provider, *expected)) return failed_review_retirement(std::exchange(request.provider, {}));
-          detached_review_mounts_.erase(at);
-        }
-        lifecycle_reply({ProviderLifecycleCode::complete, std::exchange(request.provider, {}), false});
-      };
+      auto finish = ff_static::bind_once(
+          [this, expected, anchor](auto request, swap_work::Receipt receipt) {
+            if(receipt.work_error || receipt.catalogue_binding != anchor)
+              return lifecycle_refused(std::exchange(request.provider, {}), "Native committed Memory binding changed");
+            auto at = std::ranges::find(detached_review_mounts_, request.provider, &DetachedReviewMount::provider);
+            if(expected) {
+              if(at == detached_review_mounts_.end() || at->membership.ticket != expected->ticket || at->membership.payload != expected->payload ||
+                 !exact_review_mount(request.provider, *expected))
+                return failed_review_retirement(std::exchange(request.provider, {}));
+            } else if(at != detached_review_mounts_.end()) return failed_review_retirement(std::exchange(request.provider, {}));
+            if(request.action == ProviderLifecycleAction::attach)
+              return lifecycle_reply({ProviderLifecycleCode::complete, std::exchange(request.provider, {}), true});
+            if(expected) {
+              if(!retire_review_mount(request.provider, *expected)) return failed_review_retirement(std::exchange(request.provider, {}));
+              detached_review_mounts_.erase(at);
+            }
+            lifecycle_reply({ProviderLifecycleCode::complete, std::exchange(request.provider, {}), false});
+          },
+          transfer::move(request));
       auto admitted = swap_work::submit(swap_lane_->port(), swap_work::CheckReview{anchor}, finish);
-      if(admitted != Enqueue::queued) finish({{}, {}, UV_EBUSY});
+      if(admitted != Enqueue::queued) finish(swap_work::Receipt{{}, {}, UV_EBUSY});
       return;
     }
     auto admission = begin_detached_mount(transfer::move(request).provider, transfer::move(anchor));
@@ -1279,7 +1288,7 @@ class CommonTextService final {
         finish_configuration(*transfer::move(refusal));
         return Enqueue::queued;
       }
-      auto joined = [port = callback_](InstalledRegistryObservation value) { port->owner->plugin_inspected(transfer::move(value)); };
+      auto joined = [port = callback_](InstalledRegistryObservation value) { port->call<&CommonTextService::plugin_inspected>(transfer::move(value)); };
       auto admitted = plugin_inventory_work::submit(loop_work_->port(), inventory_port_, root_, joined);
       if(admitted != Enqueue::queued) joined(InstalledLanguageFailure{InstalledLanguageStage::work, 0, UV_EBUSY});
       return Enqueue::queued;
@@ -1308,6 +1317,25 @@ class CommonTextService final {
     advance_configuration(host_->begin_text_configuration(*ticket_, query, transfer::move(patch), owner_idle, transfer::move(refresh),
                                                           transfer::move(operation), transfer::move(swap)));
     return Enqueue::queued;
+  }
+  template <class Publish> struct CatalogueJoin {
+    CommonTextService* service;
+    Publish publish;
+    CatalogueControlProgress operator()(CatalogueControlResult result, DialogueEpochResult observed) {
+      auto next = std::exchange(service->continuation_, {});
+      if(!next) return publish(std::nullopt);
+      auto advanced = service->host_->resume_text_control(*service->ticket_, *transfer::move(next), transfer::move(result), transfer::move(observed));
+      if(std::holds_alternative<HumanResidentQuery>(advanced)) {
+        auto work = std::get<HumanResidentQuery>(transfer::move(advanced));
+        service->continuation_.emplace(std::exchange(work.next, {}));
+        return transfer::move(work).input;
+      }
+      return publish(std::get<HumanResidentReply>(transfer::move(advanced)));
+    }
+  };
+  template <class Publish> Enqueue follow_catalogue(HumanResidentQuery query, Publish publish) {
+    continuation_.emplace(std::exchange(query.next, {}));
+    return effects_.catalogue(transfer::move(query).input, CatalogueJoin<Publish>{this, transfer::move(publish)});
   }
   Enqueue catalogue(HumanLine line, LocalCatalogueDone done) noexcept {
     if(!host_ || !ticket_ || !done) return Enqueue::closed;
@@ -1339,48 +1367,39 @@ class CommonTextService final {
       return Enqueue::queued;
     }
     auto query = std::get<HumanResidentQuery>(transfer::move(step));
-    continuation_.emplace(std::exchange(query.next, {}));
-    auto admitted = effects_.catalogue(
-        transfer::move(query).input,
-        [this, pending_done = ff_static::pending(transfer::move(done)), interactive,
-         reset_interactive](CatalogueControlResult result, DialogueEpochResult observed) mutable -> CatalogueControlProgress {
-          auto next = std::exchange(continuation_, {});
-          if(!next) return DialogueControlPublication{DropDialogueRecipe{}, {}};
-          auto advanced = host_->resume_text_control(*ticket_, *transfer::move(next), transfer::move(result), transfer::move(observed));
-          if(std::holds_alternative<HumanResidentQuery>(advanced)) {
-            auto work = std::get<HumanResidentQuery>(transfer::move(advanced));
-            continuation_.emplace(std::exchange(work.next, {}));
-            return transfer::move(work).input;
-          }
-          auto done = pending_done.steal();
-          auto final = std::get<HumanResidentReply>(transfer::move(advanced));
-          auto recipe = std::exchange(final.recipe, {});
-          auto generation = final.catalogue_generation;
-          Presentation display{transfer::move(final)};
-          auto proposal = std::exchange(display.proposal, {});
-          if(cache_owner_)
-            if(auto* observed = std::get_if<m::HostCacheConfigurationObservation>(&display.reply.reply);
-               observed && observed->configuration.storage && observed->configuration.storage.extent == m::settings::Extent::committed &&
-               observed->configuration.previous && observed->configuration.current)
-              cache_owner_->changed(*observed->configuration.previous, *observed->configuration.current);
-          auto frames = control_frames(transfer::move(display).reply, interactive, reset_interactive, bool(cache_owner_));
-          return DialogueControlPublication{transfer::move(recipe), generation,
-                                            [done = transfer::move(done), pending_frames = ff_static::pending(transfer::move(frames)),
-                                             pending_proposal = ff_static::pending(transfer::move(proposal))](std::optional<DialogueCode> failed) mutable {
-                                              auto frames = pending_frames.steal();
-                                              auto proposal = pending_proposal.steal();
-                                              if(failed) {
-                                                Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
-                                                if(!frames.empty()) {
-                                                  if(auto* prior = std::get_if<channel::PresentationFailure>(&frames.back()))
-                                                    wire_json::put(&diagnostic, "prior_error", std::exchange(prior->diagnostic, {}));
-                                                  frames.pop_back(); // replace the single terminal
-                                                }
-                                                frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, diagnostic.dump()});
-                                              }
-                                              done({transfer::move(frames), transfer::move(proposal)});
-                                            }};
-        });
+    auto admitted = follow_catalogue(
+        transfer::move(query),
+        ff_static::bind_once(
+            [this, interactive, reset_interactive](auto done, std::optional<HumanResidentReply> reply) -> DialogueControlPublication {
+              if(!reply) return DialogueControlPublication{DropDialogueRecipe{}, {}};
+              auto final = transfer::move(reply).value();
+              auto recipe = std::exchange(final.recipe, {});
+              auto generation = final.catalogue_generation;
+              Presentation display{transfer::move(final)};
+              auto proposal = std::exchange(display.proposal, {});
+              if(cache_owner_)
+                if(auto* observed = std::get_if<m::HostCacheConfigurationObservation>(&display.reply.reply);
+                   observed && observed->configuration.storage && observed->configuration.storage.extent == m::settings::Extent::committed &&
+                   observed->configuration.previous && observed->configuration.current)
+                  cache_owner_->changed(*observed->configuration.previous, *observed->configuration.current);
+              auto frames = control_frames(transfer::move(display).reply, interactive, reset_interactive, bool(cache_owner_));
+              return DialogueControlPublication{transfer::move(recipe), generation,
+                                                ff_static::bind_once(
+                                                    [](auto done, auto frames, auto proposal, std::optional<DialogueCode> failed) {
+                                                      if(failed) {
+                                                        Json diagnostic{{"event", "native_recipe_publication_failed"}, {"code", static_cast<int>(*failed)}};
+                                                        if(!frames.empty()) {
+                                                          if(auto* prior = std::get_if<channel::PresentationFailure>(&frames.back()))
+                                                            wire_json::put(&diagnostic, "prior_error", std::exchange(prior->diagnostic, {}));
+                                                          frames.pop_back(); // replace the single terminal
+                                                        }
+                                                        frames.emplace_back(channel::PresentationFailure{channel::FailureKind::terminal, diagnostic.dump()});
+                                                      }
+                                                      done({transfer::move(frames), transfer::move(proposal)});
+                                                    },
+                                                    transfer::move(done), transfer::move(frames), transfer::move(proposal))};
+            },
+            transfer::move(done)));
     if(admitted != Enqueue::queued) {
       continuation_.reset();
       if(!host_->abandon_text_control(*ticket_)) return Enqueue::closed;
@@ -1397,41 +1416,39 @@ class CommonTextService final {
     if(!cache_ready() || !done) return Enqueue::full;
     return effects_.catalogue(
         CatalogueControlInput{m::cache_configuration::Command{}},
-        [pending_done = ff_static::pending(transfer::move(done))](CatalogueControlResult result, DialogueEpochResult) mutable -> CatalogueControlProgress {
-          auto done = pending_done.steal();
-          std::optional<m::HostCacheConfigurationObservation> value;
-          if(auto* step = std::get_if<DialogueStep>(&result))
-            if(auto* receipt = std::get_if<DialogueControlReceipt>(step))
-              if(std::holds_alternative<m::HostCacheConfigurationObservation>(receipt->value))
-                value.emplace(
-                    std::get<m::HostCacheConfigurationObservation>(std::get<DialogueControlReceipt>(std::get<DialogueStep>(transfer::move(result))).value));
-          return DialogueControlPublication{
-              KeepDialogueRecipe{},
-              {},
-              [done = transfer::move(done), pending_value = ff_static::pending(transfer::move(value))](std::optional<DialogueCode> failed) mutable {
-                auto value = pending_value.steal();
-                done(failed ? std::nullopt : transfer::move(value));
-              }};
-        });
+        ff_static::bind_once(
+            [](auto done, CatalogueControlResult result, DialogueEpochResult) -> CatalogueControlProgress {
+              std::optional<m::HostCacheConfigurationObservation> value;
+              if(auto* step = std::get_if<DialogueStep>(&result))
+                if(auto* receipt = std::get_if<DialogueControlReceipt>(step))
+                  if(std::holds_alternative<m::HostCacheConfigurationObservation>(receipt->value))
+                    value.emplace(
+                        std::get<m::HostCacheConfigurationObservation>(std::get<DialogueControlReceipt>(std::get<DialogueStep>(transfer::move(result))).value));
+              return DialogueControlPublication{
+                  KeepDialogueRecipe{},
+                  {},
+                  ff_static::bind_once([](auto done, auto value, std::optional<DialogueCode> failed) { done(failed ? std::nullopt : transfer::move(value)); },
+                                       transfer::move(done), transfer::move(value))};
+            },
+            transfer::move(done)));
   }
   Enqueue cache_heartbeat(m::PaidHeartbeat input, cache_paid::Owner::Done done) {
     if(!cache_ready() || !done) return Enqueue::full;
-    return effects_.catalogue(
-        transfer::move(input),
-        [pending_done = ff_static::pending(transfer::move(done))](CatalogueControlResult result, DialogueEpochResult) mutable -> CatalogueControlProgress {
-          auto done = pending_done.steal();
-          std::optional<m::PaidHeartbeatReceipt> value;
-          if(auto* step = std::get_if<DialogueStep>(&result))
-            if(std::holds_alternative<m::PaidHeartbeatReceipt>(*step))
-              value.emplace(std::get<m::PaidHeartbeatReceipt>(std::get<DialogueStep>(transfer::move(result))));
-          return DialogueControlPublication{
-              KeepDialogueRecipe{},
-              {},
-              [done = transfer::move(done), pending_value = ff_static::pending(transfer::move(value))](std::optional<DialogueCode> failed) mutable {
-                auto value = pending_value.steal();
-                done(failed ? std::nullopt : transfer::move(value));
-              }};
-        });
+    return effects_.catalogue(transfer::move(input), ff_static::bind_once(
+                                                         [](auto done, CatalogueControlResult result, DialogueEpochResult) -> CatalogueControlProgress {
+                                                           std::optional<m::PaidHeartbeatReceipt> value;
+                                                           if(auto* step = std::get_if<DialogueStep>(&result))
+                                                             if(std::holds_alternative<m::PaidHeartbeatReceipt>(*step))
+                                                               value.emplace(std::get<m::PaidHeartbeatReceipt>(std::get<DialogueStep>(transfer::move(result))));
+                                                           return DialogueControlPublication{KeepDialogueRecipe{},
+                                                                                             {},
+                                                                                             ff_static::bind_once(
+                                                                                                 [](auto done, auto value, std::optional<DialogueCode> failed) {
+                                                                                                   done(failed ? std::nullopt : transfer::move(value));
+                                                                                                 },
+                                                                                                 transfer::move(done), transfer::move(value))};
+                                                         },
+                                                         transfer::move(done)));
   }
   cache_paid::Owner::HotReceipt hot_result(HumanResidentReply value) {
     cache_paid::Owner::HotReceipt result{CacheHotOutcome::unavailable, false, !value.transport && !value.followup, {}};
@@ -1467,37 +1484,29 @@ class CommonTextService final {
     }
     auto query = std::get<HumanResidentQuery>(transfer::move(step));
     active_hot_.emplace(transfer::move(input));
-    continuation_.emplace(std::exchange(query.next, {}));
-    auto admitted = effects_.catalogue(
-        transfer::move(query).input,
-        [this, pending_done = ff_static::pending(transfer::move(done))](CatalogueControlResult result,
-                                                                        DialogueEpochResult observed) mutable -> CatalogueControlProgress {
-          auto next = std::exchange(continuation_, {});
-          if(!next)
-            return DialogueControlPublication{DropDialogueRecipe{}, {}, [this, done = pending_done.steal()](std::optional<DialogueCode>) {
-                                                active_hot_.reset();
-                                                done({});
-                                              }};
-          auto advanced = host_->resume_text_control(*ticket_, *transfer::move(next), transfer::move(result), transfer::move(observed));
-          if(std::holds_alternative<HumanResidentQuery>(advanced)) {
-            auto work = std::get<HumanResidentQuery>(transfer::move(advanced));
-            continuation_.emplace(std::exchange(work.next, {}));
-            return transfer::move(work).input;
-          }
-          auto done = pending_done.steal();
-          auto final = std::get<HumanResidentReply>(transfer::move(advanced));
-          auto recipe = std::exchange(final.recipe, {});
-          auto generation = final.catalogue_generation;
-          auto receipt = hot_result(transfer::move(final));
-          return DialogueControlPublication{
-              transfer::move(recipe), generation,
-              [this, done = transfer::move(done), pending_receipt = ff_static::pending(transfer::move(receipt))](std::optional<DialogueCode> failed) mutable {
-                auto receipt = pending_receipt.steal();
-                active_hot_.reset();
-                if(failed) receipt.clean = false;
-                done(transfer::move(receipt));
-              }};
-        });
+    auto admitted =
+        follow_catalogue(transfer::move(query),
+                         ff_static::bind_once(
+                             [this](auto done, std::optional<HumanResidentReply> reply) -> DialogueControlPublication {
+                               if(!reply)
+                                 return DialogueControlPublication{DropDialogueRecipe{}, {}, [this, done = transfer::move(done)](std::optional<DialogueCode>) {
+                                                                     active_hot_.reset();
+                                                                     done({});
+                                                                   }};
+                               auto final = transfer::move(reply).value();
+                               auto recipe = std::exchange(final.recipe, {});
+                               auto generation = final.catalogue_generation;
+                               auto receipt = hot_result(transfer::move(final));
+                               return DialogueControlPublication{transfer::move(recipe), generation,
+                                                                 ff_static::bind_once(
+                                                                     [this](auto done, auto receipt, std::optional<DialogueCode> failed) {
+                                                                       active_hot_.reset();
+                                                                       if(failed) receipt.clean = false;
+                                                                       done(transfer::move(receipt));
+                                                                     },
+                                                                     transfer::move(done), transfer::move(receipt))};
+                             },
+                             transfer::move(done)));
     if(admitted != Enqueue::queued) {
       active_hot_.reset();
       continuation_.reset();
@@ -1536,14 +1545,16 @@ class CommonTextService final {
     m::cache_configuration::Patch patch;
     patch.enabled.emplace(false);
     return configuration(ConfigurationQuery::cache_configure, transfer::move(patch), {}, {}, {}, true,
-                         [done = transfer::move(done)](Json response, std::function<void(bool)> notice) mutable {
-                           if(notice) notice(false);
-                           if(response.value("ok", false))
-                             done({{channel::TextDelta{"Compaction reminders before cache expiry are disabled."},
-                                    channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}},
-                                   {}});
-                           else done({{channel::PresentationFailure{channel::FailureKind::terminal, "Could not disable cache reminders."}}, {}});
-                         });
+                         ff_static::bind_once(
+                             [](auto done, Json response, std::function<void(bool)> notice) {
+                               if(notice) notice(false);
+                               if(response.value("ok", false))
+                                 done({{channel::TextDelta{"Compaction reminders before cache expiry are disabled."},
+                                        channel::Completed{channel::CompletionKind::control, channel::FinishReason::stop}},
+                                       {}});
+                               else done({{channel::PresentationFailure{channel::FailureKind::terminal, "Could not disable cache reminders."}}, {}});
+                             },
+                             transfer::move(done)));
   }
   void start_cold_recovery(std::optional<swap_work::Receipt> observed, port::Owner<memory::index_refresh::Operation> facet,
                            port::Owner<memory::swap_facet::Operation> generation_facet, std::string unavailable) {
@@ -1665,6 +1676,12 @@ public:
   // Reuse the service's single write lineage. The resident owns only the
   // two grants on this forwarding endpoint, never new roots on the service
   // or on its dialogue owner (also used by the isolated text path).
+  bool compaction_supported() const noexcept { return effects_.supports_compaction(); }
+  bool persistence_required() const noexcept { return effects_.requires_persistence(); }
+  Enqueue submit_effect(Effect effect) noexcept { return effects_.submit(transfer::move(effect)); }
+  void cancel_effect(Ticket ticket) noexcept { effects_.cancel_generation(transfer::move(ticket)); }
+  void latch_effect(Lease value) noexcept { effects_.stop_latched(transfer::move(value)); }
+  prompt::ToolGuidance active_guidance() const { return effects_.tool_guidance(); }
   class ResidentEndpoint final {
   private:
     ::pal::native_v1::ResidentSlot<::pal::native_v1::EffectPort, ResidentEndpoint> effects_slot_{this};
@@ -1675,20 +1692,20 @@ public:
     [[nodiscard]] auto bind_service() { return service_slot_.bind_service(); }
 
   private:
-    lease::access::shared_access<ServicePort const> service_;
+    ServicePort::Route service_;
 
   public:
-    explicit ResidentEndpoint(lease::access::shared_access<ServicePort const> service) noexcept : service_(transfer::move(service)) {}
-    bool supports_compaction() const noexcept { return service_->owner->effects_.supports_compaction(); }
-    bool requires_persistence() const noexcept { return service_->owner->effects_.requires_persistence(); }
-    Enqueue submit(Effect effect) noexcept { return service_->owner->effects_.submit(transfer::move(effect)); }
-    void cancel_generation(Ticket ticket) noexcept { service_->owner->effects_.cancel_generation(transfer::move(ticket)); }
-    void stop_latched(Lease value) noexcept { service_->owner->effects_.stop_latched(transfer::move(value)); }
+    explicit ResidentEndpoint(ServicePort::Route service) noexcept : service_(transfer::move(service)) {}
+    bool supports_compaction() const noexcept { return service_->call<&CommonTextService::compaction_supported>(); }
+    bool requires_persistence() const noexcept { return service_->call<&CommonTextService::persistence_required>(); }
+    Enqueue submit(Effect effect) noexcept { return service_->call<&CommonTextService::submit_effect>(transfer::move(effect)); }
+    void cancel_generation(Ticket ticket) noexcept { service_->call<&CommonTextService::cancel_effect>(transfer::move(ticket)); }
+    void stop_latched(Lease value) noexcept { service_->call<&CommonTextService::latch_effect>(transfer::move(value)); }
     bool attach(uv_loop_s*) noexcept { return false; }
     bool attach(uv_loop_s* loop, HumanLoopIngress ingress, BackgroundIngress background) noexcept {
-      return service_->owner->attach(loop, transfer::move(ingress), transfer::move(background));
+      return service_->call<&CommonTextService::attach>(loop, transfer::move(ingress), transfer::move(background));
     }
-    void shutdown() noexcept { service_->owner->shutdown(); }
+    void shutdown() noexcept { service_->call<&CommonTextService::shutdown>(); }
   };
   ResidentEndpoint endpoint() { return ResidentEndpoint(callback_); }
   bool report(Json value) { return output_ && output_(transfer::move(value)); }
@@ -1810,7 +1827,8 @@ public:
     const bool cache_selected = owners && owners->cache_control == CacheControlMount::configured;
     auto startup = HumanDialogueHost::open(
         root_, std::exchange(deployment_, {}), &cold.port, HumanDialogueHost::Channels{mount_mode_, external_factory_.kinds, external_factory_.source},
-        HumanDialogueHost::Session{.stream = true, .review = true, .tool_guidance = [port = callback_] { return port->owner->effects_.tool_guidance(); }},
+        HumanDialogueHost::Session{
+            .stream = true, .review = true, .tool_guidance = [port = callback_] { return port->call<&CommonTextService::active_guidance>(); }},
         transfer::move(admitted), transfer::move(owners));
     if(std::holds_alternative<HumanStartupFailure>(startup)) {
       (void)startup_error(std::get<HumanStartupFailure>(transfer::move(startup)), output_);
@@ -2038,10 +2056,11 @@ public:
              registration->version == "0.1.1" && registration->index_refresh) {
             plugins_.bind_dreaming();
             tool_options.control_reviews.emplace(
-                "dreaming", ControlReviewBinding{
-                                "memory_dreaming", [port = callback_](std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
-                                  return port->owner->schedule_review(transfer::move(run), transfer::move(source), transfer::move(start), transfer::move(done));
-                                }});
+                "dreaming", ControlReviewBinding{"memory_dreaming",
+                                                 [port = callback_](std::string run, std::string source, ControlReviewStart start, ControlTextJoin done) {
+                                                   return port->call<&CommonTextService::schedule_review>(transfer::move(run), transfer::move(source),
+                                                                                                          transfer::move(start), transfer::move(done));
+                                                 }});
             tool_options.control_text.emplace("dreaming", [this](ControlTextAccess input, ControlTextJoin joined) -> int {
               if(!configuration_loop_ || !language_ || !language_->ports || !review_bound() || (swap_busy() && !input.maintenance) ||
                  review_selection_->provider != "sqlite_vec_l3" || input.endpoints.empty() || input.endpoints.size() > 2)
@@ -2077,10 +2096,10 @@ public:
         auto mount = plugins_.prepare(&tool_options);
         if(!mount.owned_provider.empty()) {
           struct EventSink final {
-            lease::access::shared_access<ServicePort const> app;
+            ServicePort::Route app;
             lease::access::shared_access<LocalResidentTextChannel const> channel;
             EventSink(decltype(app) owner, decltype(channel) target) : app(transfer::move(owner)), channel(transfer::move(target)) {}
-            int invoke(port::Owner<TaskEventSource> source) noexcept { return app->owner->change_events(channel, transfer::move(source)); }
+            int invoke(port::Owner<TaskEventSource> source) noexcept { return app->call<&CommonTextService::change_events>(channel, transfer::move(source)); }
           };
           tool_options.task_events.plugin.assign(plugins_.task_owner());
           lease::access::make_rw(tool_options.task_events.sink).assign(port::create<TaskEventSink, EventSink>(callback_, target));
@@ -2111,37 +2130,45 @@ public:
           tool_options.native_tools.push_back(memory_dreaming::declaration(
               root_,
               [port = callback_](std::string owner, ir::Json args, PluginControlDone done, PluginControlDone preview) {
-                return port->owner->dreaming_control(transfer::move(owner), transfer::move(args), transfer::move(done), transfer::move(preview));
+                return port->call<&CommonTextService::dreaming_control>(transfer::move(owner), transfer::move(args), transfer::move(done),
+                                                                        transfer::move(preview));
               },
-              [port = callback_](PluginControlReply result) { port->owner->report({{"event", "dreaming_preview_finished"}, {"ok", result.ok}}); }));
-          tool_options.native_tools.push_back(memory_commit::declaration(
-              [port = callback_](std::string batch, CommitDone done) { return port->owner->commit_authorized(transfer::move(batch), transfer::move(done)); }));
-          tool_options.native_tools.push_back(memory_history::declaration([port = callback_] { return port->owner->history_binding(); }));
-          tool_options.native_tools.push_back(memory_observation::declaration([port = callback_] { return port->owner->inspect_memory(); }, root_));
-          tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->owner->observe(); }));
-          tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->owner->inspect_model(); }));
+              [port = callback_](PluginControlReply result) {
+                port->call<&CommonTextService::report>(Json{{"event", "dreaming_preview_finished"}, {"ok", result.ok}});
+              }));
+          tool_options.native_tools.push_back(memory_commit::declaration([port = callback_](std::string batch, CommitDone done) {
+            return port->call<&CommonTextService::commit_authorized>(transfer::move(batch), transfer::move(done));
+          }));
+          tool_options.native_tools.push_back(memory_history::declaration([port = callback_] { return port->call<&CommonTextService::history_binding>(); }));
+          tool_options.native_tools.push_back(
+              memory_observation::declaration([port = callback_] { return port->call<&CommonTextService::inspect_memory>(); }, root_));
+          tool_options.native_tools.push_back(core_observation::declaration([port = callback_] { return port->call<&CommonTextService::observe>(); }));
+          tool_options.native_tools.push_back(model_observation::declaration([port = callback_] { return port->call<&CommonTextService::inspect_model>(); }));
           for(auto query : {plugin_observation::Query::list, plugin_observation::Query::inspect})
-            tool_options.native_tools.push_back(plugin_observation::declaration(query, [port = callback_] { return port->owner->inspect_plugins(); }, root_));
+            tool_options.native_tools.push_back(
+                plugin_observation::declaration(query, [port = callback_] { return port->call<&CommonTextService::inspect_plugins>(); }, root_));
           package_jobs_.emplace(package_runtime::Ports{
               [port = callback_](auto slot, auto jobs, auto active, auto done) {
-                return port->owner->read_packages(transfer::move(slot), transfer::move(jobs), transfer::move(active), transfer::move(done));
+                return port->call<&CommonTextService::read_packages>(transfer::move(slot), transfer::move(jobs), transfer::move(active), transfer::move(done));
               },
               [port = callback_](auto slot, auto write, auto done) {
-                return port->owner->write_job(transfer::move(slot), transfer::move(write), transfer::move(done));
+                return port->call<&CommonTextService::write_job>(transfer::move(slot), transfer::move(write), transfer::move(done));
               },
-              ingress.cache_timer, ingress.cancel_cache_timer, [port = callback_](auto failure) { port->owner->package_failure(transfer::move(failure)); },
-              [port = callback_] { port->owner->package_idle(); }});
+              ingress.cache_timer, ingress.cancel_cache_timer,
+              [port = callback_](auto failure) { port->call<&CommonTextService::package_failure>(transfer::move(failure)); },
+              [port = callback_] { port->call<&CommonTextService::package_idle>(); }});
           tool_options.native_tools.push_back(package_observation::declaration(
-              [port = callback_](auto query, auto done) { port->owner->package_status(transfer::move(query), transfer::move(done)); },
-              [port = callback_](auto stamp, auto scope) { port->owner->package_delivered(transfer::move(stamp), transfer::move(scope)); }));
+              [port = callback_](auto query, auto done) { port->call<&CommonTextService::package_status>(transfer::move(query), transfer::move(done)); },
+              [port = callback_](auto stamp, auto scope) { port->call<&CommonTextService::package_delivered>(transfer::move(stamp), transfer::move(scope)); }));
           if(!installed_->source_root.empty())
             for(auto action : {package_operation::Action::prepare, package_operation::Action::install, package_operation::Action::uninstall})
               tool_options.native_tools.push_back(package_operation::declaration(
                   action, [port = callback_, target](std::string turn, package_operation::Request request, package_runtime::Done done) {
-                    return port->owner->start_package(transfer::move(turn), transfer::move(request), transfer::move(done), target);
+                    return port->call<&CommonTextService::start_package>(transfer::move(turn), transfer::move(request), transfer::move(done), target);
                   }));
-          tool_options.native_tools.push_back(plugin_rescan::declaration(
-              [port = callback_](ToolCallRequest req, NativeToolDone done) { port->owner->scan(transfer::move(req), transfer::move(done)); }));
+          tool_options.native_tools.push_back(plugin_rescan::declaration([port = callback_](ToolCallRequest req, NativeToolDone done) {
+            port->call<&CommonTextService::scan>(transfer::move(req), transfer::move(done));
+          }));
         }
         // Resolve on the owner loop for each invocation. The FF worker
         // receives an owning operation, never this or the mutable directory.
@@ -2169,7 +2196,7 @@ public:
         tool_options.snapshot_root.assign((std::filesystem::path(root_) / "data/result-snapshots").string());
         if(installed)
           tool_options.native_tools.push_back(
-              failure_observation::declaration([port = callback_] { return port->owner->failures(); }, tool_options.snapshot_root));
+              failure_observation::declaration([port = callback_] { return port->call<&CommonTextService::failures>(); }, tool_options.snapshot_root));
         lease::access::make_rw(tool_retirement_).assign(std::exchange(scope.retirement, {}));
       }
       auto created_tools = NativeToolExecutionHost::create(loop, transfer::move(tool_options));
@@ -2183,26 +2210,31 @@ public:
         lease::access::make_rw(detached_modules_).assign(tool_host->detached_modules());
         lease::access::make_rw(memberships_).assign(tool_host->memberships());
         if(package_jobs_) {
-          package_binding_.emplace(package_activation::Ports{
-              tool_host->replacement(), memberships_,
-              [port = callback_](auto slot, auto kind, auto done) { return port->owner->package_scan(transfer::move(slot), kind, transfer::move(done)); },
-              [port = callback_](auto roster) { port->owner->package_catalogue(transfer::move(roster)); },
-              [port = callback_](auto error) { port->owner->package_failure(transfer::move(error)); }});
-          removal_flow_.emplace(package_removal::Ports{[port = callback_](auto slot, auto work, auto done) {
-                                                         return port->owner->removal_work(transfer::move(slot), transfer::move(work), transfer::move(done));
-                                                       },
-                                                       [port = callback_](auto request, auto id, auto done) {
-                                                         return port->owner->removal_change(transfer::move(request), transfer::move(id), transfer::move(done));
-                                                       },
-                                                       [port = callback_](auto job) { port->owner->package_release(transfer::move(job)); },
-                                                       [port = callback_](auto error) { port->owner->package_failure(transfer::move(error)); }});
+          package_binding_.emplace(
+              package_activation::Ports{tool_host->replacement(), memberships_,
+                                        [port = callback_](auto slot, auto kind, auto done) {
+                                          return port->call<&CommonTextService::package_scan>(transfer::move(slot), kind, transfer::move(done));
+                                        },
+                                        [port = callback_](auto roster) { port->call<&CommonTextService::package_catalogue>(transfer::move(roster)); },
+                                        [port = callback_](auto error) { port->call<&CommonTextService::package_failure>(transfer::move(error)); }});
+          removal_flow_.emplace(
+              package_removal::Ports{[port = callback_](auto slot, auto work, auto done) {
+                                       return port->call<&CommonTextService::removal_work>(transfer::move(slot), transfer::move(work), transfer::move(done));
+                                     },
+                                     [port = callback_](auto request, auto id, auto done) {
+                                       return port->call<&CommonTextService::removal_change>(transfer::move(request), transfer::move(id), transfer::move(done));
+                                     },
+                                     [port = callback_](auto job) { port->call<&CommonTextService::package_release>(transfer::move(job)); },
+                                     [port = callback_](auto error) { port->call<&CommonTextService::package_failure>(transfer::move(error)); }});
           package_flow_.emplace(package_publication::Ports{
               [port = callback_](auto slot, auto work, auto done) {
-                return port->owner->package_work(transfer::move(slot), transfer::move(work), transfer::move(done));
+                return port->call<&CommonTextService::package_work>(transfer::move(slot), transfer::move(work), transfer::move(done));
               },
-              [port = callback_](auto request, auto done) { return port->owner->package_change(transfer::move(request), transfer::move(done)); },
-              [port = callback_](auto job) { port->owner->package_release(transfer::move(job)); },
-              [port = callback_](auto error) { port->owner->package_failure(transfer::move(error)); }});
+              [port = callback_](auto request, auto done) {
+                return port->call<&CommonTextService::package_change>(transfer::move(request), transfer::move(done));
+              },
+              [port = callback_](auto job) { port->call<&CommonTextService::package_release>(transfer::move(job)); },
+              [port = callback_](auto error) { port->call<&CommonTextService::package_failure>(transfer::move(error)); }});
         }
         lease::access::make_rw(attach_plugin_).assign(tool_host->attacher());
         lease::access::make_rw(discover_plugins_).assign(tool_host->discoverer());
@@ -2217,8 +2249,8 @@ public:
           if(!schedule_service_ || !cancel_service_) return false;
         }
       }
-      if(installed &&
-         !effects_.bind_failure_observer([port = callback_](TurnFailureEvidence evidence) { port->owner->failed_turn(transfer::move(evidence)); })) {
+      if(installed && !effects_.bind_failure_observer(
+                          [port = callback_](TurnFailureEvidence evidence) { port->call<&CommonTextService::failed_turn>(transfer::move(evidence)); })) {
         report({{"event", "error"}, {"stage", "failure_observer_binding"}});
         return false;
       }
@@ -2342,7 +2374,7 @@ public:
       report({{"event", "error"}, {"stage", socket->report().configuration_failure ? "common_configuration_socket_start" : "common_socket_start"}});
       return false;
     }
-    socket->bind_observations(transfer::move(background), [port = callback_] { return port->owner->peek_package(); });
+    socket->bind_observations(transfer::move(background), [port = callback_] { return port->call<&CommonTextService::peek_package>(); });
     if(observations) {
       if(int rc = socket->bind_tool_observations(transfer::move(observations))) {
         report({{"event", "error"}, {"stage", "tool_observation_source"}, {"system", rc}});
@@ -2398,7 +2430,7 @@ public:
                       ? plugins_.review_source(language_->ports.get(), root_)
                       : nullptr;
     return run_memory_review(loop_work_->port(), review_receipt_, root_, transfer::move(request), transfer::move(route), transfer::move(provider),
-                             transfer::move(source), [this, done = transfer::move(done)](ReviewResponse response) mutable {
+                             transfer::move(source), [this, done = transfer::move(done)](ReviewResponse response) {
                                done(transfer::move(response));
                                if(effect_close_deferred_) {
                                  auto receipt = std::exchange(effect_close_deferred_, {});

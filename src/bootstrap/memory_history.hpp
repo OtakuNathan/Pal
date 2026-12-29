@@ -1,3 +1,4 @@
+#include "pal_native/bind_once.hpp"
 #include "../include/pal_native/json_write.hpp"
 #include <utility>
 #include "../include/pal_native/transfer.hpp"
@@ -148,9 +149,8 @@ inline NativeToolSpec declaration(std::function<std::optional<Binding>()> bind) 
           {"description",
            "Exact fact:/case: reference returned by recall_memory, remember_memory, update_memory or an archive result; never invent an ID. When nonempty, directly reads history and ignores query/limit; omit for archive search."}}}}}};
   auto prepare = NativeToolPreparation{[bind = transfer::move(bind)](ToolCallRequest request) -> NativeToolWork {
-    return [binding = ff_static::pending(bind()), pending = ff_static::pending(transfer::move(request))]() mutable {
-      return execute(pending.steal(), binding.steal());
-    };
+    return ff_static::bind_once([](auto request, auto binding) { return execute(transfer::move(request), transfer::move(binding)); }, transfer::move(request),
+                                bind());
   }};
   NativeToolSpec tool{
       ToolSchedule::serial,   {alias, description, transfer::move(schema)}, "op_memory_history", "memory", description, {}, execution::Mode::indirect,
