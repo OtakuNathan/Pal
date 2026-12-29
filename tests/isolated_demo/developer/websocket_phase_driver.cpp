@@ -16,51 +16,61 @@ void check(bool value) {
     std::abort();
   }
 }
-void reach(Machine& machine, State wanted) {
-  switch(wanted) {
-  case State::Fresh:
-    break;
-  case State::Upgrading:
-    check(machine.dispatch<Event::Begin>());
-    break;
-  case State::Open:
-    check(machine.dispatch<Event::Begin>());
-    check(machine.dispatch(good));
-    break;
-  case State::Closed:
-    check(machine.dispatch<Event::Detach>());
-    break;
-  case State::Stopping:
-    check(machine.dispatch<Event::Stop>());
-    break;
-  default:
-    check(false);
+class Trial {
+  Machine machine_;
+  State before_;
+
+  void expect(bool applied, bool allowed, State after) const {
+    check(applied == allowed);
+    check(machine_.state() == (allowed ? after : before_));
+    check(machine_.rejects() == (allowed ? 0u : 1u));
   }
-  check(machine.state() == wanted);
-}
-template <class Dispatch> void verify(State before, bool allowed, State after, Dispatch&& dispatch) {
-  Machine machine;
-  reach(machine, before);
-  auto rejects = machine.rejects();
-  check(dispatch(machine) == allowed);
-  check(machine.state() == (allowed ? after : before));
-  check(machine.rejects() == rejects + (allowed ? 0 : 1));
-}
+
+public:
+  explicit Trial(State wanted) : before_(wanted) {
+    switch(wanted) {
+    case State::Fresh:
+      break;
+    case State::Upgrading:
+      check(machine_.dispatch<Event::Begin>());
+      break;
+    case State::Open:
+      check(machine_.dispatch<Event::Begin>());
+      check(machine_.dispatch(good));
+      break;
+    case State::Closed:
+      check(machine_.dispatch<Event::Detach>());
+      break;
+    case State::Stopping:
+      check(machine_.dispatch<Event::Stop>());
+      break;
+    default:
+      check(false);
+    }
+    check(machine_.state() == wanted);
+    check(machine_.rejects() == 0);
+  }
+
+  template <Event event> void verify(bool allowed, State after) { expect(machine_.dispatch<event>(), allowed, after); }
+
+  void verify_upgrade(Evidence evidence, bool allowed) { expect(machine_.dispatch(evidence), allowed, State::Open); }
+};
+
 int main() {
   constexpr State states[] = {State::Fresh, State::Upgrading, State::Open, State::Closed, State::Stopping};
   unsigned tested = 0;
   for(auto state : states) {
-    verify(state, state == State::Fresh, State::Upgrading, [](Machine& m) { return m.dispatch<Event::Begin>(); });
+    Trial(state).verify<Event::Begin>(state == State::Fresh, State::Upgrading);
     ++tested;
-    verify(state, true, state == State::Stopping ? State::Stopping : State::Closed, [](Machine& m) { return m.dispatch<Event::Detach>(); });
+    Trial(state).verify<Event::Detach>(true, state == State::Stopping ? State::Stopping : State::Closed);
     ++tested;
-    verify(state, state != State::Stopping, State::Stopping, [](Machine& m) { return m.dispatch<Event::Stop>(); });
+    Trial(state).verify<Event::Stop>(state != State::Stopping, State::Stopping);
     ++tested;
     // Every combination of the actual runtime receipt fields. Only the
     // complete successful evidence can enter Open, and only from Upgrading.
     for(unsigned bits = 0; bits < 16; ++bits) {
       Evidence e{bool(bits & 1), bits & 2 ? 101u : 401u, bool(bits & 4), bool(bits & 8)};
-      verify(state, state == State::Upgrading && bits == 15, State::Open, [&](Machine& m) { return m.dispatch(e); });
+      Trial(state).verify_upgrade(e, state == State::Upgrading && bits == 15);
       ++tested;
     }
   }
