@@ -51,10 +51,10 @@ int main() {
   auto invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}}, {"model", {{RouteKind::command, "status", 1}}}});
   CHECK(invalid.code == Code::conflict && invalid.generation == 1 && invalid.mounts.empty());
   CHECK(grouped.resolve({RouteKind::command, "compact"}).code == Code::withdrawn);
-  invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}}, {"model", {{RouteKind::command, "compact", 2}}}});
-  CHECK(invalid.code == Code::conflict && grouped.status().generation == 1);
-  invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}}, {"model", {{RouteKind::command, "bad-name", 1}}}});
-  CHECK(invalid.code == Code::invalid && grouped.status().generation == 1);
+  auto duplicate = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}}, {"model", {{RouteKind::command, "compact", 2}}}});
+  CHECK(duplicate.code == Code::conflict && grouped.status().generation == 1);
+  auto malformed = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}}, {"model", {{RouteKind::command, "bad-name", 1}}}});
+  CHECK(malformed.code == Code::invalid && grouped.status().generation == 1);
   auto installed = grouped.install_batch(
       {{"memory", {{RouteKind::command, "compact", 1}}}, {"model", {{RouteKind::command, "model", 1}, {RouteKind::command, "models", 1}}}});
   CHECK(installed.code == Code::ok && installed.generation == 2 && installed.mounts.size() == 2);
@@ -77,7 +77,7 @@ int main() {
     CHECK(replacement.replace_batch({memory}, batch()).code == Code::conflict);
     auto broken = batch();
     broken.back().routes.push_back({RouteKind::command, "status", 3});
-    CHECK(replacement.replace_batch({memory, model}, std::move(broken)).code == Code::conflict);
+    CHECK(replacement.replace_batch({memory, model}, pal::native_v1::transfer::move(broken)).code == Code::conflict);
     CHECK(replacement.status().generation == 2 && replacement.matches({{RouteKind::command, "models"}, model.value, 1}));
     auto swapped = replacement.replace_batch({memory, model}, batch());
     CHECK(swapped.code == Code::ok && swapped.generation == 3 && swapped.mounts.size() == 2);
@@ -89,8 +89,8 @@ int main() {
   }
   auto failed_close = grouped.withdraw_batch({memory, {0}});
   CHECK(failed_close.code == Code::withdrawn && failed_close.generation == 2 && grouped.matches({{RouteKind::command, "compact"}, memory.value, 1}));
-  failed_close = grouped.withdraw_batch({model, model});
-  CHECK(failed_close.code == Code::invalid && grouped.status().generation == 2);
+  auto repeated = grouped.withdraw_batch({model, model});
+  CHECK(repeated.code == Code::invalid && grouped.status().generation == 2);
   auto retired_group = grouped.withdraw_batch({memory, model});
   CHECK(retired_group.code == Code::ok && retired_group.generation == 3 && retired_group.mounts.size() == 2);
   CHECK(grouped.matches({{RouteKind::command, "status"}, existing.mount, 1}));

@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/drain.hpp"
 #include "pal_native/text_trim.hpp"
 #include <string>
 #include <string_view>
@@ -42,16 +43,16 @@ inline std::string markdown_literal(std::string value) {
 inline PanelProjection project_panel(PanelRows input) {
   PanelProjection result{"# Pal Control Panel\n\n**Commands**", {}};
   result.menu.reserve(input.rows.size());
-  for(auto& row : input.rows) {
-    auto usage = row.usage.empty() ? "/" + row.name : std::move(row.usage);
+  for(auto row : transfer::Drain{transfer::move(input).rows}) {
+    auto usage = row.usage.empty() ? "/" + row.name : std::exchange(row.usage, {});
     auto description = row.description.empty() ? std::string("No description.") : row.description;
-    result.text += "\n- **" + markdown_literal(std::move(usage)) + "** — " + markdown_literal(std::move(description));
-    auto name = text::strip(std::move(row.name));
-    auto menu_description = text::strip(std::move(row.description));
+    result.text += "\n- **" + markdown_literal(transfer::move(usage)) + "** — " + markdown_literal(transfer::move(description));
+    auto name = text::strip(std::exchange(row.name, {}));
+    auto menu_description = text::strip(std::exchange(row.description, {}));
     // Published command names are normalized ASCII by RouteRegistry.
-    if(!name.empty() && !menu_description.empty()) result.menu.push_back({std::move(name), std::move(menu_description)});
+    if(!name.empty() && !menu_description.empty()) result.menu.push_back({transfer::move(name), transfer::move(menu_description)});
   }
-  result.text = text::strip(std::move(result.text));
+  result.text.assign(text::strip(std::exchange(result.text, {})));
   return result;
 }
 }

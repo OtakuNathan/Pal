@@ -1,4 +1,5 @@
 #pragma once
+#include "pal_native/transfer.hpp"
 #include <cstdint>
 #include <string>
 
@@ -35,7 +36,7 @@ public:
   }
   [[nodiscard]] IngressReference allocate(EventIngress input) noexcept {
     if(!next_) return {};
-    return {next_++, classify(std::move(input))};
+    return {next_++, classify(transfer::move(input))};
   }
 };
 }
