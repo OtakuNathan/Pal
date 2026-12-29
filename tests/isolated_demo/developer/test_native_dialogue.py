@@ -15,6 +15,14 @@ import pytest
 from tests.isolated_demo.developer.resident_preamble import REPOSITORY_WORK_GUIDANCE, CORE_SYSTEM_INSTRUCTIONS
 
 
+def _interactive_dialogue(invocation, env, stderr_path):
+    # The driver alternates commands and stdout frames. A second unread pipe
+    # can fill with ABI diagnostics or Memcheck output before the next frame.
+    with stderr_path.open("wb") as log:
+        return subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=log, text=True, bufsize=1, env=env)
+
+
 def create_channel_endpoint_schema(db):
     with sqlite3.connect(db) as connection:
         connection.executescript("""
@@ -74,6 +82,7 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
     if not root:
         pytest.skip("native model build not supplied")
     root = Path(root).resolve()
+    stderr_path = tmp_path / "dialogue.stderr"
     driver = root / ("native_text_portal_driver" if portal_text else "native_dialogue_driver")
     if mode not in ("cli", "cli-compact", "cli-profile", "cli-guidance-upgrade", "cli-declared-models", "cli-model-refresh", "cli-unselected", "cli-unselected-empty", "cli-unselected-socket", "cli-common-unselected", "cli-passive", "cli-passive-fresh", "cli-passive-upgrade", "cli-reset", "cli-mailbox", "cli-common-resident", "cli-common-compact-switch", "cli-common-compact-profile", "cli-common-reset", "cli-common-refresh", "cli-common-preview", "cli-common-side", "cli-socket", "cli-socket-timeout", "cli-socket-stream-timeout", "cli-socket-stream-failure", "cli-socket-interrupt", "cli-identity-config", "cli-common-config", "cli-human-session") and not driver.exists():
         pytest.skip("independent dialogue owner not built")
@@ -392,14 +401,13 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                         return row[0] if row else None
 
                 def launch():
-                    return subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                            text=True, bufsize=1, env=env)
+                    return _interactive_dialogue(invocation, env, stderr_path)
 
                 process = launch()
                 def receive(kind):
-                    assert select.select([process.stdout], [], [], 30)[0], kind
+                    assert select.select([process.stdout], [], [], 30)[0], (kind, stderr_path.read_text(errors="replace")[-4000:])
                     line = process.stdout.readline()
-                    assert line, (kind, process.poll(), process.stderr.read() if process.poll() is not None else "")
+                    assert line, (kind, process.poll(), stderr_path.read_text(errors="replace") if process.poll() is not None else "")
                     event = json.loads(line)
                     assert event["event"] == kind, event
                     return event
@@ -409,9 +417,9 @@ def test_native_dialogue_owner(mode, tmp_path, monkeypatch):
                     return receive(kind)
                 def finish(expected):
                     process.stdin.close()
-                    assert process.wait(timeout=30) == expected, process.stderr.read()
+                    assert process.wait(timeout=30) == expected, stderr_path.read_text(errors="replace")
                     if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
-                        print(process.stderr.read())
+                        print(stderr_path.read_text(errors="replace"))
                 try:
                     ready = receive("ready")
                     assert ready["endpoint"] == "" and ready["effort"] == "" and ready["checkpoint"] == 0
@@ -2257,12 +2265,11 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                     invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
                 env = {**os.environ, "PYTHONHOME": "/pal-fixture-no-python", "PYTHONPATH": "/pal-fixture-no-python",
                        "PAL_SYNTHETIC_HOST_KEY": "private-fixture-key"}
-                process = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           text=True, bufsize=1, env=env)
+                process = _interactive_dialogue(invocation, env, stderr_path)
                 calendar = tmp_path / "data/conversation-history"
                 backup = tmp_path / "private-calendar-backup"
                 def receive(kind):
-                    assert select.select([process.stdout], [], [], 30)[0], kind
+                    assert select.select([process.stdout], [], [], 30)[0], (kind, stderr_path.read_text(errors="replace")[-4000:])
                     line = process.stdout.readline()
                     assert line, (kind, process.poll())
                     event = json.loads(line)
@@ -2306,8 +2313,8 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                     assert failed["checkpoint"] == 5 and failed["published"] and not failed["ready"]
                     assert failed["save_code"] == 0 and failed["archive_stage"] != 0
                     process.stdin.close()
-                    assert process.wait(timeout=30) == 1
-                    stderr = process.stderr.read()
+                    assert process.wait(timeout=30) == 1, stderr_path.read_text(errors="replace")
+                    stderr = stderr_path.read_text(errors="replace")
                     if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                         print(stderr)
                     subprocess.run([driver, "--verify-empty-passive", tmp_path, "5"], check=True, timeout=10)
@@ -2404,10 +2411,9 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                 invocation = command
                 if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                     invocation = ["valgrind", "--error-exitcode=99", "--leak-check=full", "--show-leak-kinds=all", *command]
-                process = subprocess.Popen(invocation, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           text=True, bufsize=1, env=env)
+                process = _interactive_dialogue(invocation, env, stderr_path)
                 def receive(kind):
-                    assert select.select([process.stdout], [], [], 30)[0], kind
+                    assert select.select([process.stdout], [], [], 30)[0], (kind, stderr_path.read_text(errors="replace")[-4000:])
                     line = process.stdout.readline()
                     assert line, (kind, process.poll())
                     event = json.loads(line)
@@ -2496,8 +2502,8 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
                     failed = send("/model refresh", "model_refresh_failed")
                     assert failed["code"] == 3 and failed["generation"] == 3 and not failed["ready"] and not failed["published"]
                     process.stdin.close()
-                    assert process.wait(timeout=30) == 1
-                    stderr = process.stderr.read()
+                    assert process.wait(timeout=30) == 1, stderr_path.read_text(errors="replace")
+                    stderr = stderr_path.read_text(errors="replace")
                     if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                         print(stderr)
                     assert len(seen) == 3
