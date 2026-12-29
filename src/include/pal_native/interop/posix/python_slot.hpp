@@ -9,19 +9,19 @@ namespace pal::native_v1::interop {
 // Keep the slot id and its required C signature together at the boundary.
 template <int Id> struct TypeSlot;
 template <> struct TypeSlot<Py_tp_dealloc> {
-  using Fn = destructor;
+    using Fn = destructor;
 };
 template <> struct TypeSlot<Py_tp_new> {
-  using Fn = newfunc;
+    using Fn = newfunc;
 };
 template <> struct TypeSlot<Py_tp_init> {
-  using Fn = initproc;
+    using Fn = initproc;
 };
 template <int Id> PyType_Slot python_slot(typename TypeSlot<Id>::Fn entry) noexcept {
 #ifdef PAL_LIMITED_CPP
-  return {Id, lcpp::unsafe_reinterpret_cast<void*>(entry)};
+    return {Id, lcpp::unsafe_reinterpret_cast<void*>(entry)};
 #else
-  return {Id, reinterpret_cast<void*>(entry)};
+    return {Id, reinterpret_cast<void*>(entry)};
 #endif
 }
 }
