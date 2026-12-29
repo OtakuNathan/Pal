@@ -59,12 +59,12 @@ int main() {
                                           {"model", {{RouteKind::command, "status", 1}}}});
     CHECK(invalid.code == Code::conflict && invalid.generation == 1 && invalid.mounts.empty());
     CHECK(grouped.resolve({RouteKind::command, "compact"}).code == Code::withdrawn);
-    invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
-                                     {"model", {{RouteKind::command, "compact", 2}}}});
-    CHECK(invalid.code == Code::conflict && grouped.status().generation == 1);
-    invalid = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
-                                     {"model", {{RouteKind::command, "bad-name", 1}}}});
-    CHECK(invalid.code == Code::invalid && grouped.status().generation == 1);
+    auto duplicate = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
+                                            {"model", {{RouteKind::command, "compact", 2}}}});
+    CHECK(duplicate.code == Code::conflict && grouped.status().generation == 1);
+    auto malformed = grouped.install_batch({{"memory", {{RouteKind::command, "compact", 1}}},
+                                            {"model", {{RouteKind::command, "bad-name", 1}}}});
+    CHECK(malformed.code == Code::invalid && grouped.status().generation == 1);
     auto installed = grouped.install_batch(
         {{"memory", {{RouteKind::command, "compact", 1}}},
          {"model", {{RouteKind::command, "model", 1}, {RouteKind::command, "models", 1}}}});
@@ -93,7 +93,8 @@ int main() {
         CHECK(replacement.replace_batch({memory}, batch()).code == Code::conflict);
         auto broken = batch();
         broken.back().routes.push_back({RouteKind::command, "status", 3});
-        CHECK(replacement.replace_batch({memory, model}, std::move(broken)).code == Code::conflict);
+        CHECK(replacement.replace_batch({memory, model}, pal::native_v1::transfer::move(broken))
+                  .code == Code::conflict);
         CHECK(replacement.status().generation == 2 &&
               replacement.matches({{RouteKind::command, "models"}, model.value, 1}));
         auto swapped = replacement.replace_batch({memory, model}, batch());
@@ -108,8 +109,8 @@ int main() {
     auto failed_close = grouped.withdraw_batch({memory, {0}});
     CHECK(failed_close.code == Code::withdrawn && failed_close.generation == 2 &&
           grouped.matches({{RouteKind::command, "compact"}, memory.value, 1}));
-    failed_close = grouped.withdraw_batch({model, model});
-    CHECK(failed_close.code == Code::invalid && grouped.status().generation == 2);
+    auto repeated = grouped.withdraw_batch({model, model});
+    CHECK(repeated.code == Code::invalid && grouped.status().generation == 2);
     auto retired_group = grouped.withdraw_batch({memory, model});
     CHECK(retired_group.code == Code::ok && retired_group.generation == 3 &&
           retired_group.mounts.size() == 2);
@@ -175,6 +176,27 @@ int main() {
           failure.transport_retired && !failure.settings_committed);
     auto advice = switch_advice({"old", "new", true, true, false, false, 100, 20, 10});
     CHECK(advice.fixed_fits && advice.compact_required && advice.history_budget == 80);
+    namespace policy_model = pal::native_v1::model;
+    using S = policy_model::SwitchStrategy;
+    constexpr policy_model::SwitchTable switch_routes{
+        {S::semantic_compact, S::native_compact, S::direct, S::direct}};
+    CHECK(policy_model::plan_switch({"old", "new", true, true, false, false, 100, 20, 10},
+                                    switch_routes, true, true)
+              .strategy == S::direct);
+    CHECK(policy_model::plan_switch({"old", "new", true, true, false, true, 100, 20, 10},
+                                    switch_routes, true, true)
+              .strategy == S::native_compact);
+    CHECK(policy_model::plan_switch({"old", "new", true, true, false, true, 100, 20, 10},
+                                    switch_routes, true, false)
+              .strategy == S::semantic_compact);
+    CHECK(!policy_model::plan_switch({"old", "new", true, true, false, false, 100, 100, 10},
+                                     switch_routes, true, true)
+               .fixed_fits);
+    // A strategy image can restrict a route but cannot grant missing capabilities.
+    constexpr policy_model::SwitchTable invalid_routes{
+        {S::native_compact, S::direct, S::direct, S::direct}};
+    CHECK(invalid_routes.select(false, false) == S::semantic_compact);
+    CHECK(invalid_routes.select(false, true) == S::semantic_compact);
     std::cout
         << "native human control grammar, ingress, route and commit ownership passed with exceptions disabled\n";
 }

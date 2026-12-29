@@ -742,6 +742,7 @@ class DialogueOwner::Impl {
         m::HostBoundSelectionPrepare proposal;
         std::optional<DialogueSwitchRequest> handoff{};
         std::uint64_t history_budget = 0;
+        m::SwitchStrategy strategy = m::SwitchStrategy::direct;
     };
     std::optional<AdvicePermit> advice_;
     struct HandoffCurrent {
@@ -750,6 +751,7 @@ class DialogueOwner::Impl {
         std::uint64_t history_budget;
         std::string timestamp;
         DialogueHandoffOptions options;
+        m::SwitchStrategy strategy;
         ir::MessageBatch fixed{};
         DialogueHandoffReport report{};
     };
@@ -2437,8 +2439,13 @@ class DialogueOwner::Impl {
             selected.binding->endpoint != handoff_->proposal.expected_active.value_or(""))
             return finish_compact(true, fault(DialogueCode::stale));
         (void)reconcile_pending_personal();
-        if (!input->hot_compact && !handoff_ && selected.compact_route &&
-            selected.compact_route->mode == m::HostCompactMode::opaque_window) {
+        const bool native_route = selected.compact_route &&
+                                  selected.compact_route->mode == m::HostCompactMode::opaque_window;
+        const bool native = handoff_ ? handoff_->strategy == m::SwitchStrategy::native_compact
+                                     : native_route && !input->hot_compact;
+        if (native && !native_route)
+            return finish_compact(true, fault(DialogueCode::stale));
+        if (native) {
             auto projection = OpaqueCompactProjection::prepare(
                 &current->source, transfer::move(selected), transfer::move(policy), input->limits,
                 input->run, input->frozen_tools, input->tool_choice);
@@ -4673,7 +4680,7 @@ class DialogueOwner::Impl {
         handoff_.emplace(HandoffCurrent{
             std::exchange(permit.proposal, {}), std::exchange(permit.handoff, {}).value(),
             permit.history_budget, std::exchange(confirmation.timestamp, {}),
-            std::exchange(confirmation.handoff, {}).value()});
+            std::exchange(confirmation.handoff, {}).value(), permit.strategy});
         return std::get<DialogueWait>(transfer::move(operation));
     }
     DialogueStep handoff_checked(m::HostCatalogueSettingsReceipt value) {
@@ -4891,7 +4898,8 @@ class DialogueOwner::Impl {
                         compact_confirmable = true;
                         advice_.emplace(AdvicePermit{ticket, transfer::move(selection),
                                                      proposal->request,
-                                                     assessed->assessment->advice.history_budget});
+                                                     assessed->assessment->advice.history_budget,
+                                                     assessed->assessment->advice.strategy});
                     }
                 }
             }

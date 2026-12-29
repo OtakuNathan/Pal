@@ -91,6 +91,22 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     commands = parser.add_subparsers(dest="llm_command", required=True)
 
+    probe = commands.add_parser(
+        "probe-compatibility", allow_abbrev=False,
+        help="Preview directional replay checks (live checks cost money)",
+        description="Inspect saved evidence for one direction. No requests unless --accept-cost is set. Saved checks and declarations inform switching at the next catalogue publication.",
+    )
+    probe.add_argument("--runtime-root", type=Path, default=default_runtime_root(), help=RUNTIME_ROOT_HELP)
+    probe.add_argument("--from", dest="source", required=True, help="Exact source endpoint ID")
+    probe.add_argument("--to", dest="target", required=True, help="Exact target endpoint ID")
+    probe.add_argument("--capability", choices=("history", "reasoning", "compaction", "all"), default="all")
+    action = probe.add_mutually_exclusive_group()
+    action.add_argument("--accept-cost", action="store_true",
+                        help="Send billable synthetic requests to both endpoints and save evidence")
+    action.add_argument("--declare", choices=("supported", "unsupported", "unknown"),
+                        help="Record an offline declaration for one capability")
+    probe.add_argument("--evidence", choices=("user", "provider"), help="Source of --declare")
+
     list_parser = commands.add_parser("list", help="List configured LLM endpoints")
     configure_native_configuration_arguments(list_parser, ("llm", "list"))
 
@@ -180,6 +196,9 @@ def configure_llm_parser(parser: argparse.ArgumentParser) -> None:
 def run_llm_cli(args: argparse.Namespace) -> int:
     runtime_root = Path(args.runtime_root).expanduser().resolve()
     try:
+        if args.llm_command == "probe-compatibility":
+            from pal.llm.compatibility_probe import run_probe
+            return run_probe(runtime_root, args)
         if args.llm_command == "migrate-ids":
             from pal.wizard.endpoint_migration import migrate_runtime_endpoint_ids
             result = migrate_runtime_endpoint_ids(runtime_root, dry_run=args.dry_run, keep=tuple(args.keep))

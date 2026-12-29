@@ -28,6 +28,7 @@ struct BindingStrategyPlan {
     std::optional<BindingMarker> marker{};
     std::optional<BindingEconomics> economic{};
     BindingRoutePolicy route{};
+    SwitchTable switches{};
 };
 // The cold compiler receives only persisted configuration facts.
 struct ColdBindingRequest {

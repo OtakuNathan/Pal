@@ -26,6 +26,15 @@ MarkerSelection select_markers(MarkerSelectionFacts facts) noexcept {
     std::sort(paths.begin(), paths.end());
     return {anchor, transfer::move(paths)};
 }
+BindingStrategyPlan resolve_switch_policy(BindingPolicyQuery query) noexcept {
+    auto result = assembly::binding::resolve(transfer::move(query));
+    using S = SwitchStrategy;
+    // Rows: replay refused / admitted. Columns: native unavailable / available.
+    static constexpr SwitchTable policy{
+        {S::semantic_compact, S::native_compact, S::direct, S::direct}};
+    std::copy(policy.choices.begin(), policy.choices.end(), result.switches.choices.begin());
+    return result;
+}
 StrategyAccess policy() noexcept {
     static constexpr auto instance = CommonStrategy::bind<select_markers>();
     static const auto root = lease::access::make_ro(instance);
@@ -36,8 +45,7 @@ StrategyAccess policy() noexcept {
 extern "C" [[gnu::visibility("default")]] pal::native_v1::model::StrategyModuleV1 const*
 pal_model_strategy_v1() noexcept {
     using namespace pal::native_v1::model;
-    static constexpr StrategyModuleV1 descriptor{module_abi, sizeof(StrategyModuleV1),
-                                                 "common_strategies", policy,
-                                                 assembly::binding::resolve};
+    static constexpr StrategyModuleV1 descriptor{
+        module_abi, sizeof(StrategyModuleV1), "common_strategies", policy, resolve_switch_policy};
     return &descriptor;
 }

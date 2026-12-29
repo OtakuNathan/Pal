@@ -2932,12 +2932,16 @@ print(json.dumps([manager.status(job) for job in json.load(sys.stdin)], ensure_a
         thread.join(2)
 
 
-@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow", "opaque-profile", "opaque-profile-refusal", "retained-items", "invalid-window"])
-def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
+@pytest.mark.parametrize("refuse", ["submit", "successor", "handoff", "handoff-refusal", "handoff-cas", "handoff-profile", "handoff-profile-overflow", "opaque-profile", "opaque-profile-refusal", "retained-items", "invalid-window",
+    "policy-direct", "policy-native", "policy-reverse", "policy-stale", "policy-cache", "policy-window", "policy-reasoning", "policy-unknown",
+    "policy-verified-reasoning", "policy-retained-reasoning", "policy-declared", "policy-source-only"])
+def test_native_dialogue_opaque_compact_cli(tmp_path, refuse, monkeypatch):
     malformed = refuse == "invalid-window"
     if malformed:
         refuse = "submit"
     retained = []
+    if refuse == "policy-retained-reasoning":
+        retained = [{"type": "reasoning", "id": "rs_window", "encrypted_content": "SYNTHETIC_REASONING", "summary": []}]
     if refuse == "retained-items":
         refuse = "successor"
         retained = [
@@ -3022,6 +3026,9 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                           "output": [{"type": "message", "id": f"msg_{ordinary}", "role": "assistant", "status": "completed",
                                       "content": [{"type": "output_text", "text": text, "annotations": []}]}],
                           "usage": {"input_tokens": 20, "output_tokens": 4}}
+                if refuse in ("policy-reasoning", "policy-verified-reasoning") and ordinary == 1 and not semantic:
+                    result["output"].insert(0, {"type": "reasoning", "id": "rs_fixture",
+                        "encrypted_content": "SYNTHETIC_REASONING", "summary": []})
                 if semantic == 1 and refuse == "handoff-refusal" and "Produce a bounded continuity checkpoint" in json.dumps(body):
                     status = 429
                     result = {"error": {"code": "fixture_limit", "message": "fixture refusal"}}
@@ -3075,6 +3082,43 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
                             "strategy": "common_strategies", "ca": "", "direct": True},
                            {"endpoint": "fixture-offline", "assembly": "default_assembly",
                             "strategy": "common_strategies", "ca": "", "direct": True}]}
+        if refuse.startswith("policy-"):
+            from pal.llm import compatibility_probe as probe
+            source, target = "fixture-gpt-6.2-sol", "fixture-gpt-6-luna"
+            with sqlite3.connect(db) as connection:
+                connection.execute("UPDATE llm_endpoints SET endpoint_id=?,model_id=?,wire_shape='openai_response',"
+                                   "thinking_levels_blob='[\"low\",\"high\"]',default_thinking_level='low' WHERE endpoint_id='fixture-offline'",
+                                   (target, "gpt-6-luna"))
+                connection.execute("ALTER TABLE llm_endpoints ADD COLUMN created_at TEXT DEFAULT 'original'")
+            spec["selections"][1].update(endpoint=target, assembly="fixture_opaque_assembly")
+            if refuse == "policy-native":
+                # The receiver can consume a window without offering /compact itself.
+                spec["selections"][1]["assembly"] = "default_assembly"
+            monkeypatch.setitem(probe.BASES, "fixture", f"http://127.0.0.1:{server.server_port}/v1")
+            pair = probe.endpoints(tmp_path, source, target)
+            supported = dict(status="supported", evidence="probe", stage="target",
+                             reason="ticket_verified", recorded_at="2026-12-28")
+            changes = {"history": supported}
+            if refuse == "policy-reverse":
+                pair = pair[::-1]
+            elif refuse == "policy-declared":
+                changes = {"history": dict(status="supported", evidence="user", recorded_at="2026-12-28")}
+            elif refuse == "policy-source-only":
+                changes = {"history": dict(supported, stage="source_control")}
+            elif refuse == "policy-cache":
+                changes = {"cache_observation": {"target_first": 0}}
+            elif refuse == "policy-unknown":
+                changes = {"history": dict(supported, status="unknown")}
+            elif refuse in ("policy-native", "policy-window", "policy-retained-reasoning"):
+                changes = {"compaction": supported}
+            elif refuse == "policy-verified-reasoning":
+                changes.update(reasoning=supported, cache_observation={"target_first": 0})
+            elif refuse == "policy-reasoning":
+                changes.update(compaction=supported, reasoning=dict(supported, status="unsupported"))
+            probe.evidence(tmp_path / "data/llm/compatibility.sqlite3", pair, changes)
+            if refuse == "policy-stale":
+                with sqlite3.connect(db) as connection:
+                    connection.execute("UPDATE llm_endpoints SET created_at='replaced' WHERE endpoint_id=?", (target,))
         if refuse.startswith(("handoff-profile", "opaque-profile")):
             create_identity_profile(db)
             spec["schema"] = "pal.native.dialogue.v2"
@@ -3099,6 +3143,30 @@ def test_native_dialogue_opaque_compact_cli(tmp_path, refuse):
             if os.environ.get("PAL_NATIVE_DIALOGUE_MEMCHECK") == "1":
                 print(result.stderr)
             return [json.loads(line) for line in result.stdout.splitlines()]
+        if refuse.startswith("policy-"):
+            compact = "/compact\n" if refuse == "policy-window" else ""
+            frames = invoke(f"first question\n{compact}/model {target} low\n/confirm\n/quit\n")
+            direct = refuse in ("policy-direct", "policy-window", "policy-verified-reasoning", "policy-declared")
+            assert frames[-3]["compact_required"] is not direct, frames
+            assert frames[-3].get("cold_cache_possible", False) == (refuse == "policy-verified-reasoning"), frames
+            assert frames[-3].get("native_compact", False) == (refuse in (
+                "policy-native", "policy-reasoning", "policy-retained-reasoning")), frames
+            if refuse == "policy-retained-reasoning":
+                assert frames[-2]["event"] == "handoff_failed" and frames[-2]["compact_installed"], frames
+                assert (compacts, semantic) == (1, 0)
+                assert invoke("/quit\n")[0]["endpoint"] == source
+                return
+            assert frames[-2]["event"] == "selected" and frames[-2]["endpoint"] == target, frames
+            native = refuse in ("policy-native", "policy-window", "policy-reasoning")
+            assert (compacts, semantic) == (int(native), int(not direct and not native)), (frames, seen)
+            resumed = invoke("second question\n/quit\n")
+            assert resumed[0]["restored"] and resumed[1]["event"] == "reply", resumed
+            wire = seen[-1][1]
+            assert wire["model"] == "gpt-6-luna"
+            assert ("SYNTHETIC_WINDOW" in json.dumps(wire)) == native
+            assert ("private first answer" in json.dumps(wire)) == (direct and refuse != "policy-window")
+            assert ("SYNTHETIC_REASONING" in json.dumps(wire)) == (refuse == "policy-verified-reasoning")
+            return
         if refuse.startswith("opaque-profile"):
             failure = refuse.endswith("refusal")
             if failure:

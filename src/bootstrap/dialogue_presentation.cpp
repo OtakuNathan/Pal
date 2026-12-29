@@ -601,6 +601,9 @@ channel::HumanFrame control_text(Json event) {
     } else if (name == "advice") {
         if (event.value("confirmable", false))
             human.assign("Switch to this model for new turns?");
+        else if (event.value("native_compact", false))
+            human.assign(
+                "Use the current model’s native compaction before switching? This replaces active history and may incur charges. The target will be checked again.");
         else if (event.value("compact_confirmable", false))
             human.assign(
                 "Compact is required before switching. A summary will replace the active history and may omit details.");
@@ -616,6 +619,8 @@ channel::HumanFrame control_text(Json event) {
             "# Model switch\n\n" + human +
             "\n\nTarget model: " + status_literal(display_field(&event, "target_endpoint")) +
             "\nTarget thinking level: " + status_literal(display_field(&event, "target_effort")));
+        if (event.value("cold_cache_possible", false))
+            human.append("\n\nThe first request on the target may be billed at the uncached rate.");
         if (event.value("confirmable", false) || event.value("compact_confirmable", false))
             human += event.value("compact_confirmable", false)
                          ? "\n\nSend /confirm within 5 minutes to compact and switch."
@@ -1658,6 +1663,11 @@ DisplayResult present(EventSink output, HumanReply value) {
                             {"fixed_fits", result->assessment->advice.fixed_fits}};
                 if (item.compact)
                     wire_json::put(&advice, "compact_confirmable", true);
+                if (item.compact &&
+                    result->assessment->advice.strategy == m::SwitchStrategy::native_compact)
+                    wire_json::put(&advice, "native_compact", true);
+                if ((item.direct || item.compact) && result->assessment->advice.cold_cache_possible)
+                    wire_json::put(&advice, "cold_cache_possible", true);
                 return rendered(output(DisplayKind::model_advice, transfer::move(advice)));
             } else if constexpr (std::is_same_v<T, m::HostCacheConfigurationObservation>) {
                 auto response = configuration_response(ConfigurationReply{transfer::move(item)});
