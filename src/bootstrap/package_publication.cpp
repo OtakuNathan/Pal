@@ -10,8 +10,8 @@ Work::Result Work::apply() {
   if(auto* ticket = std::get_if<pub::Ticket>(&request->action)) return request->transaction->perform(std::exchange(*ticket, {}), request->activation, stop);
   return request->transaction->finish(std::get<pub::Closed>(std::exchange(request->action, {})));
 }
-void Flow::Access::joined(Joined value) const { owner->joined(transfer::move(value)); }
-void Flow::Access::changed(pub::Ticket ticket, Changed value) const { owner->changed(transfer::move(ticket), transfer::move(value)); }
+void Flow::Access::joined(Joined value) const { (*writer_)->joined(transfer::move(value)); }
+void Flow::Access::changed(pub::Ticket ticket, Changed value) const { (*writer_)->changed(transfer::move(ticket), transfer::move(value)); }
 Enqueue Flow::start(Open input, std::stop_token stop, lane::PrepareDone done) {
   if(active_) return Enqueue::full;
   if(!done || !ports_.worker || !ports_.change || !ports_.release || !ports_.report || !pkg::job_id(input.launch.id)) return Enqueue::invalid;

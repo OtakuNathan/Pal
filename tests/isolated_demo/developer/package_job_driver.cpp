@@ -165,7 +165,7 @@ static Stored write_job(std::string root, Write request) {
   assert(uv_loop_init(&loop) == 0);
   lane::WriteSlot slot;
   Mailbox box;
-  auto port = lease::access::make_ro(std::as_const(slot));
+  auto port = slot.port();
   auto done = [sink = lease::access::make_ro(std::as_const(box))](Stored value) { sink->post(std::move(value)); };
   assert(lane::submit_write(queue.port(), port, root, request, done) == pal::native_v1::Enqueue::queued);
   assert(!box.receipt);
@@ -231,10 +231,10 @@ struct ActivationHarness {
   uv_thread_t thread = uv_thread_self();
   mutable uv_loop_t loop{};
   lane::WorkQueue queue{&loop};
-  mutable std::stop_source stop;
-  mutable std::optional<pkg::Preparation> result;
-  mutable std::vector<std::string> events;
-  mutable flow::ChangedDone duplicate;
+  mutable std::stop_source stop{};
+  mutable std::optional<pkg::Preparation> result{};
+  mutable std::vector<std::string> events{};
+  mutable flow::ChangedDone duplicate{};
   mutable unsigned reports{};
   void gated() const {
     auto current = uv_thread_self();
@@ -501,7 +501,7 @@ static void runtime_test(std::string root) {
   h.drain();
   assert(h.replies.size() == 4 && service.busy() && h.notices.size() == 1);
   assert(h.notices.front()["notification"] == "pending");
-  for(int n : {2, 3}) assert(std::get<Json>(h.replies[n])["jobs"][0]["notification"] == "queued");
+  for(std::size_t n : {2u, 3u}) assert(std::get<Json>(h.replies[n])["jobs"][0]["notification"] == "queued");
   auto stale = h.complete;
   assert(service.start(request, receive) == Enqueue::queued);
   h.drain();
@@ -617,7 +617,7 @@ struct HookHarness {
   std::string marker;
   std::stop_source stop;
   unsigned ticks{};
-  mutable std::optional<pkg::Preparation> result;
+  mutable std::optional<pkg::Preparation> result{};
   void complete(pkg::Preparation receipt) const {
     auto current = uv_thread_self();
     assert(uv_thread_equal(&current, &thread) && !result);
@@ -637,7 +637,7 @@ static void hooked(std::string root, pkg::Distribution dist, std::string name, b
   h.tick.data = &h;
   assert(!uv_timer_start(&h.tick, HookHarness::heartbeat, 1, 5));
   lane::PrepareSlot slot;
-  auto port = lease::access::make_ro(std::as_const(slot));
+  auto port = slot.port();
   auto done = [sink = lease::access::make_ro(std::as_const(h))](pkg::Preparation result) mutable { sink->complete(std::move(result)); };
   lane::PrepareWork work{root, {name, pkg::Kind::builtin}, std::move(dist), h.stop.get_token()};
   assert(lane::submit_prepare(h.queue.port(), port, work, done) == pal::native_v1::Enqueue::queued);

@@ -368,7 +368,7 @@ class CommonTextService final {
   bool attached_ = false;
   std::unique_ptr<DialogueTextSink> retired_sink_;
   review_work::Slot review_slot_;
-  review_work::Port review_receipt_ = lease::access::make_ro(std::as_const(review_slot_));
+  review_work::Port review_receipt_ = review_slot_.port();
   PluginHub plugins_;
   std::unique_ptr<swap_work::Background> swap_background_;
   std::unique_ptr<swap_work::GenerationBackground> generation_background_;
@@ -380,7 +380,7 @@ class CommonTextService final {
   NativeToolExecutionHost::DiscoverPlugins discover_plugins_;
   NativeToolExecutionHost::AttachPlugin attach_plugin_;
   plugin_inventory_work::InventorySlot inventory_slot_;
-  plugin_inventory_work::Port<InstalledRegistryObservation> inventory_port_ = lease::access::make_ro(std::as_const(inventory_slot_));
+  plugin_inventory_work::Port<InstalledRegistryObservation> inventory_port_ = inventory_slot_.port();
   std::optional<package_runtime::Service> package_jobs_;
   std::optional<package_activation::Binding> package_binding_;
   std::optional<package_publication::Flow> package_flow_;

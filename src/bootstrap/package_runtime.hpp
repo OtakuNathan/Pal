@@ -40,16 +40,25 @@ struct Request {
 class Service final {
   // A callback port and its owner need distinct Lease root addresses.
   Ports ports_;
-  struct Access {
-    mutable lease::access::exclusive_access<Service> owner;
+  // Receivers borrow the endpoint. The nonmovable loop owner retains
+  // its only writer and joins callbacks before releasing that writer.
+  using CallbackWriter = lease::access::exclusive_access<Service>;
+  class Access final {
+    CallbackWriter* const writer_;
+
+  public:
+    explicit Access(CallbackWriter* writer) noexcept : writer_(writer) {}
+    Access(Access const&) = delete;
+
     void stored(job::Stored receipt) const;
     void attempted(std::string id, std::uint64_t ticket, pkg::Preparation value) const;
     void timer(TimerReceipt receipt) const;
     std::optional<pkg::Failure> notified(job::Notify notice, package_completion::Origin origin, std::function<void()> wake) const;
     void observed(Done done, pkg::Outcome result) const;
   };
-  Access access_{lease::access::make_rw(*this)};
-  lease::access::shared_access<Access const> port_ = lease::access::make_ro(std::as_const(access_));
+  CallbackWriter callback_writer_{lease::access::make_rw(*this)};
+  Access const access_{&callback_writer_};
+  lease::access::shared_access<Access const> port_ = lease::access::make_ro(access_);
   struct Attempt {
     Attempt(std::string key, Done delivered, Request request)
         : owner{}, id(transfer::move(key)), reply(transfer::move(delivered)), execute(std::exchange(request.execute, {})),
@@ -67,14 +76,14 @@ class Service final {
   };
   struct ReadSlot {
     lane::ReadSlot slot;
-    lane::Port<pkg::Outcome> port = lease::access::make_ro(std::as_const(slot));
+    lane::Port<pkg::Outcome> port = slot.port();
   };
   std::optional<Attempt> active_;
   package_completion::Queue notices_;
   lane::PrepareSlot preparation_;
-  lane::Port<pkg::Preparation> preparation_port_ = lease::access::make_ro(std::as_const(preparation_));
+  lane::Port<pkg::Preparation> preparation_port_ = preparation_.port();
   lane::WriteSlot writer_;
-  lane::Port<job::Stored> writer_port_ = lease::access::make_ro(std::as_const(writer_));
+  lane::Port<job::Stored> writer_port_ = writer_.port();
   std::deque<ReadSlot> readers_;
   std::size_t pending_reads_{};
   std::map<std::uint64_t, Done> waiters_;

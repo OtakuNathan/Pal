@@ -30,7 +30,7 @@ struct Ports {
 class Flow final {
   Ports ports_;
   lane::Slot<Work::Result> slot_;
-  lane::Port<Work::Result> port_ = lease::access::make_ro(std::as_const(slot_));
+  lane::Port<Work::Result> port_ = slot_.port();
   struct Attempt {
     Attempt(std::string id, std::stop_token token, lane::PrepareDone callback)
         : owner{}, job(transfer::move(id)), stop(token), done(transfer::move(callback)) {}
@@ -42,13 +42,22 @@ class Flow final {
     std::optional<rem::Ticket> pending;
   };
   std::optional<Attempt> active_;
-  struct Access {
-    mutable lease::access::exclusive_access<Flow> owner;
+  // Receivers borrow the endpoint. The nonmovable loop owner retains
+  // its only writer and joins callbacks before releasing that writer.
+  using CallbackWriter = lease::access::exclusive_access<Flow>;
+  class Access final {
+    CallbackWriter* const writer_;
+
+  public:
+    explicit Access(CallbackWriter* writer) noexcept : writer_(writer) {}
+    Access(Access const&) = delete;
+
     void joined(Joined) const;
     void advance(rem::Receipt) const;
   };
-  Access access_{lease::access::make_rw(*this)};
-  lease::access::shared_access<Access const> callback_ = lease::access::make_ro(std::as_const(access_));
+  CallbackWriter callback_writer_{lease::access::make_rw(*this)};
+  Access const access_{&callback_writer_};
+  lease::access::shared_access<Access const> callback_ = lease::access::make_ro(access_);
   void joined(Joined);
   void dispatch(rem::Step);
   void complete(pkg::Preparation);
