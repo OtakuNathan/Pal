@@ -6,7 +6,12 @@
 namespace {
 namespace b = pal::native_v1::bootstrap;
 using Image = b::PhysicalLanguageImage;
-pal::native_v1::port::Owner<b::LanguagePortFactory> forbidden(b::LanguageRuntimeOptions) noexcept { std::abort(); }
+pal::native_v1::port::Owner<b::LanguagePortFactory> forbidden(b::LanguageRuntimeOptions) noexcept {
+    std::abort();
+}
 constexpr Image bad{999, sizeof(Image), forbidden};
 }
-extern "C" __attribute__((visibility("default"))) Image const* pal_native_physical_language_v1() noexcept { return Py_IsInitialized() ? nullptr : &bad; }
+extern "C" __attribute__((visibility("default"))) Image const*
+pal_native_physical_language_v1() noexcept {
+    return Py_IsInitialized() ? nullptr : &bad;
+}
